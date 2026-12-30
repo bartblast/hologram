@@ -546,7 +546,8 @@ export function defineRuntimeGlobals() {
     stacktraces: false,
   };
 
-  // The runtime bundle sets it in a build whose client code uses files.
+  // The script of the file system does this in a browser.
+  FileSystem.provideDeps({Bitstring, ERTS, Type});
   ERTS.fileSystem = FileSystem;
 
   // The runtime bundle sets the version of the server's PCRE2.

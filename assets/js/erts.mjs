@@ -82,10 +82,9 @@ export default class ERTS {
     return EtsTables;
   }
 
-  // The class for the client's files (see file_system.mjs), behind the ports of the file module. Set by
-  // the runtime entry file of a build with pausable execution on whose client code reaches one of the
-  // ports that wait for a promise, and null otherwise. Public because the entry file sets it. Not
-  // imported in this file, which would put it in every build.
+  // The class for the client's files (see file_system.mjs), behind the ports of the file module,
+  // set by the class's own script (see Hologram.Compiler.build_file_system_js/1). Only the pages
+  // and the chunks with a port that uses the class load the script, before the port can run.
   static fileSystem = null;
 
   // Entries are released once no ref for them is in memory (see RefTable).
@@ -239,6 +238,12 @@ export default class ERTS {
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
+
+  // The working directory of the file module: an absolute path without ".", ".." and repeated
+  // slashes. Each tab has its own, and it isn't checked again when another tab removes the
+  // directory. It's kept here because get_cwd/0 works without the script with the file system's
+  // class.
+  static workingDirectory = "/";
 
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS

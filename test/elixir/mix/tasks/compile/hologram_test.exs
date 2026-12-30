@@ -1521,13 +1521,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     |> Map.fetch!("sources")
   end
 
-  # Whether the runtime bundle has the file system's class, which must agree with what the runtime
-  # entry file was rendered with.
-  defp file_system_shipped? do
-    bundled? = Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/file_system.mjs"))
-    assert bundled? == :file_system in cache_state().runtime.subsystems
+  # The pages, types and exception callbacks that load the script with the file system's class, by
+  # the chunk registry. The runtime bundle never has the class.
+  defp list_file_system_loaders(opts) do
+    refute Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/file_system.mjs"))
 
-    bundled?
+    items = load_chunk_registry_items(opts)
+    [digest] = items[{:type, :file_system}]
+
+    for {key, digests} <- items,
+        key not in [:chunks_digest, {:type, :file_system}],
+        digest in digests,
+        do: key
   end
 
   # Compiles, and returns the entries of the bundles it built.
@@ -7394,7 +7399,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {8, compile_state} = load_compile_state_dump(opts)
+      {10, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7417,7 +7422,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {8, compile_state} = load_compile_state_dump(opts)
+      {10, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7636,7 +7641,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 1 + num_chunk_bundles()
 
-      assert {8, _compile_state} = load_compile_state_dump(opts)
+      assert {10, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7744,7 +7749,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {8, compile_state} = load_compile_state_dump(opts)
+      {10, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8021,6 +8026,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
       test_runtime_bundle(opts)
+
+      # The file system's script is built only with pausable execution on too.
+      assert [_digest] = load_chunk_registry_items(opts)[{:type, :file_system}]
     end
 
     test "rebuilds only the runtime when the subsystems it was built with differ",
@@ -8589,6 +8597,86 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_chunk_registry_plt(opts)
     end
 
+    test "the chunk registry names the file system's chunk for a type while the kept chunk served for it reads files",
+         %{opts: opts} do
+      run(opts)
+
+      {type, _old_bundle_info} = put_kept_chunk_bundle_under_old_digest(opts)
+      chunks = cache_state().chunks
+      [signature] = signatures_carrying(chunks, @chunk_only_impl)
+
+      mfas_by_signature =
+        Map.update!(chunks.mfas_by_signature, signature, &[{:file, :read_file, 1} | &1])
+
+      Cache.put_chunks(%{chunks | mfas_by_signature: mfas_by_signature})
+
+      fake_edit(@chunk_only_impl)
+      Cache.put_pending_pages([Module1])
+
+      {record_loaders, recorded_loaders} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        opts
+        |> list_file_system_loaders()
+        |> record_loaders.()
+
+        MapSet.to_list(remaining_pages)
+      end
+
+      bundles_built = fn _built ->
+        opts
+        |> list_file_system_loaders()
+        |> record_loaders.()
+      end
+
+      run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
+
+      assert [loaders_before, loaders_after] = recorded_loaders.()
+      assert {:type, type} in loaders_before
+      refute {:type, type} in loaders_after
+    end
+
+    test "the chunk registry names the file system's chunk for every page while the kept runtime served reads files",
+         %{opts: opts} do
+      run(opts)
+
+      page_modules =
+        cache_state().pages_plt
+        |> PLT.keys()
+        |> Enum.sort()
+
+      runtime = cache_state().runtime
+      Cache.put_runtime(%{runtime | mfas: Enum.sort([{:file, :read_file, 1} | runtime.mfas])})
+
+      fake_edit(@chunk_only_impl)
+      Cache.put_pending_pages([Module1])
+
+      {record_pages, recorded_pages} = record_calls()
+
+      # The kept state has no runtime while the batches run, so this reads the registry alone.
+      record_loading_pages = fn ->
+        items = load_chunk_registry_items(opts)
+        [digest] = items[{:type, :file_system}]
+        pages = for {{:page, page_module}, digests} <- items, digest in digests, do: page_module
+        sorted_pages = Enum.sort(pages)
+
+        record_pages.(sorted_pages)
+      end
+
+      next_batch = fn remaining_pages, _links ->
+        record_loading_pages.()
+        MapSet.to_list(remaining_pages)
+      end
+
+      bundles_built = fn _built -> record_loading_pages.() end
+
+      run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
+
+      assert [pages_before, pages_after] = recorded_pages.()
+      assert pages_before == page_modules
+      assert pages_after == []
+    end
+
     test "a page preloads the chunks of the struct types its client code names", %{opts: opts} do
       run(opts)
 
@@ -8790,6 +8878,35 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {[{path, mtime, size}], other_js_sources} =
         Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
           Path.basename(path) == "regex_interpreter.mjs"
+        end)
+
+      js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
+      Cache.put_bundle_inputs(%{bundle_inputs | js_sources: js_sources})
+
+      run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
+
+      assert cache_state().chunks.bundle_infos[signature].digest == bundle_info.digest
+      refute File.exists?(old_bundle_path)
+    end
+
+    test "rebuilds the file system's bundle when its file was edited", %{opts: opts} do
+      run(opts)
+
+      %{bundle_inputs: bundle_inputs, chunks: chunks} = cache_state()
+      signature = MapSet.new([:file_system])
+      bundle_info = chunks.bundle_infos[signature]
+
+      # The edit is faked in the kept state: the file system's bundle is under another digest, and
+      # the inputs it was built with hold another size of the file.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      bundle_infos = Map.put(chunks.bundle_infos, signature, old_bundle_info)
+      Cache.put_chunks(%{chunks | bundle_infos: bundle_infos})
+
+      {[{path, mtime, size}], other_js_sources} =
+        Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
+          Path.basename(path) == "file_system.mjs"
         end)
 
       js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
@@ -12200,9 +12317,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     @tag timeout: 600_000
-    test "bundle the file system into the runtime only while the client code of a page reads files",
-         %{opts: opts} do
+    test "load the file system only on a page while its client code reads files", %{opts: opts} do
       on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      waiting_page = {:page, IncrementalBuild.WaitingPage}
 
       put_page = fn text_code ->
         edit_incremental_source(
@@ -12211,38 +12329,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
         )
       end
 
+      list_loading_pages = fn page_opts ->
+        for {:page, _page_module} = key <- list_file_system_loaders(page_opts), do: key
+      end
+
       put_page.("params.path")
       page_opts = put_incremental_pages(opts)
 
       initial_record = build_from_scratch(page_opts)
-      refute file_system_shipped?()
+      assert list_loading_pages.(page_opts) == []
 
       put_page.("File.read(params.path)")
       added_record = build_incrementally(page_opts)
-      assert file_system_shipped?()
-      assert added_record.bundles.runtime != initial_record.bundles.runtime
+      assert list_loading_pages.(page_opts) == [waiting_page]
+      assert added_record.bundles.runtime == initial_record.bundles.runtime
 
       # The page is kept, in the same VM and in a new one.
       edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
       kept_record = build_incrementally(page_opts)
       assert kept_record.built == expected_built([{:page, IncrementalBuild.Page1}])
-      assert file_system_shipped?()
+      assert list_loading_pages.(page_opts) == [waiting_page]
 
       Cache.reset()
       edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited again"))
       restarted_record = build_incrementally(page_opts)
       assert restarted_record.built == expected_built([{:page, IncrementalBuild.Page1}])
-      assert file_system_shipped?()
+      assert list_loading_pages.(page_opts) == [waiting_page]
 
       put_page.("params.path")
       removed_record = build_incrementally(page_opts)
-      refute file_system_shipped?()
+      assert list_loading_pages.(page_opts) == []
       assert removed_record.bundles.runtime == initial_record.bundles.runtime
     end
 
     # Without pausable execution a port that waits for a promise only raises.
     @tag timeout: 600_000
-    test "bundle no file system into the runtime when pausable execution is off", %{opts: opts} do
+    test "build no script with the file system when pausable execution is off", %{opts: opts} do
       on_exit(fn ->
         Application.delete_env(:hologram, :pausable_execution)
         unload(IncrementalBuild.WaitingPage)
@@ -12257,76 +12379,79 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       build_from_scratch(put_incremental_pages(opts))
 
-      assert CallGraph.client_reaches_any?(cache_state().call_graph, [{:file, :read_file, 2}])
-      refute file_system_shipped?()
+      assert :file_system in page_state(IncrementalBuild.WaitingPage).chunk_types
+
+      signatures = Map.keys(cache_state().chunks.bundle_infos)
+      refute MapSet.new([:file_system]) in signatures
+
+      registry_keys =
+        opts
+        |> load_chunk_registry_items()
+        |> Map.keys()
+
+      refute {:type, :file_system} in registry_keys
     end
 
-    # The chunk with File.Stream's implementation of Enumerable is in every build here, and only a page
-    # that names the type can bring a stream to the client.
+    # File.Stream's implementation of Enumerable reads the file's info.
     @tag timeout: 600_000
-    test "bundle the file system into the runtime when a page's server code makes a file stream",
+    test "load the file system with a file stream's chunk, and not on the page whose server code makes the stream and reads files",
          %{opts: opts} do
-      build_from_scratch(opts)
-
-      file_stream_mfas = cache_state().chunks.mfas_by_signature[MapSet.new([File.Stream])]
-      assert {:file, :read_file_info, 2} in file_stream_mfas
-      refute file_system_shipped?()
+      restore_initial_build(opts)
 
       edit_incremental_source(
         IncrementalBuild.Page1,
         page_source("Page1", "page", """
         def init(_params, component, _server) do
-          put_state(component, :lines, File.stream!("my_file"))
+          put_state(component, lines: File.stream!("my_file"), text: File.read!("my_file"))
         end
         """)
       )
 
       build_incrementally(opts)
 
-      assert file_system_shipped?()
+      loaders = list_file_system_loaders(opts)
+      assert {:type, File.Stream} in loaders
+      refute {:page, IncrementalBuild.Page1} in loaders
     end
 
-    # No page names the struct, so only its chunk holds the implementation.
+    # No page names the struct, and it isn't one of the app's own, so a value of it can only come
+    # from code the build doesn't follow.
     @tag timeout: 600_000
-    test "bundle the file system into the runtime when only the chunk of a struct of the app's own reads files",
-         %{opts: opts} do
-      own_opts = Keyword.put(opts, :own_apps, [@incremental_app])
-      restore_initial_build(opts)
-
-      edit_struct_impl(~s|File.read!("my_file")|)
-      build_incrementally(opts)
-      refute file_system_shipped?()
-
-      # The same struct as the app's own, on an unchanged graph.
-      build_incrementally(own_opts)
-      refute CallGraph.client_reaches_any?(cache_state().call_graph, [{:file, :read_file, 2}])
-      assert file_system_shipped?()
-
-      # The chunks are kept.
-      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
-      build_incrementally(own_opts)
-      assert file_system_shipped?()
-    end
-
-    @tag timeout: 600_000
-    test "bundle no file system into the runtime when only a page's server code reads files", %{
+    test "load the file system with the chunk of a struct whose implementation reads files", %{
       opts: opts
     } do
       restore_initial_build(opts)
+      build_incrementally(opts)
+      refute {:type, IncrementalBuild.Struct1} in list_file_system_loaders(opts)
 
-      edit_incremental_source(
-        IncrementalBuild.Page1,
-        page_source("Page1", "page", """
-        def init(_params, component, _server) do
-          put_state(component, :text, File.read!("my_file"))
-        end
-        """)
-      )
-
+      edit_struct_impl(~s|File.read!("my_file")|)
       build_incrementally(opts)
 
-      assert {:file, :read_file, 2} in CallGraph.vertices(cache_state().call_graph)
-      refute file_system_shipped?()
+      loaders = list_file_system_loaders(opts)
+      assert {:type, IncrementalBuild.Struct1} in loaders
+      refute Enum.any?(loaders, &match?({:page, _page_module}, &1))
+
+      # The chunk is kept.
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
+      build_incrementally(opts)
+      assert list_file_system_loaders(opts) == loaders
+    end
+
+    # The function in the runtime reads files, so any page's code can.
+    @tag timeout: 600_000
+    test "load the file system on every page when the runtime reads files", %{opts: opts} do
+      restore_initial_build(opts)
+      build_incrementally(opts)
+
+      [runtime_mfa | _mfas] = cache_state().runtime.mfas
+      CallGraph.add_edge(cache_state().call_graph, runtime_mfa, {:file, :read_file, 1})
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
+      build_incrementally(opts)
+
+      assert {:file, :read_file, 1} in cache_state().runtime.mfas
+
+      pages = for {:page, page_module} <- list_file_system_loaders(opts), do: page_module
+      assert Enum.sort(pages) == Enum.sort(opts[:page_modules])
     end
 
     # The page in the build doesn't name the schema, so only its chunk can hold the function.

@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals, installOpfs} from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import FileSystem from "../../assets/js/file_system.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -40,7 +41,7 @@ describe("FileSystem", () => {
   });
 
   afterEach(() => {
-    FileSystem.workingDirectory = "/";
+    ERTS.workingDirectory = "/";
 
     if (originalStorage) {
       Object.defineProperty(navigator, "storage", originalStorage);
@@ -106,7 +107,7 @@ describe("FileSystem", () => {
     }
 
     it("start at the working directory when they aren't absolute", async () => {
-      FileSystem.workingDirectory = "/dir/sub";
+      ERTS.workingDirectory = "/dir/sub";
 
       assert.deepStrictEqual(
         await FileSystem.readFile("c.txt"),
@@ -125,9 +126,9 @@ describe("FileSystem", () => {
     });
 
     it("use the working directory of the time of the call", async () => {
-      FileSystem.workingDirectory = "/dir";
+      ERTS.workingDirectory = "/dir";
       const promise = FileSystem.readFile("b.txt");
-      FileSystem.workingDirectory = "/";
+      ERTS.workingDirectory = "/";
 
       assert.deepStrictEqual(await promise, ok(Bitstring.fromBytes([98, 98])));
     });
@@ -284,15 +285,15 @@ describe("FileSystem", () => {
       const result = await FileSystem.setWorkingDirectory("dir//./sub/../sub/");
 
       assert.deepStrictEqual(result, ok(Type.charlist("/dir/sub")));
-      assert.equal(FileSystem.workingDirectory, "/dir/sub");
+      assert.equal(ERTS.workingDirectory, "/dir/sub");
     });
 
     it("root directory", async () => {
-      FileSystem.workingDirectory = "/dir";
+      ERTS.workingDirectory = "/dir";
 
       await FileSystem.setWorkingDirectory("..");
 
-      assert.equal(FileSystem.workingDirectory, "/");
+      assert.equal(ERTS.workingDirectory, "/");
     });
 
     it("counts the last call, even when an earlier one takes longer", async () => {
@@ -301,7 +302,7 @@ describe("FileSystem", () => {
         FileSystem.setWorkingDirectory("/dir"),
       ]);
 
-      assert.equal(FileSystem.workingDirectory, "/dir");
+      assert.equal(ERTS.workingDirectory, "/dir");
     });
 
     it("starts a relative path at the directory the call before set", async () => {
@@ -310,7 +311,7 @@ describe("FileSystem", () => {
         FileSystem.setWorkingDirectory("sub"),
       ]);
 
-      assert.equal(FileSystem.workingDirectory, "/dir/sub");
+      assert.equal(ERTS.workingDirectory, "/dir/sub");
     });
 
     it("works after a call that threw", async () => {
@@ -321,16 +322,16 @@ describe("FileSystem", () => {
 
       await FileSystem.setWorkingDirectory("/dir");
 
-      assert.equal(FileSystem.workingDirectory, "/dir");
+      assert.equal(ERTS.workingDirectory, "/dir");
     });
 
     it("keeps the old one after an error", async () => {
-      FileSystem.workingDirectory = "/dir";
+      ERTS.workingDirectory = "/dir";
 
       const result = await FileSystem.setWorkingDirectory("b.txt");
 
       assert.deepStrictEqual(result, error("enotdir"));
-      assert.equal(FileSystem.workingDirectory, "/dir");
+      assert.equal(ERTS.workingDirectory, "/dir");
     });
   });
 });

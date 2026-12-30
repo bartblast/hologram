@@ -995,14 +995,10 @@ defmodule Hologram.Compiler.CallGraph do
                               into: %{},
                               do: {{module, rule, 0}, mfa}
 
-  # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
-  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). A port here
-  # that calls no callback has no edge to @callback_call_vertex, and none has an async version: in
-  # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
-  # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
-  # has to call it itself.
-  @waiting_ported_mfas [
-    {:file, :altname, 1},
+  # The ported functions that use the class for the client's files (see file_system.mjs), directly
+  # or through a helper. A page or a chunk that holds one loads the script with the class (see
+  # Hologram.Compiler.put_file_system_chunk/1).
+  @file_system_mfas [
     {:file, :list_dir, 1},
     {:file, :list_dir_all, 1},
     {:file, :read_file, 1},
@@ -1013,6 +1009,14 @@ defmodule Hologram.Compiler.CallGraph do
     {:file, :read_link_info, 2},
     {:file, :set_cwd, 1}
   ]
+
+  # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
+  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). A port here
+  # that calls no callback has no edge to @callback_call_vertex, and none has an async version: in
+  # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
+  # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
+  # has to call it itself.
+  @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
@@ -1880,8 +1884,7 @@ defmodule Hologram.Compiler.CallGraph do
   have such a PLT. The graph must hold the broadcast callers already, since the edges of one tell
   which of its functions broadcast. So the reach never holds code that nothing calls any more,
   though the graph can until prune/2 drops it. What the walk reached is kept in the agent, and dumped
-  with the graph, for narrow_diff/3, build_chunk_reach/4, client_reaches_any?/2, reached_types/1 and
-  prune/2 to read.
+  with the graph, for narrow_diff/3, build_chunk_reach/4 and prune/2 to read.
   """
   @spec build_reach(t, ([module] -> any)) :: [module]
   def build_reach(%{pid: pid, module_info_plt: module_info_plt} = call_graph, build_modules) do
@@ -1895,20 +1898,6 @@ defmodule Hologram.Compiler.CallGraph do
       )
 
     build_reach_rounds(call_graph, entries, build_modules, [])
-  end
-
-  @doc """
-  Whether the client code of the app reaches any of the given vertices, by the last walk of
-  build_reach/2: the code of every page, layout and component and of the runtime. The code only a
-  chunk holds isn't in it.
-  """
-  @spec client_reaches_any?(t, [vertex]) :: boolean
-  def client_reaches_any?(%{pid: pid}, vertices) do
-    Agent.get(
-      pid,
-      fn %{reach: reach} -> Enum.any?(vertices, &MapSet.member?(reach.reached_vertices, &1)) end,
-      :infinity
-    )
   end
 
   @doc """
@@ -2001,6 +1990,12 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec erlang_mfa_edges :: [{mfa, mfa}]
   def erlang_mfa_edges, do: @erlang_mfa_edges
+
+  @doc """
+  Returns the list of the ported MFAs that use the class for the client's files.
+  """
+  @spec file_system_mfas :: [mfa]
+  def file_system_mfas, do: @file_system_mfas
 
   @doc """
   Returns the vertex between two functions that stands for a call only some option values need (see
@@ -3350,15 +3345,6 @@ defmodule Hologram.Compiler.CallGraph do
   def reachable_mfas(graph, entry_vertices, extra_types, module_info_plt, opts \\ []) do
     state = start_reachable_state(graph, entry_vertices, extra_types, module_info_plt, opts)
     finalize_reachable_mfas(graph, state, module_info_plt)
-  end
-
-  @doc """
-  Returns the types the client code of the app can hold, by the last walk of build_reach/2: the struct
-  types that client or server code names, and the built-in types with a protocol implementation.
-  """
-  @spec reached_types(t) :: MapSet.t(module)
-  def reached_types(%{pid: pid}) do
-    Agent.get(pid, & &1.reach.types, :infinity)
   end
 
   @doc """

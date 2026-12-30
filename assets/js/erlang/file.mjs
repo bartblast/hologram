@@ -153,7 +153,7 @@ const Erlang_File = {
       : null;
 
     return Erlang_File["_with_path/2"](path, async (text) => {
-      const result = await Interpreter.fileSystem().info(text);
+      const result = await ERTS.fileSystem.info(text);
       const [status, info] = Type.tupleToArray(result);
 
       if (Type.atomToString(status) === "error" || timeTypeName === "posix") {
@@ -503,12 +503,8 @@ const Erlang_File = {
   // Deps: [:erl_posix_msg.message/1, :file._join_line/2, :file._write_term/1]
 
   // Start get_cwd/0
-  // Only set_cwd/1 changes the directory. A build without it can come without the file system.
   "get_cwd/0": () =>
-    Type.tuple([
-      Type.atom("ok"),
-      Type.charlist(ERTS.fileSystem?.workingDirectory ?? "/"),
-    ]),
+    Type.tuple([Type.atom("ok"), Type.charlist(ERTS.workingDirectory)]),
   // End get_cwd/0
   // Deps: []
 
@@ -536,7 +532,7 @@ const Erlang_File = {
   // Start list_dir/1
   "list_dir/1": (path) =>
     Erlang_File["_with_path/2"](path, (text) =>
-      Interpreter.fileSystem().listDirectory(text),
+      ERTS.fileSystem.listDirectory(text),
     ),
   // End list_dir/1
   // Deps: [:file._with_path/2]
@@ -545,7 +541,7 @@ const Erlang_File = {
   // The same as list_dir/1, since each name in the client's file system is valid Unicode.
   "list_dir_all/1": (path) =>
     Erlang_File["_with_path/2"](path, (text) =>
-      Interpreter.fileSystem().listDirectory(text),
+      ERTS.fileSystem.listDirectory(text),
     ),
   // End list_dir_all/1
   // Deps: [:file._with_path/2]
@@ -569,9 +565,7 @@ const Erlang_File = {
 
   // Start read_file/1
   "read_file/1": (path) =>
-    Erlang_File["_with_path/2"](path, (text) =>
-      Interpreter.fileSystem().readFile(text),
-    ),
+    Erlang_File["_with_path/2"](path, (text) => ERTS.fileSystem.readFile(text)),
   // End read_file/1
   // Deps: [:file._with_path/2]
 
@@ -607,7 +601,7 @@ const Erlang_File = {
     }
 
     return Erlang_File["_with_path/2"](path, (text) =>
-      Interpreter.fileSystem().readFile(text),
+      ERTS.fileSystem.readFile(text),
     );
   },
   // End read_file/2
@@ -689,7 +683,7 @@ const Erlang_File = {
     }
 
     return Erlang_File["_with_path/2"](path, async (text) => {
-      const result = await Interpreter.fileSystem().setWorkingDirectory(text);
+      const result = await ERTS.fileSystem.setWorkingDirectory(text);
       const status = Type.tupleGet(result, 0);
 
       return Type.atomToString(status) === "ok" ? status : result;

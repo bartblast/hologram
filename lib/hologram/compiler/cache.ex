@@ -42,7 +42,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 9
+  @dump_version 10
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -55,15 +55,15 @@ defmodule Hologram.Compiler.Cache do
   # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were off for the
   # chunks and for the pages are kept here too (see
   # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
-  # exactly when the chunks are, and so is whether the chunks need the file system in the runtime
-  # bundle, which can't be told from the folded chunks. A chunk with MFAs and no bundle info is one
-  # still to build. The regex engine's chunk and the regex compiler's are among them, with the
-  # signatures :regex_engine and :regex_compiler and no MFAs, and so are the ones with their Unicode
-  # data, :regex_unicode and, when the app's fixed regexes use a property, :regex_used_unicode,
-  # which was built with the used regex properties (see Hologram.Compiler.put_regex_chunks/2). So is
-  # the chunk with the runtime's atoms, with the signature :runtime_atoms, unless the runtime looks
-  # up atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2). The chunks of the exception
-  # callbacks are among them too, with signatures of their own (see
+  # exactly when the chunks are. A chunk with MFAs and no bundle info is one still to build. The
+  # regex engine's chunk and the regex compiler's are among them, with the signatures :regex_engine
+  # and :regex_compiler and no MFAs, and so are the ones with their Unicode data, :regex_unicode
+  # and, when the app's fixed regexes use a property, :regex_used_unicode, which was built with the
+  # used regex properties (see Hologram.Compiler.put_regex_chunks/2). So is the chunk with the
+  # runtime's atoms, with the signature :runtime_atoms, unless the runtime looks up atoms (see
+  # Hologram.Compiler.put_runtime_atoms_chunk/2), and the file system's, with the signature
+  # :file_system, unless pausable execution is off (see Hologram.Compiler.put_file_system_chunk/1).
+  # The chunks of the exception callbacks are among them too, with signatures of their own (see
   # Hologram.Compiler.CallGraph.chunk_key).
   @type chunks_state :: %{
           bundle_infos: %{CallGraph.chunk_signature() => map},
@@ -74,7 +74,6 @@ defmodule Hologram.Compiler.Cache do
           modules: MapSet.t(module),
           off_rules: CallGraph.off_rules(),
           own_types: MapSet.t(module),
-          reads_files?: boolean,
           sizes: %{[mfa] => non_neg_integer},
           used_regex_properties: [String.t()]
         }
@@ -117,18 +116,19 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns, :regex_compiler when it compiles one from a string, and
-  # :runtime_atoms when it looks up atoms. The waiting MFAs are the page's async MFAs, and the
-  # reached copies the copy MFAs of the page's modules that they reached in the waiting graph the
-  # page was built with (see Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the
-  # ones the dynamic call gate read for the page beyond its own reach (see
-  # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
-  # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are
-  # the reflection functions among the page's MFAs, which an edit of those modules can change. The
-  # page looks up atoms when its own MFAs hold the port that does it (see
-  # Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has the list that the port
-  # needs, which every page's has when the runtime or a chunk holds the port. All these are kept
-  # here because the page's MFA list isn't dumped: the first edit in a new VM checks them too.
+  # code makes regex patterns, :regex_compiler when it compiles one from a string, :runtime_atoms
+  # when it looks up atoms, and :file_system when it uses the client's file system. The waiting MFAs
+  # are the page's async MFAs, and the reached copies the copy MFAs of the page's modules that they
+  # reached in the waiting graph the page was built with (see
+  # Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the ones the dynamic call gate
+  # read for the page beyond its own reach (see Hologram.Compiler.CallGraph.list_page_reach/5), the
+  # impl inputs digest tells what else that reading starts from (see
+  # Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are the reflection functions
+  # among the page's MFAs, which an edit of those modules can change. The page looks up atoms when
+  # its own MFAs hold the port that does it (see Hologram.Compiler.looks_up_atoms?/1), and lists
+  # atoms when its bundle has the list that the port needs, which every page's has when the runtime
+  # or a chunk holds the port. All these are kept here because the page's MFA list isn't dumped: the
+  # first edit in a new VM checks them too.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],

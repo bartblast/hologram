@@ -5462,32 +5462,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert calling_vertex(Module1) == Module1
   end
 
-  test "client_reaches_any?/2" do
-    modules = %{
-      ReachTest.Page =>
-        {%{page?: true, layout_module: ReachTest.Layout},
-         [
-           {:init, 3, [{:my_module, :server_fun, 0}]},
-           {:template, 0, [{:my_module, :client_fun, 0}]}
-         ]},
-      ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]}
-    }
-
-    call_graph = start(module_info_plt: reach_module_info_plt(modules))
-    client_vertex = {:my_module, :client_fun, 0}
-    server_vertex = {:my_module, :server_fun, 0}
-
-    reach_build(call_graph, modules, [ReachTest.Page])
-    refute client_reaches_any?(call_graph, [client_vertex])
-
-    build_reach(call_graph, &reach_build(call_graph, modules, &1))
-
-    assert client_reaches_any?(call_graph, [client_vertex])
-    assert client_reaches_any?(call_graph, [server_vertex, client_vertex])
-    refute client_reaches_any?(call_graph, [server_vertex])
-    refute client_reaches_any?(call_graph, [])
-  end
-
   test "clone/1", %{full_call_graph: call_graph} do
     call_graph = %{
       call_graph
@@ -5666,6 +5640,74 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert undeclared_deps == []
       assert missing_deps == []
+    end
+  end
+
+  describe "file_system_mfas/0" do
+    # A port missing from the list would run on a page that has no script with the class.
+    test "lists every port that uses the class, directly or through other functions" do
+      erlang_js_dir = Path.join(Reflection.root_dir(), "assets/js/erlang")
+
+      file_ports_js =
+        erlang_js_dir
+        |> Path.join("file.mjs")
+        |> File.read!()
+
+      ported_functions =
+        ~r"// Start ([a-z_]+)/(\d+)\n"
+        |> Regex.scan(file_ports_js, capture: :all_but_first)
+        |> Enum.map(fn [name, arity] ->
+          {:file, String.to_existing_atom(name), String.to_integer(arity)}
+        end)
+
+      functions_naming_class =
+        Enum.filter(ported_functions, fn {:file, name, arity} ->
+          js = Compiler.get_erlang_function_js(:file, name, arity, erlang_js_dir)
+          js =~ "ERTS.fileSystem"
+        end)
+
+      callers_by_function = Enum.group_by(erlang_mfa_edges(), &elem(&1, 1), &elem(&1, 0))
+
+      # Each round adds the callers of what the round before added, until none is new.
+      functions_using_class =
+        functions_naming_class
+        |> Stream.iterate(fn functions ->
+          callers = Enum.flat_map(functions, &Map.get(callers_by_function, &1, []))
+          Enum.uniq(functions ++ callers)
+        end)
+        |> Stream.chunk_every(2, 1)
+        |> Enum.find_value(fn [functions, next_functions] ->
+          if functions == next_functions, do: functions
+        end)
+
+      ports_using_class =
+        Enum.reject(functions_using_class, fn {_module, name, _arity} ->
+          name
+          |> Atom.to_string()
+          |> String.starts_with?("_")
+        end)
+
+      assert Enum.sort(ports_using_class) == file_system_mfas()
+    end
+
+    # The test above reads the ports of the file module only.
+    test "no other JavaScript file uses the class" do
+      js_dir = Path.join(Reflection.root_dir(), "assets/js")
+
+      files_naming_class =
+        [js_dir, "**", "*.mjs"]
+        |> Path.join()
+        |> Path.wildcard()
+        |> Enum.filter(fn path ->
+          not String.contains?(path, "/node_modules/") and File.read!(path) =~ "ERTS.fileSystem"
+        end)
+        |> Enum.map(&Path.relative_to(&1, js_dir))
+
+      assert files_naming_class == ["erlang/file.mjs"]
+    end
+
+    test "lists only ports that wait for a promise" do
+      assert file_system_mfas() -- waiting_ported_mfas() == []
     end
   end
 
@@ -12754,32 +12796,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute Enum.any?(result, &is_atom/1)
     end
-  end
-
-  test "reached_types/1" do
-    modules = %{
-      ReachTest.Page =>
-        {%{page?: true, layout_module: ReachTest.Layout},
-         [
-           {:init, 3, [{ReachTest.ServerStruct, :__struct__, 0}]},
-           {:template, 0, [{ReachTest.ClientStruct, :__struct__, 0}]}
-         ]},
-      ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]},
-      ReachTest.ClientStruct => {%{struct?: true}, [{:__struct__, 0, []}]},
-      ReachTest.OtherStruct => {%{struct?: true}, [{:__struct__, 0, []}]},
-      ReachTest.ServerStruct => {%{struct?: true}, [{:__struct__, 0, []}]}
-    }
-
-    call_graph = start(module_info_plt: reach_module_info_plt(modules))
-    reach_build(call_graph, modules, [ReachTest.Page, ReachTest.OtherStruct])
-    build_reach(call_graph, &reach_build(call_graph, modules, &1))
-
-    types = reached_types(call_graph)
-
-    assert Integer in types
-    assert ReachTest.ClientStruct in types
-    assert ReachTest.ServerStruct in types
-    refute ReachTest.OtherStruct in types
   end
 
   test "records_vertex/1" do

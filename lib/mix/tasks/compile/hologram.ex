@@ -900,16 +900,6 @@ defmodule Mix.Tasks.Compile.Hologram do
           runtime_mfas: runtime_mfas
         })
 
-      # Whether the chunks need the file system, one of the optional runtime subsystems (see
-      # runtime_subsystems/3). Kept when the analysis is.
-      chunks_read_files? =
-        chunks_read_files?(cache.chunks, chunk_reach, %{
-          call_graph: call_graph,
-          gate_held_types: gate_held_types,
-          mfas_by_signature: chunk_mfas_by_signature,
-          own_types: own_types
-        })
-
       # What the runtime's dynamic calls open for every page, taken while the runtime graph still
       # holds the runtime's MFAs (build_pages_graph/3 below takes them out), and kept when they are.
       runtime_dynamic_calls =
@@ -951,9 +941,9 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.list_js_import_modules(ir_plt, new_module_info_plt)
         |> MapSet.new()
 
-      # The optional runtime subsystems this build ships (see runtime_subsystems/3), rendered into
+      # The optional runtime subsystems this build ships (see runtime_subsystems/1), rendered into
       # the runtime entry file and kept with its bundle as one of its inputs.
-      subsystems = runtime_subsystems(call_graph, chunks_read_files?, entity_types)
+      subsystems = runtime_subsystems(entity_types)
 
       # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
       # was built from, when a module it carries was edited or had its waiting functions or copies
@@ -1180,6 +1170,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         chunks
         |> Compiler.put_regex_chunks(used_regex_properties)
         |> Compiler.put_runtime_atoms_chunk(runtime_mfas)
+        |> Compiler.put_file_system_chunk()
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1216,7 +1207,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         impl_types: impl_types,
         off_rules: off_rules,
         own_types: own_types,
-        reads_files?: chunks_read_files?,
         used_regex_properties: used_regex_properties
       }
 
@@ -1321,6 +1311,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         client_config: client_config,
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
+        file_system_types: Compiler.list_file_system_types(chunks),
         gate: gate,
         held_types: held_types,
         impl_inputs_digest: Compiler.impl_inputs_digest(gate),
@@ -1336,6 +1327,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
         read_graph: nil,
         runtime_body_atoms: runtime_body_atoms,
+        runtime_file_scripts: file_scripts(runtime_mfas),
         runtime_js_binding_modules: runtime_js_binding_modules,
         runtime_mfas: runtime_mfas,
         runtime_types: runtime_analysis.types,
@@ -1349,7 +1341,24 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
       # them, so a page served meanwhile is given chunks that are on disk.
-      dump_chunk_registry_plt(bundles, batch_context)
+      # What needs the file system's script goes by the code of those chunks too, and by the code of
+      # the old runtime, which is served until then as well.
+      initial_file_system_types =
+        cache.chunks
+        |> initial_chunks(chunks, chunks_to_build)
+        |> Compiler.list_file_system_types()
+
+      initial_file_scripts =
+        cache.runtime
+        |> initial_runtime_mfas(runtime_mfas)
+        |> file_scripts()
+
+      dump_chunk_registry_plt(bundles, %{
+        batch_context
+        | file_system_types: initial_file_system_types,
+          runtime_file_scripts: initial_file_scripts
+      })
+
       dump_page_digest_plt(bundles, batch_context)
 
       remaining_pages = MapSet.new(pages_to_rebuild)
@@ -1807,35 +1816,6 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp chunk_built_modules(nil), do: []
   defp chunk_built_modules(chunk_reach), do: chunk_reach.built_modules
 
-  # Whether a chunk with a port of the file module that waits for a promise is for a type the client can
-  # hold: one that client or server code names, one any page can hold, or one of the app's own.
-  # Most apps have a chunk for File.Stream, whose Enumerable implementation reads the file's info, and
-  # other types of Elixir can share it, so the rest of the types don't count. A value of one of those
-  # can still come from the server, when only a callback of a process or an implementation of a protocol
-  # builds it, and its code then gets the error of Interpreter.fileSystem() when it reads a file.
-  #
-  # The kept chunks are folded, so their signatures can have types that don't need all of the chunk's
-  # code. That's why the answer is kept with them.
-  defp chunks_read_files?(kept_chunks, nil, _context), do: kept_chunks.reads_files?
-
-  defp chunks_read_files?(_kept_chunks, _chunk_reach, context) do
-    file_mfas = CallGraph.waiting_ported_mfas()
-
-    types =
-      context.call_graph
-      |> CallGraph.reached_types()
-      |> MapSet.union(context.gate_held_types)
-      |> MapSet.union(context.own_types)
-
-    Enum.any?(context.mfas_by_signature, fn {signature, mfas} ->
-      Enum.any?(mfas, &(&1 in file_mfas)) and Enum.any?(signature, &(chunk_key_type(&1) in types))
-    end)
-  end
-
-  # The struct type a chunk key is for (see Hologram.Compiler.CallGraph.chunk_key).
-  defp chunk_key_type({_callback, type}), do: type
-  defp chunk_key_type(type), do: type
-
   # Every chunk's MFAs.
   defp chunk_mfas(chunk_mfas_by_signature) do
     chunk_mfas_by_signature
@@ -1986,19 +1966,29 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
-  # chunks each struct type and each exception callback needs, and the chunks each page a compile has
-  # built preloads, the ones the types its client code names need, the ones the types the runtime's
-  # code names need, the one with the implementations of the types synced rows can hold, the regex
-  # engine's and the regex compiler's when the page or every page needs them, with the one that holds
-  # the Unicode data they read, and the one with the runtime's atoms when the page looks up atoms.
+  # chunks each struct type and each exception callback needs, and the chunks each page a compile
+  # has built preloads, the ones the types its client code names need, the ones the types the
+  # runtime's code names need, the one with the implementations of the types synced rows can hold,
+  # the regex engine's and the regex compiler's when the page or every page needs them, with the one
+  # that holds the Unicode data they read, the one with the runtime's atoms when the page looks up
+  # atoms, and the file system's when the page or the runtime uses it.
   defp dump_chunk_registry_plt(bundles, context) do
+    shared_types =
+      Enum.concat([
+        context.runtime_types,
+        context.held_types,
+        context.shared_regex_scripts,
+        context.runtime_file_scripts
+      ])
+
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
         bundles.chunks,
         bundles.page_chunk_types,
-        Enum.concat([context.runtime_types, context.held_types, context.shared_regex_scripts]),
+        shared_types,
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
+          file_system_types: context.file_system_types,
           pattern_making_types: context.pattern_making_types,
           supervisor: context.supervisor
         )
@@ -2296,6 +2286,12 @@ defmodule Mix.Tasks.Compile.Hologram do
     call_graph_for_pages
   end
 
+  # The file system's script (see Hologram.Compiler.put_file_system_chunk/1) when the given MFAs use
+  # the client's file system, and none otherwise.
+  defp file_scripts(mfas) do
+    if Compiler.uses_file_system?(mfas), do: [:file_system], else: []
+  end
+
   # The chunks as bundled, by signature, with their sizes (see Hologram.Compiler.fold_chunks/4). A
   # compile that kept the chunk analysis has both in the kept state. One that lists the chunks
   # again folds them with the kept sizes it can reuse (see reusable_chunk_sizes/3), so that a
@@ -2337,6 +2333,15 @@ defmodule Mix.Tasks.Compile.Hologram do
     kept_chunks.bundle_infos
   end
 
+  # The MFAs of the chunks whose bundles are served until the first batch (see
+  # initial_chunk_bundles_info/3), by signature.
+  defp initial_chunks(nil, _chunks, _chunks_to_build), do: %{}
+
+  defp initial_chunks(_kept_chunks, chunks, chunks_to_build) when chunks_to_build == %{},
+    do: chunks
+
+  defp initial_chunks(kept_chunks, _chunks, _chunks_to_build), do: kept_chunks.mfas_by_signature
+
   # The bundle of each kept page, and the bundle each page still to rebuild had, if it had one that
   # can still be served: one whose file is gone, or that belongs to another static dir, would have
   # the page digest PLT name a bundle this static dir does not have.
@@ -2354,6 +2359,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       end
     end)
   end
+
+  # The functions of the runtime served until the first batch replaces it: the kept one's, or the new
+  # one's when no runtime is kept.
+  defp initial_runtime_mfas(nil, runtime_mfas), do: runtime_mfas
+
+  defp initial_runtime_mfas(kept_runtime, _runtime_mfas), do: kept_runtime.mfas
 
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
   # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle. The
@@ -2808,7 +2819,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       off_rules: chunk_analysis.off_rules,
       own_types: chunk_analysis.own_types,
-      reads_files?: chunk_analysis.reads_files?,
       sizes: chunk_sizes,
       used_regex_properties: chunk_analysis.used_regex_properties
     })
@@ -3213,35 +3223,21 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The optional runtime subsystems this build needs (see
   # Hologram.Compiler.optional_runtime_subsystems/0), one predicate per subsystem: the data layer
   # when the application declares an entity type, the same fact that gates the database children,
-  # the sync handshake and the sync constants statement, and decides whether the build serves a
-  # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or
-  # the client error overlay is on (see Hologram.Compiler.live_reload?/0 and
-  # Hologram.client_error_overlay?/0), since nothing calls them with both off, the file system when
-  # client code reaches a port of the file module that waits for a promise and pausable execution is
-  # on, since such a port only raises with it off, and the scheduler when pausable execution is on
-  # (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so that flipping it
-  # rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
-  #
-  # The file system is app-wide, since a copy in each page's bundle would have its own working
-  # directory. The walk that grows the graph starts from every page, kept ones too, and from the
-  # runtime. It doesn't enter code only chunks hold, so the chunks are checked on their own (see
-  # chunks_read_files?/3).
-  defp runtime_subsystems(call_graph, chunks_read_files?, entity_types) do
+  # the sync handshake and the sync constants statement, and decides whether the build serves a data
+  # model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or the
+  # client error overlay is on (see Hologram.Compiler.live_reload?/0 and
+  # Hologram.client_error_overlay?/0), since nothing calls them with both off, and the scheduler
+  # when pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs
+  # carry, so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
 
     dev_tools =
       if Compiler.live_reload?() or Hologram.client_error_overlay?(), do: [:dev_tools], else: []
 
-    file_system =
-      if Hologram.pausable_execution?() and
-           (chunks_read_files? or
-              CallGraph.client_reaches_any?(call_graph, CallGraph.waiting_ported_mfas())),
-         do: [:file_system],
-         else: []
-
     scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-    data_layer ++ dev_tools ++ file_system ++ scheduler
+    data_layer ++ dev_tools ++ scheduler
   end
 
   defp compiler_enabled? do
@@ -3321,16 +3317,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       else: MapSet.new()
   end
 
-  # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
-  # client code names, with the regex scripts its functions need (see
-  # Hologram.Compiler.list_regex_scripts/2), and :runtime_atoms when they look up atoms, for the chunk
-  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2).
+  # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types
+  # its client code names, with the regex scripts its functions need (see
+  # Hologram.Compiler.list_regex_scripts/2), :runtime_atoms when they look up atoms, for the chunk
+  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), and :file_system
+  # when they use the client's file system, for its chunk (see
+  # Hologram.Compiler.put_file_system_chunk/1).
   defp list_batch_chunk_types(batch_reach_by_page, context) do
     Map.new(batch_reach_by_page, fn {page_module, reach} ->
       regex_scripts = Compiler.list_regex_scripts(reach.mfas, context.pattern_makers)
       atom_scripts = if Compiler.looks_up_atoms?(reach.mfas), do: [:runtime_atoms], else: []
 
-      {page_module, Enum.sort(atom_scripts ++ regex_scripts ++ reach.types)}
+      chunk_types = atom_scripts ++ file_scripts(reach.mfas) ++ regex_scripts ++ reach.types
+      {page_module, Enum.sort(chunk_types)}
     end)
   end
 

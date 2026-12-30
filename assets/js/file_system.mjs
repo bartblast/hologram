@@ -1,15 +1,18 @@
 "use strict";
 
-import Bitstring from "./bitstring.mjs";
-import Type from "./type.mjs";
+// Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
+// them would put a second copy of the runtime's state in it.
+let Bitstring = null;
+let ERTS = null;
+let Type = null;
 
 // The client's files, behind the ports of Erlang's file module. They are in the browser's private file
 // system (OPFS), so all the tabs of the origin share them. There are no links in it.
 //
 // A path is given as a JS string, not empty, without null characters. A byte of a binary path that
 // isn't valid UTF-8 is a lone surrogate in it (see Bitstring.toJoinableText()). A path that isn't
-// absolute starts at the working directory. The functions that read take the one from the time of the
-// call, as they get it before the first await.
+// absolute starts at the working directory (see ERTS.workingDirectory). The functions that read
+// take the one from the time of the call, as they get it before the first await.
 //
 // The functions that read give a promise of {ok, Value} or {error, Reason} terms, like the file module.
 export default class FileSystem {
@@ -27,10 +30,6 @@ export default class FileSystem {
     SecurityError: "eacces",
     TypeMismatchError: "enotdir",
   };
-
-  // An absolute path without ".", ".." and repeated slashes. Each tab has its own, and it isn't
-  // checked again when another tab removes the directory.
-  static workingDirectory = "/";
 
   // Settles after the last change of the working directory.
   static #workingDirectoryChange = Promise.resolve();
@@ -87,6 +86,11 @@ export default class FileSystem {
     });
   }
 
+  // Gives the class the runtime's classes it uses, before its first use.
+  static provideDeps(deps) {
+    ({Bitstring, ERTS, Type} = deps);
+  }
+
   static readFile(path) {
     return $.#attempt(async () => {
       const {file, handle} = await $.#locate(path);
@@ -122,9 +126,9 @@ export default class FileSystem {
         throw $.#error("enotdir");
       }
 
-      $.workingDirectory = `/${names.join("/")}`;
+      ERTS.workingDirectory = `/${names.join("/")}`;
 
-      return Type.charlist($.workingDirectory);
+      return Type.charlist(ERTS.workingDirectory);
     });
   }
 
@@ -163,7 +167,7 @@ export default class FileSystem {
   static async #locate(path) {
     const absolutePath = path.startsWith("/")
       ? path
-      : `${$.workingDirectory}/${path}`;
+      : `${ERTS.workingDirectory}/${path}`;
 
     const components = absolutePath.split("/");
     const handles = [await $.#rootHandle()];
