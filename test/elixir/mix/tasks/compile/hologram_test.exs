@@ -11027,13 +11027,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
           put_state(component, :ecto_schema, ecto_schema.__changeset__())
         end
 
-        def template do
       """
 
+      source = File.read!(@reflection_closed_page.module_info(:compile)[:source])
+
+      # Matched without the line's end, which is a different one in a Windows checkout.
       edited_source =
-        @reflection_closed_page.module_info(:compile)[:source]
-        |> File.read!()
-        |> String.replace("  def template do\n", action_source)
+        String.replace(source, "  def template do", action_source <> "  def template do")
+
+      assert edited_source != source
 
       run_rebuilding(opts, [@reflection_closed_page])
 
