@@ -242,8 +242,8 @@ export default class Hologram {
     // and the failure handler are set before the scripts are tracked, which can find some of them
     // failed already.
     MountGate.require(InitialScripts.digests());
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
 
     ScriptRegistry.markRequested(InitialScripts.list());
     InitialScripts.track();

@@ -18,6 +18,9 @@ import TrustedTypes from "./trusted_types.mjs";
 // a failure is reported with (see markFailed), and nothing else. It knows no page, no epoch and
 // no action: Hologram decides what waits for which script.
 export default class ScriptRegistry {
+  // The reason a script that couldn't be fetched fails with (see markFailed).
+  static #FETCH_FAILURE_REASON = "Failed to load script";
+
   // Made public to make tests easier
   static statuses = new Map();
 
@@ -26,8 +29,10 @@ export default class ScriptRegistry {
   static waiters = [];
 
   // The function that hears of every failure of a script with a path (see markFailed), set once by
-  // the runtime. It answers true when the failure is one the runtime is prepared for, and the
-  // failure is then not raised.
+  // the runtime. It is called with the script's digest, its path and whether the script couldn't be
+  // fetched. It gets false for a script that couldn't run or whose functions couldn't be defined,
+  // where fetching the same file again wouldn't help. It answers true when the failure is one the
+  // runtime is prepared for, and the failure is then not raised.
   static failureHandler = null;
 
   // Made public to make tests easier
@@ -102,7 +107,7 @@ export default class ScriptRegistry {
   //
   // A failure the handler isn't prepared for is raised outside the current call, so that it reaches
   // the console without cutting short the caller, which can be marking other scripts failed.
-  static markFailed(digest, reason = "Failed to load script") {
+  static markFailed(digest, reason = $.#FETCH_FAILURE_REASON) {
     $.statuses.set(digest, "failed");
     $.#rejectWaiters(digest);
     $.#reportFailure(digest, reason);
@@ -135,8 +140,11 @@ export default class ScriptRegistry {
   // A script fails when it can't be fetched, when it ran without announcing itself, as a script
   // with a syntax error does (see markFailedUnlessAnnounced), and when its definitions raised (see
   // defineLoaded). Without the failure path a script that never loads would leave whatever waits
-  // for it waiting in silence: the failure handler, called with the digest when the script fails
-  // (see markFailed), is what lets the runtime stop waiting.
+  // for it waiting in silence: the failure handler, called when the script fails (see
+  // failureHandler), is what lets the runtime stop waiting.
+  //
+  // The element of a script that can't be fetched is removed, so that fetching the script again
+  // and again leaves none behind.
   //
   // Raising the failure does not reach whoever asked for the script, since the failure comes off
   // the event loop. It surfaces as an uncaught error instead, which is what the console and the
@@ -165,7 +173,11 @@ export default class ScriptRegistry {
 
       $.paths.set(digest, path);
 
-      script.onerror = () => $.markFailed(digest, "Failed to load script");
+      script.onerror = () => {
+        script.remove();
+        $.markFailed(digest);
+      };
+
       script.onload = () => $.markFailedUnlessAnnounced(digest);
 
       document.head.appendChild(script);
@@ -228,7 +240,9 @@ export default class ScriptRegistry {
 
     $.paths.delete(digest);
 
-    if ($.failureHandler?.(digest) === true) {
+    const isFetchFailure = reason === $.#FETCH_FAILURE_REASON;
+
+    if ($.failureHandler?.(digest, path, isFetchFailure) === true) {
       return;
     }
 

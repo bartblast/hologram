@@ -395,7 +395,12 @@ describe("ScriptRegistry", () => {
         "Failed to load script: /hologram/chunk-BBBBBBBB.js",
       );
 
-      sinon.assert.calledOnceWithExactly(failureHandler, "BBBBBBBB");
+      sinon.assert.calledOnceWithExactly(
+        failureHandler,
+        "BBBBBBBB",
+        "/hologram/chunk-BBBBBBBB.js",
+        true,
+      );
     });
   });
 
@@ -521,7 +526,39 @@ describe("ScriptRegistry", () => {
         ["BBBBBBBB", "requested"],
       ]);
 
-      sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+      sinon.assert.calledOnceWithExactly(
+        failureHandler,
+        "AAAAAAAA",
+        "/hologram/chunk-AAAAAAAA.js",
+        true,
+      );
+    });
+
+    it("removes the element of a script that fails to load before the failure is reported", () => {
+      let scriptsWhenReported = null;
+
+      ScriptRegistry.failureHandler = () => {
+        scriptsWhenReported = requestedScripts();
+        return true;
+      };
+
+      ScriptRegistry.request([scriptA, scriptB]);
+
+      const [failedScript, otherScript] = requestedScripts();
+      failedScript.onerror();
+
+      assert.deepStrictEqual(scriptsWhenReported, [otherScript]);
+    });
+
+    it("keeps the element of a script that runs without announcing itself", () => {
+      ScriptRegistry.failureHandler = () => true;
+
+      ScriptRegistry.request([scriptA]);
+
+      const [script] = requestedScripts();
+      script.onload();
+
+      assert.deepStrictEqual(requestedScripts(), [script]);
     });
 
     it("a script that runs without announcing itself is marked failed, reported to the failure handler and raised", () => {
@@ -543,7 +580,12 @@ describe("ScriptRegistry", () => {
         ["BBBBBBBB", "requested"],
       ]);
 
-      sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+      sinon.assert.calledOnceWithExactly(
+        failureHandler,
+        "AAAAAAAA",
+        "/hologram/chunk-AAAAAAAA.js",
+        false,
+      );
     });
 
     // As the script runs, while what waits for it still does, and not at its load event, which
@@ -567,7 +609,12 @@ describe("ScriptRegistry", () => {
       assertRaisedLater(
         () => {
           assert.throws(() => ScriptRegistry.defineLoaded(deps), defineError);
-          sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+          sinon.assert.calledOnceWithExactly(
+            failureHandler,
+            "AAAAAAAA",
+            "/hologram/chunk-AAAAAAAA.js",
+            false,
+          );
         },
         HologramRuntimeError,
         "Failed to define script: /hologram/chunk-AAAAAAAA.js",
@@ -606,7 +653,12 @@ describe("ScriptRegistry", () => {
       );
 
       assert.deepStrictEqual(errors, []);
-      sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+      sinon.assert.calledOnceWithExactly(
+        failureHandler,
+        "AAAAAAAA",
+        "/hologram/chunk-AAAAAAAA.js",
+        false,
+      );
     });
 
     it("a script that failed is reported to the failure handler once", () => {
@@ -638,7 +690,7 @@ describe("ScriptRegistry", () => {
       ScriptRegistry.request([scriptA]);
 
       assertRaisedLater(
-        () => requestedScripts()[1].onerror(),
+        () => requestedScripts()[0].onerror(),
         HologramRuntimeError,
         "Failed to load script: /hologram/chunk-AAAAAAAA.js",
       );
@@ -681,7 +733,12 @@ describe("ScriptRegistry", () => {
       const errors = errorsRaisedLater(() => requestedScripts()[0].onload());
 
       assert.deepStrictEqual(errors, []);
-      sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+      sinon.assert.calledOnceWithExactly(
+        failureHandler,
+        "AAAAAAAA",
+        "/hologram/chunk-AAAAAAAA.js",
+        false,
+      );
     });
 
     it("a script that runs and is loaded by then is left as it is", () => {
@@ -720,7 +777,12 @@ describe("ScriptRegistry", () => {
         ["AAAAAAAA", "failed"],
       ]);
 
-      sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+      sinon.assert.calledOnceWithExactly(
+        failureHandler,
+        "AAAAAAAA",
+        "/hologram/chunk-AAAAAAAA.js",
+        true,
+      );
     });
   });
 
