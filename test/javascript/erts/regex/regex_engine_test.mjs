@@ -1250,6 +1250,13 @@ describe("RegexEngine", () => {
       assert.isNull(match("b\\K", "a\nb", {}, {firstline: true}));
     });
 
+    it("firstline goes on to the next newline after a (*SKIP) past the first one", () => {
+      assert.deepEqual(
+        match("a\\na(*SKIP)b|c", "a\na c\nc", {}, {firstline: true}),
+        {start: 4, end: 5, captures: [null]},
+      );
+    });
+
     it("firstline uses the newline convention", () => {
       assert.isNull(
         match("b", "a\rb", {newline: "anycrlf"}, {firstline: true}),

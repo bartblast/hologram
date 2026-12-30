@@ -1603,8 +1603,8 @@ describe("RegexInterpreter", () => {
 
       it("counts no step at the starts before the first newline where no match can begin", () => {
         const limitOpts = {
+          firstline: true,
           matchLimit: 0,
-          maxStartPosition: 1,
           reportErrors: true,
         };
 
@@ -1614,12 +1614,12 @@ describe("RegexInterpreter", () => {
             ...opts,
           });
 
-        assert.isNull(run("b+a", "aa\nc", {maxStartPosition: 2}));
+        assert.isNull(run("b+a", "aa\nc"));
 
         // The first newline is always tried, except in anchored matching
         assert.deepEqual(run("a", "b\na"), {limitError: "match_limit"});
 
-        assert.isNull(run("a", "\na", {anchored: true, maxStartPosition: 0}));
+        assert.isNull(run("a", "\na", {anchored: true}));
       });
 
       it("caps the limit with the LIMIT_MATCH start verb", () => {
@@ -2075,6 +2075,162 @@ describe("RegexInterpreter", () => {
         () => RegexInterpreter.match(ast, ""),
         "unsupported AST node for interpretation: scriptRun",
       );
+    });
+
+    describe("named (*SKIP)", () => {
+      const assertMatches = (cases) => {
+        for (const [source, subject, expected, opts] of cases) {
+          const result = match(source, subject, opts);
+
+          assert.deepEqual(
+            result && [result.start, result.end],
+            expected,
+            JSON.stringify([source, subject]),
+          );
+        }
+      };
+
+      it("tries the start again without the (*SKIP) when it has no mark", () => {
+        assertMatches([
+          ["A(*SKIP:A)B|AC", "AC", [0, 2]],
+          ["a(*SKIP:x)b|a(*SKIP:x)c|ad", "ad", [0, 2]],
+          ["$(*SKIP:x)a|$", "b", [1, 1]],
+        ]);
+      });
+
+      it("ignores the ones that ran before the one without its mark too", () => {
+        assertMatches([
+          ["(*:x)a(*SKIP:x)(*SKIP:y)b|ac", "ac", [0, 2]],
+          ["a(*:x)a(*SKIP:y)(*SKIP:x)b|a+", "aac", [1, 2]],
+          ["(*SKIP:y)b|a(*:x)a(*SKIP:x)c|a+", "aad", [1, 2]],
+        ]);
+      });
+
+      it("skips to its mark", () => {
+        assertMatches([
+          ["a(*:x)a(*SKIP:x)b|a+", "aac", [1, 2]],
+          ["a(*:x)(?>a(*SKIP:x)b)|a+", "aac", [1, 2]],
+          ["(*:x)a(*SKIP:x)b|ac", "ac", null],
+        ]);
+      });
+
+      it("compares the names up to a NUL", () => {
+        assertMatches([
+          ["a(*:x\0y)a(*SKIP:x\0z)b|a+", "aac", [1, 2]],
+          ["a(*:x)a(*SKIP:x\0z)b|a+", "aac", [1, 2]],
+          ["a(*:x\0y)a(*SKIP:x)b|a+", "aac", [1, 2]],
+        ]);
+      });
+
+      it("finds a mark outside the assertion it's in", () => {
+        assertMatches([
+          ["a(*:x)(?=a(*SKIP:x)b)|a+", "aac", [1, 2]],
+          ["(?:a(*:x)(?!a(*SKIP:x)b)|a+)c", "aac", [1, 3]],
+        ]);
+      });
+
+      it("ends at the assertion that its mark is in", () => {
+        assertMatches([
+          ["(?!a(*:x)(?=a(*SKIP:x)b))a+", "aac", [0, 2]],
+          ["(?(?=a(*:x)(?=a(*SKIP:x)b))a+|a)", "aac", [0, 1]],
+        ]);
+      });
+
+      it("ignores all that ran before when the start is tried again", () => {
+        assertMatches([["((*SKIP:x)c|b){0}a(*SKIP:y)(?1)", "ab", [0, 2]]]);
+      });
+
+      it("counts no step for an ignored one", () => {
+        assertMatches([
+          [
+            "(*LIMIT_MATCH=3)a(*SKIP:x)b|ac",
+            "ac",
+            [0, 2],
+            {no_start_optimize: true},
+          ],
+        ]);
+      });
+
+      it("tries the start again when it's in an assertion", () => {
+        assertMatches([
+          ["(?=a?(*SKIP:x)b|a)a", "a", [0, 1]],
+          ["(?(?=a?(*SKIP:x)b|a)a|c)", "a", [0, 1]],
+          ["(?!a(*SKIP:x)b)a", "ac", [0, 1]],
+        ]);
+      });
+
+      it("finds no mark in an atomic group that has ended", () => {
+        assertMatches([["(?>a(*:x))a(*SKIP:x)b|aac", "aac", [0, 3]]]);
+      });
+
+      it("finds no mark in the name of another verb", () => {
+        assertMatches([
+          ["a(*PRUNE:x)a(*SKIP:x)b|a+", "aac", null],
+          ["a(*THEN:x)a(*SKIP:x)b|a+", "aac", [0, 2]],
+        ]);
+      });
+
+      it("fails only the call it's in", () => {
+        assertMatches([
+          ["(a(*SKIP:x)b){0}(?:(?1)|ac)", "ac", [0, 2]],
+          ["(a(*SKIP:x)b){0}(*:x)(?:(?1)|ac)", "ac", [0, 2]],
+          ["(a(*:x)a(*SKIP:x)b){0}(?:(?1)|aac)", "aac", [0, 3]],
+        ]);
+      });
+
+      it("goes on ignoring as many after a (*SKIP) to another start", () => {
+        const source = "a(*SKIP:x)b|a(*SKIP)c|c(*:x)d(*SKIP:x)z|cd";
+
+        assertMatches([
+          [source.replace("|a(*SKIP)c", "|a(*SKIP)e"), "acd", [1, 3]],
+          // A start that PCRE2 passes over doesn't change that, but one that fails does
+          [source, "a-cd", [2, 4], {matchLimit: 1000}],
+          [source, "a-cd", null, {no_start_optimize: true}],
+        ]);
+      });
+
+      it("ignores none at the start after one that fails", () => {
+        assertMatches([["a(*SKIP:x)b|c(*:x)d(*SKIP:x)z|cd", "acd", null]]);
+      });
+
+      it("tries no start again in anchored matching", () => {
+        assertMatches([
+          ["a?(*SKIP:x)a", "a", null, {anchored: true}],
+          ["a(*SKIP:x)b|ac", "ac", null, {anchored: true}],
+        ]);
+      });
+
+      it("tries no start at a newline again with firstline", () => {
+        assertMatches([
+          ["\\n(*SKIP:x)b|\\nc", "a\nc", null, {firstline: true}],
+          ["a(*SKIP:x)b|ac", "ac\n", [0, 2], {firstline: true}],
+        ]);
+      });
+
+      it("tries the start position again between CR and LF", () => {
+        const source = "[^a](*SKIP:x)b|[^a]c";
+        const opts = {newline: "crlf", startPosition: 1};
+
+        assertMatches([[source, "\r\nc", [1, 3], opts]]);
+      });
+    });
+
+    it("goes on to the next newline after a (*SKIP) past one with firstline", () => {
+      const source = "a\\na(*SKIP)b|c";
+
+      assert.deepEqual(match(source, "a\na c\nc", {firstline: true}), {
+        start: 4,
+        end: 5,
+      });
+
+      assert.isNull(match(source, "a\na\nc", {firstline: true}));
+    });
+
+    it("ends at a newline that a (*SKIP) goes into with firstline", () => {
+      const opts = {firstline: true, newline: "any", unicode: true};
+
+      // The second byte of "Å" is the one of NEL
+      assert.isNull(match("a\\C(*SKIP)x|b", "aÅb", opts));
     });
 
     describe("needed character", () => {
@@ -2913,15 +3069,14 @@ describe("RegexInterpreter", () => {
         });
 
         it("runs no call at the starts before the first newline where no match can begin", () => {
-          // The engine passes the first newline as maxStartPosition with firstline
-          for (const [source, subject, maxStartPosition, expected] of [
-            ["(?=(a|(?1)c))a", "ba\n", 2, {start: 1, end: 2}],
-            ["(?=(a|(?1)c))a", "ba\nx", 2, {start: 1, end: 2}],
-            ["(?=(a|(?1)c))a", "b\na", 1, null],
-            ["(?=(\n|(?1)c))\n", "ba\n", 2, {start: 2, end: 3}],
+          for (const [source, subject, expected] of [
+            ["(?=(a|(?1)c))a", "ba\n", {start: 1, end: 2}],
+            ["(?=(a|(?1)c))a", "ba\nx", {start: 1, end: 2}],
+            ["(?=(a|(?1)c))a", "b\na", null],
+            ["(?=(\n|(?1)c))\n", "ba\n", {start: 2, end: 3}],
           ]) {
             assert.deepEqual(
-              match(source, subject, {maxStartPosition: maxStartPosition}),
+              match(source, subject, {firstline: true}),
               expected,
               JSON.stringify([source, subject]),
             );
