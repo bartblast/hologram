@@ -2893,14 +2893,13 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, ~s/"n":{"in":{"first":0,"last":"9007199254740993","step":1}/)
     end
 
-    # JavaScript and Erlang round this integer to different floats, so the build hands over the
-    # float the server compares with rather than the digits.
+    # The build hands over the float the server compares with rather than the integer's digits.
     test "renders an integer a float derived field holds as the server's float" do
       put_derived_definitions([BigFloatLiteral])
 
       sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BigFloatLiteral])}
 
-      float_js = Jason.encode!(28_097_012_775_158_772_737 * 1.0)
+      float_js = Jason.encode!(2.809_701_277_515_877e19)
 
       js = build_sync_constants_js(sync_constants)
 

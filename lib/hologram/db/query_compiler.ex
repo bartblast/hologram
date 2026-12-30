@@ -11,6 +11,7 @@ defmodule Hologram.DB.QueryCompiler do
   alias Hologram.Policy
   alias Hologram.Policy.Readers
   alias Hologram.Query
+  alias Hologram.Query.Ordering
   alias Hologram.Query.Stage
 
   # What a policy that grants nothing renders as - a rule requiring it never holds.
@@ -2336,13 +2337,17 @@ defmodule Hologram.DB.QueryCompiler do
   end
 
   # A slot's type can't be told from a CASE whose branches are all slots, so every literal is cast
-  # to the type it stands for.
+  # to the type it stands for. An integer a float field holds binds as the float every other reader
+  # computes, since the driver can round one of 2^64 or more to the neighbouring float.
   defp expression_sql({:value, nil}, _scope, column, reversed_params) do
     {"NULL::#{column.sql_type}", reversed_params}
   end
 
   defp expression_sql({:value, value}, _scope, column, reversed_params) do
-    {placeholder, new_params} = bind_slot(value, column, reversed_params)
+    {placeholder, new_params} =
+      value
+      |> Ordering.widened(column.type)
+      |> bind_slot(column, reversed_params)
 
     {"#{placeholder}::#{column.sql_type}", new_params}
   end
