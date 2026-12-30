@@ -129,6 +129,22 @@ defmodule Hologram.WriteBatch.Translation.BatchRowsTest do
     assert without(rows, %{}) == rows
   end
 
+  test "without/2 leaves out the values an update sent back unchanged apart from those it sets" do
+    update =
+      "update"
+      |> write("1")
+      |> Map.merge(%{"new_data" => %{"a" => 1, "b" => 2}, unchanged: %{"a" => 3, "c" => 4}})
+
+    for {field, left} <- [
+          {{:unchanged, "a"}, %{update | unchanged: %{"c" => 4}}},
+          {"a", %{update | "new_data" => %{"b" => 2}}}
+        ] do
+      assert without(rows([update]), %{0 => MapSet.new([field])}) == %{
+               {"A", "1"} => [%{base: :rest, changes: [change(left, 0)], gone: false}]
+             }
+    end
+  end
+
   test "of_type/2 returns the last lives of the type's rows" do
     writes = [write("update", "1"), write("update", "1", "B"), write("delete", "2")]
 

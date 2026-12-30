@@ -12363,13 +12363,13 @@ defmodule Hologram.WriteBatch.OldModelTest do
     {Enum.map(translated, & &1["new_data"][field]), info.ways, info.next_ways}
   end
 
-  defp translate_whole(writes, opts) do
+  defp translate_whole(writes, opts, unchanged \\ nil) do
     {:ok, steps} = History.steps_since(@old_client_digest)
     points = fn -> History.points_since(@old_client_digest) end
 
     writes
     |> envelope()
-    |> Translation.translate(steps, nil, nil, fn -> [] end, points, opts)
+    |> Translation.translate(steps, nil, unchanged, fn -> [] end, points, opts)
   end
 
   # Two creates of a visit, each with a title the oplog has for it.
@@ -13021,6 +13021,46 @@ defmodule Hologram.WriteBatch.OldModelTest do
     end
   end
 
+  # The first city was typed before the visit's stop was last cleared, so the stop is made of the second one.
+  test "makes a row for an old update beside an earlier one that set a reference widened since" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    made = {:create, [label: {:name, [:city]}]}
+    widen = %{op: :update_relationship, entity_type: Visit, name: :spot, changes: [type: [Stop]]}
+
+    for {ops, op} <- [{[], "update"}, {[widen], "add_relationship"}],
+        way <- ["other_rows", "log"] do
+      stand_logged(
+        Enum.concat(base, [visit_member(Visit, :spot, Stop, optional: true)]),
+        Enum.concat(ops, [
+          visit_member(Visit, :stop, Stop, backfill: %Value{term: made}, optional: true),
+          visit_delete(:delete_attribute, Visit, :city, [:stop, :label])
+        ])
+      )
+
+      spot_id = create_stop(%{label: "Spot"}).id
+      visit = create_visit(%{title: "Oslo"})
+      set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(25)})
+
+      writes = [
+        visit_update(visit, %{"city" => "Moss", "spot_id" => spot_id}, stamp: stamp_ago(30)),
+        visit_update(visit, %{"city" => "Mine"}, stamp: stamp_ago(20))
+      ]
+
+      # The running visit has no spot to compare the one sent with.
+      {:ok, %{"writes" => [spot, stop, pointed]}, info} =
+        translate_whole(writes, [ways: %{"0" => way, "1" => way}], %{})
+
+      assert spot["op"] == op
+      assert (spot["target_id"] || spot["new_data"]["spot_id"]) == spot_id
+
+      assert %{"op" => "create", "entity_id" => stop_id, "new_data" => %{"label" => "Mine"}} =
+               stop
+
+      assert %{"op" => "update", "new_data" => %{"stop_id" => ^stop_id}} = pointed
+      assert info.untranslated_values == %{"0" => %{"city" => "Moss"}}
+    end
+  end
+
   # What the given writes become on the way before the one without the oplog, and on that one, each with the
   # fields told as replaced.
   defp translate_last_ways(writes) do
@@ -13104,6 +13144,55 @@ defmodule Hologram.WriteBatch.OldModelTest do
         assert [%{"op" => "create", "new_data" => %{"title" => "New OLD"}}] = translated
         assert info.superseded == %{"0" => ["code"]}
         assert info.untranslated_values["1"] == %{"city" => "Mine"}
+      end
+    end)
+  end
+
+  # The hint is made from the memo, which the tab sent back unchanged, and the stop's city, which is made from its code.
+  # The title is made from the hint and the visit's own city.
+  test "leaves out an old update's value made of an unchanged one held back without the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    filled = &visit_member(&1, &2, :string, backfill: %Value{term: &3}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :memo, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        filled.(Stop, :city, {:name, [:code]}),
+        filled.(Visit, :hint, {:concat, [name: [:memo], value: "+", name: [:stop, :city]]}),
+        %{op: :rename_attribute, entity_type: Visit, from: :hint, to: :note},
+        filled.(Visit, :title, {:concat, [name: [:note], value: "/", name: [:city]]}),
+        %{op: :delete_attribute, entity_type: Visit, name: :note},
+        visit_delete(:delete_attribute, Visit, :memo, [:title]),
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+      ]
+    )
+
+    stop = create_stop(%{city: "Stored"})
+    set_revisions(Stop, stop.id, %{"city" => stamp_ago(60)})
+    visit = create_migrated_visit(%{title: "Same", stop_id: stop.id})
+    log_old_edit(Stop, stop.id, 20, %{"code" => "S2"})
+
+    writes = [
+      stop_update(stop, %{"code" => "OLD"}),
+      visit_update(visit, %{"city" => "Mine", "memo" => "Same"}, stamp: stamp_ago(29))
+    ]
+
+    capture_log(fn ->
+      for {way, titles, untranslated_values} <- [
+            {"other_rows", ["Same+Stored/Mine"], %{}},
+            {"log", [], %{"1" => %{"city" => "Mine"}}}
+          ] do
+        {:ok, %{"writes" => translated}, info} =
+          translate_whole(writes, [ways: %{"0" => way, "1" => way}], %{"1" => ["memo"]})
+
+        assert Enum.map(translated, & &1["new_data"]["title"]) == titles
+        assert info.superseded == %{"0" => ["code"]}
+        assert info.untranslated_values == untranslated_values
       end
     end)
   end

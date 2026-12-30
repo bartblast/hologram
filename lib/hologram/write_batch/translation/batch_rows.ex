@@ -93,8 +93,9 @@ defmodule Hologram.WriteBatch.Translation.BatchRows do
   @doc """
   Returns the given rows without the given fields, held by the key of the write they're taken from: a create is
   left with nil for one, an update without it, and a link with its relationship among them is no change of its row.
+  A value an update sent back unchanged is taken out when its field is among them as an unchanged one.
   """
-  @spec without(t, %{key => MapSet.t(String.t() | {:links, String.t()})}) :: t
+  @spec without(t, %{key => MapSet.t(String.t() | {:links | :unchanged, String.t()})}) :: t
   def without(rows, fields_by_key) when fields_by_key == %{}, do: rows
 
   def without(rows, fields_by_key) do
@@ -106,7 +107,8 @@ defmodule Hologram.WriteBatch.Translation.BatchRows do
       for {entry, key, unreadable} <- life.changes,
           fields = Map.get(fields_by_key, key, MapSet.new()),
           {:links, entry["relationship"]} not in fields,
-          do: {entry_without(entry, fields), key, unreadable}
+          left = entry_without(entry, fields),
+          do: {unchanged_without(left, fields), key, unreadable}
 
     %{life | changes: changes}
   end
@@ -123,6 +125,14 @@ defmodule Hologram.WriteBatch.Translation.BatchRows do
   end
 
   defp entry_without(entry, _fields), do: entry
+
+  defp unchanged_without(%{unchanged: values} = entry, fields),
+    do: %{
+      entry
+      | unchanged: Map.reject(values, fn {name, _value} -> {:unchanged, name} in fields end)
+    }
+
+  defp unchanged_without(entry, _fields), do: entry
 
   defp untouched, do: %{base: :rest, changes: [], gone: false}
 

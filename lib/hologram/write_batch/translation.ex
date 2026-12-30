@@ -1985,7 +1985,12 @@ defmodule Hologram.WriteBatch.Translation do
           not Moved.unset?({other, other_key}, reference, context),
           do: other_key
 
-    changes = [row(entry), Access.all(), :changes, Access.filter(&(elem(&1, 1) in older))]
+    # The links of a widened reference share the key of the update they came of.
+    older? = fn {other, other_key, _unreadable} ->
+      other["op"] == "update" and other_key in older
+    end
+
+    changes = [row(entry), Access.all(), :changes, Access.filter(older?)]
 
     drop = fn {other, other_key, unreadable} ->
       {Map.update!(other, "new_data", &Map.drop(&1, sources)), other_key, unreadable}
@@ -3096,15 +3101,20 @@ defmodule Hologram.WriteBatch.Translation do
   # one made from such a value, on any way. A create the client sent, and a row made for one, keep such values.
   defp put_held_back(walked, {%{"op" => op} = entry, key} = write, held_key, fill, context) do
     if op == "update" or (is_tuple(key) and original(walked, arrival(key))["op"] == "update") do
-      {outdated?, replaced} = outdated(walked, entry, fill, context)
+      {holds_back?, replaced} = holds_back(walked, entry, fill, context)
       weighed = put_outdated(walked, write, replaced)
 
-      if outdated? or Fill.reads_held_back?(fill, entry, context),
-        do: put_member(weighed, :held_back, held_key, fill.field),
-        else: weighed
+      if holds_back?, do: put_member(weighed, :held_back, held_key, fill.field), else: weighed
     else
       walked
     end
+  end
+
+  # Whether the value the fill gives the update is held back, with the fields of its row a newer edit had replaced.
+  defp holds_back(walked, entry, fill, context) do
+    {outdated?, replaced} = outdated(walked, entry, fill, context)
+
+    {outdated? or Fill.reads_held_back?(fill, entry, context), replaced}
   end
 
   defp outdated(%{edits_log: log}, entry, fill, %{log: nil} = context) when log != nil,
@@ -3297,18 +3307,21 @@ defmodule Hologram.WriteBatch.Translation do
 
   # A field made from one the write sent back unchanged is as unchanged. It's kept with those, for the
   # fills after it to read once it's gone, and lands nowhere. A nil that should have been filled and
-  # couldn't be is forgotten, or the fills after it would take it for the field's value.
+  # couldn't be is forgotten, or the fills after it would take it for the field's value. One held back is
+  # known as such, as what a later fill makes from it doesn't land either (see `put_held_back/5`).
   defp fill_unchanged({entry, index} = write, walked, fill, context) do
     with %{unchanged: %{} = values} <- entry,
          true <- fills_unchanged?(entry, fill, context) do
       case Fill.value(fill, entry, context) do
         {{:ok, value, _read, hidden?, logged?}, _superseded, _settled} ->
           filled = %{entry | unchanged: Map.put(values, fill.field, value)}
+          {holds_back?, _replaced} = holds_back(walked, entry, fill, context)
 
           {{filled, index},
            walked
            |> put_hidden(index, {:unchanged, fill.field}, hidden?)
-           |> put_logged(index, {:unchanged, fill.field}, logged?)}
+           |> put_logged(index, {:unchanged, fill.field}, logged?)
+           |> put_unchanged_held_back(index, {:unchanged, fill.field}, holds_back?)}
 
         _failed ->
           {{%{entry | unchanged: Map.delete(values, fill.field)}, index}, walked}
@@ -3317,6 +3330,12 @@ defmodule Hologram.WriteBatch.Translation do
       _not_to_fill -> {write, walked}
     end
   end
+
+  defp put_unchanged_held_back(walked, index, field, true),
+    do: put_member(walked, :held_back, index, field)
+
+  defp put_unchanged_held_back(walked, index, field, false),
+    do: delete_member(walked, :held_back, index, field)
 
   defp fills_unchanged?(%{unchanged: values} = entry, fill, context) do
     cond do
@@ -3610,6 +3629,7 @@ defmodule Hologram.WriteBatch.Translation do
     |> forget_hidden(index, {:unchanged, field})
     |> delete_member(:logged, index, field)
     |> delete_member(:logged, index, {:unchanged, field})
+    |> delete_member(:held_back, index, {:unchanged, field})
     |> forget_chunk_typed(index, field)
     |> forget_uncast(index, field)
     |> forget_unfilled(index, field)
@@ -3648,6 +3668,7 @@ defmodule Hologram.WriteBatch.Translation do
     |> move_member(:unfilled, index, from, to)
     |> move_member(:unfillable, index, from, to)
     |> move_member(:held_back, index, from, to)
+    |> move_member(:held_back, index, {:unchanged, from}, {:unchanged, to})
     |> move_member(:left_out, index, from, to)
     |> move_member(:unsettled, index, from, to)
     |> move_key(:holds, index, from, to)
