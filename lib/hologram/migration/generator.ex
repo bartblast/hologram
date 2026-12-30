@@ -76,6 +76,7 @@ defmodule Hologram.Migration.Generator do
       |> spare_draft_born(born)
       |> note_old_tabs(replayed, current_model, born)
       |> lift_requirements(replayed, current_model)
+      |> put_missing_parts(replayed)
       |> note_kept_ids(replayed, current_model, born)
 
     if plan.ops == [] and plan.questions == [] do
@@ -1299,6 +1300,83 @@ defmodule Hologram.Migration.Generator do
     end
   end
 
+  # Puts in each move with a create standing above its target's block what the create is known to need
+  # of that block, for the question to name. It runs after the last lift, as what went up isn't missing.
+  defp put_missing_parts(plan, replayed) do
+    blocks = fill_blocks(plan)
+    path_reads = path_reads(plan)
+
+    questions =
+      Enum.map(plan.questions, fn
+        %{entity_type: entity_type, moves: moves} = question ->
+          [_own | below] = Enum.drop_while(blocks, &(elem(&1, 1) != entity_type))
+
+          put_parts = fn move ->
+            block = List.keyfind(below, move.target, 1)
+            parts = missing_parts({entity_type, move}, block, path_reads, replayed)
+
+            Map.put(move, :missing_parts, parts)
+          end
+
+          %{question | moves: Enum.map(moves, put_parts)}
+
+        question ->
+          question
+      end)
+
+    %{plan | questions: questions}
+  end
+
+  defp missing_parts({_source, %{value: {:create, _pairs}}} = create, block, path_reads, replayed)
+       when block != nil do
+    {:block, _target, ops, questions} = block
+
+    withheld_ops = Enum.flat_map(questions, & &1.withheld_ops)
+
+    parts =
+      for op <- ops ++ withheld_ops,
+          part = missing_part(op, create, path_reads, replayed),
+          do: part
+
+    # One part covers all the values an enum gains.
+    Enum.uniq(parts)
+  end
+
+  defp missing_parts(_move, _block, _path_reads, _replayed), do: []
+
+  # What the create standing above the op lacks without it, or nil when it doesn't need the op.
+  defp missing_part(%{op: kind, name: name}, {_source, move}, _path_reads, _replayed)
+       when kind in [:add_attribute, :add_relationship] do
+    {:create, pairs} = move.value
+
+    if Keyword.has_key?(pairs, name) or name in Keyword.get(move.notes, :gives, []),
+      do: "the #{kind} of #{inspect(name)}"
+  end
+
+  defp missing_part(%{op: :add_enum_value} = op, create, path_reads, replayed) do
+    if gives_new_value?(create, op, replayed),
+      do: "the new values of #{inspect(op.attribute)}#{below_path(op, op.attribute, path_reads)}"
+  end
+
+  defp missing_part(%{op: :update_attribute, name: name} = op, create, path_reads, _replayed) do
+    if Keyword.has_key?(op.changes, :type) and gives?(create, op),
+      do: "the type change of #{inspect(name)}#{below_path(op, name, path_reads)}"
+  end
+
+  # A to-many narrowing to a to-one is refused wherever it stands, so moving it wouldn't help.
+  defp missing_part(%{op: :update_relationship} = op, create, _path_reads, replayed) do
+    {name, old_type, _opts} = member(replayed, op, op.name)
+
+    if Keyword.has_key?(op.changes, :type) and not is_list(old_type) and gives?(create, op),
+      do: "the new target of #{inspect(name)}"
+  end
+
+  defp missing_part(_op, _create, _path_reads, _replayed), do: nil
+
+  defp below_path(op, name, path_reads) do
+    if {op.entity_type, name} in path_reads, do: ", below the backfill reading it", else: ""
+  end
+
   # The members the rows made by a create can hold nil in, as a lift makes them optional above it.
   defp lifted_optional_members(plan) do
     for %{changes: changes} = op <- Map.get(plan, :lifted_ops, []),
@@ -2062,7 +2140,7 @@ defmodule Hologram.Migration.Generator do
     lines =
       question
       |> move_ends()
-      |> Enum.flat_map(&order_lines(&1, above, below))
+      |> Enum.flat_map(&order_lines(&1, question, above, below))
 
     # What settle_back_links/2 says of the creates comes below what they need.
     if lines == [],
@@ -2070,16 +2148,35 @@ defmodule Hologram.Migration.Generator do
       else: Map.update(question, :order_lines, lines, &(lines ++ &1))
   end
 
-  defp order_lines({:create, target}, _above, below) do
+  defp order_lines({:create, target}, question, _above, below) do
+    missing_parts =
+      for %{value: {:create, _pairs}, target: ^target} = move <- question.moves,
+          part <- Map.get(move, :missing_parts, []),
+          uniq: true,
+          do: part
+
+    named_parts = if missing_parts == [], do: "", else: ": #{part_list(missing_parts)}"
+
     if target in below,
-      do: ["Write what the create needs of #{inspect(target)} above it."],
+      do: ["Write what the create needs of #{inspect(target)} above it#{named_parts}."],
       else: []
   end
 
-  defp order_lines({:path, target}, above, _below) do
+  defp order_lines({:path, target}, _question, above, _below) do
     if target in above,
       do: ["Write what takes away what it reads of #{inspect(target)} below it."],
       else: []
+  end
+
+  # A part can hold a comma of its own, which needs another one to close it.
+  defp part_list([part]), do: part
+
+  defp part_list(parts) do
+    {first_parts, [last_part]} = Enum.split(parts, -1)
+
+    last_separator = if List.last(first_parts) =~ ",", do: ", and ", else: " and "
+
+    Enum.join(first_parts, ", ") <> last_separator <> last_part
   end
 
   # An answer deleting an entity type a suggested backfill reads can't stand where it's asked.

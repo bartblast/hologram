@@ -2788,11 +2788,12 @@ defmodule Hologram.Migration.GeneratorTest do
     end
 
     # Carrier creates rows of Zone giving :code, and Trip reads Zone's old :code through its :place.
-    for {label, dir, carrier_code, zone_code, code, line} <- [
+    for {label, dir, carrier_code, zone_code, code, line, part} <- [
           {"an attribute changing its type", "type", ":string", ":integer", {:code, :string, []},
-           "update_attribute :code, type: :string"},
+           "update_attribute :code, type: :string", "the type change of :code"},
           {"the values an enum gains", "values", ":enum, values: [:a, :b]", ":enum, values: [:a]",
-           {:code, :enum, [values: [:a, :b]]}, "add_enum_value :code, :b, after: :a"}
+           {:code, :enum, [values: [:a, :b]]}, "add_enum_value :code, :b, after: :a",
+           "the new values of :code"}
         ] do
       test "leaves #{label} below a create giving it when a suggested path reads the attribute" do
         opts = opts!("lifted_path_#{unquote(dir)}")
@@ -2845,15 +2846,20 @@ defmodule Hologram.Migration.GeneratorTest do
         assert [_before, after_path] = String.split(draft, "resolve! :attributes, deleted: [:n]")
         assert after_path =~ "    #{unquote(line)}\n"
         assert [_before, _after] = String.split(draft, unquote(line))
+
+        assert String.replace(draft, ~r/\s+(# *)?/, " ") =~
+                 "Write what the create needs of MyApp.Zone above it: #{unquote(part)}, below the " <>
+                   "backfill reading it."
       end
     end
 
     # The create's values fit the enum before the file or only with the question answered.
-    for {label, dir, trip_values, old_values, values, line} <- [
+    for {label, dir, trip_values, old_values, values, line, advice} <- [
           {"the values an enum gains below a create giving none of them", "none", "[:a]", "[:a]",
-           [:a, :b], "add_enum_value :kind, :b, after: :a"},
+           [:a, :b], "add_enum_value :kind, :b, after: :a", "above it."},
           {"the question about an enum's values below a create giving one", "asked", "[:a, :b]",
-           "[:a, :c]", [:a, :b], "resolve! :enum_values, attribute: :kind"}
+           "[:a, :c]", [:a, :b], "resolve! :enum_values, attribute: :kind",
+           "above it: the new values of :kind."}
         ] do
       test "leaves #{label}" do
         opts = opts!("lifted_enum_#{unquote(dir)}")
@@ -2889,6 +2895,124 @@ defmodule Hologram.Migration.GeneratorTest do
 
         refute above =~ "update_entity_type MyApp.Zone do"
         assert below =~ unquote(line)
+
+        assert String.replace(below, ~r/\s+(# *)?/, " ") =~
+                 "Write what the create needs of MyApp.Zone #{unquote(advice)}"
+      end
+    end
+
+    # Zone is given as its attributes and to-ones before the file and after it. Trip's :city and :kind
+    # move to it, and its :m to Trip.
+    for {label, dir, old_members, attributes, relationships, parts} <- [
+          {"an attribute it gives that is added there", "attribute", "",
+           [{:city, :string, []}, {:kind, :string, [optional: true]}], [],
+           "the add_attribute of :city and the add_attribute of :kind"},
+          {"an attribute it gives that is a to-one above", "to_one",
+           "add_attribute :city, :string\nadd_relationship :kind, MyApp.User",
+           [{:city, :string, []}, {:kind, :string, []}], [], "the add_attribute of :kind"},
+          {"the type change of an attribute it gives that needs a value", "type",
+           "add_attribute :city, :string\nadd_attribute :kind, :integer, optional: true",
+           [{:city, :string, []}, {:kind, :string, []}], [], "the type change of :kind"},
+          {"the members it has to give that are added there", "gives",
+           "add_attribute :city, :string\nadd_attribute :kind, :string",
+           [{:city, :string, []}, {:code, :string, []}, {:kind, :string, []}],
+           [{:owner, MyApp.User, []}],
+           "the add_attribute of :code and the add_relationship of :owner"}
+        ] do
+      test "names #{label} in what a create needs above it" do
+        opts = opts!("missing_#{unquote(dir)}")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.User
+
+             create_entity_type MyApp.Trip do
+               add_attribute :city, :string
+               add_attribute :kind, :string
+             end
+
+             create_entity_type MyApp.Zone do
+               add_attribute :m, :string, optional: true
+               #{unquote(old_members)}
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.User => %{},
+            MyApp.Trip => %{
+              attributes: [{:m, :string, [optional: true]}],
+              relationships: [{:zone, MyApp.Zone, [optional: true]}]
+            },
+            MyApp.Zone => %{
+              attributes: unquote(Macro.escape(attributes)),
+              relationships: [
+                {:trip, MyApp.Trip, [optional: true]} | unquote(Macro.escape(relationships))
+              ]
+            }
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        text =
+          path
+          |> File.read!()
+          |> String.replace(~r/\s+(# *)?/, " ")
+
+        assert text =~ "Write what the create needs of MyApp.Zone above it: #{unquote(parts)}."
+      end
+    end
+
+    # Trip reads Zone's :n, so Zone's block stays below the temporary to-one's create.
+    # A to-many can't become a to-one above the create either.
+    for {label, dir, old_link, link_opts, named} <- [
+          {"added there", "added", "", [optional: true], ": the add_relationship of :trip"},
+          {"changing its target in a question there", "retargeted",
+           "add_relationship :trip, MyApp.User, optional: true", [], ": the new target of :trip"},
+          {"a to-many above, which no line can change", "narrowed",
+           "add_relationship :trip, [MyApp.Trip]", [optional: true], ""}
+        ] do
+      test "says what a temporary to-one's create needs above it when it links back through a to-one #{label}" do
+        opts = opts!("missing_link_#{unquote(dir)}")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.User
+
+             create_entity_type MyApp.Zone do
+               add_attribute :n, :string
+               add_attribute :p, :string, optional: true
+               #{unquote(old_link)}
+             end
+
+             create_entity_type MyApp.Trip do
+               add_attribute :p, :string
+               add_relationship :zone, MyApp.Zone, optional: true
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.User => %{},
+            MyApp.Trip => %{attributes: [{:n, :string, [optional: true]}]},
+            MyApp.Zone => %{
+              attributes: [{:p, :string, [optional: true]}],
+              relationships: [{:trip, MyApp.Trip, unquote(link_opts)}]
+            }
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        assert path
+               |> File.read!()
+               |> String.replace(~r/\s+(# *)?/, " ") =~
+                 "Write what the create needs of MyApp.Zone above it#{unquote(named)}."
       end
     end
 
@@ -5598,6 +5722,60 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert rendered =~ "# Write what the create needs of MyApp.Trip above it.\n"
       refute rendered =~ "# Write what the create needs of MyApp.Address above it."
+    end
+
+    test "names what several creates need of a type below them, each part once" do
+      move = fn entity_type, name, target, missing_parts ->
+        %{
+          op: %{
+            op: :add_relationship,
+            entity_type: entity_type,
+            name: name,
+            type: target,
+            opts: [optional: true]
+          },
+          value: {:create, [city: :city]},
+          target: target,
+          attributes: [:city],
+          later_ops: [],
+          notes: [],
+          missing_parts: missing_parts
+        }
+      end
+
+      question = fn entity_type, target, moves ->
+        %{
+          kind: :move,
+          entity_type: entity_type,
+          target: target,
+          attributes: [:city],
+          moves: moves,
+          withheld_ops: [],
+          freeing_ops: []
+        }
+      end
+
+      type_change = "the type change of :city, below the backfill reading it"
+      values = "the new values of :kind"
+
+      plan = %{
+        ops: [],
+        questions: [
+          question.(MyApp.Address, MyApp.Trip, [
+            move.(MyApp.Address, :home, MyApp.Trip, [values, type_change]),
+            move.(MyApp.Address, :work, MyApp.Trip, [type_change, "the add_attribute of :code"])
+          ]),
+          question.(MyApp.Trip, MyApp.Address, [
+            move.(MyApp.Trip, :address, MyApp.Address, [])
+          ])
+        ]
+      }
+
+      assert plan
+             |> render(@module)
+             |> String.replace(~r/\s+(# *)?/, " ") =~
+               "Write what the create needs of MyApp.Trip above it: #{values}, #{type_change}, and " <>
+                 "the add_attribute of :code."
     end
 
     test "puts blocks that need each other above another one reads" do
