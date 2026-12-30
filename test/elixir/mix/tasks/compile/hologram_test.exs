@@ -3119,7 +3119,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # What a build that builds only the given bundles records as built: how many they are, and what the
-  # :bundles_built option is told, which does not say which chunks.
+  # :bundles_built option is told, which does not say which chunks. The runtime's is built with the
+  # error bundle.
   defp expected_built(bundles) do
     entries =
       bundles
@@ -3131,7 +3132,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Enum.uniq()
       |> Enum.sort()
 
-    {length(bundles), entries}
+    error_bundle_count = Enum.count(bundles, &(&1 == :runtime))
+
+    {length(bundles) + error_bundle_count, entries}
   end
 
   # What the call graph of an incremental build has too much or too little of, next to the one of the
@@ -11532,6 +11535,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
           {step, build_from_scratch(opts)}
         end)
 
+      # The runtime has this function only for its error code, so the types that need it share a chunk
+      # of it, which is named by them. A new exception is one more of them.
+      find_shared_chunk = fn record ->
+        Enum.find_value(record.mfas_by_bundle, fn {bundle, mfas} ->
+          if match?({:chunk, _types}, bundle) and
+               Enum.to_list(mfas) == [{:elixir_erl_pass, :no_parens_remote, 2}],
+             do: bundle
+        end)
+      end
+
+      scratch_records_by_step = Map.new(scratch_records)
+
+      replaced_shared_chunk =
+        find_shared_chunk.(scratch_records_by_step.call_init_code_from_template)
+
+      new_shared_chunk = find_shared_chunk.(scratch_records_by_step.add_struct_types)
+
       # Each edit changes the bundles it is there to change, and no others.
       {changed_bundles, _last_record} =
         Enum.map_reduce(scratch_records, initial_record, fn {step, record}, previous_record ->
@@ -11551,11 +11571,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
                remove_called_module: [{:page, IncrementalBuild.Page2}],
                restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
                call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
-               add_struct_types: [
-                 {:chunk, [IncrementalBuild.Plain]},
-                 {:chunk, [IncrementalBuild.QuotaError]},
-                 {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
-               ],
+               add_struct_types:
+                 Enum.sort([
+                   replaced_shared_chunk,
+                   new_shared_chunk,
+                   {:chunk, [IncrementalBuild.Plain]},
+                   {:chunk, [IncrementalBuild.QuotaError]},
+                   {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
+                 ]),
                drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
              ]
 
@@ -11585,15 +11608,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # all would have the bundles of a build from scratch too.
       bundles_to_build = fn
         {:restarted_vm, _step} -> []
-        {_vm, step} -> changed_bundles[step]
+        {_vm, step} -> List.delete(changed_bundles[step], replaced_shared_chunk)
       end
 
       assert Enum.map(incremental_records, fn {build, record} -> {build, record.built} end) ==
                Enum.map(incremental_records, fn {build, _record} ->
                  {build, expected_built(bundles_to_build.(build))}
                end)
-
-      scratch_records_by_step = Map.new(scratch_records)
 
       differences =
         for {{vm, step}, record} <- incremental_records,
