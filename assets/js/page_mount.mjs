@@ -36,6 +36,13 @@ import Sse from "./sse.mjs";
 
 // Mounts a page, or a page restored from a snapshot, once its code is in.
 export default class PageMount {
+  // Whether the page mounted last raised in its mount or first render, and no render of it has
+  // finished since. Its state can be half in place, and the actions it starts with may not have run,
+  // so it isn't saved to be restored later (see BackForward.savePageSnapshot). Set by the failure
+  // handler (see #failureHandler), and cleared when a render finishes and when the registry takes
+  // another page.
+  static hasFailed = false;
+
   // True from the start of a mount to the end of its first render. The registry arrives with every
   // struct's props empty and that render is what writes them, so no action may run before it. Set
   // by #mount and cleared by #renderFirst.
@@ -140,6 +147,10 @@ export default class PageMount {
     ComponentRegistry.populate(componentRegistryEntries);
     PageEpochs.takeComponents();
 
+    // What it says is about the previous page. The restored one can be saved before its mount, when
+    // the mount gives way to asking for the page again (see mountWhenReady).
+    $.hasFailed = false;
+
     // A snapshot taken before snapshots saved the actions has none.
     const restoredActions = pendingActions ?? [];
 
@@ -196,6 +207,9 @@ export default class PageMount {
   // restored page is still given up, since a click on the markup of the page left would otherwise
   // run as an action of the restored one until the later page arrives, or for good if it never does.
   //
+  // When the mount raised before any page was set, like on boot data that can't be decoded, no page
+  // is ever going to answer for the actions held for the document's first mount, so they are dropped.
+  //
   // What it goes by is read here, before the mount: the mount moves MountData.isExpected on, and
   // a document's first render sets the virtual document before it's done. The latest epoch is the
   // one the mount is about to take (see PageEpochs.mount).
@@ -205,16 +219,27 @@ export default class PageMount {
     const isLeftPageOnScreen =
       !MountData.isExpected && PageRender.virtualDocument !== null;
 
+    const giveUp = () => {
+      PageEpochs.markDead(epoch);
+      ActionScheduler.giveUpPendingJsInterop();
+    };
+
     return () => {
+      $.hasFailed = true;
+
       PageFailureNotice.show();
+
+      if (MountedPage.module() === null) {
+        giveUp();
+        return;
+      }
 
       if (!isLeftPageOnScreen) {
         return;
       }
 
       if (Navigation.isTakenOver(navigation)) {
-        PageEpochs.markDead(epoch);
-        ActionScheduler.giveUpPendingJsInterop();
+        giveUp();
       } else {
         Navigation.recoverEntry(navigation);
       }
@@ -287,6 +312,8 @@ export default class PageMount {
     // history restore the left page's markup stays up, with its bindings, until then, and a click
     // on it must still carry the left page's epoch.
     const epoch = PageEpochs.mount();
+
+    $.hasFailed = false;
 
     // Nothing runs until the first render (see #renderFirst) has written the props - see the flag.
     $.isMounting = true;

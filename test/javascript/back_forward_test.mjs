@@ -73,6 +73,7 @@ describe("BackForward", () => {
     BackForward.isSessionSnapshotMoveStarted = false;
     BackForward.pageUrl = null;
     BackForward.restoreEpoch = null;
+    PageMount.hasFailed = false;
 
     PageCodeRetry.reset();
     ScriptRegistry.failureHandler = null;
@@ -6398,6 +6399,37 @@ describe("BackForward", () => {
       ComponentRegistry.clear();
       PageEpochs.domEpoch = 0;
       PageEpochs.registryEpoch = 0;
+    });
+
+    it("keeps the snapshot saved before when the page raised in its mount or first render", async () => {
+      restoreSavedPage();
+
+      BackForward.historyId = "history-saved-page";
+      Client.switchNumber = 3_000;
+      await BackForward.savePageSnapshot(true);
+
+      PageMount.hasFailed = true;
+      Client.switchNumber = 4_000;
+      await BackForward.savePageSnapshot(true);
+
+      const savedSnapshot = Deserializer.deserialize(
+        sessionStorage.getItem(snapshotKeyOf("history-saved-page")),
+      );
+
+      assert.equal(savedSnapshot.switchNumber, 3_000);
+    });
+
+    // The restored page can be left before its mount, when the page is asked for again.
+    it("saves a page restored after one that raised", async () => {
+      PageMount.hasFailed = true;
+      restoreSavedPage();
+
+      BackForward.historyId = "history-saved-page";
+      await BackForward.savePageSnapshot(true);
+
+      assert.isNotNull(
+        sessionStorage.getItem(snapshotKeyOf("history-saved-page")),
+      );
     });
 
     it("drops the commands that failed more than 5 seconds ago from the replies the page waits for", async () => {

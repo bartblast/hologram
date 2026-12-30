@@ -14,7 +14,7 @@ export default class MountGate {
   // Made public to make tests easier
   static requiredDigests = new Set();
 
-  // Forgets the waiting mount: a script it waits for is never going to load.
+  // Forgets the waiting mount: its page was left or given up, or a script it waits for can't be used.
   static cancel() {
     $.pendingMount = null;
   }

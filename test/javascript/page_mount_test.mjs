@@ -1129,6 +1129,8 @@ describe("PageMount", () => {
               "mount failed",
             );
           } finally {
+            // A page whose mount raised isn't saved.
+            PageMount.hasFailed = false;
             PageMount.isMounting = false;
           }
 
@@ -2165,6 +2167,97 @@ describe("PageMount", () => {
       assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
       sinon.assert.called(showNoticeStub);
       sinon.assert.notCalled(reloadStub);
+    });
+
+    // Forward would show what the page left half in place as a working page.
+    describe("isn't saved when it's left", () => {
+      const snapshotOf = (historyId) =>
+        PageSnapshots.get(historyId, BackForward.entryUrl());
+
+      // Leaves the failed page with Back, and checks the next page that mounts is saved again.
+      const assertOnlyNextPageSaved = async (previousHistoryId) => {
+        const failedHistoryId = BackForward.historyId;
+
+        await BackForward.handlePopstateEvent({state: previousHistoryId});
+        runFrame();
+
+        assert.notEqual(failedHistoryId, previousHistoryId);
+        assert.isNull(await snapshotOf(failedHistoryId));
+
+        const nextHistoryId = await mountPage("PageC");
+        runFrame();
+        await BackForward.handlePopstateEvent({state: previousHistoryId});
+
+        assert.isNotNull(await snapshotOf(nextHistoryId));
+      };
+
+      it("after its mount raised", async () => {
+        const historyId = await mountPage("PageA");
+        runFrame();
+
+        const queueServerInitsStub = sandbox
+          .stub(ActionScheduler, "queueServerInits")
+          .throws(new Error("my mount error"));
+
+        const error = await errorOf(mountPage("PageB"));
+        queueServerInitsStub.restore();
+
+        assert.equal(error?.message, "my mount error");
+        await assertOnlyNextPageSaved(historyId);
+      });
+
+      it("after its first render raised", async () => {
+        const historyId = await mountPage("PageA");
+        runFrame();
+
+        await mountPage("PageB");
+        PageRender.render.throws(new Error("my render error"));
+        assert.throws(() => runFrame(), "my render error");
+        PageRender.render.resetBehavior();
+
+        await assertOnlyNextPageSaved(historyId);
+      });
+    });
+
+    // Like on boot data that can't be decoded.
+    it("drops the actions dispatched before and after a mount that raised before any page was set", async () => {
+      const mountedPage = MountedPage.state();
+      const executeStub = sandbox.stub(ActionRunner, "execute");
+      const warnStub = sandbox.stub(console, "warn");
+
+      sandbox.stub(MountData, "take").throws(new Error("my boot data error"));
+
+      MountedPage.set({
+        pageModule: null,
+        pageParams: null,
+        requestedPage: null,
+      });
+      PageRender.virtualDocument = null;
+
+      try {
+        ActionScheduler.dispatch("early_action", "page");
+        assert.lengthOf(ActionScheduler.pendingJsInteropActions, 1);
+
+        assert.throws(
+          () => PageMount.mountWhenReady(false),
+          "my boot data error",
+        );
+
+        assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+        sinon.assert.calledOnce(warnStub);
+        assert.include(warnStub.firstCall.args.join(" "), "early_action");
+
+        ActionScheduler.dispatch("later_action", "page");
+        await waitForEventLoop();
+
+        sinon.assert.calledTwice(warnStub);
+        assert.include(warnStub.secondCall.args.join(" "), "later_action");
+        sinon.assert.notCalled(executeStub);
+        sinon.assert.notCalled(reloadStub);
+      } finally {
+        ActionScheduler.dropPendingJsInterop();
+        MountedPage.set(mountedPage);
+      }
     });
 
     // The markup of the page left is still up then, and a click on it carries the restored page's

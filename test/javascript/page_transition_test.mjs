@@ -263,6 +263,8 @@ describe("PageTransition", () => {
       } finally {
         Hologram.dataLayer = null;
         recording.restore();
+        // A page whose mount raised isn't saved.
+        PageMount.hasFailed = false;
         PageMount.isMounting = false;
       }
 

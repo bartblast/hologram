@@ -130,6 +130,10 @@ export default class PageRender {
     // queue below.
     Hologram.dataLayer?.rendered();
 
+    // Every component has its props now, and the actions the page starts with run below, so the page
+    // is whole. Before they run, since one can navigate, which saves the page.
+    PageMount.hasFailed = false;
+
     // Run after the reconcile above rather than straight after the patch: a waiting action
     // renders, and a render collects the page's <window>/<document> bindings into
     // Renderer.listenerBindings. Running one earlier would leave this render reconciling the
@@ -163,8 +167,11 @@ export default class PageRender {
   static #mirrorServerPage(newVirtualDocument, servedVirtualDocument) {
     // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
     // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader(),
-    // BootData.removeBlock() and InitialScripts.remove()).
+    // BootData.removeBlock() and InitialScripts.remove()). So is the notice that the page's code
+    // couldn't be loaded, whose card an element of the page could otherwise take for its own node.
+    // When this render raises, the notice is put up again (see PageMount.#failureHandler).
     LiveReload.removePhoenixReloader();
+    PageFailureNotice.hide();
     BootData.removeBlock();
     InitialScripts.remove();
 

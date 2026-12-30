@@ -157,6 +157,7 @@ export const registerPageLoadHooks = () => {
     // same goes for the queue a held action waits in and the gate a reached mount sets.
     PageEpochs.domEpoch = 0;
     PageEpochs.registryEpoch = 0;
+    PageMount.hasFailed = false;
     PageMount.isMounting = false;
     ActionQueue.entries = [];
   });

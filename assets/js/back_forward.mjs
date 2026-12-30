@@ -1003,6 +1003,12 @@ export default class BackForward {
       return;
     }
 
+    // The page raised while it was put in place, and Back or Forward would show what it left as a
+    // working page. With no snapshot saved the entry is loaded afresh, and an older, whole one stays.
+    if (PageMount.hasFailed) {
+      return;
+    }
+
     $.#refreshPageUrl();
 
     ActionScheduler.refreshPendingActions(PageEpochs.componentsEpoch);

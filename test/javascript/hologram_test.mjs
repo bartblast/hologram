@@ -437,6 +437,7 @@ describe("Hologram", () => {
       BackForward.isPageAtLocation = false;
       BackForward.isPopstateComing = false;
       BackForward.isSessionSnapshotMoveStarted = false;
+      PageMount.hasFailed = false;
       PageMount.isMounting = false;
       PageMount.isServedStateMounted = false;
       PageUser.identityPeriod = null;

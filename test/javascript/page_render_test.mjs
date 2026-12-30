@@ -8,6 +8,8 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import {wireElement} from "./support/page_payloads.mjs";
+
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
@@ -214,6 +216,78 @@ describe("PageRender", () => {
         assert.throws(() => PageRender.render(), "template raised");
 
         assert.isTrue(isNoticeShown());
+      });
+
+      // The card is a div of the body too.
+      it("isn't taken for an element of the page that the served body lacks", () => {
+        clock = sinon.useFakeTimers();
+
+        const tree = [
+          wireElement(
+            "html",
+            [],
+            [
+              wireElement("head"),
+              wireElement("body", [], [wireElement("div", ["id", "my_div"])]),
+            ],
+          ),
+        ];
+
+        sinon
+          .stub(Renderer, "renderPage")
+          .callsFake(() => Renderer.renderTree(Renderer.decodeTree(tree)));
+
+        sinon.stub(EventListenerRegistry, "reconcile");
+        sinon.stub(EventListeners, "recheckScrollEdges");
+
+        document.body.replaceChildren();
+        PageFailureNotice.show();
+
+        const card = document.getElementById("hologram-page-failure-notice");
+
+        try {
+          PageRender.render();
+
+          const element = document.getElementById("my_div");
+
+          assert.isNotNull(element);
+          assert.isFalse(element === card);
+          assert.isFalse(isNoticeShown());
+        } finally {
+          document.body.replaceChildren();
+        }
+      });
+    });
+
+    describe("the mark of a page that raised in its mount or first render", () => {
+      beforeEach(() => {
+        PageMount.hasFailed = true;
+      });
+
+      afterEach(() => {
+        PageMount.hasFailed = false;
+      });
+
+      it("is cleared once a render finishes, before the waiting actions run", () => {
+        stubRender(() => null);
+
+        const run = sinon
+          .stub(ActionRunner, "run")
+          .callsFake(() => assert.isFalse(PageMount.hasFailed));
+
+        PageRender.render();
+
+        sinon.assert.calledOnce(run);
+      });
+
+      it("stays when the render raises", () => {
+        stubRender(() => {
+          throw new Error("template raised");
+        });
+
+        assert.throws(() => PageRender.render(), "template raised");
+
+        assert.isTrue(PageMount.hasFailed);
       });
     });
 
