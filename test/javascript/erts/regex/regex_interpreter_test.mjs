@@ -34,6 +34,39 @@ const matchFull = (source, subject, opts = {}) =>
 
 describe("RegexInterpreter", () => {
   describe("buildPatternData()", () => {
+    describe("assertionAccepts", () => {
+      const assertionAcceptCount = (source) =>
+        RegexInterpreter.buildPatternData(RegexParser.parse(source))
+          .assertionAccepts.size;
+
+      it("is empty without an (*ACCEPT) in an assertion", () => {
+        assert.equal(assertionAcceptCount("(?=a)((*ACCEPT))(?!b)"), 0);
+      });
+
+      it("has the (*ACCEPT) verbs written in an assertion at any depth", () => {
+        for (const source of [
+          "(?=(*ACCEPT))",
+          "(?!(*ACCEPT))",
+          "(?<=(*ACCEPT))",
+          "(*napla:(*ACCEPT))",
+          "(?(?=(*ACCEPT))a)",
+          "(?=(?:(a(*ACCEPT))|b)*)",
+          "(?=(?=a)(*ACCEPT))",
+        ]) {
+          assert.equal(assertionAcceptCount(source), 1, source);
+        }
+      });
+
+      it("has the verb nodes of the pattern", () => {
+        const ast = RegexParser.parse("(?=(*ACCEPT))(*ACCEPT)");
+
+        assert.deepEqual(
+          [...RegexInterpreter.buildPatternData(ast).assertionAccepts],
+          [ast.items[0].content],
+        );
+      });
+    });
+
     describe("addresses", () => {
       // Returns the start and the end of each given node
       const addressesOf = (ast, nodes) => {
@@ -2259,6 +2292,26 @@ describe("RegexInterpreter", () => {
         }
       });
 
+      it("doesn't capture the open groups when (*ACCEPT) runs in a call", () => {
+        assert.isNull(match("(?(DEFINE)((?=(a(*ACCEPT)b))\\2))(?1)", "aa"));
+      });
+
+      it("keeps the captures of a call in which (*ACCEPT) ends an assertion", () => {
+        assert.deepEqual(matchFull("(?=(?1))a|x(?=((a)(*ACCEPT)b))", "ab"), {
+          start: 0,
+          end: 1,
+          captures: [null, null, {start: 0, end: 1}],
+        });
+      });
+
+      it("keeps the captures when (*ACCEPT) ends a finished assertion once more", () => {
+        assert.deepEqual(matchFull("(?=(?=a)(?:\\2(b)|(a))(*ACCEPT))", "ab"), {
+          start: 0,
+          end: 0,
+          captures: [null, {start: 1, end: 2}, {start: 0, end: 1}],
+        });
+      });
+
       it("drops the captures of an assertion that a verb made fail", () => {
         for (const source of [
           "(?=(a)(*PRUNE)b)?\\1",
@@ -2499,6 +2552,74 @@ describe("RegexInterpreter", () => {
       });
     });
 
+    describe("(*ACCEPT) written in an assertion and called from elsewhere", () => {
+      it("ends the assertion around the call", () => {
+        assertMatches([
+          ["(?=(?1)c)a|x(?=((*ACCEPT)b))", "ab", [0, 1]],
+          ["(?!(?1)c)a|x(?=((*ACCEPT)b))", "ab", null],
+          ["(?<=(?1)a)b|x(?=((*ACCEPT)b))", "cb", [1, 2]],
+          ["(*napla:(?1)c)a|x(?=((*ACCEPT)b))", "ab", [0, 1]],
+          ["(?=(?1)c)a|x(?<=((*ACCEPT)b))", "ab", [0, 1]],
+          ["(?=(?1)c)a|x(?(?=((*ACCEPT)b))c)", "ab", [0, 1]],
+        ]);
+      });
+
+      it("decides a condition around the call", () => {
+        assertMatches([
+          ["(?(?=(?1)c)a|b)|x(?=((*ACCEPT)b))", "ab", [0, 1]],
+          ["(?(?!(?1)c)a|b)|x(?=((*ACCEPT)b))", "ab", [1, 2]],
+        ]);
+      });
+
+      it("returns internalError when no assertion can end", () => {
+        for (const source of [
+          "(?=(a(*ACCEPT)b))(?1)",
+          // Finished negative assertions and conditions
+          "(?!b)a(?1)|x(?=((*ACCEPT)b))",
+          "(?(?=a)a(?1))|x(?=((*ACCEPT)b))",
+          // An assertion in a finished atomic group
+          "(?>(?=a)a)(?1)|x(?=((*ACCEPT)b))",
+        ]) {
+          assert.deepEqual(
+            matchFull(source, "ab"),
+            {internalError: true},
+            source,
+          );
+        }
+      });
+
+      it("drops the \\K start when it ends a finished assertion once more", () => {
+        assertMatches([
+          [
+            "(a\\K){0}(?=(?1))(?:\\3(b)|(a))(?(2)|(?4))|x(?=((*ACCEPT)b))",
+            "ab",
+            [0, 2],
+          ],
+        ]);
+      });
+
+      it("goes on at the depth of the finished assertion that it ends once more", () => {
+        const source = "(?=(?=a)(?:\\2(b)|(a))(*ACCEPT))a";
+
+        const matchWith = (matchLimitRecursion) =>
+          matchFull(source, "ab", {matchLimitRecursion, reportErrors: true});
+
+        assert.deepEqual(matchWith(4), {limitError: "match_limit_recursion"});
+        assert.equal(matchWith(5).end, 1);
+      });
+
+      it("counts the text up to the verb as looked at", () => {
+        // Otherwise the second call of group 1 would be a recursion loop
+        assertMatches([
+          ["((?(2)a|()(?=(?3))(?1))){0}(?1)|x(?=(a(*ACCEPT)b))", "ab", [0, 1]],
+        ]);
+      });
+
+      it("ends the call when it's written outside of assertions", () => {
+        assertMatches([["(?=(?1)c)a|x((*ACCEPT)b)", "ab", null]]);
+      });
+    });
+
     describe("branches with (*THEN)", () => {
       it("tries the next branch of the group the verb is in", () => {
         assertMatches([
@@ -2588,6 +2709,14 @@ describe("RegexInterpreter", () => {
           ["((?:a|ab)(*THEN)c|abd){0}(?1)", "abd", [0, 3]],
           ["((*THEN)(?:a|ab)){0}(?1)(?1)c|abac", "abac", [0, 4]],
         ]);
+      });
+
+      it("ends at the call that the verb runs in", () => {
+        assertMatches([["(?1)?ab(?(DEFINE)(a(*THEN)c))", "ab", [0, 2]]]);
+      });
+
+      it("tells the open last copy of a possessive repeat from the earlier ones", () => {
+        assertMatches([["(?:a(*THEN)(?:b|ba)){2,}+", "abaab", null]]);
       });
 
       it("calls the first copy of a repeated group", () => {

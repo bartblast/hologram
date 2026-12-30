@@ -155,6 +155,9 @@ defmodule Hologram.Regex.Parser do
   # The largest value PCRE2 takes for a LIMIT_ verb.
   @max_limit 4_294_967_289
 
+  # The most code units PCRE2 takes for the name of a verb, which are bytes on the BEAM.
+  @max_verb_name_length 255
+
   # Option verbs recognized at the start of a pattern. The LIMIT_ verbs take an =number value.
   @start_option_verbs [
     "ANY",
@@ -1221,6 +1224,8 @@ defmodule Hologram.Regex.Parser do
   # Parses the optional :name of a verb, which takes every char up to the ), and the ).
   defp parse_verb_name([?: | chars], state, kind) do
     {name_chars, rest} = Enum.split_while(chars, &(&1 != ?)))
+    if code_unit_count(name_chars, state.unicode) > @max_verb_name_length, do: unsupported()
+
     name = if name_chars == [], do: nil, else: List.to_string(name_chars)
 
     {{:verb, kind, name}, require_group_close(rest), state}
@@ -1229,6 +1234,15 @@ defmodule Hologram.Regex.Parser do
   defp parse_verb_name(chars, state, kind) do
     {{:verb, kind, nil}, require_group_close(chars), state}
   end
+
+  # In UTF mode the code units are the UTF-8 bytes of the chars, and otherwise each char is a byte.
+  defp code_unit_count(chars, true) do
+    chars
+    |> List.to_string()
+    |> byte_size()
+  end
+
+  defp code_unit_count(chars, false), do: length(chars)
 
   # Parses a (?(VERSION>=n.m) or (?(VERSION=n.m) condition, with the chars at the > or =.
   defp parse_version_condition([?>, ?= | rest], state) do
