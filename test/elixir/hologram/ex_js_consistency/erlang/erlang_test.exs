@@ -23176,14 +23176,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:context_reductions) == 4000
     end
 
+    test "returns the emulator type" do
+      assert :erlang.system_info(:emu_type) == :opt
+    end
+
     test "returns the endian" do
       assert :erlang.system_info(:endian) == :little
+    end
+
+    test "returns that ETS tables aren't always compressed" do
+      assert :erlang.system_info(:ets_always_compress) == false
     end
 
     # Note: JS test is named "returns no details of a thread library"
     # The BEAM describes its thread library, which the client doesn't have.
     test "returns the details of the thread library" do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
+    end
+
+    test "returns the heap type" do
+      assert :erlang.system_info(:heap_type) == :private
     end
 
     test "returns the max integer" do
@@ -23225,6 +23237,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_integer(result)
       assert result >= 1
+    end
+
+    test "returns that SMP is supported" do
+      assert :erlang.system_info(:smp_support) == true
+    end
+
+    test "returns the time warp mode" do
+      assert :erlang.system_info(:time_warp_mode) == :multi_time_warp
     end
 
     test "returns the word size" do

@@ -9886,13 +9886,25 @@ const Erlang = {
         case "debug_compiled":
           return Type.boolean(false);
 
+        // The BEAM's regular emulator, not a debug one
+        case "emu_type":
+          return Type.atom("opt");
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
 
+        // The BEAM's default. ETS tables are compressed only when they ask for it.
+        case "ets_always_compress":
+          return Type.boolean(false);
+
         // The client has no thread library to describe.
         case "ethread_info":
           return Type.list();
+
+        // The BEAM's only heap type, where each process has a heap of its own
+        case "heap_type":
+          return Type.atom("private");
 
         case "max_integer":
           return Type.maxInteger();
@@ -9918,6 +9930,14 @@ const Erlang = {
         case "schedulers":
         case "schedulers_online":
           return Type.integer(1);
+
+        // Always true on the BEAM, even with one scheduler
+        case "smp_support":
+          return Type.boolean(true);
+
+        // The client's time offset can change at any time, as the system clock does.
+        case "time_warp_mode":
+          return Type.atom("multi_time_warp");
 
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":

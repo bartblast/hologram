@@ -41669,16 +41669,34 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.boolean(false));
     });
 
+    it("returns the emulator type", () => {
+      const result = system_info(Type.atom("emu_type"));
+
+      assert.deepStrictEqual(result, Type.atom("opt"));
+    });
+
     it("returns the endian", () => {
       const result = system_info(Type.atom("endian"));
 
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns that ETS tables aren't always compressed", () => {
+      const result = system_info(Type.atom("ets_always_compress"));
+
+      assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
     it("returns no details of a thread library", () => {
       const result = system_info(Type.atom("ethread_info"));
 
       assert.deepStrictEqual(result, Type.list());
+    });
+
+    it("returns the heap type", () => {
+      const result = system_info(Type.atom("heap_type"));
+
+      assert.deepStrictEqual(result, Type.atom("private"));
     });
 
     it("returns the max integer", () => {
@@ -41722,6 +41740,18 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("schedulers_online"));
 
       assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("returns that SMP is supported", () => {
+      const result = system_info(Type.atom("smp_support"));
+
+      assert.deepStrictEqual(result, Type.boolean(true));
+    });
+
+    it("returns the time warp mode", () => {
+      const result = system_info(Type.atom("time_warp_mode"));
+
+      assert.deepStrictEqual(result, Type.atom("multi_time_warp"));
     });
 
     it("returns the word size", () => {
