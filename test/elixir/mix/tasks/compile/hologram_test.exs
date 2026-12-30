@@ -4792,9 +4792,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert_data_layer_pages_match_cold(opts)
     end
 
-    # Twice per page holding the module: once for the data layer and once to check the page's
-    # reflection functions. A struct's implementation is in no page's bundle, so no bundle is rebuilt
-    # for it.
+    # Once per page holding the module, for the data layer. A struct's implementation is in no page's
+    # bundle, so no bundle is rebuilt for it.
     test "an edit of an implementation lists the pages that can dispatch to it", %{opts: opts} do
       run(opts)
       impl = Module.safe_concat(ImplProtocol, ImplStruct1)
@@ -4803,7 +4802,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(impl)
 
-      assert count_page_walks(fn -> run(opts) end) == 2
+      assert count_page_walks(fn -> run(opts) end) == 1
       assert_data_layer_pages_match_cold(opts)
     end
 
@@ -4816,7 +4815,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(ImplHelper)
 
-      assert count_page_walks(fn -> run(opts) end) == 2
+      assert count_page_walks(fn -> run(opts) end) == 1
       assert_data_layer_pages_match_cold(opts)
     end
 
