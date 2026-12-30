@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.NavigationTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.Navigation.Page1
+  alias HologramFeatureTests.Navigation.Page10
   alias HologramFeatureTests.Navigation.Page2
   alias HologramFeatureTests.Navigation.Page3
   alias HologramFeatureTests.Navigation.Page4
@@ -352,6 +353,25 @@ defmodule HologramFeatureTests.NavigationTest do
     |> assert_text("Page 2 title")
     |> click(button("Put page 2 result A"))
     |> assert_text("Page 2 result A")
+  end
+
+  # The component's action after Back would open the page again if the page its init put was still
+  # in the restored state. The request for it would go out together with the action.
+  feature "put page in the init of a component shown later", %{session: session} do
+    session
+    |> visit(Page10)
+    |> click(button("Show component"))
+    |> assert_page(Page3, s: "abc", i: 123)
+    |> assert_text("Page 3 title")
+    |> assert_text(css("#page_result"), ~s/%{i: 123, s: "abc"}/)
+    |> go_back()
+    |> assert_page(Page10)
+    |> assert_text(css("#component_result"), "none")
+    |> count_page_fetches()
+    |> click(button("Put component result"))
+    |> assert_text(css("#component_result"), "Component result")
+    |> assert_script_result(@page_fetches_script, 0)
+    |> assert_page(Page10)
   end
 
   describe "hydration state beside the render" do
