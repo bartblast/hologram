@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.NavigationTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.Navigation.Page1
+  alias HologramFeatureTests.Navigation.Page10
   alias HologramFeatureTests.Navigation.Page2
   alias HologramFeatureTests.Navigation.Page3
   alias HologramFeatureTests.Navigation.Page4
@@ -14,7 +15,9 @@ defmodule HologramFeatureTests.NavigationTest do
   alias HologramFeatureTests.Routing.RouteWithPrefixedParamNamesPage
   alias Wallaby.Browser
 
-  @page_fetches_script "return globalThis.__pageFetches;"
+  # A fetch is counted when it is sent, so the count is right as soon as the press that sends it is
+  # over.
+  @page_fetches_script "return globalThis.__pageFetches.sent;"
 
   # Whether OPFS holds a snapshot of the history entry the browser is on.
   @stored_in_opfs_script """
@@ -28,24 +31,6 @@ defmodule HologramFeatureTests.NavigationTest do
     return false;
   })().catch(() => false);
   """
-
-  # Counts the pages this tab fetches, from here on. A fetch is counted when it is sent, so the count
-  # is right as soon as the press that sends it is over.
-  defp count_page_fetches(session) do
-    execute_script(session, """
-    const send = window.fetch;
-
-    globalThis.__pageFetches = 0;
-
-    window.fetch = (resource, ...rest) => {
-      if (String(resource).startsWith("/hologram/page/")) {
-        globalThis.__pageFetches += 1;
-      }
-
-      return send(resource, ...rest);
-    };
-    """)
-  end
 
   describe "link component" do
     feature "without params", %{session: session} do
@@ -81,6 +66,27 @@ defmodule HologramFeatureTests.NavigationTest do
 
     # assert_page/3 builds the path it expects with page_path/2 itself, so the path is also checked
     # as written out. The reload has the server read the URL the client wrote.
+    feature "with params that browsers would drop from the path", %{session: session} do
+      pathname_script = "return window.location.pathname;"
+      expected_pathname = "/routing/route-with-percent-encoded-params/~../~."
+
+      session
+      |> visit(Page5)
+      |> click(link("Link with dot params"))
+      |> assert_page(RouteWithPercentEncodedParamsPage, a: "..", b: ".")
+      |> assert_script_result(pathname_script, expected_pathname)
+      |> assert_text(css("#param_a"), ~s'".."')
+      |> assert_text(css("#param_b"), ~s'"."')
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(RouteWithPercentEncodedParamsPage, a: "..", b: ".")
+      |> assert_script_result(pathname_script, expected_pathname)
+      |> assert_text(css("#param_a"), ~s'".."')
+      |> assert_text(css("#param_b"), ~s'"."')
+    end
+
+    # The path is checked as written out, and after a reload, for the same reasons as above.
     feature "with a param name that starts with another param's name", %{session: session} do
       session
       |> visit(Page9)
@@ -196,24 +202,10 @@ defmodule HologramFeatureTests.NavigationTest do
       |> go_back()
       |> assert_page(Page1)
       |> assert_text("Page 1 result A")
-      |> execute_script("""
-      const send = window.fetch;
-
-      globalThis.__pageRequests = [];
-
-      window.fetch = (resource, ...rest) => {
-        const url = String(resource);
-
-        if (url.includes("/hologram/page/")) {
-          globalThis.__pageRequests.push(url);
-        }
-
-        return send(resource, ...rest);
-      };
-      """)
+      |> count_page_fetches()
       |> click(button("Put page 1 result B"))
       |> assert_text("Page 1 result B")
-      |> assert_script_result("return globalThis.__pageRequests;", [])
+      |> assert_script_result(@page_fetches_script, 0)
     end
 
     feature "go back after reload", %{session: session} do
@@ -232,15 +224,23 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Page 1 result B")
     end
 
-    feature "go back to Hologram page (from non-Hologram page)", %{session: session} do
+    # Only the page's snapshot can bring the result back in a new document. The session runs Chrome
+    # with the back/forward cache turned off, and the mark makes the test fail if the browser still
+    # brings the old document back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "go back to Hologram page from non-Hologram page, in a new document", %{
+      session: session
+    } do
       session
       |> visit(Page1)
       |> click(button("Put page 1 result A"))
       |> assert_text("Page 1 result A")
+      |> mark_document()
       |> click(link("External link"))
       |> assert_text("External Page")
       |> go_back()
       |> assert_page(Page1)
+      |> wait_for_unmarked_document()
       |> assert_text("Page 1 title")
       |> assert_text("Page 1 result A")
       |> click(button("Put page 1 result B"))
@@ -281,17 +281,23 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_text("Page 2 result B")
     end
 
-    feature "go forward to Hologram page (from non-Hologram page)", %{session: session} do
+    # Loads a new document the same way as the test for Back from a non-Hologram page.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "go forward to Hologram page from non-Hologram page, in a new document", %{
+      session: session
+    } do
       session
       |> visit("/external")
       |> assert_text("External Page")
       |> visit(Page1)
       |> click(button("Put page 1 result A"))
       |> assert_text("Page 1 result A")
+      |> mark_document()
       |> go_back()
       |> assert_text("External Page")
       |> go_forward()
       |> assert_page(Page1)
+      |> wait_for_unmarked_document()
       |> assert_text("Page 1 title")
       |> assert_text("Page 1 result A")
       |> click(button("Put page 1 result B"))
@@ -347,6 +353,25 @@ defmodule HologramFeatureTests.NavigationTest do
     |> assert_text("Page 2 title")
     |> click(button("Put page 2 result A"))
     |> assert_text("Page 2 result A")
+  end
+
+  # The component's action after Back would open the page again if the page its init put was still
+  # in the restored state. The request for it would go out together with the action.
+  feature "put page in the init of a component shown later", %{session: session} do
+    session
+    |> visit(Page10)
+    |> click(button("Show component"))
+    |> assert_page(Page3, s: "abc", i: 123)
+    |> assert_text("Page 3 title")
+    |> assert_text(css("#page_result"), ~s/%{i: 123, s: "abc"}/)
+    |> go_back()
+    |> assert_page(Page10)
+    |> assert_text(css("#component_result"), "none")
+    |> count_page_fetches()
+    |> click(button("Put component result"))
+    |> assert_text(css("#component_result"), "Component result")
+    |> assert_script_result(@page_fetches_script, 0)
+    |> assert_page(Page10)
   end
 
   describe "hydration state beside the render" do
@@ -522,14 +547,22 @@ defmodule HologramFeatureTests.NavigationTest do
       |> assert_scroll_position(10, 20)
     end
 
-    feature "when using history navigation coming from non-Hologram page", %{session: session} do
+    # Chrome can restore the scroll position of a new document by itself, so the test turns that
+    # off, which leaves the page's snapshot as the only thing that can bring the position back.
+    @sessions [[capabilities: capabilities_without_back_forward_cache()]]
+    feature "when using history navigation coming from non-Hologram page, in a new document", %{
+      session: session
+    } do
       session
       |> visit(Page4)
+      |> execute_script(~s/history.scrollRestoration = "manual";/)
       |> scroll_to(10, 20)
+      |> mark_document()
       |> click(link("External link"))
       |> assert_text("External Page")
       |> go_back()
       |> assert_page(Page4)
+      |> wait_for_unmarked_document()
       |> assert_scroll_position(10, 20)
     end
   end

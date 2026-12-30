@@ -813,7 +813,15 @@ export default class DataLayer {
     );
   }
 
-  // Whether a write is on its way to the server right now, which a reload would cut off.
+  // Whether this tab holds writes nobody answered and has no store, so that a reload could lose them.
+  // Unlike holdsUnsentWrites, it counts the ones this tab can't send now too: another user's, and the
+  // ones it holds back. One the store took before the tab lost it counts as well.
+  static holdsWritesWithNoStore() {
+    return Durability.mode === "memory" && Batches.holdsUnanswered();
+  }
+
+  // Whether a send of a write is under way, the recovery from its refusal included (see
+  // Batches.isSending), which a reload would cut off.
   static isSending() {
     return Batches.isSending();
   }

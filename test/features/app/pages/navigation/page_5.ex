@@ -12,6 +12,7 @@ defmodule HologramFeatureTests.Navigation.Page5 do
     ~HOLO"""
     <h1>Page 5 title</h1>
     <Link to={RouteWithPercentEncodedParamsPage, a: "hello world", b: "foo/bar"}>Link with percent-encoded params</Link>
+    <Link to={RouteWithPercentEncodedParamsPage, a: "..", b: "."}>Link with dot params</Link>
     """
   end
 end

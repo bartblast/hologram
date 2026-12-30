@@ -94,8 +94,6 @@ defmodule Hologram.Test.SyncClient do
   """
   @spec connect(String.t(), keyword) :: t
   def connect(base_url, opts) do
-    {:ok, _apps} = Application.ensure_all_started(:inets)
-
     %{cookie: cookie, csrf_token: csrf_token} =
       Keyword.get_lazy(opts, :session, fn ->
         load_page(base_url, Keyword.get(opts, :cookie_path, "/"))
@@ -104,25 +102,12 @@ defmodule Hologram.Test.SyncClient do
     instance_id = "sync-client-#{System.unique_integer([:positive])}"
     handshake_id = redeem_handshake(base_url, cookie, instance_id)
 
-    params =
+    query =
       URI.encode_query(
         greeting_params(opts) ++ [handshake_id: handshake_id, instance_id: instance_id]
       )
 
-    stream_url = ~c"#{base_url}/hologram/sse?#{params}"
-
-    headers = [@close_connection, {~c"cookie", ~c"#{cookie}"}]
-
-    {:ok, request_id} =
-      :httpc.request(:get, {stream_url, headers}, [], sync: false, stream: :self)
-
-    %__MODULE__{
-      base_url: base_url,
-      cookie: cookie,
-      csrf_token: csrf_token,
-      instance_id: instance_id,
-      request_id: request_id
-    }
+    %{open_stream(base_url, cookie, query) | csrf_token: csrf_token}
   end
 
   @doc """
@@ -220,6 +205,32 @@ defmodule Hologram.Test.SyncClient do
   end
 
   @doc """
+  Opens an SSE connection with the given cookie and query string, sent as they are, and returns the
+  client to read frames from.
+
+  What `connect/2` ends with, for the tests that hold a query a browser sent. The query names a
+  handshake (see `redeem_handshake/3`) and its instance. The client has no CSRF token, so it can't
+  `subscribe/5`.
+  """
+  @spec open_stream(String.t(), String.t(), String.t()) :: t
+  def open_stream(base_url, cookie, query) do
+    {:ok, _apps} = Application.ensure_all_started(:inets)
+
+    stream_url = ~c"#{base_url}/hologram/sse?#{query}"
+    headers = [@close_connection, {~c"cookie", ~c"#{cookie}"}]
+
+    {:ok, request_id} =
+      :httpc.request(:get, {stream_url, headers}, [], sync: false, stream: :self)
+
+    %__MODULE__{
+      base_url: base_url,
+      cookie: cookie,
+      instance_id: URI.decode_query(query)["instance_id"],
+      request_id: request_id
+    }
+  end
+
+  @doc """
   Returns the complete SSE frames the given buffer holds and the partial remainder.
 
   A frame is the lines up to a blank one, each spelled `name: value` - what arrives over the
@@ -278,6 +289,45 @@ defmodule Hologram.Test.SyncClient do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @doc """
+  Posts the handshake of the given instance with the given cookie, and a token issued here for the
+  instance, and returns the id of the handshake, which a stream request names.
+  """
+  @spec redeem_handshake(String.t(), String.t(), String.t()) :: String.t()
+  def redeem_handshake(base_url, cookie, instance_id) do
+    {:ok, _apps} = Application.ensure_all_started(:inets)
+
+    instance_token = InstanceToken.issue(instance_id)
+
+    body =
+      Jason.encode!([
+        2,
+        %{
+          "t" => "m",
+          "d" => [
+            ["ainstance_id", serialize_string(instance_id)],
+            ["areceipts", %{"t" => "l", "d" => []}],
+            [serialize_string("instance_token"), serialize_string(instance_token)]
+          ]
+        }
+      ])
+
+    request = {
+      ~c"#{base_url}/hologram/sse/handshake",
+      [@close_connection, {~c"cookie", ~c"#{cookie}"}],
+      ~c"application/json",
+      body
+    }
+
+    {:ok, {{_version, 200, _reason}, _headers, response_body}} =
+      :httpc.request(:post, request, [], [])
+
+    response_body
+    |> List.to_string()
+    |> Jason.decode!()
+    |> Map.fetch!("handshakeId")
   end
 
   @doc """
@@ -416,38 +466,6 @@ defmodule Hologram.Test.SyncClient do
       end
     end)
     |> Map.new()
-  end
-
-  defp redeem_handshake(base_url, cookie, instance_id) do
-    instance_token = InstanceToken.issue(instance_id)
-
-    body =
-      Jason.encode!([
-        2,
-        %{
-          "t" => "m",
-          "d" => [
-            ["ainstance_id", serialize_string(instance_id)],
-            ["areceipts", %{"t" => "l", "d" => []}],
-            [serialize_string("instance_token"), serialize_string(instance_token)]
-          ]
-        }
-      ])
-
-    request = {
-      ~c"#{base_url}/hologram/sse/handshake",
-      [@close_connection, {~c"cookie", ~c"#{cookie}"}],
-      ~c"application/json",
-      body
-    }
-
-    {:ok, {{_version, 200, _reason}, _headers, response_body}} =
-      :httpc.request(:post, request, [], [])
-
-    response_body
-    |> List.to_string()
-    |> Jason.decode!()
-    |> Map.fetch!("handshakeId")
   end
 
   # A string in Hologram's term format.

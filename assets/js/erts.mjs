@@ -73,6 +73,11 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
+  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
+  // start of its own page or worker. 0 in a page. In a worker, how far its performance.now() is behind
+  // the page's, so that both give the same monotonic time.
+  static clockOffset = 0;
+
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;
@@ -241,6 +246,11 @@ export default class ERTS {
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
+
+  // The class of the pool of web workers (see erts/worker_pool.mjs), set by the runtime entry file of a
+  // build with the pool and null otherwise. Public because the entry file sets it. Not imported in this
+  // file, which would put it in every build.
+  static workerPool = null;
 
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS

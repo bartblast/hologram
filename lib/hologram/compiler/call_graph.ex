@@ -92,9 +92,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # What the walk of build_reach/2 reached: the state expand_reachable_state/4 works on, which holds
   # what the client code reached; the vertices the server code reached, which is walked apart from it;
-  # and the templatables whose client entries and server callbacks it walked. The entries of a walk
-  # and the vertices it hands from round to round are kept by the same two kinds, in a map with
-  # :client and :server lists.
+  # and the templatables whose client entries, server callbacks and middlewares it walked. The entries
+  # of a walk and the vertices it hands from round to round are kept by the same two kinds, in a map
+  # with :client and :server lists.
   @type reach :: %{
           pending_gated_calls: MapSet.t(gated_call),
           pending_impl_candidates: [{module, [vertex]}],
@@ -211,6 +211,38 @@ defmodule Hologram.Compiler.CallGraph do
                   function not in [:enabled?, :format, :format_fragment, :syntax_colors],
                   do: {{IO.ANSI, function, arity}, {:io, :_style_ansi_text, 2}}
 
+  # The Elixir compiler's modules that have the texts of its errors and warnings. elixir_errors calls
+  # format_error/1 of the module it's given. Module.Types is left out, since only defmodule reaches it
+  # and it would bring the type checker.
+  @elixir_error_modules [
+    :elixir_aliases,
+    :elixir_bitstring,
+    :elixir_clauses,
+    :elixir_def,
+    :elixir_dispatch,
+    :elixir_env,
+    :elixir_erl,
+    :elixir_expand,
+    :elixir_fn,
+    :elixir_import,
+    :elixir_lexical,
+    :elixir_map,
+    :elixir_module,
+    :elixir_overridable,
+    :elixir_rewrite
+  ]
+
+  @elixir_error_edges for function <- [:file_warn, :print_error],
+                          module <- @elixir_error_modules,
+                          do: {{:elixir_errors, function, 4}, {module, :format_error, 1}}
+
+  # Evaluated code can use any macro of Kernel. The ones that define modules are listed too, but don't
+  # work, since their code calls functions that aren't bundled. The Elixir compiler expands a macro by
+  # a name it reads from the code. The list comes from the module itself, since it differs between
+  # Elixir versions.
+  @kernel_macro_edges for {macro, arity} <- Kernel.__info__(:macros),
+                          do: {{Code, :eval_verify, 2}, {Kernel, :"MACRO-#{macro}", arity + 1}}
+
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field) or gets it passed in as an argument
   # (e.g. the exception module elixir_errors:raise/3 is given, or the time zone
@@ -225,8 +257,16 @@ defmodule Hologram.Compiler.CallGraph do
   # whole request, and edges would put :io_lib in the bundles of all their
   # callers.
   # For string:equal/4 the module is known, but the name of the normal form
-  # function comes from the argument.
+  # function comes from the argument. So does the name of the evaluator's function
+  # for Code.eval_verify/2, which passes 3 or 4 args, depending on the Elixir
+  # version. Kernel's macros, and the code they return, need the listed functions.
+  # elixir_expand:expand_remote/8 calls the function of elixir_rewrite named like the
+  # context the code is in.
   @dynamic_dispatch_edges [
+    {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
+    {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
+    {{Code, :eval_verify, 2}, {:elixir, :eval_quoted, 3}},
+    {{Code, :eval_verify, 2}, {:elixir, :eval_quoted, 4}},
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
     {{Date, :day_of_year, 1}, {Calendar.ISO, :day_of_year, 3}},
@@ -255,6 +295,23 @@ defmodule Hologram.Compiler.CallGraph do
     {{Inspect.DateTime, :inspect, 2}, {Calendar.ISO, :datetime_to_string, 11}},
     {{Inspect.NaiveDateTime, :inspect, 2}, {Calendar.ISO, :naive_datetime_to_string, 7}},
     {{Inspect.Time, :inspect, 2}, {Calendar.ISO, :time_to_string, 4}},
+    {{Kernel, :"MACRO-..//", 4}, {Range, :new, 3}},
+    {{Kernel, :"MACRO-dbg", 3}, {Macro, :__dbg__, 3}},
+    {{Kernel, :"MACRO-dbg", 3}, {Macro, :dbg, 3}},
+    {{Kernel, :"MACRO-destructure", 3}, {Kernel.Utils, :destructure, 2}},
+    {{Kernel, :"MACRO-get_and_update_in", 3}, {Access, :get_and_update, 3}},
+    {{Kernel, :"MACRO-pop_in", 2}, {Access, :get_and_update, 3}},
+    {{Kernel, :"MACRO-pop_in", 2}, {Access, :pop, 2}},
+    {{Kernel, :"MACRO-put_in", 3}, {Access, :get_and_update, 3}},
+    {{Kernel, :"MACRO-sigil_D", 3}, {Calendar.ISO, :parse_date, 1}},
+    {{Kernel, :"MACRO-sigil_N", 3}, {Calendar.ISO, :parse_naive_datetime, 1}},
+    {{Kernel, :"MACRO-sigil_T", 3}, {Calendar.ISO, :parse_time, 1}},
+    {{Kernel, :"MACRO-sigil_U", 3}, {Calendar.ISO, :parse_utc_datetime, 1}},
+    {{Kernel, :"MACRO-sigil_c", 3}, {List, :to_charlist, 1}},
+    {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :"MACRO-__import_pattern__", 2}},
+    {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :__escape__, 1}},
+    {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :__info__, 1}},
+    {{Kernel, :"MACRO-update_in", 3}, {Access, :get_and_update, 3}},
     {{NaiveDateTime, :beginning_of_day, 1}, {Calendar.ISO, :iso_days_to_beginning_of_day, 1}},
     {{NaiveDateTime, :end_of_day, 1}, {Calendar.ISO, :iso_days_to_end_of_day, 1}},
     {{NaiveDateTime, :from_iso_days, 3}, {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
@@ -278,6 +335,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}},
+    {{:elixir_expand, :expand_remote, 8}, {:elixir_rewrite, :guard, 6}},
+    {{:elixir_expand, :expand_remote, 8}, {:elixir_rewrite, :match, 6}},
     {{:io, :format, 1}, {:io_lib, :format, 2}},
     {{:io, :format, 2}, {:io_lib, :format, 2}},
     {{:io, :format, 3}, {:io_lib, :format, 2}},
@@ -294,6 +353,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfd, 1}},
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkc, 1}},
     {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkd, 1}}
+    | @elixir_error_edges ++ @kernel_macro_edges
   ]
 
   # Edges for the dynamic calls of OTP's servers, Elixir's supervisors and elixir_config.
@@ -1342,6 +1402,9 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     ui_events_class: [
       {:maps, :get, 2}
+    ],
+    worker_pool_class: [
+      {:erlang, :time_offset, 0}
     ]
   ]
 
@@ -1717,9 +1780,10 @@ defmodule Hologram.Compiler.CallGraph do
   A graph build_reach/2 grew from nothing holds what the pages and the runtime reach, so a struct
   type no page names, its implementations, and what only they call, are not in it until this walk
   builds them. The walk starts from every entry vertex with every such type reachable, follows
-  edges with the rules of reachable_mfas/5, and runs in rounds like build_reach/2: `build_modules`
-  is called with the modules a round needs built, and the next round walks the graph again. When a
-  round asks for no module, the graph holds everything a chunk can hold.
+  edges with the rules of reachable_mfas/5, adds the module vertex, server callbacks and middlewares
+  of every component it reaches, and runs in rounds like build_reach/2: `build_modules` is called
+  with the modules a round needs built, and the next round walks the graph again. When a round asks
+  for no module, the graph holds everything a chunk can hold.
 
   A protocol whose functions only chunk code calls, the code of a component only chunks reach
   included, is no client protocol and has no entries of its own: the walk follows its functions to
@@ -1810,11 +1874,15 @@ defmodule Hologram.Compiler.CallGraph do
   the components' and the runtime's. Its walk follows edges with the rules of reachable_mfas/4
   (protocol functions opaque, an implementation entered once its type is reached), over one type set
   for the whole app, and adds what the listings add: the dispatch helpers of the reached protocol
-  functions, and the module vertex and server callbacks of every component either walk reaches. The
-  server code is the pages' and the components' server callbacks and the functions that broadcast. Its
-  walk stops at protocol functions and at OTP vertices (see otp_vertex/1), so no implementation and no
+  functions, and the module vertex, server callbacks and middlewares of every component either walk
+  reaches. The server code is the pages' and the components' server callbacks and middlewares, and the
+  functions that broadcast. Its walk stops at protocol functions and at OTP vertices (see otp_vertex/1), so no implementation and no
   callback of a server is built for being reached there alone. The struct types it names count in the
   client code's type set, since the client can be sent such a struct.
+
+  No listing holds the middlewares of the pages and components, which run only on the server. They
+  are walked so that an edit of a module only they call reaches the pages (see
+  list_modules_reaching/2).
 
   Both walks follow the graph without the manually ported Elixir functions (see
   remove_manually_ported_mfas/1), which the listings are made on, so a module only the Elixir body of
@@ -4228,10 +4296,10 @@ defmodule Hologram.Compiler.CallGraph do
   # Walks from the given client entries with the rules of expand_reachable_state/4 and from the server
   # ones as the listings walk server code (see server_opaque_vertex?/2), then from what the listings add
   # to what that reached: the implementations for the struct types the server code names, the dispatch
-  # helpers of the protocol functions the client code reached, and the module vertex (as client code)
-  # and the server callbacks of each component reached for the first time, by either code. Returns the
-  # grown reach and the entries of each kind that are not vertices of the graph (a function of a module
-  # not built yet, or one no module defines).
+  # helpers of the protocol functions the client code reached, and the module vertex (as client code),
+  # the server callbacks and the middlewares of each component reached for the first time, by either
+  # code. Returns the grown reach and the entries of each kind that are not vertices of the graph (a
+  # function of a module not built yet, or one no module defines).
   defp expand_reach(graph, reach, entries, module_info_plt) do
     client_reach = expand_reachable_state(graph, reach, entries.client, module_info_plt)
 
@@ -4404,7 +4472,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp expand_state_of_all_pages(graph, state, templatables, server_vertices, module_info_plt) do
     new_server_vertices =
-      Digraph.reachable(graph, Enum.flat_map(templatables, &server_entries/1),
+      Digraph.reachable(graph, Enum.flat_map(templatables, &server_callback_mfas/1),
         opaque_vertex?: &server_opaque_vertex?(&1, module_info_plt),
         visited_vertices: MapSet.new(server_vertices)
       )
@@ -5480,7 +5548,7 @@ defmodule Hologram.Compiler.CallGraph do
     )
   end
 
-  # A page's client entries (its own and its layout's) and its server callbacks.
+  # A page's client entries (its own and its layout's), its server callbacks and its middlewares.
   defp page_entries(page_module, module_info_plt) do
     %{
       client: list_page_entry_mfas(page_module, module_info_plt),
@@ -5901,6 +5969,9 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The callbacks of a page or a component that run only on the server.
+  defp server_callback_mfas(module), do: [{module, :command, 3}, {module, :init, 3}]
+
   # The struct types the server callbacks of the given templatables name.
   defp server_dispatch_types(graph, templatables, analyses, module_info_plt) do
     Enum.reduce(templatables, MapSet.new(), fn templatable, acc ->
@@ -5909,7 +5980,11 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
-  defp server_entries(module), do: [{module, :command, 3}, {module, :init, 3}]
+  # The functions of a page or a component that run only on the server: the one that lists its
+  # middlewares, and its server callbacks.
+  defp server_entries(module) do
+    [{module, :__middleware__, 0} | server_callback_mfas(module)]
+  end
 
   # Whether a vertex server code reached needs its module built before its edges are complete (see
   # frontier_vertex?/6).

@@ -799,6 +799,60 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  test ":prim_eval", %{tmp_dir: tmp_dir} do
+    # The match fun of priority/1 sends a priority message when it gets the first ordinary one. The
+    # BEAM puts it in the mailbox when the process looks at its messages.
+    source = """
+    -module(prim_eval_test).
+    -export([match/2, priority/1]).
+    match(Wanted, Timeout) ->
+      self() ! a,
+      self() ! b,
+      Result = prim_eval:'receive'(fun
+        (Message) when Message =:= Wanted; Wanted =:= any -> {got, Message};
+        (_) -> nomatch
+      end, Timeout),
+      {Result, drain()}.
+    priority(Wanted) ->
+      Alias = alias([priority]),
+      self() ! a,
+      self() ! b,
+      Result = prim_eval:'receive'(fun(Message) ->
+        case Message =:= a andalso put(prim_eval_test, sent) of
+          undefined ->
+            erlang:send(Alias, urgent, [priority]),
+            process_info(self(), messages);
+          _ ->
+            ok
+        end,
+        case Message of
+          Wanted -> {got, Message};
+          _ -> nomatch
+        end
+      end, 0),
+      erase(prim_eval_test),
+      unalias(Alias),
+      {Result, drain()}.
+    drain() ->
+      receive Message -> [Message | drain()] after 0 -> [] end.
+    """
+
+    calls = [
+      match: [:any, 0],
+      match: [:b, 0],
+      match: [:b, :infinity],
+      match: [:c, 0],
+      match: [:a, :bad],
+      priority: [:a],
+      priority: [:b],
+      priority: [:urgent]
+    ]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: [object_code(:prim_eval)]
+    )
+  end
+
   test ":queue", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:queue, tmp_dir, other_modules: [:lists])
   end

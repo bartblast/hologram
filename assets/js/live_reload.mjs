@@ -1,5 +1,6 @@
 "use strict";
 
+import ERTS from "./erts.mjs";
 import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
@@ -67,13 +68,14 @@ export default class LiveReload {
   // stays off: they can be stale, and another page's plain definition may replace them again (see
   // Interpreter.releaseScriptCopies()). Such a page is loaded afresh when visited again, even
   // under a digest this tab ran, since its script may be among those let go. The pages come by
-  // name, as in DevTools.handleReload().
+  // name, as in DevTools.handleReload(). The workers of the pool let go of the same scripts.
   static releasePages(pages) {
     for (const page of pages) {
       const digests = $.#ranPageDigests(page);
 
       if (digests.size > 0) {
         digests.forEach((digest) => Interpreter.releaseScriptCopies(digest));
+        ERTS.workerPool?.releaseScripts(digests);
         $.releasedPages.add(page);
       }
     }

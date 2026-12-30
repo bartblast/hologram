@@ -3,6 +3,7 @@
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import Client from "./client.mjs";
 import DatabaseNotice from "./database_notice.mjs";
+import ERTS from "./erts.mjs";
 import ErrorOverlay from "./error_overlay.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountedPage from "./mounted_page.mjs";
@@ -35,7 +36,8 @@ export default class DevTools {
   // text of the page module atom. The tab reloads when its own page is among them,
   // or the page an error page was rendered in place of, or the page a navigation in flight is
   // loading, which would otherwise mount code the rebuild let go of, or when every tab must: the
-  // runtime or chunk scripts were rebuilt, or an asset of the app other than CSS changed.
+  // runtime, data model or chunk scripts were rebuilt, or an asset of the app other than CSS
+  // changed.
   // The scripts of the rebuilt pages it stays off are let go (see LiveReload.releasePages()).
   static handleReload(
     pages,
@@ -159,9 +161,10 @@ export default class DevTools {
   // one marked data-no-reload, the attribute Phoenix's live reload skips too.
   //
   // The app's asset paths come with a CSS change, by static path, as the server has them
-  // then, and the asset path registry takes them, so that a later render links them. A
-  // stylesheet whose asset the registry now names by another path, such as the plain file once
-  // a digested copy no longer holds its content, is swapped to that path.
+  // then, and the asset path registry takes them, so that a later render links them, and so do
+  // the workers of the pool. A stylesheet whose asset the registry now names by another path,
+  // such as the plain file once a digested copy no longer holds its content, is swapped to that
+  // path.
   static swapStylesheets(appAssetManifest = null) {
     if (appAssetManifest !== null) {
       $.#takeAppAssetPaths(appAssetManifest);
@@ -323,6 +326,7 @@ export default class DevTools {
     }
 
     AssetPathRegistry.replaceAppEntries(appAssetManifest);
+    ERTS.workerPool?.updateAssetPaths();
   }
 }
 

@@ -51,10 +51,23 @@ defmodule Hologram.MigrationTest do
     {module, source}
   end
 
+  defp control_flow_msg(lines) do
+    "migration ops inside an if, a case, a comprehension or other control flow would run whatever " <>
+      "it says - write them at the top level of the migration, or right inside the block of an " <>
+      "entity type op like update_entity_type:\n" <>
+      Enum.map_join(lines, "\n", &"  app/migrations/20260813091522000.ex:#{&1}")
+  end
+
   defp ops(body) do
     "20260813091522000"
     |> compile_migration(body)
     |> then(& &1.__hologram_migration__().ops)
+  end
+
+  defp spliced_unquote_msg(line) do
+    "an op can't unquote where the function it's compiled into may splice the code in, like " <>
+      "outside a quote, in a body piped into one or in a quote's separate options (line #{line}) " <>
+      "- write @x for a value of the file, or put a quote's body in its parentheses"
   end
 
   test "exports no add_role, which is read only in entity type blocks" do
@@ -341,11 +354,12 @@ defmodule Hologram.MigrationTest do
       body = """
       @suffix "!"
 
-      if false do
+      :erlang.orelse(
+        true,
         update_entity_type MyApp.Task do
           add_attribute :first, :string, backfill: fn title -> title <> @suffix end
         end
-      end
+      )
       """
 
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -359,24 +373,476 @@ defmodule Hologram.MigrationTest do
       body = """
       @default "a"
 
-      if false do
+      :erlang.orelse(
+        true,
         update_entity_type MyApp.Task do
           add_attribute :first, :string, default: @default
         end
-      end
+      )
       """
 
       expected_msg =
         "a migration op reads an attribute in module-body code that never runs, so the op " <>
           "would record nil for it - ops are recorded wherever they are written, so write " <>
           "them outside if, case and the like:\n" <>
-          "  app/migrations/20260813091522000.ex:8 - reads @default"
+          "  app/migrations/20260813091522000.ex:9 - reads @default"
 
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
         assert_error Hologram.CompileError, expected_msg, fn ->
           compile_migration("20260813091522000", body)
         end
       end)
+    end
+
+    test "refuses an op reading an attribute in an if as one in control flow" do
+      for option <- ["default: @value", "backfill: fn title -> title <> @value end"] do
+        body = """
+        @value "a"
+
+        if false do
+          update_entity_type MyApp.Task do
+            add_attribute :first, :string, #{option}
+          end
+        end
+        """
+
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert_error Hologram.CompileError, control_flow_msg([7]), fn ->
+            compile_migration("20260813091522000", body)
+          end
+        end)
+      end
+    end
+
+    control_flows = [
+      {"an if that runs",
+       """
+       if true do
+         create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"an if that doesn't run",
+       """
+       if false do
+         create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"an else",
+       """
+       if true do
+         :ok
+       else
+         create_entity_type MyApp.Task
+       end
+       """, 7},
+      {"an unless",
+       """
+       unless false do
+         create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"a case",
+       """
+       case 1 do
+         _value -> create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"a cond",
+       """
+       cond do
+         true -> create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"a with",
+       """
+       with _value <- 1 do
+         create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"a for",
+       """
+       for _index <- [1, 2] do
+         create_entity_type MyApp.Task
+       end
+       """, 5},
+      {"a try",
+       """
+       try do
+         create_entity_type MyApp.Task
+       after
+         :ok
+       end
+       """, 5},
+      {"a receive",
+       """
+       receive do
+         :never_sent -> :ok
+       after
+         0 -> create_entity_type MyApp.Task
+       end
+       """, 7},
+      {"a fn",
+       """
+       Enum.each([1, 2], fn _index ->
+         create_entity_type MyApp.Task
+       end)
+       """, 5},
+      {"the right side of &&",
+       """
+       true &&
+         create_entity_type(MyApp.Task)
+       """, 5}
+    ]
+
+    for {name, body, line} <- control_flows do
+      test "refuses an op in #{name}" do
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert_error Hologram.CompileError, control_flow_msg([unquote(line)]), fn ->
+            compile_migration("20260813091522000", unquote(body))
+          end
+        end)
+      end
+    end
+
+    test "refuses a flat op on a role in an if" do
+      body = """
+      if true do
+        delete_role MyApp.Admin
+      end
+      """
+
+      assert_error Hologram.CompileError, control_flow_msg([5]), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "lists every op in control flow in line order, and none at the top level" do
+      body = """
+      create_entity_type MyApp.First
+
+      if true do
+        create_entity_type MyApp.Second
+
+        update_entity_type MyApp.First do
+          add_attribute :title, :string
+        end
+      end
+
+      create_entity_type MyApp.Third
+
+      for _index <- [1, 2] do
+        delete_entity_type MyApp.Fourth
+      end
+      """
+
+      assert_error Hologram.CompileError, control_flow_msg([7, 9, 17]), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "lists a line holding two ops in control flow once" do
+      body = """
+      if true, do: create_entity_type(MyApp.First), else: create_entity_type(MyApp.Second)
+      """
+
+      assert_error Hologram.CompileError, control_flow_msg([4]), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses an op naming a field by a comprehension's variable as one in control flow" do
+      body = """
+      for field <- [:title, :status] do
+        update_entity_type MyApp.Task do
+          delete_attribute field
+        end
+      end
+      """
+
+      # Elixir warns that the variable is unused.
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert_error Hologram.CompileError, control_flow_msg([5]), fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end)
+    end
+
+    test "refuses a key naming a field by a comprehension's variable as one in control flow, whatever its condition names" do
+      body = """
+      for field <- [:title] do
+        update_entity_type MyApp.Task do
+          add_unique [field], when: title != nil
+        end
+      end
+      """
+
+      # Elixir warns that the variable is unused.
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert_error Hologram.CompileError, control_flow_msg([5]), fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end)
+    end
+
+    unquotes = [
+      {"a field name",
+       """
+       for value <- [:title, :status] do
+         update_entity_type MyApp.Task do
+           delete_attribute unquote(value)
+         end
+       end
+       """},
+      {"an entity type",
+       """
+       for value <- [MyApp.Task, MyApp.Project] do
+         create_entity_type unquote(value)
+       end
+       """},
+      {"an option's value",
+       """
+       for value <- ["a", "b"] do
+         update_entity_type MyApp.Task do
+           add_attribute :title, :string, default: unquote(value)
+         end
+       end
+       """},
+      {"a backfill",
+       """
+       for value <- ["a", "b"] do
+         update_entity_type MyApp.Task do
+           add_attribute :title, :string, backfill: unquote(value)
+         end
+       end
+       """},
+      {"what old clients get of an attribute",
+       """
+       for value <- ["a", "b"] do
+         update_entity_type MyApp.Task do
+           delete_attribute :title, old_clients_get: unquote(value)
+         end
+       end
+       """},
+      {"what old clients get of an entity type",
+       """
+       for value <- [[], nil] do
+         delete_entity_type MyApp.Task, old_clients_get: unquote(value)
+       end
+       """},
+      {"a part of a key's condition",
+       """
+       for value <- [:title, :status] do
+         update_entity_type MyApp.Task do
+           add_unique [:title], when: unquote(value) != nil
+         end
+       end
+       """},
+      {"a key's options",
+       """
+       for value <- [[], []] do
+         update_entity_type MyApp.Task do
+           add_unique [:title], unquote(value)
+         end
+       end
+       """},
+      {"an option create_role doesn't take",
+       """
+       for value <- ["a", "b"] do
+         create_role MyApp.Admin, old_clients_get: unquote(value)
+       end
+       """},
+      {"a role renamed to a name",
+       """
+       for value <- [MyApp.Admin, MyApp.Owner] do
+         rename_role unquote(value), :editor
+       end
+       """},
+      {"an option update_role doesn't take",
+       """
+       for value <- ["a", "b"] do
+         update_role MyApp.Admin, old_clients_get: unquote(value)
+       end
+       """}
+    ]
+
+    for {name, body} <- unquotes do
+      test "refuses an op unquoting a comprehension's variable as #{name} as one in control flow" do
+        # Elixir warns that the variable is unused.
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert_error Hologram.CompileError, control_flow_msg([5]), fn ->
+            compile_migration("20260813091522000", unquote(body))
+          end
+        end)
+      end
+    end
+
+    test "refuses an unquote at the top level as one the function may splice in" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute unquote(:title)
+      end
+      """
+
+      assert_error Hologram.CompileError, spliced_unquote_msg(5), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses an unquote in a backfill at the top level as no backfill word" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :title, :string, backfill: unquote("a")
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: unquote/1 is no backfill word - the words are <>, split, at, coalesce, count and most_common, and a value from the surrounding code is pinned with ^"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses a bare field name before an error of a statement after it" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute status
+        add_attribute :title, :string, backfill: foo(1)
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses an unquote written before a bare field name first" do
+      bodies = [
+        """
+        update_entity_type MyApp.Task do
+
+          delete_attribute unquote(:title)
+          delete_attribute status
+        end
+        """,
+        """
+        update_entity_type MyApp.Task do
+
+          delete_attribute(unquote(:title)); delete_attribute(status)
+        end
+        """,
+        """
+
+
+        update_entity_type unquote(MyApp.Task) do
+          delete_attribute status
+        end
+        """
+      ]
+
+      for body <- bodies do
+        assert_error Hologram.CompileError, spliced_unquote_msg(6), fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
+    end
+
+    test "refuses a bare field name written before an unquote first" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute status
+        delete_attribute unquote(:title)
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses a bare field name before the options beside it" do
+      body = """
+      update_entity_type MyApp.Task do
+        delete_attribute status, unknown: 1
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:5: delete_attribute names a field with an atom, got: status - write :status"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "refuses a field named by a variable set at the top level as a bare name" do
+      body = """
+      field = :title
+
+      update_entity_type MyApp.Task do
+        delete_attribute field
+      end
+      """
+
+      expected_msg =
+        "app/migrations/20260813091522000.ex:7: delete_attribute names a field with an atom, got: field - write :field"
+
+      # Elixir warns that the variable is unused.
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end)
+    end
+
+    test "takes ops at the top level around an if holding no op" do
+      body = """
+      create_entity_type MyApp.First
+
+      if true do
+        :ok
+      end
+
+      create_entity_type MyApp.Second
+      """
+
+      assert [%{entity_type: MyApp.First}, %{entity_type: MyApp.Second}] = ops(body)
+    end
+
+    test "takes an op in parentheses" do
+      body = """
+      (
+        alias MyApp.Task, as: Item
+
+        create_entity_type Item
+      )
+      """
+
+      assert [%{entity_type: MyApp.Task}] = ops(body)
+    end
+
+    test "leaves nothing in the module body the compiler warns about" do
+      body = """
+      @default "a"
+
+      create_entity_type MyApp.Task do
+        add_attribute :title, :string, default: @default
+      end
+
+      delete_role MyApp.Admin
+      """
+
+      # Captured stderr would hold the warnings of tests running at the same time too.
+      {_module, diagnostics} =
+        Code.with_diagnostics(fn -> compile_migration("20260813091522000", body) end)
+
+      assert diagnostics == []
     end
   end
 
@@ -2297,6 +2763,158 @@ defmodule Hologram.MigrationTest do
 
       expected_msg =
         "unknown migration op add_column/2 at line 5 - see Hologram.Migration for the vocabulary"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    control_flows = [
+      {"an if",
+       """
+       if true do
+         delete_attribute :title
+       end
+       """, 6},
+      {"a for",
+       """
+       for field <- [:title, :status] do
+         delete_attribute field
+       end
+       """, 6},
+      {"a case",
+       """
+       case 1 do
+         _value -> delete_attribute :title
+       end
+       """, 6},
+      {"a fn",
+       """
+       Enum.each([:title, :status], fn field ->
+         delete_attribute field
+       end)
+       """, 6},
+      {"the right side of &&",
+       """
+       true &&
+         delete_attribute(:title)
+       """, 6},
+      {"a capture",
+       """
+       Enum.each([:title, :status], &delete_attribute/1)
+       """, 5},
+      {"an if in parentheses",
+       """
+       (
+         :ok
+         if true, do: delete_attribute(:title)
+       )
+       :ok
+       """, 7}
+    ]
+
+    for {name, code, line} <- control_flows do
+      test "rejects an op in #{name} inside the block" do
+        body = """
+        update_entity_type MyApp.Task do
+        #{unquote(code)}
+        end
+        """
+
+        assert_error Hologram.CompileError, control_flow_msg([unquote(line)]), fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
+    end
+
+    test "lists every op in control flow inside the block in line order" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :body, :string
+
+        if true do
+          delete_attribute :title
+          delete_role MyApp.Admin
+        else
+          update_entity_type MyApp.Project do
+            delete_attribute :name
+          end
+
+          delete_role_grants()
+        end
+      end
+      """
+
+      assert_error Hologram.CompileError, control_flow_msg([8, 9, 11, 15]), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    misplaced_ops = [
+      {"in parentheses",
+       """
+       (
+         delete_attribute :title
+         delete_attribute :status
+       )
+       :ok
+       """, "__block__/2", 5},
+      {"in a pipe", ":title |> delete_attribute()", "|>/2", 5},
+      {"on the right of =", "result = delete_attribute(:title)", "=/2", 5},
+      {"on the left of &&", "delete_attribute(:title) && true", "&&/2", 5},
+      {"in the block of a mistyped op",
+       """
+       update_entity MyApp.Project do
+         delete_attribute :name
+       end
+       """, "update_entity/2", 5}
+    ]
+
+    for {name, code, call, line} <- misplaced_ops do
+      test "rejects an op #{name} inside the block as an unknown op" do
+        body = """
+        update_entity_type MyApp.Task do
+        #{unquote(code)}
+        end
+        """
+
+        expected_msg =
+          "unknown migration op #{unquote(call)} at line #{unquote(line)} - see Hologram.Migration for the vocabulary"
+
+        assert_error Hologram.CompileError, expected_msg, fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
+    end
+
+    test "rejects an if holding no op as an unknown op" do
+      body = """
+      update_entity_type MyApp.Task do
+        if true do
+          :ok
+        end
+      end
+      """
+
+      expected_msg =
+        "unknown migration op if/2 at line 5 - see Hologram.Migration for the vocabulary"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects a top-level op holding a member op as an unknown op" do
+      body = """
+      update_entity_type MyApp.Task do
+        update_entity_type MyApp.Project do
+          delete_attribute :name
+        end
+      end
+      """
+
+      expected_msg =
+        "unknown migration op update_entity_type/2 at line 5 - see Hologram.Migration for the vocabulary"
 
       assert_error Hologram.CompileError, expected_msg, fn ->
         compile_migration("20260813091522000", body)

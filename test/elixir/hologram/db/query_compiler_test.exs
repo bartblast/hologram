@@ -2201,6 +2201,25 @@ defmodule Hologram.DB.QueryCompilerTest do
              }
     end
 
+    defmodule BigFloatLiteral do
+      use Hologram.Entity
+
+      derived :cap, :float, fn -> 68_537_041_044_796_010_000 end
+    end
+
+    # The driver rounds this integer to the neighbouring float before Erlang/OTP 29.1.
+    test "binds an integer literal a float field holds as the float nearest to it" do
+      put_derived_definitions([BigFloatLiteral])
+
+      term =
+        BigFloatLiteral
+        |> filter(cap > 1.5)
+        |> Stage.normalize()
+
+      assert %{params: params} = compile(term, Mapper.derive!([BigFloatLiteral], []))
+      assert params === [{:value, 6.853_704_104_479_601e19}, {:value, 1.5}]
+    end
+
     test "widens an integer attribute a float field reads", %{mapping: mapping} do
       term =
         Module39

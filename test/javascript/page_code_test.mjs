@@ -374,6 +374,92 @@ describe("PageCode", () => {
     });
   });
 
+  describe("definePendingDataModel()", () => {
+    let originalSync;
+
+    beforeEach(() => {
+      originalSync = globalThis.Hologram.sync;
+      delete globalThis.Hologram.sync;
+    });
+
+    afterEach(() => {
+      delete globalThis.Hologram.pendingDataModel;
+      globalThis.Hologram.sync = originalSync;
+    });
+
+    it("defines the data model with the runtime's classes, once", () => {
+      globalThis.Hologram.pendingDataModel = (deps) => {
+        globalThis.Hologram.sync = {type: deps.Type};
+      };
+
+      PageCode.definePendingDataModel();
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(globalThis.Hologram.sync.type, Type);
+      assert.isUndefined(globalThis.Hologram.pendingDataModel);
+    });
+
+    it("raises when the bundle left no function behind", () => {
+      assert.throws(
+        () => PageCode.definePendingDataModel(),
+        HologramRuntimeError,
+        "Failed to load the data model bundle",
+      );
+    });
+
+    it("raises the error the bundle's function raises", () => {
+      globalThis.Hologram.pendingDataModel = () => {
+        throw new Error("my_error");
+      };
+
+      assert.throws(() => PageCode.definePendingDataModel(), "my_error");
+    });
+  });
+
+  describe("definePendingScripts()", () => {
+    let originalPendingScripts;
+
+    beforeEach(() => {
+      originalPendingScripts = globalThis.Hologram.pendingScripts;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.pendingScripts = originalPendingScripts;
+    });
+
+    it("defines the scripts with the runtime's classes, without running the waiting mount", () => {
+      const define = sinon.spy();
+      const mount = sinon.spy();
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(mount);
+
+      globalThis.Hologram.pendingScripts = [
+        {define: define, digest: "AAAAAAAA"},
+      ];
+
+      PageCode.definePendingScripts();
+
+      sinon.assert.calledOnce(define);
+      assert.equal(define.firstCall.args[0].Type, Type);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      sinon.assert.notCalled(mount);
+    });
+
+    it("raises the first error of a definition", () => {
+      globalThis.Hologram.pendingScripts = ["my_error_1", "my_error_2"].map(
+        (message, index) => ({
+          define: () => {
+            throw new Error(message);
+          },
+          digest: `digest_${index}`,
+        }),
+      );
+
+      assert.throws(() => PageCode.definePendingScripts(), "my_error_1");
+    });
+  });
+
   describe("handleScriptFailure()", () => {
     let isRestoreWaitingForStub, originalDeadEpochs;
 

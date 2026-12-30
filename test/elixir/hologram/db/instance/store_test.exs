@@ -150,6 +150,24 @@ defmodule Hologram.DB.Instance.StoreTest do
     end
   end
 
+  describe "ending?/1" do
+    setup do
+      start_supervised!(Store)
+
+      [instance: Instance.new("my_db")]
+    end
+
+    test "returns false for an instance whose lease goes on", %{instance: instance} do
+      refute ending?(instance.id)
+    end
+
+    test "returns true once the lease has ended without the mark", %{instance: instance} do
+      end_lease(instance)
+
+      assert ending?(instance.id)
+    end
+  end
+
   describe "doubts/1" do
     test "returns nil when nothing was put" do
       start_supervised!(Store)
@@ -226,6 +244,20 @@ defmodule Hologram.DB.Instance.StoreTest do
       end_lease(instance)
 
       assert bound(self()) == {group_leader, instance}
+    end
+  end
+
+  describe "put_ending/1" do
+    test "marks the lease of the given instance only as ending, not as ended" do
+      start_supervised!(Store)
+      instance = Instance.new("my_db")
+      other = Instance.new("my_db")
+
+      assert put_ending(instance) == :ok
+
+      assert ending?(instance.id)
+      refute ended?(instance.id)
+      refute ending?(other.id)
     end
   end
 

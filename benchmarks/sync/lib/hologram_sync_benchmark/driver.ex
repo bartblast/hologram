@@ -14,7 +14,10 @@ defmodule HologramSyncBenchmark.Driver do
   alias HologramSyncBenchmark.Cases.Catchups
   alias HologramSyncBenchmark.Cases.Deploy
   alias HologramSyncBenchmark.Cases.Lock
+  alias HologramSyncBenchmark.Cases.NumberDelivery
+  alias HologramSyncBenchmark.Cases.ReadCost
   alias HologramSyncBenchmark.Cases.Reconnect
+  alias HologramSyncBenchmark.Cases.SaveCost
   alias HologramSyncBenchmark.Cases.SessionMemory
   alias HologramSyncBenchmark.Cases.Tenants
   alias HologramSyncBenchmark.Client
@@ -32,7 +35,8 @@ defmodule HologramSyncBenchmark.Driver do
   @board_page "HologramSyncBenchmark.BoardPage"
 
   @cases ~w(boot seed smoke board board_roles tenants access deploy deploy_tenants reconnect
-            reconnect_tenants catchups session_memory backlog big_set lock)
+            reconnect_tenants catchups session_memory backlog big_set lock save_cost read_cost
+            number_delivery)
 
   # The options and their defaults: the board's size; the tenants, members per tenant and tasks
   # per tenant of the tenants case; the access case's docs and the seconds a change of access may
@@ -43,22 +47,39 @@ defmodule HologramSyncBenchmark.Driver do
   # their clients are away, how long in milliseconds those clients take to come back and in seconds
   # how long they may take to be caught up, and how many writes per second land while they do; how
   # many replicas write in the backlog case; how long in seconds the lock case runs each number of
-  # writers; and the server node's memory in GB past which a step is stopped, fixed rather than a
-  # share of the machine's, so a figure means the same on any machine.
+  # writers; how many cycles the save cost case runs for each kind of save and how long in seconds
+  # each variant's slice of one takes; the read cost case's rows, cycles of sorted queries and slice
+  # length in seconds, and the card counts of its pages and their cycles; the number delivery case's
+  # pairs of phases, how long in seconds each lasts, its writes per second, how many writers make
+  # them and how many long saves it runs under them; and the server node's memory in GB past which a
+  # step is stopped, fixed rather than a share of the machine's, so a figure means the same on any
+  # machine.
   @defaults [
     access_limit: 10,
     cards: 2_000,
+    delivery_pairs: 20,
+    delivery_phase: 30,
+    delivery_rate: 20,
+    delivery_saves: 5,
+    delivery_writers: 4,
     docs: 5_000,
     duration: 30,
+    entries: 100_000,
     fill_timeout: 300,
     gap_writes: 100,
     lock_duration: 10,
     members: 5,
     memory_limit: 4,
     p99_limit: 1_000,
+    page_cards: "50,2000",
+    page_cycles: 36,
     rate: 2,
+    read_cycles: 24,
+    read_slice: 4,
     refill_limit: 60,
     replicas: 1_000,
+    save_cycles: 40,
+    save_slice: 4,
     tasks: 100,
     tenants: 20,
     wave_limit: 120,
@@ -82,10 +103,16 @@ defmodule HologramSyncBenchmark.Driver do
     backlog_rows: :string,
     cards: :integer,
     catchups: :string,
+    delivery_pairs: :integer,
+    delivery_phase: :integer,
+    delivery_rate: :integer,
+    delivery_saves: :integer,
+    delivery_writers: :integer,
     docs: :integer,
     case: :string,
     clients: :string,
     duration: :integer,
+    entries: :integer,
     fill_group: :integer,
     fill_timeout: :integer,
     gap_writes: :integer,
@@ -93,10 +120,16 @@ defmodule HologramSyncBenchmark.Driver do
     members: :integer,
     memory_limit: :integer,
     p99_limit: :integer,
+    page_cards: :string,
+    page_cycles: :integer,
     rate: :integer,
+    read_cycles: :integer,
+    read_slice: :integer,
     refill_limit: :integer,
     replicas: :integer,
     rows: :string,
+    save_cycles: :integer,
+    save_slice: :integer,
     set_sizes: :string,
     tasks: :integer,
     tenants: :integer,
@@ -139,6 +172,7 @@ defmodule HologramSyncBenchmark.Driver do
         @defaults
         |> Keyword.merge(opts)
         |> Keyword.update(:clients, nil, &parse_counts!(&1, "--clients"))
+        |> Keyword.update!(:page_cards, &parse_counts!(&1, "--page-cards"))
         |> Keyword.update(:rows, nil, &parse_counts!(&1, "--rows"))
         |> Keyword.update(:backlog_rows, nil, &parse_counts!(&1, "--backlog-rows"))
         |> Keyword.update(:catchups, nil, &parse_counts!(&1, "--catchups"))
@@ -268,6 +302,13 @@ defmodule HologramSyncBenchmark.Driver do
 
   # Writers rather than clients: --clients gives how many write at once.
   defp run_case("lock", opts), do: Lock.run(DB.connect!(), opts)
+
+  # The same here.
+  defp run_case("save_cost", opts), do: SaveCost.run(DB.connect!(), opts)
+
+  defp run_case("read_cost", opts), do: ReadCost.run(DB.connect!(), opts)
+
+  defp run_case("number_delivery", opts), do: NumberDelivery.run(DB.connect!(), opts)
 
   # A case with clients and writes: seeds what it needs, sweeps the client counts, and writes the
   # figures into the README.

@@ -85,6 +85,11 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module212
   alias Hologram.Test.Fixtures.Template.Renderer.Module214
   alias Hologram.Test.Fixtures.Template.Renderer.Module217
+  alias Hologram.Test.Fixtures.Template.Renderer.Module221
+  alias Hologram.Test.Fixtures.Template.Renderer.Module222
+  alias Hologram.Test.Fixtures.Template.Renderer.Module223
+  alias Hologram.Test.Fixtures.Template.Renderer.Module224
+  alias Hologram.Test.Fixtures.Template.Renderer.Module225
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
   alias Hologram.Test.Fixtures.Template.Renderer.Module27
@@ -1579,6 +1584,22 @@ defmodule Hologram.Template.RendererTest do
 
       assert_error Hologram.MisuseError,
                    "Hologram.Test.Fixtures.Template.Renderer.Module130 set the response status to 404 in init/3, but a component or layout is rendered as part of a page, so it can't end the request. Set the status in the page's init/3 or in its middleware.",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "raises when init/3 puts a page and returns only the component struct" do
+      node = {:component, Module221, [{"cid", [text: "my_component"]}], []}
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module221 called put_page in init/3, but the browser could open that page only after showing the one being rendered. To open another page instead, use put_redirect in the page's init/3 or in middleware. To show this page first, put an action that calls put_page.",
+                   fn -> render_dom(node, @env, @server) end
+    end
+
+    test "raises when init/3 puts a page with params and returns a tuple" do
+      node = {:component, Module222, [{"cid", [text: "my_component"]}], []}
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module222 called put_page in init/3, but the browser could open that page only after showing the one being rendered. To open another page instead, use put_redirect in the page's init/3 or in middleware. To show this page first, put an action that calls put_page.",
                    fn -> render_dom(node, @env, @server) end
     end
 
@@ -3319,6 +3340,30 @@ defmodule Hologram.Template.RendererTest do
       assert_error Hologram.MisuseError,
                    "Hologram.Test.Fixtures.Template.Renderer.Module130 set the response status to 404 in init/3, but a component or layout is rendered as part of a page, so it can't end the request. Set the status in the page's init/3 or in its middleware.",
                    fn -> render_page(Module132, @params, @server, @opts) end
+    end
+
+    test "raises when init/3 puts a page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module223, :dummy_module_223_digest)
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module223 called put_page in init/3, but the browser could open that page only after showing the one being rendered. To open another page instead, use put_redirect in the page's init/3 or in middleware. To show this page first, put an action that calls put_page.",
+                   fn -> render_page(Module223, @params, @server, @opts) end
+    end
+
+    test "raises when init/3 puts a page with params along with a redirect" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module224, :dummy_module_224_digest)
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module224 called put_page in init/3, but the browser could open that page only after showing the one being rendered. To open another page instead, use put_redirect in the page's init/3 or in middleware. To show this page first, put an action that calls put_page.",
+                   fn -> render_page(Module224, @params, @server, @opts) end
+    end
+
+    test "raises when the layout's init/3 puts a page" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module225, :dummy_module_225_digest)
+
+      assert_error Hologram.MisuseError,
+                   "Hologram.Test.Fixtures.Template.Renderer.Module221 called put_page in init/3, but the browser could open that page only after showing the one being rendered. To open another page instead, use put_redirect in the page's init/3 or in middleware. To show this page first, put an action that calls put_page.",
+                   fn -> render_page(Module225, @params, @server, @opts) end
     end
 
     test "keeps the props out of the mount data the client is sent" do

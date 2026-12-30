@@ -11,6 +11,7 @@ import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import Client from "../../assets/js/client.mjs";
 import DatabaseNotice from "../../assets/js/database_notice.mjs";
 import DevTools from "../../assets/js/dev_tools.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import ErrorOverlay from "../../assets/js/error_overlay.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
@@ -725,6 +726,7 @@ describe("DevTools", () => {
       afterEach(() => {
         AssetPathRegistry.entries = null;
         AssetPathRegistry.manifest = null;
+        ERTS.workerPool = null;
         delete globalThis.Hologram.assetManifest;
       });
 
@@ -777,6 +779,36 @@ describe("DevTools", () => {
           AssetPathRegistry.lookup(Type.bitstring("assets/app.css")),
           Type.bitstring("/assets/app.css"),
         );
+      });
+
+      it("gives the workers the new asset paths once the registry has them", () => {
+        useDocument("");
+
+        const manifests = [];
+
+        ERTS.workerPool = {
+          updateAssetPaths: () => manifests.push(AssetPathRegistry.manifest),
+        };
+
+        DevTools.swapStylesheets({"assets/app.css": "/assets/app.css"});
+
+        assert.deepStrictEqual(manifests, [
+          {
+            "assets/app.css": "/assets/app.css",
+            "hologram/runtime.js": "/hologram/runtime-AAAAAAAA.js",
+          },
+        ]);
+      });
+
+      it("gives the workers nothing with no asset paths given", () => {
+        useDocument("");
+
+        const updateAssetPaths = sinon.spy();
+        ERTS.workerPool = {updateAssetPaths: updateAssetPaths};
+
+        DevTools.swapStylesheets();
+
+        sinon.assert.notCalled(updateAssetPaths);
       });
 
       it("swaps again to the new path when the path changes while a swap runs", () => {

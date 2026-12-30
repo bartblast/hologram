@@ -27,6 +27,7 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
+  alias Hologram.Router.PathSegment
   alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Runtime.Cookie
@@ -209,9 +210,9 @@ defmodule Hologram.Controller do
   chunk digests name the chunks the page needs before it mounts (see
   `Hologram.Assets.ChunkRegistry`), which the client loads unless it has them.
 
-  An error page's payload also carries the page that was asked for, its module and params, so the
-  client can ask for that page again rather than for the error page. One shown for an exception
-  carries the exception's text too, in dev and test, when the client shows errors in the page (see
+  An error page's payload also carries the page that was asked for, its module and params, which tell
+  the client that an error page is shown in that page's place. One shown for an exception carries the
+  exception's text too, in dev and test, when the client shows errors in the page (see
   `Hologram.client_error_overlay?/0`): the lines `Hologram.LiveReload.Diagnostic` reads it into.
 
   Every value but the tree and the exception's text travels in Hologram's term format, as a nested
@@ -224,9 +225,10 @@ defmodule Hologram.Controller do
   one: a `fetch` following redirects consumes the 302 invisibly, and one set to leave it alone gets
   a response whose Location it is not allowed to read. Carrying the target as data is what lets the
   client go there without reloading the document, which is the whole point of navigating in the
-  first place. The target's own page module and params ride along, resolved server-side, so the
-  client can ask for that page's data without a round trip to find out what it is. A target no page
-  owns carries no module, and the client hands it to the browser.
+  first place. The target's own page module rides along, resolved server-side, which tells the client
+  that the target is one of the app's pages, whose data it can ask for at the target's address. A
+  target no page owns carries no module, and the client hands it to the browser. The params are there
+  for the client of an earlier release, which reads them along with the module.
   """
   @spec build_page_data_payload(map | {:redirect, String.t(), module | nil, map | nil}) :: map
   def build_page_data_payload({:redirect, to, nil, _params}) do
@@ -251,8 +253,8 @@ defmodule Hologram.Controller do
   end
 
   @doc """
-  Resolves a redirect target into the page it names, so a client that navigates by page module can
-  ask for that page's data directly.
+  Resolves a redirect target into the page it names, so the client can tell a target that is one of
+  the app's pages, whose data it can ask for, from one to hand to the browser.
 
   Uses the same resolution the router uses for an incoming request, which is what keeps a redirect
   landing on the page a browser would have landed on. Params come from both places a page can carry
@@ -263,9 +265,17 @@ defmodule Hologram.Controller do
 
   A target no page owns - an external URL, or a path the framework itself serves - resolves to no
   module, leaving the client to hand it to the browser.
+
+  A relative target is resolved against the given path and query string, the way a browser resolves
+  a Location header against the address that answered with it, and the resolved one is returned. The
+  client can't do that itself, since the address it is at is the one of the page being left. Any
+  other target is returned as given.
   """
-  @spec resolve_redirect_target(String.t()) :: {:redirect, String.t(), module | nil, map | nil}
-  def resolve_redirect_target(to) do
+  @spec resolve_redirect_target(String.t(), String.t(), String.t()) ::
+          {:redirect, String.t(), module | nil, map | nil}
+  def resolve_redirect_target(target, base_path, base_query_string) do
+    to = resolve_relative_url(target, base_path, base_query_string)
+
     %URI{host: host, path: path, query: query, scheme: scheme} = URI.parse(to)
 
     # Only a target that names no host of its own can be one of this app's pages. The same path
@@ -299,7 +309,7 @@ defmodule Hologram.Controller do
     |> Enum.zip(url_path_segments)
     |> Enum.reduce([], fn
       {":" <> key, value}, acc ->
-        [{key, URI.decode(value)} | acc]
+        [{key, PathSegment.decode(value)} | acc]
 
       _non_param_segment, acc ->
         acc
@@ -842,38 +852,63 @@ defmodule Hologram.Controller do
 
   Answers 403 when the request doesn't carry the token of its instance (see
   `Hologram.Realtime.InstanceToken`).
+
+  A request with no session is answered 401, except one that comes with an empty session and the
+  user seal of a visitor with no session entries (see `Hologram.Runtime.Session.seal_user/1`). That
+  one starts a session, so that a visitor's tab whose browser lost its session gets its stream and
+  can send its writes. A sign-in answered while such a handshake is on its way is replaced by it.
   """
   @spec handle_sse_handshake_request(Plug.Conn.t()) :: Plug.Conn.t()
   def handle_sse_handshake_request(initial_conn) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    case Session.get_session_id(conn) do
-      nil ->
-        conn
-        |> Plug.Conn.send_resp(401, "Unauthorized")
-        |> Plug.Conn.halt()
-
-      session_id ->
-        case read_payload(conn, :receipts, &is_binary/1) do
-          {:ok, payload} -> handle_sse_handshake_payload(conn, session_id, payload)
-          :error -> send_text(conn, 400, "Bad Request")
-        end
+    # The seal is checked before the payload is read, so that a request with neither a session nor a
+    # seal that lets it start one costs next to nothing.
+    if Session.get_session_id(conn) || may_start_visitor_session?(conn) do
+      case read_payload(conn, :receipts, &is_binary/1) do
+        {:ok, payload} -> handle_sse_handshake_payload(conn, payload)
+        :error -> send_text(conn, 400, "Bad Request")
+      end
+    else
+      conn
+      |> Plug.Conn.send_resp(401, "Unauthorized")
+      |> Plug.Conn.halt()
     end
   end
 
   # Not compared with the identity the registry holds, since a tab reconnects with a handshake after
   # its session changed too.
-  defp handle_sse_handshake_payload(conn, session_id, payload) do
+  defp handle_sse_handshake_payload(conn, payload) do
     instance_token = Map.get(payload, "instance_token")
 
     if InstanceToken.valid?(instance_token, payload.instance_id) do
-      answer_sse_handshake(conn, session_id, payload)
+      session_started? = Session.get_session_id(conn) == nil
+      conn_with_session = if session_started?, do: start_handshake_session(conn), else: conn
+
+      answer_sse_handshake(conn_with_session, payload, session_started?)
     else
       forbid(conn, "SSE handshake instance token check failed")
     end
   end
 
-  defp answer_sse_handshake(conn, session_id, payload) do
+  # The CSRF token goes in with the session: the tab's next write, sent with the token of the session
+  # it lost, is then refused with this one's and writes no session of its own.
+  defp start_handshake_session(conn) do
+    {conn_with_csrf_token, _tokens} = CSRFProtection.ensure_tokens(conn)
+
+    Session.init(conn_with_csrf_token)
+  end
+
+  # Whether the page that sent the request acts for a visitor with no session entries, whom a new
+  # session stands for as well as the lost one did. It can't stand for a signed-in user, or for a
+  # visitor the app kept something about.
+  defp may_start_visitor_session?(conn) do
+    Plug.Conn.get_session(conn) == %{} and
+      Session.compare_user_seal(conn, get_user_seal(conn)) == :same_user
+  end
+
+  defp answer_sse_handshake(conn, payload, session_started?) do
+    session_id = Session.get_session_id(conn)
     current_user_id = Session.get_user_id(conn)
 
     %{instance_id: instance_id, receipts: receipts} = payload
@@ -914,7 +949,9 @@ defmodule Hologram.Controller do
           sessionReplica: %{
             id: session_replica_id,
             token: ReplicaIdentity.issue(session_replica_id, session_id, current_user_id)
-          }
+          },
+          # The client asks for a session again only once it knows that the browser kept this one.
+          sessionStarted: session_started?
         },
         payload,
         session_id,
@@ -932,7 +969,8 @@ defmodule Hologram.Controller do
 
   Runs the same lifecycle the initial request runs - session, middleware, render, subscription
   transition, broadcasts - and differs only in what it sends back, so a page behaves the same way
-  however it is reached.
+  however it is reached. The request is a POST to the page's own address, and the server struct has
+  `:get` as its method, as on a full page load.
 
   A tab of another build - another data model or sync protocol - is answered 409 with no page
   before anything runs, since the rows a page carries would be filed under the tab's model. The
@@ -958,45 +996,6 @@ defmodule Hologram.Controller do
 
     instance_token = Map.get(payload, "instance_token")
 
-    cond do
-      other_build?(client_build) ->
-        refuse_other_build_page_request(conn)
-
-      # The client loads the page as a new document then, which comes with an instance of its own.
-      not InstanceToken.valid?(instance_token, instance_id) ->
-        forbid(conn, "page request instance token check failed")
-
-      true ->
-        answer_subsequent_page_request(
-          conn,
-          page_module,
-          instance_id,
-          client_claimed_sub_keys,
-          prefetch?,
-          client_replica_id,
-          switch_number,
-          last_grant
-        )
-    end
-  end
-
-  defp answer_subsequent_page_request(
-         conn,
-         page_module,
-         instance_id,
-         client_claimed_sub_keys,
-         prefetch?,
-         client_replica_id,
-         switch_number,
-         last_grant
-       ) do
-    # The route params travel in the query string here too, since the client asks for the page by
-    # its module, not by its URL.
-    params =
-      conn.query_string
-      |> URI.decode_query()
-      |> Page.resolve_params(page_module)
-
     renderer_opts = [
       client_replica_id: client_replica_id,
       initial_page?: false,
@@ -1006,14 +1005,26 @@ defmodule Hologram.Controller do
       switch_number: switch_number
     ]
 
-    answer_page_request(
-      conn,
-      page_module,
-      params,
-      client_claimed_sub_keys,
-      renderer_opts,
-      &build_subsequent_page_response/1
-    )
+    cond do
+      other_build?(client_build) ->
+        refuse_other_build_page_request(conn)
+
+      # The client loads the page as a new document then, which comes with an instance of its own.
+      not InstanceToken.valid?(instance_token, instance_id) ->
+        forbid(conn, "page request instance token check failed")
+
+      true ->
+        params = resolve_page_params(conn.request_path, conn.query_string, page_module)
+
+        answer_page_request(
+          conn,
+          page_module,
+          params,
+          client_claimed_sub_keys,
+          renderer_opts,
+          &build_subsequent_page_response/1
+        )
+    end
   end
 
   @doc """
@@ -1200,6 +1211,10 @@ defmodule Hologram.Controller do
   that its replica id is one the session presenting it was given, applies the batch on behalf of
   the session, and answers with what became of it as JSON.
 
+  A batch the CSRF check refuses is answered as a refused command is: a tab whose browser moved to
+  another session of the same user gets that session's token, and one whose browser moved to another
+  user is told the user changed. No other refusal carries either.
+
   ## Parameters
 
     * `initial_conn` - The Plug.Conn struct representing the HTTP request, its body not read yet
@@ -1218,12 +1233,13 @@ defmodule Hologram.Controller do
 
     maybe_await_model()
 
+    initialized_conn = PlugConnUtils.init_conn(conn_after_read)
+
     # Every reply names the identity, since a tab that only saves learns of a change here (a save
     # never changes it). Named after Session.init/1, which mints a session for a browser that lost
     # its own.
     conn =
-      conn_after_read
-      |> PlugConnUtils.init_conn()
+      initialized_conn
       |> Session.init()
       |> put_identity_tag_header()
 
@@ -1233,7 +1249,7 @@ defmodule Hologram.Controller do
         DevNotice.refuse(conn)
 
       not validate_csrf_token(conn) ->
-        forbid(conn, "CSRF token validation failed")
+        refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
 
       outcome == :error ->
         send_write_body_error(conn, body_or_reason)
@@ -1419,6 +1435,10 @@ defmodule Hologram.Controller do
 
     maybe_await_page_bundle(page_module)
 
+    # Read before the render: a render that read the registries before a live reload batch and ended
+    # after it names the old bundles, and must not count as current.
+    asset_versions = maybe_read_asset_versions()
+
     # A save during the wait can leave the dev database out of step after the router checked it, so
     # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
     if DevNotice.paused?() do
@@ -1429,7 +1449,7 @@ defmodule Hologram.Controller do
         page_module,
         params,
         client_claimed_sub_keys,
-        Keyword.put(renderer_opts, :started_at, started_at),
+        Keyword.merge(renderer_opts, asset_versions: asset_versions, started_at: started_at),
         build_response
       )
     end
@@ -1445,10 +1465,17 @@ defmodule Hologram.Controller do
        ) do
     conn = Session.init(initial_conn)
 
+    request_server_struct = Server.from(conn)
+
+    # The client asks for a page with a POST, which the page's code sees as the visit it stands for.
+    method =
+      if renderer_opts[:initial_page?], do: request_server_struct.method, else: :get
+
     server_struct = %{
-      Server.from(conn)
+      request_server_struct
       | cid: "page",
         instance_id: renderer_opts[:instance_id],
+        method: method,
         params: params
     }
 
@@ -1575,6 +1602,7 @@ defmodule Hologram.Controller do
        ) do
     adds = for {key, :put} <- ops, do: key
     drops = for {key, :delete} <- ops, do: key
+    add_times = Tombstone.binding_times(adds, Server.identities(server))
 
     result =
       SubscriptionRegistry.apply_deltas(
@@ -1582,7 +1610,8 @@ defmodule Hologram.Controller do
         adds,
         drops,
         server.user_id,
-        meta.command_started_at
+        meta.command_started_at,
+        add_times
       )
 
     applied_at = System.system_time(:millisecond)
@@ -1599,7 +1628,7 @@ defmodule Hologram.Controller do
       :stale ->
         new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-        {receipts, _removed_adds} = build_command_receipts(new_adds, server, applied_at)
+        {receipts, _kept_adds} = build_command_receipts(new_adds, server, applied_at)
 
         {receipts, drops, true, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
@@ -1609,20 +1638,46 @@ defmodule Hologram.Controller do
           Tombstone.insert(key, applied_at)
         end)
 
-        # Only the bindings this command made are let go. An add that was bound already may have been
-        # bound after the removal, and when it wasn't, the removal's own drop takes it. The connection
-        # is told over its topic, since another node may hold it.
-        {receipts, removed_adds} = build_command_receipts(actually_added, server, applied_at)
+        # Only the bindings this command made or took over are let go. Any other add may have been bound
+        # after the removal, and when it wasn't, the removal's own drop takes it. The connection is told
+        # over its topic, since another node may hold it.
+        {added_receipts, kept_adds} =
+          build_command_receipts(actually_added, server, applied_at)
+
+        removed_adds = actually_added -- Enum.map(kept_adds, fn {key, _valid_from} -> key end)
+
+        # The tab has no valid receipt for an add that was bound already when the command's receipts
+        # don't name it, as when the connection missed the removal the add undoes. Without a new one
+        # the subscription would be lost at the next handshake that finds no bindings to keep. An add
+        # the receipts do name keeps the one it has, signed for the identity its binding was made with.
+        unheld_adds =
+          (adds -- actually_added)
+          |> Enum.reject(&Map.has_key?(bindings, &1))
+          |> reject_other_owners_keys(server)
+
+        {unheld_receipts, _kept_unheld_adds} =
+          build_command_receipts(unheld_adds, server, applied_at)
 
         if removed_adds != [],
           do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
+
+        # The connection sends a new receipt for the ones it told the client to drop before, since that
+        # drop can reach the client after this command's reply and take the receipt in it. Sent only
+        # after the check, as the binding of an add removed meanwhile would give a receipt that outlives
+        # the removal.
+        if kept_adds != [],
+          do:
+            broadcast_to_instance(
+              server.instance_id,
+              {:subscriptions_added, kept_adds, server.user_id}
+            )
 
         # Turned into deletes rather than left out, since the page may have held the subscription when
         # it sent the command, and the self echoes go to those too. An add that was bound already keeps
         # its echo, which is the tab's only copy, since the broadcast skips this instance.
         applied_ops = Map.merge(ops, Map.new(removed_adds, &{&1, :delete}))
 
-        {receipts, actually_dropped, false, applied_ops}
+        {added_receipts ++ unheld_receipts, actually_dropped, false, applied_ops}
     end
   end
 
@@ -1730,8 +1785,8 @@ defmodule Hologram.Controller do
     built_conn
   end
 
-  # The receipts for the given keys a command subscribed, and the keys among them that were removed
-  # since the command started, which get none.
+  # The receipts for the given keys a command subscribed, and those keys, each with the time it's valid
+  # from. The ones removed since the command started are in neither.
   #
   # No receipt is signed later than `applied_at`, read once the command's changes were applied. A
   # tombstone made after it can be of another command that deleted the subscription this one just made,
@@ -1745,9 +1800,10 @@ defmodule Hologram.Controller do
         build_receipt({key, valid_from, outlived_tombstone_at}, server)
       end)
 
-    kept_keys = Enum.map(checked_subscriptions, fn {key, _valid_from, _newest_at} -> key end)
+    kept_subscriptions =
+      Enum.map(checked_subscriptions, fn {key, valid_from, _newest_at} -> {key, valid_from} end)
 
-    {receipts, keys -- kept_keys}
+    {receipts, kept_subscriptions}
   end
 
   defp build_cookie_opts(cookie_struct) do
@@ -2000,11 +2056,7 @@ defmodule Hologram.Controller do
     ensure_no_content_type!(rendered_server_struct)
     ensure_valid_user_id!(rendered_server_struct)
 
-    maybe_note_page_rendered(
-      renderer_opts[:instance_id],
-      page_module,
-      renderer_opts[:initial_page?]
-    )
+    maybe_note_page_rendered(renderer_opts[:instance_id], page_module, renderer_opts)
 
     {subscriptions, sub_receipt_adds, sub_receipt_drops} =
       diff_subscriptions(
@@ -2237,10 +2289,11 @@ defmodule Hologram.Controller do
     }
   end
 
-  # The redirect to the given target as the JSON value a command's reply carries.
+  # The redirect to the given target as the JSON value a command's reply carries. A relative target
+  # is resolved against the root, since the command's own address is internal.
   defp encode_redirect(to) do
     to
-    |> resolve_redirect_target()
+    |> resolve_redirect_target("/", "")
     |> build_page_data_payload()
     |> Jason.encode!()
     |> Jason.Fragment.new()
@@ -2354,13 +2407,10 @@ defmodule Hologram.Controller do
   defp refuse_csrf(conn, came_with_session?) do
     Logger.warning("CSRF token validation failed")
 
-    seal =
-      case Plug.Conn.get_req_header(conn, "x-hologram-user-seal") do
-        [seal | _rest] -> seal
-        [] -> nil
-      end
-
-    comparison = if came_with_session?, do: Session.compare_user_seal(conn, seal), else: :invalid
+    comparison =
+      if came_with_session?,
+        do: Session.compare_user_seal(conn, get_user_seal(conn)),
+        else: :invalid
 
     conn =
       case comparison do
@@ -2399,6 +2449,14 @@ defmodule Hologram.Controller do
     case Plug.Conn.get_session(conn, CSRFProtection.session_key()) do
       token when is_binary(token) -> {:ok, token}
       _fallback -> :error
+    end
+  end
+
+  # The seal of the user the page that sent the request acts for (see Session.seal_user/1).
+  defp get_user_seal(conn) do
+    case Plug.Conn.get_req_header(conn, "x-hologram-user-seal") do
+      [seal | _rest] -> seal
+      [] -> nil
     end
   end
 
@@ -2533,18 +2591,37 @@ defmodule Hologram.Controller do
 
   defp maybe_mint_replica(response, _payload, _session_id, _user_id), do: response
 
-  # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
-  # it rendered last. A first page also renders the tab's document, which loads the app's assets, so
-  # live reload can tell the tab about an asset change it missed. The document is noted after the
-  # page: live reload keeps a tab's document only while it keeps the tab's page.
-  defp maybe_note_page_rendered(nil, _page_module, _initial_page?), do: :ok
+  # In dev a live reload builds first the page each tab rendered last, which is most often the page it
+  # shows. The page is noted with the versions read before its render (see maybe_read_asset_versions/0),
+  # so live reload can tell the tab about a rebuild of the page it missed, and an error page with the
+  # page it is shown in place of, whose rebuild can bring that page back.
+  #
+  # A first page also renders the tab's document, which loads the app's assets and Hologram's bundles,
+  # so it is noted for a change to them the tab missed. A later page leaves the tab's document as it is.
+  # The document is noted after the page: live reload keeps a tab's document only while it keeps the
+  # tab's page.
+  defp maybe_note_page_rendered(nil, _page_module, _renderer_opts), do: :ok
 
-  defp maybe_note_page_rendered(instance_id, page_module, initial_page?) do
+  defp maybe_note_page_rendered(instance_id, page_module, renderer_opts) do
     if Hologram.env() == :dev do
-      LiveReload.page_rendered(instance_id, page_module)
+      asset_versions = renderer_opts[:asset_versions]
 
-      if initial_page?, do: LiveReload.document_rendered(instance_id)
+      LiveReload.page_rendered(
+        instance_id,
+        page_module,
+        asset_versions,
+        renderer_opts[:requested_page_module]
+      )
+
+      if renderer_opts[:initial_page?],
+        do: LiveReload.document_rendered(instance_id, asset_versions)
     end
+  end
+
+  # The versions of the app's assets, Hologram's bundles and the pages that the tab's page is noted
+  # with (see maybe_note_page_rendered/3), nil outside dev.
+  defp maybe_read_asset_versions do
+    if Hologram.env() == :dev, do: LiveReload.asset_versions()
   end
 
   # Stamped ahead of the announcement, so that the streams hearing of a change and the response
@@ -2862,6 +2939,8 @@ defmodule Hologram.Controller do
         put_response(conn, server)
 
       to ->
+        redirect = resolve_redirect_target(to, conn.request_path, conn.query_string)
+
         # The headers travel even though the redirect itself does not: they were applied with the
         # run's other decorations, and whatever sets one alongside a redirect means it for the
         # response. Location is left behind, since the payload carries the target and a
@@ -2871,7 +2950,7 @@ defmodule Hologram.Controller do
         conn
         |> Plug.Conn.delete_resp_header("location")
         |> Plug.Conn.delete_resp_header("content-type")
-        |> put_page_data(build_page_data_payload(resolve_redirect_target(to)))
+        |> put_page_data(build_page_data_payload(redirect))
     end
   end
 
@@ -2915,6 +2994,22 @@ defmodule Hologram.Controller do
 
   defp redirect_target(_server), do: nil
 
+  # Leaves out the keys bound for another owner than the command's user, whose receipt would be signed
+  # for that user: the server would refuse it after a logout or a login, and it could take the place of
+  # a good one the tab got meanwhile. No receipt is better, and the next refresh sends one signed for the
+  # owner. This is known only when the connection is on this node. The answer of another node doesn't
+  # name the owners, since nodes on an earlier release fix its shape, so all the keys stay then.
+  defp reject_other_owners_keys(keys, server) do
+    owners = SubscriptionRegistry.bindings_of(server.instance_id) || %{}
+
+    Enum.reject(keys, fn key ->
+      case owners do
+        %{^key => owner_id} -> owner_id != server.user_id
+        _unknown_owner -> false
+      end
+    end)
+  end
+
   # A subscription is valid from the time its receipt was signed. One whose receipt is refused because
   # it was removed goes along with no time, so that the connection tells the client to drop it, unless
   # it's bound again by then.
@@ -2957,11 +3052,36 @@ defmodule Hologram.Controller do
     |> Page.resolve_params(page_module)
   end
 
+  # The given URL as given when it names a scheme, a host or a path from the root, which a browser
+  # takes a leading backslash for too. Any other URL is resolved against the given path and query
+  # string, with each backslash in its path read as a slash, as a browser does.
+  defp resolve_relative_url(url, base_path, base_query_string) do
+    uri = URI.parse(url)
+
+    if uri.scheme || uri.host || String.starts_with?(uri.path || "", ["/", "\\"]) do
+      url
+    else
+      base_query = if base_query_string != "", do: base_query_string
+
+      # The scheme and the host only make the base a URL that can be merged onto.
+      base_uri = %URI{scheme: "http", host: "localhost", path: base_path, query: base_query}
+
+      slashed_uri = %{uri | path: uri.path && String.replace(uri.path, "\\", "/")}
+
+      %URI{fragment: fragment, path: path, query: query} = URI.merge(base_uri, slashed_uri)
+
+      # What follows two slashes at the start, or a slash and a backslash, would read as a host.
+      rooted_path = if String.starts_with?(path, ["//", "/\\"]), do: "/." <> path, else: path
+
+      URI.to_string(%URI{fragment: fragment, path: rooted_path, query: query})
+    end
+  end
+
   # Renders an error page in place of the response the requested page's run ended with, or of the one it
   # never got to when it raised, with the status of the given terminal server struct. The identity
   # announce and the decorations compare against the server struct the requested page's run started
   # from, so what the terminal server struct and the error page's run changed is applied once. The
-  # result names the requested page with its params, so the client can ask for it again.
+  # result names the requested page with its params, so the client knows which page it stands in for.
   defp run_error_page_lifecycle(
          conn,
          error_page,
@@ -2998,7 +3118,7 @@ defmodule Hologram.Controller do
             server_struct,
             rendered_page,
             client_claimed_sub_keys,
-            renderer_opts
+            Keyword.put(renderer_opts, :requested_page_module, page_module)
           )
 
         requested_page = %{module: page_module, params: server_struct.params}

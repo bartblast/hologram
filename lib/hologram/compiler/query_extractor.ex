@@ -157,8 +157,10 @@ defmodule Hologram.Compiler.QueryExtractor do
   them - a query over a set, a row field, a related row - and goes where a query goes: query stages
   and `Hologram.Entity.Derived` run natively over them, a call into the entity type's own functions
   or another module of the project is followed into its IR with them, and a dot on a related row
-  reads the longer path. The result is normalized as `Hologram.Entity.Derived.resolve/2` normalizes it, and returned with the modules
-  whose functions the walk followed - the ones whose edits can change it besides the entity types'.
+  reads the longer path. The result is normalized as `Hologram.Entity.Derived.resolve/2` normalizes it,
+  and returned with the project modules whose functions the walk followed, ran or captured. What a
+  function it ran calls in turn isn't among them, so they aren't all the modules whose edits can
+  change the definition.
   A branch on a value the build knows takes the clause that value takes.
 
   Raises Hologram.CompileError, located where the walk stood, when the definition can't be resolved:
@@ -1649,8 +1651,10 @@ defmodule Hologram.Compiler.QueryExtractor do
   defp ran_in_other_process?(context),
     do: :atomics.get(context.derived.other_process_run, 1) == 1
 
-  # A project module whose function a derived field's walk follows, runs or captures is one whose edit
-  # can change the definition - Elixir's own modules never change between compiles of an app.
+  # A project module whose function a derived field's walk follows, runs or captures is one whose IR the
+  # compile task keeps for the next walk - Elixir's own modules never change between compiles of an
+  # app. What a function that is run for real calls in turn isn't seen, so these aren't all the
+  # modules whose edit can change the definition.
   defp record_derived_read(module) do
     reads = Process.get(@derived_reads_key)
 
