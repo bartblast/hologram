@@ -854,11 +854,29 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
     {{:file, :_join_line, 2}, {:file, :_text_to_chars, 1}},
     {{:file, :_join_line, 2}, {:file, :_write_term, 1}},
+    {{:file, :_path_text, 1}, {:file, :_name_chars, 1}},
+    {{:file, :_read_info, 3}, {:erlang, :posixtime_to_universaltime, 1}},
+    {{:file, :_read_info, 3}, {:erlang, :universaltime_to_localtime, 1}},
+    {{:file, :_read_info, 3}, {:file, :_path_text, 1}},
+    {{:file, :_read_info, 3}, {:file, :_with_path, 2}},
+    {{:file, :_read_info, 3}, {:lists, :member, 2}},
+    {{:file, :_with_path, 2}, {:file, :_path_text, 1}},
+    {{:file, :altname, 1}, {:file, :_path_text, 1}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
     {{:file, :format_error, 1}, {:file, :_join_line, 2}},
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
-    {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
-    {{:file, :read_link, 1}, {:file, :_is_path, 1}},
+    {{:file, :get_cwd, 1}, {:file, :_name_chars, 1}},
+    {{:file, :list_dir, 1}, {:file, :_with_path, 2}},
+    {{:file, :list_dir_all, 1}, {:file, :_with_path, 2}},
+    {{:file, :read_file, 1}, {:file, :_with_path, 2}},
+    {{:file, :read_file, 2}, {:file, :_with_path, 2}},
+    {{:file, :read_file_info, 1}, {:file, :_read_info, 3}},
+    {{:file, :read_file_info, 2}, {:file, :_read_info, 3}},
+    {{:file, :read_link, 1}, {:file, :_path_text, 1}},
+    {{:file, :read_link_all, 1}, {:file, :read_link, 1}},
+    {{:file, :read_link_info, 1}, {:file, :_read_info, 3}},
+    {{:file, :read_link_info, 2}, {:file, :_read_info, 3}},
+    {{:file, :set_cwd, 1}, {:file, :_with_path, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
@@ -983,7 +1001,18 @@ defmodule Hologram.Compiler.CallGraph do
   # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
   # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
   # has to call it itself.
-  @waiting_ported_mfas []
+  @waiting_ported_mfas [
+    {:file, :altname, 1},
+    {:file, :list_dir, 1},
+    {:file, :list_dir_all, 1},
+    {:file, :read_file, 1},
+    {:file, :read_file, 2},
+    {:file, :read_file_info, 1},
+    {:file, :read_file_info, 2},
+    {:file, :read_link_info, 1},
+    {:file, :read_link_info, 2},
+    {:file, :set_cwd, 1}
+  ]
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large

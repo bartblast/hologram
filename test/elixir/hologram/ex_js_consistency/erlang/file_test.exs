@@ -7,9 +7,35 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
   use Hologram.Test.BasicCase, async: true
 
+  require Record
+
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module4
 
+  @modified_at {{2026, 7, 1}, {12, 30, 15}}
+
   @moduletag :consistency
+  @moduletag :tmp_dir
+
+  Record.defrecordp(
+    :file_info,
+    Record.extract(:file_info, from_lib: "kernel/include/file.hrl")
+  )
+
+  defp local_time do
+    :calendar.universal_time_to_local_time(@modified_at)
+  end
+
+  setup %{tmp_dir: tmp_dir} do
+    dir = tmp_dir <> "/dir"
+    path = dir <> "/b.txt"
+
+    File.mkdir_p!(dir <> "/ż")
+    File.write!(tmp_dir <> "/ż.txt", "z")
+    File.write!(path, <<98, 0, 255>>)
+    File.touch!(path, @modified_at)
+
+    [dir: dir, path: path]
+  end
 
   describe "format_error/1" do
     test "badarg" do
@@ -126,12 +152,133 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
     end
   end
 
+  describe "altname/1" do
+    @tag :skip_on_windows
+    test "path", %{path: path} do
+      assert :file.altname(path) == {:error, :enotsup}
+    end
+
+    @tag :skip_on_windows
+    test "empty path" do
+      assert :file.altname("") == {:error, :enotsup}
+    end
+
+    test "term that can't be a path" do
+      assert :file.altname(1) == {:error, :badarg}
+    end
+  end
+
   describe "get_cwd/0" do
-    # The client has no file system yet, so it answers {:error, :enoent} (#1532),
-    # whereas the server answers with its working directory.
+    # The client starts at "/", whereas the server gives its own working directory.
     test "working directory" do
       assert {:ok, cwd} = :file.get_cwd()
       assert is_list(cwd)
+    end
+  end
+
+  describe "get_cwd/1" do
+    @describetag :skip_on_windows
+
+    test "lowercase drive" do
+      assert :file.get_cwd(~c"c:") == {:error, :enotsup}
+    end
+
+    test "uppercase drive" do
+      assert :file.get_cwd(~c"C:") == {:error, :enotsup}
+    end
+
+    test "atom drive" do
+      assert :file.get_cwd(:"c:") == {:error, :enotsup}
+    end
+
+    test "improper list drive with an atom tail" do
+      assert :file.get_cwd([?c | :":"]) == {:error, :enotsup}
+    end
+
+    test "drive that isn't a letter" do
+      assert :file.get_cwd(~c"1:") == {:error, :einval}
+    end
+
+    test "drive with the number of a letter plus 65,536" do
+      assert :file.get_cwd([65_536 + ?c, ?:]) == {:error, :einval}
+    end
+
+    test "letter without a colon" do
+      assert :file.get_cwd(~c"cc") == {:error, :einval}
+    end
+
+    test "drive with a path" do
+      assert :file.get_cwd(~c"c:/") == {:error, :einval}
+    end
+
+    test "list with integers that aren't characters" do
+      assert :file.get_cwd([-1, ?:]) == {:error, :einval}
+    end
+
+    test "empty list" do
+      assert :file.get_cwd([]) == {:error, :badarg}
+    end
+
+    test "binary" do
+      assert :file.get_cwd("c:") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.get_cwd(1) == {:error, :badarg}
+    end
+  end
+
+  describe "list_dir/1" do
+    test "directory", %{dir: dir} do
+      assert {:ok, names} = :file.list_dir(dir)
+      assert Enum.sort(names) == [~c"b.txt", ~c"ż"]
+    end
+
+    test "empty directory", %{dir: dir} do
+      assert :file.list_dir(dir <> "/ż") == {:ok, []}
+    end
+
+    test "file", %{path: path} do
+      assert :file.list_dir(path) == {:error, :enotdir}
+    end
+
+    test "directory that doesn't exist" do
+      assert :file.list_dir("nonexistent") == {:error, :enoent}
+    end
+
+    test "empty path" do
+      assert :file.list_dir("") == {:error, :enoent}
+    end
+
+    test "term that can't be a path" do
+      assert :file.list_dir(1) == {:error, :badarg}
+    end
+  end
+
+  describe "list_dir_all/1" do
+    test "directory", %{dir: dir} do
+      assert {:ok, names} = :file.list_dir_all(dir)
+      assert Enum.sort(names) == [~c"b.txt", ~c"ż"]
+    end
+
+    test "empty directory", %{dir: dir} do
+      assert :file.list_dir_all(dir <> "/ż") == {:ok, []}
+    end
+
+    test "file", %{path: path} do
+      assert :file.list_dir_all(path) == {:error, :enotdir}
+    end
+
+    test "directory that doesn't exist" do
+      assert :file.list_dir_all("nonexistent") == {:error, :enoent}
+    end
+
+    test "empty path" do
+      assert :file.list_dir_all("") == {:error, :enoent}
+    end
+
+    test "term that can't be a path" do
+      assert :file.list_dir_all(1) == {:error, :badarg}
     end
   end
 
@@ -141,25 +288,127 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
     end
   end
 
+  describe "read_file/1" do
+    test "binary path", %{path: path} do
+      assert :file.read_file(path) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "charlist path", %{path: path} do
+      charlist = String.to_charlist(path)
+
+      assert :file.read_file(charlist) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "atom path" do
+      assert {:ok, content} = :file.read_file(:"mix.exs")
+      assert content == File.read!("mix.exs")
+    end
+
+    test "deep list path", %{dir: dir} do
+      path = [String.to_charlist(dir), [:/, ~c"b"], :".txt"]
+
+      assert :file.read_file(path) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "improper list path with an atom tail", %{dir: dir} do
+      assert :file.read_file([String.to_charlist(dir) | :"/b.txt"]) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "path with a letter past U+007F", %{tmp_dir: tmp_dir} do
+      path = String.to_charlist(tmp_dir <> "/ż.txt")
+
+      assert :file.read_file(path) == {:ok, "z"}
+    end
+
+    test "deeply nested list path", %{tmp_dir: tmp_dir} do
+      path =
+        Enum.reduce(1..50_000, String.to_charlist(tmp_dir <> "/ż.txt"), fn _level, acc ->
+          [acc]
+        end)
+
+      assert :file.read_file(path) == {:ok, "z"}
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.read_file(dir) == {:error, :eisdir}
+    end
+
+    test "path that doesn't exist" do
+      assert :file.read_file("nonexistent") == {:error, :enoent}
+    end
+
+    test "empty path" do
+      assert :file.read_file("") == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{path: path} do
+      assert :file.read_file(path <> "\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.read_file(1) == {:error, :badarg}
+    end
+  end
+
+  describe "read_file/2" do
+    test "no options", %{path: path} do
+      assert :file.read_file(path, []) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "raw option", %{path: path} do
+      assert :file.read_file(path, [:raw]) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "unknown option", %{path: path} do
+      assert :file.read_file(path, [1]) == {:ok, <<98, 0, 255>>}
+    end
+
+    test "error tuple in the options, before a term that can't be a path" do
+      assert :file.read_file(1, [:raw, {:error, :my_reason}]) == {:error, :my_reason}
+    end
+
+    test "term that can't be a path" do
+      assert :file.read_file(1, [:raw]) == {:error, :badarg}
+    end
+
+    test "options that aren't a list" do
+      expected_msg = build_function_clause_error_msg(":file.read_file/2", ["/a.txt", :raw])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.read_file("/a.txt", :raw)
+      end
+    end
+
+    test "improper list of options" do
+      expected_msg = build_function_clause_error_msg(":file.check_args/1", [1])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.read_file("/a.txt", [:raw | 1])
+      end
+    end
+  end
+
   describe "read_file_info/1" do
+    # The client gives the same permissions to every file and no owner, so only the size, the type, the
+    # access and the time are compared.
+    test "file", %{path: path} do
+      assert {:ok, info} = :file.read_file_info(path)
+
+      assert file_info(info, :size) == 3
+      assert file_info(info, :type) == :regular
+      assert file_info(info, :access) == :read_write
+      assert file_info(info, :mtime) == local_time()
+    end
+
+    test "directory", %{dir: dir} do
+      assert {:ok, info} = :file.read_file_info(dir)
+
+      assert file_info(info, :type) == :directory
+      assert file_info(info, :access) == :read_write
+    end
+
     test "binary path that doesn't exist" do
       assert :file.read_file_info("nonexistent_dir/file") == {:error, :enoent}
-    end
-
-    test "charlist path that doesn't exist" do
-      assert :file.read_file_info(~c"nonexistent_dir/file") == {:error, :enoent}
-    end
-
-    test "atom path that doesn't exist" do
-      assert :file.read_file_info(:nonexistent_file) == {:error, :enoent}
-    end
-
-    test "deep list path that doesn't exist" do
-      assert :file.read_file_info([:nonexistent_, [~c"fi", :le]]) == {:error, :enoent}
-    end
-
-    test "improper list path with an atom tail" do
-      assert :file.read_file_info([:nonexistent_ | :file]) == {:error, :enoent}
     end
 
     test "binary path that isn't valid UTF-8" do
@@ -178,54 +427,235 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
       assert :file.read_file_info("a\0b") == {:error, :badarg}
     end
 
-    test "charlist with a null character" do
-      assert :file.read_file_info(~c"a\0b") == {:error, :badarg}
-    end
-
-    test "atom with a null character" do
-      assert :file.read_file_info(:"a\0b") == {:error, :badarg}
-    end
-
-    test "list with an integer that isn't a code point" do
-      assert :file.read_file_info([0xD800]) == {:error, :badarg}
-    end
-
-    test "list with a binary" do
-      assert :file.read_file_info(["a"]) == {:error, :badarg}
-    end
-
-    test "improper list with an integer tail" do
-      assert :file.read_file_info([97 | 98]) == {:error, :badarg}
-    end
-
-    test "bitstring that isn't a binary" do
-      assert :file.read_file_info(<<5::size(3)>>) == {:error, :badarg}
-    end
-
     test "term that can't be a path" do
       assert :file.read_file_info(1) == {:error, :badarg}
     end
   end
 
-  describe "read_link/1" do
+  describe "read_file_info/2" do
+    test "no options", %{path: path} do
+      assert {:ok, info} = :file.read_file_info(path, [])
+      assert file_info(info, :mtime) == local_time()
+    end
+
+    test "local time", %{path: path} do
+      assert {:ok, info} = :file.read_file_info(path, time: :local)
+      assert file_info(info, :mtime) == local_time()
+    end
+
+    test "universal time", %{path: path} do
+      assert {:ok, info} = :file.read_file_info(path, time: :universal)
+      assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "POSIX time", %{path: path} do
+      assert {:ok, info} = :file.read_file_info(path, time: :posix)
+
+      assert file_info(info, :mtime) == :erlang.universaltime_to_posixtime(@modified_at)
+    end
+
+    test "several time options, with others", %{path: path} do
+      opts = [:raw, 1, {:time, :universal}, {:time, :posix}]
+
+      assert {:ok, info} = :file.read_file_info(path, opts)
+      assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "unknown time type", %{path: path} do
+      assert :file.read_file_info(path, time: :abc) == {:error, :badarg}
+    end
+
+    test "time option without a type", %{path: path} do
+      assert :file.read_file_info(path, [:time]) == {:error, :badarg}
+    end
+
+    test "unknown time type, for a path that doesn't exist" do
+      assert :file.read_file_info("nonexistent", [:time]) == {:error, :enoent}
+    end
+
+    test "options that aren't a list, before a term that can't be a path" do
+      expected_msg = build_function_clause_error_msg(":file.read_file_info/2", [1, :raw])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.read_file_info(1, :raw)
+      end
+    end
+
+    test "improper list of options", %{path: path} do
+      expected_msg = build_argument_error_msg(2, "not a proper list")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :file.read_file_info(path, [:a | :b])
+      end
+    end
+
+    test "improper list of options with a time option before its tail", %{path: path} do
+      opts = [:raw, {:time, :universal} | :b]
+
+      assert {:ok, info} = :file.read_file_info(path, opts)
+      assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "improper list of options with raw and no time option", %{path: path} do
+      expected_msg =
+        build_function_clause_error_msg(":prim_file.proplist_get_value/3", [:time, :b, :local])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.read_file_info(path, [:raw | :b])
+      end
+    end
+
+    test "improper list of options, with a term that can't be a path" do
+      assert :file.read_file_info(1, [:raw | :b]) == {:error, :badarg}
+    end
+  end
+
+  describe "read_link_info/1" do
+    # The client gives the same permissions to every file and no owner, so only the size, the type, the
+    # access and the time are compared.
+    test "file", %{path: path} do
+      assert {:ok, info} = :file.read_link_info(path)
+
+      assert file_info(info, :size) == 3
+      assert file_info(info, :type) == :regular
+      assert file_info(info, :access) == :read_write
+      assert file_info(info, :mtime) == local_time()
+    end
+
+    test "directory", %{dir: dir} do
+      assert {:ok, info} = :file.read_link_info(dir)
+
+      assert file_info(info, :type) == :directory
+      assert file_info(info, :access) == :read_write
+    end
+
     test "binary path that doesn't exist" do
-      assert :file.read_link("nonexistent_dir/link") == {:error, :enoent}
+      assert :file.read_link_info("nonexistent_dir/file") == {:error, :enoent}
     end
 
-    test "charlist path that doesn't exist" do
-      assert :file.read_link(~c"nonexistent_dir/link") == {:error, :enoent}
+    test "binary path that isn't valid UTF-8" do
+      assert :file.read_link_info(<<255>>) == {:error, :enoent}
     end
 
-    test "atom path that doesn't exist" do
-      assert :file.read_link(:nonexistent_link) == {:error, :enoent}
+    test "empty binary" do
+      assert :file.read_link_info("") == {:error, :enoent}
     end
 
-    test "deep list path that doesn't exist" do
-      assert :file.read_link([:nonexistent_, [~c"li", :nk]]) == {:error, :enoent}
+    test "empty list" do
+      assert :file.read_link_info([]) == {:error, :enoent}
     end
 
-    test "improper list path with an atom tail" do
-      assert :file.read_link([:nonexistent_ | :link]) == {:error, :enoent}
+    test "binary with a null character" do
+      assert :file.read_link_info("a\0b") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.read_link_info(1) == {:error, :badarg}
+    end
+  end
+
+  describe "read_link_info/2" do
+    test "no options", %{path: path} do
+      assert {:ok, info} = :file.read_link_info(path, [])
+      assert file_info(info, :mtime) == local_time()
+    end
+
+    test "local time", %{path: path} do
+      assert {:ok, info} = :file.read_link_info(path, time: :local)
+      assert file_info(info, :mtime) == local_time()
+    end
+
+    test "universal time", %{path: path} do
+      assert {:ok, info} = :file.read_link_info(path, time: :universal)
+      assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "POSIX time", %{path: path} do
+      assert {:ok, info} = :file.read_link_info(path, time: :posix)
+
+      assert file_info(info, :mtime) == :erlang.universaltime_to_posixtime(@modified_at)
+    end
+
+    test "several time options, with others", %{path: path} do
+      opts = [:raw, 1, {:time, :universal}, {:time, :posix}]
+
+      assert {:ok, info} = :file.read_link_info(path, opts)
+      assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "unknown time type", %{path: path} do
+      assert :file.read_link_info(path, time: :abc) == {:error, :badarg}
+    end
+
+    test "time option without a type", %{path: path} do
+      assert :file.read_link_info(path, [:time]) == {:error, :badarg}
+    end
+
+    test "unknown time type, for a path that doesn't exist" do
+      assert :file.read_link_info("nonexistent", [:time]) == {:error, :enoent}
+    end
+
+    test "options that aren't a list, before a term that can't be a path" do
+      expected_msg = build_function_clause_error_msg(":file.read_link_info/2", [1, :raw])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.read_link_info(1, :raw)
+      end
+    end
+
+    test "improper list of options", %{path: path} do
+      expected_msg = build_argument_error_msg(2, "not a proper list")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        :file.read_link_info(path, [:a | :b])
+      end
+    end
+
+    test "improper list of options with a time option before its tail", %{path: path} do
+      opts = [:raw, {:time, :universal} | :b]
+
+      assert {:ok, info} = :file.read_link_info(path, opts)
+      assert file_info(info, :mtime) == @modified_at
+    end
+
+    test "improper list of options with raw and no time option", %{path: path} do
+      expected_msg =
+        build_function_clause_error_msg(":prim_file.proplist_get_value/3", [:time, :b, :local])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.read_link_info(path, [:raw | :b])
+      end
+    end
+
+    test "improper list of options, with a term that can't be a path" do
+      assert :file.read_link_info(1, [:raw | :b]) == {:error, :badarg}
+    end
+  end
+
+  describe "read_link/1" do
+    @tag :skip_on_windows
+    test "binary path of a file" do
+      assert :file.read_link("mix.exs") == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "charlist path of a file" do
+      assert :file.read_link(~c"mix.exs") == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "atom path of a file" do
+      assert :file.read_link(:"mix.exs") == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "deep list path of a file" do
+      assert :file.read_link([~c"mi", [~c"x.e", :xs]]) == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "improper list path of a file, with an atom tail" do
+      assert :file.read_link([:mix | :".exs"]) == {:error, :einval}
     end
 
     test "binary path that isn't valid UTF-8" do
@@ -270,6 +700,103 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
     test "term that can't be a path" do
       assert :file.read_link(1) == {:error, :badarg}
+    end
+  end
+
+  describe "read_link_all/1" do
+    @tag :skip_on_windows
+    test "binary path of a file" do
+      assert :file.read_link_all("mix.exs") == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "charlist path of a file" do
+      assert :file.read_link_all(~c"mix.exs") == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "atom path of a file" do
+      assert :file.read_link_all(:"mix.exs") == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "deep list path of a file" do
+      assert :file.read_link_all([~c"mi", [~c"x.e", :xs]]) == {:error, :einval}
+    end
+
+    @tag :skip_on_windows
+    test "improper list path of a file, with an atom tail" do
+      assert :file.read_link_all([:mix | :".exs"]) == {:error, :einval}
+    end
+
+    test "binary path that isn't valid UTF-8" do
+      assert :file.read_link_all(<<255>>) == {:error, :enoent}
+    end
+
+    test "empty binary" do
+      assert :file.read_link_all("") == {:error, :enoent}
+    end
+
+    test "empty list" do
+      assert :file.read_link_all([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character" do
+      assert :file.read_link_all("a\0b") == {:error, :badarg}
+    end
+
+    test "charlist with a null character" do
+      assert :file.read_link_all(~c"a\0b") == {:error, :badarg}
+    end
+
+    test "atom with a null character" do
+      assert :file.read_link_all(:"a\0b") == {:error, :badarg}
+    end
+
+    test "list with an integer that isn't a code point" do
+      assert :file.read_link_all([0xD800]) == {:error, :badarg}
+    end
+
+    test "list with a binary" do
+      assert :file.read_link_all(["a"]) == {:error, :badarg}
+    end
+
+    test "improper list with an integer tail" do
+      assert :file.read_link_all([97 | 98]) == {:error, :badarg}
+    end
+
+    test "bitstring that isn't a binary" do
+      assert :file.read_link_all(<<5::size(3)>>) == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.read_link_all(1) == {:error, :badarg}
+    end
+  end
+
+  describe "set_cwd/1" do
+    test "current directory" do
+      assert :file.set_cwd(".") == :ok
+    end
+
+    test "file", %{path: path} do
+      assert :file.set_cwd(path) == {:error, :enotdir}
+    end
+
+    test "path that doesn't exist" do
+      assert :file.set_cwd("nonexistent") == {:error, :enoent}
+    end
+
+    test "empty path" do
+      assert :file.set_cwd("") == {:error, :enoent}
+    end
+
+    test "binary path that isn't valid UTF-8" do
+      assert :file.set_cwd(<<255>>) == {:error, :no_translation}
+    end
+
+    test "term that can't be a path" do
+      assert :file.set_cwd(1) == {:error, :badarg}
     end
   end
 end

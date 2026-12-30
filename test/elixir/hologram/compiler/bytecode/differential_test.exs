@@ -1469,9 +1469,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:filename, tmp_dir,
       args: filename_args(),
       known: %{
-        # matches {ok, Cwd} against file:get_cwd/0, which gives {error, enoent} on the client, as it
-        # has no file system
-        {:absname, 1} => "#1532",
+        # starts at the working directory, which is "/" on the client
+        {:absname, 1} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 2} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
@@ -1488,31 +1487,30 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     # The run calls each function on the BEAM too, even a skipped one, and these create the directories
     # they're given.
     writing = [ensure_dir: 1, ensure_path: 1]
-    only = :filelib.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ writing)
+
+    # These call file ports that wait for a promise, which the run can't do yet (#1532).
+    waiting = [
+      file_size: 1,
+      find_file: 2,
+      find_file: 3,
+      find_source: 1,
+      find_source: 2,
+      find_source: 3,
+      fold_files: 5,
+      is_dir: 1,
+      is_file: 1,
+      is_regular: 1,
+      last_modified: 1,
+      wildcard: 1,
+      wildcard: 2
+    ]
+
+    not_run = [module_info: 0, module_info: 1] ++ writing ++ waiting
 
     assert_runs_like_beam_in_both_modes(:filelib, tmp_dir,
-      only: only,
+      only: :filelib.module_info(:exports) -- not_run,
       args: filelib_args(),
-      other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
-      skipped: [
-        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
-        # client lacks (#1532)
-        find_file: 2,
-        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
-        # or ordsets:new/0, which the run doesn't compile
-        find_source: 1,
-        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
-        # or ordsets:new/0, which the run doesn't compile
-        find_source: 2,
-        # every call that doesn't raise reaches file:list_dir/1, which the client lacks (#1532)
-        fold_files: 5,
-        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
-        # client lacks (#1532)
-        wildcard: 1,
-        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
-        # client lacks (#1532)
-        wildcard: 2
-      ]
+      other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util]
     )
   end
 

@@ -2,6 +2,9 @@
 
 import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
+import Erlang from "./erlang.mjs";
+import Erlang_Lists from "./lists.mjs";
+import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -10,21 +13,18 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_File = {
-  // Tells whether the term is a path: a binary, an atom, or a deep list of code points and atoms,
-  // without null characters.
-  // TODO: remove it if read_file_info/1 and read_link/1 go back to their compiled form (#1532).
-  // Start _is_path/1
-  "_is_path/1": (term) => {
-    if (Type.isBinary(term)) {
-      return !Bitstring.toBytes(term).includes(0);
-    }
-
+  // Gives the characters of a path that is an atom or a deep list of integers and atoms, as a JS array
+  // of numbers, which may not be code points. Returns null for any other term. It's file_name/1 of the
+  // file module, apart from binaries.
+  // Start _name_chars/1
+  "_name_chars/1": (term) => {
     if (!Type.isAtom(term) && !Type.isList(term)) {
-      return false;
+      return null;
     }
 
     // The walk doesn't recurse, as a path can nest deeper than the JS stack allows.
     const pending = [term];
+    const chars = [];
 
     while (pending.length > 0) {
       const item = pending.pop();
@@ -34,31 +34,154 @@ const Erlang_File = {
 
         // The tail of an improper list can only be an atom.
         if (!Type.isProperList(item) && !Type.isAtom(items.at(-1))) {
-          return false;
+          return null;
         }
 
-        for (const nestedItem of items) {
-          pending.push(nestedItem);
+        // The first item is taken first.
+        for (let i = items.length - 1; i >= 0; --i) {
+          pending.push(items[i]);
         }
       } else if (Type.isAtom(item)) {
-        if (Type.atomToString(item).includes("\0")) {
-          return false;
+        for (const char of Type.atomToString(item)) {
+          chars.push(char.codePointAt(0));
         }
       } else if (Type.isInteger(item)) {
-        const codePoint = Type.integerToNumber(item);
-
-        if (codePoint === 0 || !Bitstring.isUnicodeScalarValue(codePoint)) {
-          return false;
-        }
+        chars.push(Type.integerToNumber(item));
       } else {
-        return false;
+        return null;
       }
     }
 
-    return true;
+    return chars;
   },
-  // End _is_path/1
+  // End _name_chars/1
   // Deps: []
+
+  // Gives the path as a JS string, in which a lone surrogate stands for a byte that isn't valid UTF-8.
+  // Returns null for a term that isn't a path without null characters, for which the file module gives
+  // badarg.
+  // Start _path_text/1
+  "_path_text/1": (term) => {
+    if (Type.isBinary(term)) {
+      const text = Bitstring.toJoinableText(term);
+
+      return text.includes("\0") ? null : text;
+    }
+
+    const chars = Erlang_File["_name_chars/1"](term);
+
+    if (
+      chars === null ||
+      chars.some((char) => char === 0 || !Bitstring.isUnicodeScalarValue(char))
+    ) {
+      return null;
+    }
+
+    return chars.map((char) => String.fromCodePoint(char)).join("");
+  },
+  // End _path_text/1
+  // Deps: [:file._name_chars/1]
+
+  // Calls the function with the path's text, or gives the error of a path that can't name anything.
+  // Start _with_path/2
+  "_with_path/2": async (path, fun) => {
+    const text = Erlang_File["_path_text/1"](path);
+
+    if (text === null || text === "") {
+      const reason = text === null ? "badarg" : "enoent";
+
+      return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+    }
+
+    return fun(text);
+  },
+  // End _with_path/2
+  // Deps: [:file._path_text/1]
+
+  // Reads the info of a file for read_file_info/2 and read_link_info/2, as there are no links. The name
+  // of the one that called it is given as a JS string. The options are a list, maybe an improper one.
+  // Start _read_info/3
+  "_read_info/3": (functionName, path, opts) => {
+    // On the BEAM the public function itself makes the calls below.
+    Interpreter.markTailCall();
+
+    const error = (reason) =>
+      Type.tuple([Type.atom("error"), Type.atom(reason)]);
+
+    if (Erlang_File["_path_text/1"](path) === null) {
+      return Promise.resolve(error("badarg"));
+    }
+
+    // Any path works the same with and without the raw option, but an improper list raises here.
+    Erlang_Lists["member/2"](Type.atom("raw"), opts);
+
+    // The first time option counts, as in prim_file:proplist_get_value/3.
+    const items = Type.listToArray(opts);
+    const tail = Type.isProperList(opts) ? null : items.pop();
+
+    const option = items.find(
+      (item) =>
+        Interpreter.isStrictlyEqual(item, Type.atom("time")) ||
+        (Type.isTuple(item) &&
+          Type.tupleSize(item) === 2 &&
+          Interpreter.isStrictlyEqual(
+            Type.tupleGet(item, 0),
+            Type.atom("time"),
+          )),
+    );
+
+    if (option === undefined && tail !== null) {
+      Interpreter.raiseFunctionClauseError(
+        "prim_file",
+        "proplist_get_value",
+        3,
+        [Type.atom("time"), tail, Type.atom("local")],
+        {module: "prim_file", function: functionName, arityOrArgs: 2},
+      );
+    }
+
+    let timeType = Type.atom("local");
+
+    if (option !== undefined) {
+      timeType = Type.isTuple(option)
+        ? Type.tupleGet(option, 1)
+        : Type.boolean(true);
+    }
+
+    const timeTypeName = Type.isAtom(timeType)
+      ? Type.atomToString(timeType)
+      : null;
+
+    return Erlang_File["_with_path/2"](path, async (text) => {
+      const result = await ERTS.fileSystem.info(text);
+      const [status, info] = Type.tupleToArray(result);
+
+      if (Type.atomToString(status) === "error" || timeTypeName === "posix") {
+        return result;
+      }
+
+      if (timeTypeName !== "local" && timeTypeName !== "universal") {
+        return error("badarg");
+      }
+
+      const fields = Type.tupleToArray(info).map((field, index) => {
+        // The times of the last access, modification and change.
+        if (index < 4 || index > 6) {
+          return field;
+        }
+
+        const time = Erlang["posixtime_to_universaltime/1"](field);
+
+        return timeTypeName === "local"
+          ? Erlang["universaltime_to_localtime/1"](time)
+          : time;
+      });
+
+      return Type.tuple([status, Type.tuple(fields)]);
+    });
+  },
+  // End _read_info/3
+  // Deps: [:erlang.posixtime_to_universaltime/1, :erlang.universaltime_to_localtime/1, :file._path_text/1, :file._with_path/2, :lists.member/2]
 
   // Gives the result of format_error/1 for a reason with a line, from the text that the format_error/1
   // of the reason's module gave. The scheduler's block for format_error/1 calls it too.
@@ -292,6 +415,17 @@ const Erlang_File = {
   // End _write_term/1
   // Deps: []
 
+  // Start altname/1
+  // Only Windows has short names of files.
+  "altname/1": async (path) => {
+    const reason =
+      Erlang_File["_path_text/1"](path) === null ? "badarg" : "enotsup";
+
+    return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  },
+  // End altname/1
+  // Deps: [:file._path_text/1]
+
   // Ported for the bundle size: compiled, it brings in io_lib:format/2, which only the reasons with a
   // line need, to every page that can raise a File.Error.
   // Start format_error/1
@@ -369,38 +503,197 @@ const Erlang_File = {
   // Deps: [:erl_posix_msg.message/1, :file._join_line/2, :file._write_term/1]
 
   // Start get_cwd/0
-  // The browser has no file system yet, so it has no working directory either.
-  // TODO: give the client's working directory, once it has a file system (#1532).
-  "get_cwd/0": () => Type.tuple([Type.atom("error"), Type.atom("enoent")]),
+  "get_cwd/0": () =>
+    Type.tuple([
+      Type.atom("ok"),
+      Type.charlist(ERTS.fileSystem.workingDirectory),
+    ]),
   // End get_cwd/0
   // Deps: []
+
+  // Start get_cwd/1
+  // Only Windows has drives.
+  "get_cwd/1": (drive) => {
+    const chars = Erlang_File["_name_chars/1"](drive);
+
+    const isLetter = (char) =>
+      (char >= 65 && char <= 90) || (char >= 97 && char <= 122);
+
+    let reason = "einval";
+
+    if (chars === null || chars.length === 0) {
+      reason = "badarg";
+    } else if (chars.length === 2 && isLetter(chars[0]) && chars[1] === 58) {
+      reason = "enotsup";
+    }
+
+    return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  },
+  // End get_cwd/1
+  // Deps: [:file._name_chars/1]
+
+  // Start list_dir/1
+  "list_dir/1": (path) =>
+    Erlang_File["_with_path/2"](path, (text) =>
+      ERTS.fileSystem.listDirectory(text),
+    ),
+  // End list_dir/1
+  // Deps: [:file._with_path/2]
+
+  // Start list_dir_all/1
+  // The same as list_dir/1, since each name in the client's file system is valid Unicode.
+  "list_dir_all/1": (path) =>
+    Erlang_File["_with_path/2"](path, (text) =>
+      ERTS.fileSystem.listDirectory(text),
+    ),
+  // End list_dir_all/1
+  // Deps: [:file._with_path/2]
 
   // Start native_name_encoding/0
   "native_name_encoding/0": () => Type.atom("utf8"),
   // End native_name_encoding/0
   // Deps: []
 
-  // Start read_file_info/1
-  // The browser has no file system yet, so no path exists.
-  // TODO: read the info from the client's file system, once it has one (#1532).
-  "read_file_info/1": (filename) => {
-    const reason = Erlang_File["_is_path/1"](filename) ? "enoent" : "badarg";
-
-    return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  // Start open/2
+  // TODO: open the file (#3184).
+  // It raises, since an error tuple would make File.stream!/2 fail with a confusing message.
+  "open/2": (_path, _modes) => {
+    throw new HologramInterpreterError(
+      "file:open/2, which File.open/2 and File.stream!/2 call, isn't supported on the client yet",
+      {isUnported: true},
+    );
   },
+  // End open/2
+  // Deps: []
+
+  // Start read_file/1
+  "read_file/1": (path) =>
+    Erlang_File["_with_path/2"](path, (text) => ERTS.fileSystem.readFile(text)),
+  // End read_file/1
+  // Deps: [:file._with_path/2]
+
+  // Start read_file/2
+  "read_file/2": (path, opts) => {
+    if (!Type.isList(opts)) {
+      Interpreter.raiseFunctionClauseError("file", "read_file", 2, [
+        path,
+        opts,
+      ]);
+    }
+
+    const items = Type.listToArray(opts);
+    const tail = Type.isProperList(opts) ? null : items.pop();
+
+    // The BEAM checks the options the way it checks paths, so it takes such a tuple for an error.
+    const error = items.find(
+      (item) =>
+        Type.isTuple(item) &&
+        Type.tupleSize(item) === 2 &&
+        Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom("error")),
+    );
+
+    if (error !== undefined) {
+      return Promise.resolve(error);
+    }
+
+    if (tail !== null) {
+      Interpreter.raiseFunctionClauseError("file", "check_args", 1, [tail], {
+        function: "read_file",
+        arityOrArgs: 2,
+      });
+    }
+
+    return Erlang_File["_with_path/2"](path, (text) =>
+      ERTS.fileSystem.readFile(text),
+    );
+  },
+  // End read_file/2
+  // Deps: [:file._with_path/2]
+
+  // Start read_file_info/1
+  // No file is open on the client, so a PID or a file descriptor isn't one.
+  "read_file_info/1": (path) =>
+    Erlang_File["_read_info/3"]("read_file_info", path, Type.list()),
   // End read_file_info/1
-  // Deps: [:file._is_path/1]
+  // Deps: [:file._read_info/3]
+
+  // Start read_file_info/2
+  "read_file_info/2": (path, opts) => {
+    if (!Type.isList(opts)) {
+      Interpreter.raiseFunctionClauseError("file", "read_file_info", 2, [
+        path,
+        opts,
+      ]);
+    }
+
+    return Erlang_File["_read_info/3"]("read_file_info", path, opts);
+  },
+  // End read_file_info/2
+  // Deps: [:file._read_info/3]
 
   // Start read_link/1
-  // The browser has no file system yet, so no path exists.
-  // TODO: read the link from the client's file system, once it has one (#1532).
-  "read_link/1": (filename) => {
-    const reason = Erlang_File["_is_path/1"](filename) ? "enoent" : "badarg";
+  // The client has no links, so nothing that a path leads to is one. It doesn't look whether there is
+  // anything, as code that can't wait calls it too, like Path.safe_relative/2 in a template. So a path
+  // that leads nowhere gives einval, not enoent, enotdir or enametoolong.
+  // TODO: read the link, once the client has links (#3188).
+  "read_link/1": (path) => {
+    const text = Erlang_File["_path_text/1"](path);
+    let reason = "einval";
+
+    if (text === null) {
+      reason = "badarg";
+    } else if (text === "" || !text.isWellFormed()) {
+      reason = "enoent";
+    }
 
     return Type.tuple([Type.atom("error"), Type.atom(reason)]);
   },
   // End read_link/1
-  // Deps: [:file._is_path/1]
+  // Deps: [:file._path_text/1]
+
+  // Start read_link_all/1
+  "read_link_all/1": (path) => Erlang_File["read_link/1"](path),
+  // End read_link_all/1
+  // Deps: [:file.read_link/1]
+
+  // Start read_link_info/1
+  "read_link_info/1": (path) =>
+    Erlang_File["_read_info/3"]("read_link_info", path, Type.list()),
+  // End read_link_info/1
+  // Deps: [:file._read_info/3]
+
+  // Start read_link_info/2
+  "read_link_info/2": (path, opts) => {
+    if (!Type.isList(opts)) {
+      Interpreter.raiseFunctionClauseError("file", "read_link_info", 2, [
+        path,
+        opts,
+      ]);
+    }
+
+    return Erlang_File["_read_info/3"]("read_link_info", path, opts);
+  },
+  // End read_link_info/2
+  // Deps: [:file._read_info/3]
+
+  // Start set_cwd/1
+  "set_cwd/1": (path) => {
+    // The BEAM has a reason of its own for a binary that isn't valid UTF-8.
+    if (Type.isBinary(path) && Bitstring.toText(path) === false) {
+      return Promise.resolve(
+        Type.tuple([Type.atom("error"), Type.atom("no_translation")]),
+      );
+    }
+
+    return Erlang_File["_with_path/2"](path, async (text) => {
+      const result = await ERTS.fileSystem.setWorkingDirectory(text);
+      const status = Type.tupleGet(result, 0);
+
+      return Type.atomToString(status) === "ok" ? status : result;
+    });
+  },
+  // End set_cwd/1
+  // Deps: [:file._with_path/2]
 };
 
 export default Erlang_File;

@@ -1,5 +1,6 @@
 "use strict";
 
+import {File as NodeFile} from "node:buffer";
 import {setTimeout as delay} from "node:timers/promises";
 import v8 from "node:v8";
 import vm from "node:vm";
@@ -1031,8 +1032,9 @@ export function inspectJs(term) {
   return term;
 }
 
-// jsdom has no OPFS. A directory held in memory: a read finds the files the test put in it,
-// and a write commits when it closes, or, with commits held, when the test settles it.
+// jsdom has no OPFS. The root directory held in memory: a read finds the files the test put in it,
+// and a write commits when it closes, or, with commits held, when the test settles it. A file is a
+// string, a byte array or a File, by its name, and a directory is a Map of its own entries.
 export function installOpfs({holdCommits = false} = {}) {
   const opfs = {
     commits: [],
@@ -1041,10 +1043,25 @@ export function installOpfs({holdCommits = false} = {}) {
     writables: [],
   };
 
-  const directory = {
+  const directoryHandle = (entries) => ({
+    getDirectoryHandle: async (name) => {
+      if (!entries.has(name)) {
+        throw new DOMException("Directory not found", "NotFoundError");
+      }
+
+      if (!(entries.get(name) instanceof Map)) {
+        throw new DOMException("Not a directory", "TypeMismatchError");
+      }
+
+      return directoryHandle(entries.get(name));
+    },
     getFileHandle: async (name, {create = false} = {}) => {
-      if (!create && !opfs.files.has(name)) {
+      if (!create && !entries.has(name)) {
         throw new DOMException("File not found", "NotFoundError");
+      }
+
+      if (entries.get(name) instanceof Map) {
+        throw new DOMException("Not a file", "TypeMismatchError");
       }
 
       return {
@@ -1054,7 +1071,7 @@ export function installOpfs({holdCommits = false} = {}) {
           const writable = {
             close: () => {
               const commit = () => {
-                opfs.files.set(name, content);
+                entries.set(name, content);
                 opfs.commits.push(writable);
               };
 
@@ -1084,14 +1101,21 @@ export function installOpfs({holdCommits = false} = {}) {
 
           return writable;
         },
-        getFile: async () => ({text: async () => opfs.files.get(name)}),
+        getFile: async () => {
+          const file = entries.get(name);
+
+          return file instanceof NodeFile ? file : new NodeFile([file], name);
+        },
       };
     },
-  };
+    keys: async function* () {
+      yield* entries.keys();
+    },
+  });
 
   Object.defineProperty(navigator, "storage", {
     configurable: true,
-    value: {getDirectory: async () => directory},
+    value: {getDirectory: async () => directoryHandle(opfs.files)},
   });
 
   return opfs;

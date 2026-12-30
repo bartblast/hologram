@@ -17,6 +17,7 @@ import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
+import FileSystem from "./file_system.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
@@ -80,6 +81,12 @@ export default class ERTS {
   // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
   static get etsTables() {
     return EtsTables;
+  }
+
+  // The client's files, behind the ports of the file module.
+  // Lazy getter for the same reason as regex: file system -> bitstring -> erts is a module cycle.
+  static get fileSystem() {
+    return FileSystem;
   }
 
   // Entries are released once no ref for them is in memory (see RefTable).
