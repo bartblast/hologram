@@ -404,7 +404,9 @@ export function knownStarts(ast, startFlags) {
 
   // PCRE2 looks into the group itself, so into a negative lookahead and a condition too.
   // It gives up at a lookbehind.
-  const visitOptionalGroup = ({item, max, mode}, flags) => {
+  const visitOptionalGroup = (node, flags) => {
+    const {item} = node;
+
     if (item.type !== "conditional") {
       return item.content === undefined || looksBack(item)
         ? null
@@ -416,28 +418,33 @@ export function knownStarts(ast, startFlags) {
           );
     }
 
-    const {assertion} = item.condition;
+    const content = lastCopyContent(node);
 
-    // PCRE2 puts a condition repeated with *+ in another group
-    if (assertion === undefined || (max === null && mode === "possessive")) {
-      return null;
-    }
-
-    const [yes, ...rest] = listBranches(item);
-
-    return visit(
-      {
-        type: "alternation",
-        branches: [
-          {type: "concatenation", items: [assertion, ...listItems(yes)]},
-          ...rest,
-        ],
-      },
-      flags,
-    );
+    return content === null ? null : visit(content, flags);
   };
 
   return visit(ast, startFlags) === true ? {hasCr, hasLf} : null;
+}
+
+// Returns what PCRE2 looks into for the last optional copy of a repeated condition: its branches,
+// with the assertion as the first item of the first one. Returns null when it gives up there,
+// at a condition that isn't an assertion, or at one repeated with *+, which is in another group.
+export function lastCopyContent({item, max, mode}) {
+  const {assertion} = item.condition;
+
+  if (assertion === undefined || (max === null && mode === "possessive")) {
+    return null;
+  }
+
+  const [yes, ...rest] = listBranches(item);
+
+  return {
+    type: "alternation",
+    branches: [
+      {type: "concatenation", items: [assertion, ...listItems(yes)]},
+      ...rest,
+    ],
+  };
 }
 
 // Returns the branches of a group. Any other item counts as one branch, and so does

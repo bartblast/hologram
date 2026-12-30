@@ -2730,6 +2730,35 @@ describe("RegexInterpreter", () => {
         ]);
       });
 
+      it("looks into an optional conditional when its condition is an assertion", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?(?=b)\\d)?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?(?=b)\\d)*?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?(?<=b)\\d)?[a\n]", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?(?!b)\\d)?+[a\n]", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d|e)*[a\n]", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("tries the starts when a conditional that PCRE2 doesn't look into comes first", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d)[a\n]", "bcab", null],
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d){0,2}[a\n]", "bcab", null],
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d)*+[a\n]", "bcab", null],
+          ["(x)?(?<=(*COMMIT)c)(?(1)\\d)?a?b", "bcab", null],
+        ]);
+      });
+
+      it("counts the groups in an optional conditional", () => {
+        const source = (count) =>
+          `(?<=(*COMMIT)c)(?(?=\\b)${"(?:\\b)".repeat(count)}\\d)?a?b`;
+
+        assertMatches([
+          [source(900), "bcab", [2, 4]],
+          [source(1_000), "bcab", null],
+        ]);
+      });
+
       it("tries the starts when an optional lookbehind comes first", () => {
         assertMatches([["(?<=(*COMMIT)c|b)(?<!z)?+(?:a|b)", "bcab", null]]);
       });

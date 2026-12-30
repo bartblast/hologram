@@ -22,6 +22,7 @@ import {
 
 import {
   isEmptyNegativeLookahead,
+  lastCopyContent,
   looksBack,
   startLetters,
 } from "./regex_crlf_starts.mjs";
@@ -156,9 +157,14 @@ const catchAnyThen = () => isThen;
 // Returns how many groups PCRE2 enters at most to find what the node can start with. A group
 // repeated up to n times is compiled as n copies, with each optional one but the last in one
 // more group, and a possessive repeat can add a group around them all. PCRE2 doesn't enter
-// a conditional.
-const countGroups = ({branches, content, item, items, max, min, mode}) => {
-  const child = content ?? item;
+// a conditional, except for some optional ones, see optionalConditionContent().
+const countGroups = (node) => {
+  const {branches, content, item, items, max, min, mode} = node;
+  const conditionContent = optionalConditionContent(node);
+
+  const child =
+    content ?? (conditionContent === null ? item : {content: conditionContent});
+
   const children = branches ?? items ?? (child === undefined ? [] : [child]);
   const count = children.reduce((sum, node) => sum + countGroups(node), 0);
 
@@ -209,6 +215,19 @@ const isWordBoundary = ({kind}) =>
 
 const listItems = (node) =>
   node.type === "concatenation" ? node.items : [node];
+
+// Returns the content of a conditional that PCRE2 looks into to find what a match can start with,
+// or null for any other node. It does that only for one repeated with ? or *, whose condition is
+// an assertion.
+const optionalConditionContent = (node) => {
+  const {item, max, min} = node;
+
+  return item?.type === "conditional" &&
+    min === 0 &&
+    (max === 1 || max === null)
+    ? lastCopyContent(node)
+    : null;
+};
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
@@ -3457,7 +3476,11 @@ export default class RegexInterpreter {
 
         if (min === 0 && $.#isCaseSet(item, state)) return "can";
 
-        const result = $.#startState(item, state, position);
+        const result = $.#startState(
+          optionalConditionContent(node) ?? item,
+          state,
+          position,
+        );
 
         return result === "cannot" && min === 0 ? "empty" : result;
       }
