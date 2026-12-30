@@ -1403,6 +1403,10 @@ defmodule Hologram.Controller do
 
     maybe_await_page_bundle(page_module)
 
+    # Read before the render: a render that read the registries before a live reload batch and ended
+    # after it names the old bundles, and must not count as current.
+    asset_versions = maybe_read_asset_versions(renderer_opts[:initial_page?])
+
     # A save during the wait can leave the dev database out of step after the router checked it, so
     # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
     if DevNotice.paused?() do
@@ -1413,7 +1417,7 @@ defmodule Hologram.Controller do
         page_module,
         params,
         client_claimed_sub_keys,
-        Keyword.put(renderer_opts, :started_at, started_at),
+        Keyword.merge(renderer_opts, asset_versions: asset_versions, started_at: started_at),
         build_response
       )
     end
@@ -2009,7 +2013,7 @@ defmodule Hologram.Controller do
     maybe_note_page_rendered(
       renderer_opts[:instance_id],
       page_module,
-      renderer_opts[:initial_page?]
+      renderer_opts[:asset_versions]
     )
 
     {subscriptions, sub_receipt_adds, sub_receipt_drops} =
@@ -2540,17 +2544,25 @@ defmodule Hologram.Controller do
   defp maybe_mint_replica(response, _payload, _session_id, _user_id), do: response
 
   # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
-  # it rendered last. A first page also renders the tab's document, which loads the app's assets, so
-  # live reload can tell the tab about an asset change it missed. The document is noted after the
-  # page: live reload keeps a tab's document only while it keeps the tab's page.
-  defp maybe_note_page_rendered(nil, _page_module, _initial_page?), do: :ok
+  # it rendered last. A first page also renders the tab's document, which loads the app's assets and
+  # Hologram's bundles, so live reload can tell the tab about a change to them it missed. It is noted
+  # with the versions read before the render, which only a first page has (see
+  # maybe_read_asset_versions/1), and after the page: live reload keeps a tab's document only while it
+  # keeps the tab's page.
+  defp maybe_note_page_rendered(nil, _page_module, _asset_versions), do: :ok
 
-  defp maybe_note_page_rendered(instance_id, page_module, initial_page?) do
+  defp maybe_note_page_rendered(instance_id, page_module, asset_versions) do
     if Hologram.env() == :dev do
       LiveReload.page_rendered(instance_id, page_module)
 
-      if initial_page?, do: LiveReload.document_rendered(instance_id)
+      LiveReload.document_rendered(instance_id, asset_versions)
     end
+  end
+
+  # The versions of the app's assets and Hologram's bundles the tab's document is noted with (see
+  # maybe_note_page_rendered/3), nil outside dev and for a page that renders no document.
+  defp maybe_read_asset_versions(initial_page?) do
+    if initial_page? && Hologram.env() == :dev, do: LiveReload.asset_versions()
   end
 
   # Stamped ahead of the announcement, so that the streams hearing of a change and the response

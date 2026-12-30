@@ -59,6 +59,26 @@ defmodule Hologram.LiveReloadTest do
     assert_receive {:reload, :all}, @asset_debounce_delay + 500
   end
 
+  # Has the started live reload process run a pass that builds the given bundles in one batch, and
+  # waits for the tabs to be told. The function runs in the pass before the batch.
+  defp build_bundles(pid, built, before_batch \\ fn -> :ok end) do
+    expect(LiveReloadMock, :reload, fn _file_path, _endpoint, opts ->
+      before_batch.()
+      Keyword.fetch!(opts, :bundles_built).(built)
+      :ok
+    end)
+
+    send(pid, {:debounced_reload, @file_path})
+
+    assert_receive {:reload, :all}
+    assert_receive :compiled
+  end
+
+  # Notes the tab's document as one rendered now.
+  defp render_document(instance_id) do
+    LiveReload.document_rendered(instance_id, LiveReload.asset_versions())
+  end
+
   defp static_dir_and_watched_dirs(project_dir) do
     File.cd!(project_dir, fn ->
       {LiveReload.watched_static_dir(), LiveReload.watcher_opts({:unix, :linux})[:dirs]}
@@ -550,9 +570,9 @@ defmodule Hologram.LiveReloadTest do
 
     test "forgets the document of a tab it forgets" do
       LiveReload.page_rendered("instance-1", Module1)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       LiveReload.page_rendered("instance-2", Module2)
-      LiveReload.document_rendered("instance-2")
+      render_document("instance-2")
 
       long_ago = System.monotonic_time(:millisecond) - 60_000
 
@@ -599,11 +619,45 @@ defmodule Hologram.LiveReloadTest do
     end
   end
 
-  describe "document_rendered/1" do
+  describe "asset_versions/0" do
+    test "returns the CSS version and the reload version" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      :sys.replace_state(pid, &%{&1 | css_version: 3, reload_version: 2})
+
+      assert LiveReload.asset_versions() == {3, 2}
+    end
+
+    test "returns nil when live reload is not running" do
+      wait_for_process_cleanup(LiveReload)
+
+      assert LiveReload.asset_versions() == nil
+    end
+  end
+
+  describe "document_rendered/2" do
     test "does nothing when live reload is not running" do
       wait_for_process_cleanup(LiveReload)
 
-      assert LiveReload.document_rendered("instance-1") == :ok
+      assert LiveReload.document_rendered("instance-1", {1, 0}) == :ok
+    end
+
+    test "records the given versions" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      LiveReload.document_rendered("instance-1", {3, 2})
+
+      assert :sys.get_state(pid).document_versions == %{"instance-1" => {3, 2}}
+    end
+
+    test "records nothing when the versions are nil" do
+      wait_for_process_cleanup(LiveReload)
+      pid = start_supervised!({LiveReload, watch?: false})
+
+      assert LiveReload.document_rendered("instance-1", nil) == :ok
+      assert :sys.get_state(pid).document_versions == %{}
     end
   end
 
@@ -629,7 +683,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a stream of a tab whose document rendered before a CSS change is sent it", %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -639,7 +693,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a stream of a tab whose document rendered after it is not", %{pid: pid} do
       change_css(pid)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
 
       LiveReload.replay_asset_change(self(), "instance-1")
 
@@ -647,7 +701,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a stream of a tab rendered with no change since is not" do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
 
       LiveReload.replay_asset_change(self(), "instance-1")
 
@@ -661,7 +715,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a change is sent again to the tab's next stream", %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -673,7 +727,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a stream of a tab whose document rendered before a change other than CSS is sent a reload",
          %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_js(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -682,7 +736,7 @@ defmodule Hologram.LiveReloadTest do
     end
 
     test "a reload is sent again to the tab's next stream", %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_js(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -692,9 +746,20 @@ defmodule Hologram.LiveReloadTest do
       assert_receive {:reload, :all}
     end
 
+    test "a stream of a tab whose document read its versions before a change, and was noted after it, is sent a reload",
+         %{pid: pid} do
+      versions = LiveReload.asset_versions()
+      change_js(pid)
+      LiveReload.document_rendered("instance-1", versions)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
     test "a stream of a tab whose document rendered after it is sent no reload", %{pid: pid} do
       change_js(pid)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
 
       LiveReload.replay_asset_change(self(), "instance-1")
 
@@ -733,7 +798,7 @@ defmodule Hologram.LiveReloadTest do
 
     test "a stream of a tab whose document rendered before a CSS change and another change is sent only a reload",
          %{pid: pid} do
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
       change_js(pid)
 
@@ -746,7 +811,7 @@ defmodule Hologram.LiveReloadTest do
     test "a stream of a tab whose document rendered between a change other than CSS and a CSS change is sent only the CSS change",
          %{pid: pid} do
       change_js(pid)
-      LiveReload.document_rendered("instance-1")
+      render_document("instance-1")
       change_css(pid)
 
       LiveReload.replay_asset_change(self(), "instance-1")
@@ -1770,6 +1835,65 @@ defmodule Hologram.LiveReloadTest do
       send(pid, {:debounced_reload, @file_path})
 
       assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered before a batch with the runtime is sent a reload",
+         %{
+           pid: pid
+         } do
+      render_document("instance-1")
+      build_bundles(pid, [:runtime])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered before a batch with the chunks is sent a reload",
+         %{
+           pid: pid
+         } do
+      render_document("instance-1")
+      build_bundles(pid, [:chunks])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered before a batch with the data model is sent a reload",
+         %{
+           pid: pid
+         } do
+      render_document("instance-1")
+      build_bundles(pid, [:data_model])
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      assert_receive {:reload, :all}
+    end
+
+    test "a stream of a tab whose document rendered after a batch with the runtime is sent no reload",
+         %{pid: pid} do
+      build_bundles(pid, [:runtime])
+      render_document("instance-1")
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, :all}, 100
+    end
+
+    test "a stream of a tab whose document rendered before the cursor digest moved alone is sent no reload",
+         %{pid: pid} do
+      render_document("instance-1")
+
+      build_bundles(pid, [Page1], fn ->
+        :persistent_term.put({Policy, :cursor_digest}, @moved_cursor_digest)
+      end)
+
+      LiveReload.replay_asset_change(self(), "instance-1")
+
+      refute_receive {:reload, :all}, 100
     end
 
     test "a pass that built no bundle reloads every tab when the cursor digest moved", %{pid: pid} do

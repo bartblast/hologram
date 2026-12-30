@@ -8256,6 +8256,31 @@ defmodule Hologram.ControllerTest do
       assert :sys.get_state(pid).document_versions == %{"test-instance-id" => {1, 0}}
     end
 
+    test "in dev, has a tab whose page rendered during a live reload batch sent the reload it missed" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+      pass_ref = start_pass(pid, [])
+
+      Process.put(Module115, fn server ->
+        :ok = GenServer.call(LiveReload, {:bundles_built, [:runtime]})
+
+        # The batch reloads the registries from their dumps, which hold no test page.
+        ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+        ETS.put(ChunkRegistryStub.ets_table_name(), {:page, Module115}, [])
+
+        server
+      end)
+
+      render_page_with_instance(Module115, "test-instance-id")
+      send(pid, {pass_ref, :ok})
+
+      LiveReload.replay_asset_change(self(), "test-instance-id")
+
+      assert_receive {:reload, :all}
+    end
+
     test "in dev, does not tell live reload of a document on a later page" do
       put_hologram_env("dev")
       pid = start_live_reload()

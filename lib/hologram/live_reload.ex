@@ -96,10 +96,14 @@ defmodule Hologram.LiveReload do
     {:noreply, %{state | cursor_digest: read_cursor_digest()}}
   end
 
+  @impl GenServer
+  def handle_call(:asset_versions, _from, state) do
+    {:reply, {state.css_version, state.reload_version}, state}
+  end
+
   # Kept until the pass releases the model or ends with it held and none to follow (see
   # await_model/0). Kept rather than waited for here: the pass calls this process for each batch, so
   # a callback that blocked until the release would wait for itself.
-  @impl GenServer
   def handle_call(:await_model, from, state) do
     if Model.current_hold() != nil and (state.pass != nil or state.timer_ref != nil) do
       {:noreply, %{state | model_waiters: [from | state.model_waiters]}}
@@ -167,12 +171,19 @@ defmodule Hologram.LiveReload do
     # data model it loaded with, which no longer is the server's. So does a moved cursor digest (see
     # check_cursor_digest/1).
     cursor_digest_moved? = state.pass.cursor_digest_moved? and not state.pass.registries_reloaded?
+    shared_bundle_built? = Enum.any?([:chunks, :data_model, :runtime], &(&1 in built))
 
-    if cursor_digest_moved? or Enum.any?([:chunks, :data_model, :runtime], &(&1 in built)) do
+    if cursor_digest_moved? or shared_bundle_built? do
       broadcast_reload(:all)
     else
       broadcast_reload(pages)
     end
+
+    # A tab whose stream is not attached yet misses the broadcast, so the rebuilt bundles count as a
+    # reload version, which its stream is sent the reload for (see replay_asset_change/2). A moved
+    # cursor digest alone doesn't count (see check_cursor_digest/1).
+    reload_version =
+      if shared_bundle_built?, do: state.reload_version + 1, else: state.reload_version
 
     {released_waiters, waiters} = Map.split(state.waiters, pages)
     reply_to_waiters(released_waiters)
@@ -182,6 +193,7 @@ defmodule Hologram.LiveReload do
       | pass: %{state.pass | registries_reloaded?: true},
         pending: MapSet.difference(state.pending, MapSet.new(pages)),
         priority: state.priority -- pages,
+        reload_version: reload_version,
         waiters: waiters
     }
 
@@ -226,13 +238,8 @@ defmodule Hologram.LiveReload do
   end
 
   @impl GenServer
-  def handle_cast({:document_rendered, instance_id}, state) do
-    document_versions =
-      Map.put(
-        state.document_versions,
-        instance_id,
-        {state.css_version, state.reload_version}
-      )
+  def handle_cast({:document_rendered, instance_id, versions}, state) do
+    document_versions = Map.put(state.document_versions, instance_id, versions)
 
     {:noreply, %{state | document_versions: document_versions}}
   end
@@ -242,10 +249,10 @@ defmodule Hologram.LiveReload do
     {:noreply, %{state | open_pages: open_pages}}
   end
 
-  # A tab whose document rendered before the last change to the app's assets may hold them in an
-  # older version: the change can land while it loads or while its stream reconnects, when the tab
-  # has no stream to be told. A reload brings changed CSS in too, so a tab that missed one is sent
-  # only the reload.
+  # A tab whose document rendered before the last change to the app's assets, or to the bundles every
+  # tab loads, may hold them in an older version: the change can land while it loads or while its
+  # stream reconnects, when the tab has no stream to be told. A reload brings changed CSS in too, so
+  # a tab that missed one is sent only the reload.
   #
   # A tab live reload knows nothing of, rendered before the process started or forgotten since,
   # counts as having missed every CSS change, since a needless swap is harmless, and no reload,
@@ -441,6 +448,34 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
+  Returns the current CSS version and reload version, which tell what a document rendered from now on
+  loads (see `document_rendered/2`). A batch of bundles being taken in is waited for, so a render
+  that follows reads the registries it reloaded. Returns nil when live reload is not running or
+  doesn't answer.
+  """
+  @spec asset_versions() :: {pos_integer, non_neg_integer} | nil
+  def asset_versions do
+    case GenServer.whereis(__MODULE__) do
+      nil ->
+        nil
+
+      pid ->
+        try do
+          case GenServer.call(pid, :asset_versions) do
+            {css_version, reload_version} = versions
+            when is_integer(css_version) and is_integer(reload_version) ->
+              versions
+
+            _other ->
+              nil
+          end
+        catch
+          :exit, _reason -> nil
+        end
+    end
+  end
+
+  @doc """
   Waits while the data model is under a hold (see `Hologram.Entity.Model.hold/0`) and a live reload
   pass is coming or running, until the pass releases it, or ends with it held and none to follow.
   Returns at once when the model is under no hold, when no pass is coming or running, and when live
@@ -520,9 +555,9 @@ defmodule Hologram.LiveReload do
       # Counts the CSS changes the tabs were told about, from 1, so that a tab rendered before this
       # process started, whose CSS it can't vouch for, counts as older (see replay_asset_change/2).
       css_version: 1,
-      # The CSS version and the reload version each tab's document rendered with, by instance id,
-      # or for a tab live reload knew nothing of, the ones it counts as having when its stream first
-      # asked for a replay (see replay_asset_change/2 and prune_tabs/1).
+      # The CSS version and the reload version read before each tab's document rendered, by instance
+      # id, or for a tab live reload knew nothing of, the ones it counts as having when its stream
+      # first asked for a replay (see replay_asset_change/2 and prune_tabs/1).
       document_versions: %{},
       endpoint: endpoint,
       # The requests waiting on the data model while a pass is coming or running (see await_model/0).
@@ -540,7 +575,8 @@ defmodule Hologram.LiveReload do
       pending: MapSet.new(),
       # Pages asked for while pending, built first.
       priority: [],
-      # Counts the changes to the app's assets other than CSS, which reload every tab.
+      # Counts the changes that reload every tab: to the app's assets other than CSS, and to the
+      # bundles every tab may hold, the runtime, the data model and the chunks.
       reload_version: 0,
       # A save that arrived during the pass, which starts the next one.
       superseded_by: nil,
@@ -552,12 +588,15 @@ defmodule Hologram.LiveReload do
 
   @doc """
   Records that the tab with the given instance id rendered its document, and so loads the app's
-  assets as they are now (see `replay_asset_change/2`). Does nothing when live reload is not
-  running.
+  assets and Hologram's bundles at least as new as the given versions, which `asset_versions/0`
+  returned before the render (see `replay_asset_change/2`). Does nothing when the versions are nil,
+  and when live reload is not running.
   """
-  @spec document_rendered(String.t()) :: :ok
-  def document_rendered(instance_id) do
-    GenServer.cast(__MODULE__, {:document_rendered, instance_id})
+  @spec document_rendered(String.t(), {pos_integer, non_neg_integer} | nil) :: :ok
+  def document_rendered(_instance_id, nil), do: :ok
+
+  def document_rendered(instance_id, versions) do
+    GenServer.cast(__MODULE__, {:document_rendered, instance_id, versions})
   end
 
   @doc """
@@ -704,12 +743,12 @@ defmodule Hologram.LiveReload do
   end
 
   @doc """
-  Sends the given process the change to the app's assets that the tab with the given instance id
-  missed since its document rendered, as the message the change was broadcast as: `{:reload, :all}`
-  when an asset other than CSS changed, else `:css_changed` when CSS did. A tab live reload knows
-  nothing of, rendered before the process started or forgotten since, is sent `:css_changed` and
-  no reload, and a reload it misses later is replayed. Sends nothing when live reload is not
-  running.
+  Sends the given process the change to the app's assets or to the bundles every tab may hold that the
+  tab with the given instance id missed since its document rendered, as the message the change was
+  broadcast as: `{:reload, :all}` when an asset other than CSS changed or the runtime, the data model
+  or the chunks were rebuilt, else `:css_changed` when CSS changed. A tab live reload knows nothing
+  of, rendered before the process started or forgotten since, is sent `:css_changed` and no reload,
+  and a reload it misses later is replayed. Sends nothing when live reload is not running.
   """
   @spec replay_asset_change(pid, String.t()) :: :ok
   def replay_asset_change(pid, instance_id) do
