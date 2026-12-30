@@ -51,6 +51,7 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -95,8 +96,8 @@ describe("PageMount", () => {
     BackForward.isSessionSnapshotMoveStarted = true;
     BackForward.pageUrl = ownUrl();
 
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -110,10 +111,12 @@ describe("PageMount", () => {
     BackForward.isSessionSnapshotMoveStarted = false;
     BackForward.pagePath = originalPagePath;
     BackForward.pageUrl = null;
+    BackForward.restoreEpoch = null;
 
     Navigation.count = originalCount;
     PageEpochs.componentsEpoch = originalComponentsEpoch;
 
+    PageCodeRetry.reset();
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
   });

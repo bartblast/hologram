@@ -26,6 +26,7 @@ import {
   wireElement,
 } from "./support/page_payloads.mjs";
 
+import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
@@ -46,6 +47,7 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -91,8 +93,8 @@ describe("PageTransition", () => {
     BackForward.isSessionSnapshotMoveStarted = true;
     BackForward.pageUrl = ownUrl();
 
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -106,10 +108,12 @@ describe("PageTransition", () => {
     BackForward.isSessionSnapshotMoveStarted = false;
     BackForward.pagePath = originalPagePath;
     BackForward.pageUrl = null;
+    BackForward.restoreEpoch = null;
 
     Navigation.count = originalCount;
     PageEpochs.componentsEpoch = originalComponentsEpoch;
 
+    PageCodeRetry.reset();
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
   });
@@ -1076,15 +1080,8 @@ describe("PageTransition", () => {
       ]);
     });
 
-    // The mount is never going to run without the chunk, like without the page's bundle.
-    it("end the navigation when one fails to load", async () => {
+    it("are fetched again when one fails to load, and hold the mount until then", async () => {
       const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
-
-      const executeActionStub = sinon
-        .stub(ActionRunner, "execute")
-        .callsFake((_action) => null);
-
-      const warnStub = sinon.stub(console, "warn");
 
       try {
         await Navigation.loadNewPage(
@@ -1098,32 +1095,22 @@ describe("PageTransition", () => {
           "Failed to load script: /hologram/chunk-AAAAAAAA.js",
         );
 
-        assert.isNull(MountGate.pendingMount);
+        assert.isNotNull(MountGate.pendingMount);
+        assert.isNull(chunkScript("AAAAAAAA"));
 
-        ActionScheduler.schedule(
-          Type.actionStruct({
-            name: Type.atom("after_chunk_failure"),
-            params: Type.map(),
-            target: cid1,
-          }),
-          PageEpochs.domEpoch,
-        );
+        clock.tick(1000);
 
-        clock.tick(5000);
-
-        sinon.assert.notCalled(executeActionStub);
-        sinon.assert.calledOnce(warnStub);
+        assert.isNotNull(chunkScript("AAAAAAAA"));
       } finally {
+        PageCodeRetry.reset();
         clock.restore();
-        executeActionStub.restore();
-        warnStub.restore();
       }
     });
 
     // A navigation from the server takes over from a restore still waiting for its chunks. The
-    // chunk is the navigation's now, so its failure ends the navigation like any other chunk's,
-    // and the restore, superseded, does nothing about it.
-    it("end the navigation when one a superseded restore waited for too fails to load", async () => {
+    // chunk is the navigation's now, so it is fetched again for the navigation like any other
+    // chunk, and the restore, superseded, does nothing about its failure.
+    it("hold the mount when one a superseded restore waited for too fails to load", async () => {
       const instanceId = App.instanceId;
       const instanceToken = App.instanceToken;
 
@@ -1176,7 +1163,8 @@ describe("PageTransition", () => {
 
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        assert.isNull(MountGate.pendingMount);
+        assert.isNotNull(MountGate.pendingMount);
+        assert.isTrue(PageCodeRetry.entries.has("AAAAAAAA"));
         assert.strictEqual(App.instanceId, instanceId);
 
         // The entry's page is not asked for either: the navigation is somewhere else by now.
@@ -1273,8 +1261,8 @@ describe("PageTransition", () => {
     });
   });
 
-  // A bundle that never loads would otherwise end the navigation in silence: it never announces
-  // itself, so the mount never runs and the page on screen stays put.
+  // A bundle that never loads would otherwise leave the page unresponsive in silence: it never
+  // announces itself, so the mount never runs.
   describe("page bundle that fails to load", () => {
     beforeEach(() => {
       window.requestAnimationFrame = (callback) => callback();
@@ -1304,7 +1292,7 @@ describe("PageTransition", () => {
       );
     });
 
-    it("forgets the mount that waited for the bundle", async () => {
+    it("keeps the mount that waits for the bundle", async () => {
       await Navigation.loadNewPage("/target-fff", payloadFor("fff"));
 
       assert.isNotNull(MountGate.pendingMount);
@@ -1314,7 +1302,8 @@ describe("PageTransition", () => {
         1,
       );
 
-      assert.isNull(MountGate.pendingMount);
+      assert.isNotNull(MountGate.pendingMount);
+      assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
     });
 
     // The bundle of a page left behind by a later navigation is no longer what the mount waits
@@ -1343,7 +1332,6 @@ describe("PageTransition", () => {
         errorsRaisedLater(() => failedScript.onerror()),
         1,
       );
-      failedScript.remove();
 
       await Navigation.loadNewPage("/target-kkk", payloadFor("kkk"));
 
@@ -1352,27 +1340,34 @@ describe("PageTransition", () => {
       assert.isNotNull(MountGate.pendingMount);
     });
 
-    // The mount that would have answered for this page is never going to run, so nothing it
-    // carries can be resolved. Holding would swallow every later dispatch for the rest of the
-    // session, so the epoch is recorded dead and what belongs to it is dropped - and said.
-    it("drops a dispatch once the mount can no longer happen", async () => {
-      const clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+    describe("fetched again", () => {
+      let clock, executeActionStub, warnStub;
 
-      const executeActionStub = sinon
-        .stub(ActionRunner, "execute")
-        .callsFake((_action) => null);
-
-      const warnStub = sinon.stub(console, "warn");
-
-      try {
-        await Navigation.loadNewPage("/target-hhh", payloadFor("hhh"));
-
-        assertRaisedLater(
-          () => bundleScript("hhh").onerror(),
-          HologramRuntimeError,
-          `Failed to load script: ${bundlePath("hhh")}`,
+      // Loads the page, with a mount in place of its own.
+      const loadPage = async (pageDigest) => {
+        await Navigation.loadNewPage(
+          `/target-${pageDigest}`,
+          payloadFor(pageDigest),
         );
 
+        const mount = sinon.spy();
+        MountGate.pendingMount = mount;
+
+        return mount;
+      };
+
+      const failBundle = (pageDigest) =>
+        errorsRaisedLater(() => bundleScript(pageDigest).onerror());
+
+      const loadBundle = (pageDigest) => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: pageDigest},
+        ];
+
+        PageCode.defineLoadedScripts();
+      };
+
+      const scheduleAction = () =>
         ActionScheduler.schedule(
           Type.actionStruct({
             name: Type.atom("after_bundle_failure"),
@@ -1382,15 +1377,125 @@ describe("PageTransition", () => {
           PageEpochs.domEpoch,
         );
 
-        clock.tick(5000);
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
 
-        sinon.assert.notCalled(executeActionStub);
-        sinon.assert.calledOnce(warnStub);
-      } finally {
+        executeActionStub = sinon
+          .stub(ActionRunner, "execute")
+          .callsFake((_action) => null);
+
+        warnStub = sinon.stub(console, "warn");
+      });
+
+      afterEach(() => {
+        PageCodeRetry.reset();
         clock.restore();
         executeActionStub.restore();
         warnStub.restore();
-      }
+        ActionQueue.drain();
+      });
+
+      it("mounts the page once a later fetch gets the bundle", async () => {
+        const mount = await loadPage("lll");
+
+        failBundle("lll");
+        assert.isNull(bundleScript("lll"));
+
+        clock.tick(1000);
+        assert.isNotNull(bundleScript("lll"));
+        sinon.assert.notCalled(mount);
+
+        loadBundle("lll");
+        sinon.assert.calledOnce(mount);
+      });
+
+      it("raises the first failure only", async () => {
+        await loadPage("mmm");
+
+        assert.lengthOf(failBundle("mmm"), 1);
+
+        for (const delay of [1000, 2000, 4000]) {
+          clock.tick(delay);
+          assert.deepStrictEqual(failBundle("mmm"), []);
+        }
+      });
+
+      // The count of navigations moves with the click, and the visitor stays on this page.
+      it("goes on when the request for the page of a clicked link fails", async () => {
+        await loadPage("nnn");
+        failBundle("nnn");
+
+        Navigation.begin();
+        clock.tick(1000);
+
+        assert.isNotNull(bundleScript("nnn"));
+      });
+
+      it("ends once another page is shown", async () => {
+        await loadPage("ooo");
+        failBundle("ooo");
+        await loadPage("ppp");
+
+        clock.tick(60_000);
+
+        assert.isNull(bundleScript("ooo"));
+      });
+
+      it("holds a dispatch", async () => {
+        await loadPage("qqq");
+        failBundle("qqq");
+
+        scheduleAction();
+        clock.tick(0);
+
+        sinon.assert.notCalled(executeActionStub);
+        sinon.assert.notCalled(warnStub);
+        assert.lengthOf(ActionQueue.drain(), 1);
+      });
+
+      // The file is the same each time. The mount that would have answered for this page is never
+      // going to run, so nothing it carries can be resolved. Holding would swallow every later
+      // dispatch for the rest of the session, so the epoch is recorded dead and what belongs to it
+      // is dropped - and said.
+      it("isn't when the bundle can't run, which ends the navigation and drops a dispatch", async () => {
+        const mount = await loadPage("hhh");
+
+        assertRaisedLater(
+          () => bundleScript("hhh").onload(),
+          HologramRuntimeError,
+          `Failed to run script: ${bundlePath("hhh")}`,
+        );
+
+        assert.isNull(MountGate.pendingMount);
+        assert.equal(PageCodeRetry.entries.size, 0);
+
+        scheduleAction();
+        clock.tick(5000);
+
+        sinon.assert.notCalled(mount);
+        sinon.assert.notCalled(executeActionStub);
+        sinon.assert.calledOnce(warnStub);
+      });
+
+      it("isn't when a bundle fetched again can't run", async () => {
+        await loadPage("rrr");
+        failBundle("rrr");
+        clock.tick(1000);
+
+        const script = bundleScript("rrr");
+
+        assertRaisedLater(
+          () => script.onload(),
+          HologramRuntimeError,
+          `Failed to run script: ${bundlePath("rrr")}`,
+        );
+
+        clock.tick(60_000);
+
+        assert.isNull(MountGate.pendingMount);
+        assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+        assert.equal(bundleScript("rrr"), script);
+      });
     });
   });
 });

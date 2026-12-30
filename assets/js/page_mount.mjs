@@ -47,8 +47,13 @@ export default class PageMount {
 
   // The document's first mount, of the snapshot the start restored (see
   // BackForward.restoreStartSnapshot), or of the state the server rendered the page with, which the
-  // document carries.
+  // document carries. Nothing is mounted when the document's page was given up during the start, as
+  // when a Back or Forward found the start failed (see BackForward.handlePopstateEvent).
   static mountDocument() {
+    if (PageEpochs.isLeft(PageEpochs.latest())) {
+      return;
+    }
+
     $.mountWhenReady(false);
   }
 

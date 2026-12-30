@@ -7,6 +7,7 @@ import BootState from "../../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../../assets/js/browser_location.mjs";
 import Client from "../../../assets/js/client.mjs";
 import MountGate from "../../../assets/js/mount_gate.mjs";
+import PageCodeRetry from "../../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../../assets/js/page_epochs.mjs";
 import PageMount from "../../../assets/js/page_mount.mjs";
 import PageRender from "../../../assets/js/page_render.mjs";
@@ -125,6 +126,7 @@ export const removeBundleScripts = () => {
     .querySelectorAll("script[src^='/hologram/']")
     .forEach((script) => script.remove());
 
+  PageCodeRetry.reset();
   ScriptRegistry.statuses.clear();
   MountGate.require([]);
   MountGate.cancel();

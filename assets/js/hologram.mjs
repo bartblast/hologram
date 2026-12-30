@@ -273,8 +273,9 @@ export default class Hologram {
       await $.#init();
     }
 
-    // When one of the document's own scripts fails the mount never comes (see
-    // #loadInitialScripts), and the start has failed.
+    // When one of the document's own scripts fails, the start has failed. The mount can still come,
+    // when the script couldn't be fetched and a later fetch gets it (see
+    // PageCode.handleScriptFailure), and its first render then moves the start to rendered.
     ScriptRegistry.whenLoaded(InitialScripts.digests()).catch(() =>
       BootState.fail(),
     );

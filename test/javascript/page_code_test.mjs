@@ -14,6 +14,7 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -39,14 +40,15 @@ describe("PageCode", () => {
 
     PageCode.chunkDigests = new Set();
 
-    ScriptRegistry.failureHandler = (digest) =>
-      PageCode.handleScriptFailure(digest);
+    ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+      PageCode.handleScriptFailure(digest, path, isFetchFailure);
   });
 
   afterEach(() => {
     globalThis.Hologram.assetManifest = originalAssetManifest;
     PageCode.chunkDigests = originalChunkDigests;
     globalThis.Hologram.chunksDigest = originalChunksDigest;
+    PageCodeRetry.reset();
     ScriptRegistry.failureHandler = originalFailureHandler;
 
     ScriptRegistry.paths.clear();
@@ -387,19 +389,76 @@ describe("PageCode", () => {
       PageEpochs.deadEpochs = originalDeadEpochs;
     });
 
-    it("gives up the mount that waits for the script", () => {
-      isRestoreWaitingForStub.returns(true);
+    const path = "/hologram/chunk-AAAAAAAA.js";
 
-      MountGate.require(["AAAAAAAA"]);
-      MountGate.mountWhenReady(() => {});
-
-      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA"));
-
+    const assertMountGivenUp = () => {
       assert.isNull(MountGate.pendingMount);
 
       assert.deepStrictEqual(Array.from(PageEpochs.deadEpochs), [
         PageEpochs.latest(),
       ]);
+
+      assert.equal(PageCodeRetry.entries.size, 0);
+    };
+
+    it("has a script the mount waits for fetched again when it couldn't be fetched", () => {
+      const mount = () => {};
+
+      isRestoreWaitingForStub.returns(true);
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(mount);
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+
+      assert.equal(MountGate.pendingMount, mount);
+      assert.equal(PageEpochs.deadEpochs.size, 0);
+      assert.equal(PageCodeRetry.entries.get("AAAAAAAA").attempts, 1);
+    });
+
+    it("answers true for a script that still couldn't be fetched when fetched again", () => {
+      MountGate.require(["AAAAAAAA"]);
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      assert.isTrue(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      assert.isTrue(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+    });
+
+    it("gives up the mount that waits for the script when it couldn't run or be defined", () => {
+      isRestoreWaitingForStub.returns(true);
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(() => {});
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, false));
+
+      assertMountGivenUp();
+    });
+
+    it("gives up the mount that waits for the script when the epoch is dead", () => {
+      PageEpochs.markDead(PageEpochs.latest());
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(() => {});
+
+      assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+
+      assertMountGivenUp();
+    });
+
+    it("gives up the mount that waits for the script when a snapshot waits to be restored", () => {
+      BackForward.restoreEpoch = PageEpochs.latest();
+
+      MountGate.require(["AAAAAAAA"]);
+      MountGate.mountWhenReady(() => {});
+
+      try {
+        assert.isFalse(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      } finally {
+        BackForward.restoreEpoch = null;
+      }
+
+      assertMountGivenUp();
     });
 
     for (const isWaiting of [true, false]) {
@@ -411,10 +470,18 @@ describe("PageCode", () => {
         MountGate.require(["AAAAAAAA"]);
         MountGate.mountWhenReady(mount);
 
-        assert.equal(PageCode.handleScriptFailure("BBBBBBBB"), isWaiting);
+        assert.equal(
+          PageCode.handleScriptFailure(
+            "BBBBBBBB",
+            "/hologram/chunk-BBBBBBBB.js",
+            true,
+          ),
+          isWaiting,
+        );
 
         assert.equal(MountGate.pendingMount, mount);
         assert.equal(PageEpochs.deadEpochs.size, 0);
+        assert.equal(PageCodeRetry.entries.size, 0);
       });
     }
   });

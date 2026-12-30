@@ -33,6 +33,7 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -346,8 +347,8 @@ describe("Hologram", () => {
       BackForward.isSessionSnapshotMoveStarted = true;
 
       // The runtime sets it when the document starts, which happens once per file.
-      ScriptRegistry.failureHandler = (digest) =>
-        PageCode.handleScriptFailure(digest);
+      ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
+        PageCode.handleScriptFailure(digest, path, isFetchFailure);
 
       originalGlobalFields = Object.fromEntries(
         globalFieldNames.map((name) => [name, globalThis.Hologram[name]]),
@@ -425,6 +426,7 @@ describe("Hologram", () => {
       LiveReload.requestedPageDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
+      PageCodeRetry.reset();
       ScriptRegistry.failureHandler = null;
       ScriptRegistry.paths.clear();
       ScriptRegistry.statuses.clear();
@@ -559,6 +561,143 @@ describe("Hologram", () => {
 
       assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
+    });
+
+    it("mounts the page when one of the document's own scripts loads after it failed", async () => {
+      globalThis.Hologram.pendingScripts = [];
+
+      // What the start does when the document starts, which happens once per file.
+      MountGate.require(["document-error-page"]);
+
+      ScriptRegistry.markRequested([
+        {
+          digest: "document-error-page",
+          path: "/hologram/page-ErrorPage-document-error-page.js",
+        },
+      ]);
+
+      await runDocument();
+
+      assert.lengthOf(
+        errorsRaisedLater(() =>
+          ScriptRegistry.markFailed("document-error-page"),
+        ),
+        1,
+      );
+
+      await waitForEventLoop();
+
+      assert.isFalse(PageMount.isServedStateMounted);
+
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: "document-error-page"},
+      ];
+
+      PageCode.defineLoadedScripts();
+
+      assert.isTrue(PageMount.isServedStateMounted);
+    });
+
+    // The document is still there until the reload a Back or Forward asks for goes through.
+    describe("on Back or Forward when one of the document's own scripts failed", () => {
+      let reloadStub;
+
+      beforeEach(() => {
+        reloadStub = sandbox.stub(BrowserLocation, "reload");
+        globalThis.Hologram.pendingScripts = [];
+
+        // What the start does when the document starts, which happens once per file.
+        MountGate.require(["document-error-page"]);
+
+        ScriptRegistry.markRequested([
+          {
+            digest: "document-error-page",
+            path: "/hologram/page-ErrorPage-document-error-page.js",
+          },
+        ]);
+      });
+
+      const failScript = () =>
+        errorsRaisedLater(() =>
+          ScriptRegistry.markFailed("document-error-page"),
+        );
+
+      const loadScript = () => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "document-error-page"},
+        ];
+
+        PageCode.defineLoadedScripts();
+      };
+
+      it("doesn't mount the page when the script loads after the start failed", async () => {
+        await runDocument();
+
+        failScript();
+        await waitForEventLoop();
+
+        assert.equal(BootState.state, "failed");
+        assert.isNotNull(MountGate.pendingMount);
+
+        await BackForward.handlePopstateEvent({state: "history-other"});
+
+        sinon.assert.calledOnce(reloadStub);
+
+        loadScript();
+
+        assert.isFalse(PageMount.isServedStateMounted);
+      });
+
+      // The start counts as failed until the first render, which comes a frame after the mount.
+      it("leaves the page its actions when a later fetch got the script and only the first render is to come", async () => {
+        window.requestAnimationFrame = () => null;
+
+        await runDocument();
+
+        failScript();
+        await waitForEventLoop();
+
+        loadScript();
+
+        assert.isTrue(PageMount.isMounting);
+        assert.equal(BootState.state, "failed");
+
+        await BackForward.handlePopstateEvent({state: "history-other"});
+
+        sinon.assert.calledOnce(reloadStub);
+        assert.isFalse(PageEpochs.isLeft(PageEpochs.latest()));
+      });
+
+      it("doesn't mount the page when the popstate waited for the start", async () => {
+        let endSetUp;
+
+        sandbox.stub(BackForward, "restoreStartSnapshot").returns(
+          new Promise((resolve) => {
+            endSetUp = resolve;
+          }),
+        );
+
+        const popstate = BackForward.handlePopstateEvent({
+          state: "history-other",
+        });
+
+        await runDocument();
+        sinon.assert.notCalled(reloadStub);
+
+        failScript();
+        await popstate;
+
+        sinon.assert.calledOnce(reloadStub);
+
+        endSetUp();
+        await waitForEventLoop();
+
+        assert.isNull(MountGate.pendingMount);
+
+        loadScript();
+
+        assert.isFalse(PageMount.isServedStateMounted);
+      });
     });
   });
 });
