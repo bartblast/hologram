@@ -6655,6 +6655,31 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    // The key is out of the range, but only past the wildcard that is the tail of a list in one end.
+    it("a range with a wildcard as a list tail in one end in an ordered set", () => {
+      const key = (head, number) =>
+        tuple([Type.improperList([head, any]), integer(number)]);
+
+      const lowest = tuple([Type.list([integer(0)]), one]);
+      const highest = tuple([Type.list([integer(2)]), one]);
+
+      for (const [storedKey, otherKeys] of [
+        [key(one, 1), [key(float(1.0), 3), highest]],
+        [key(one, 3), [key(float(1.0), 1), lowest]],
+      ]) {
+        const table = newTableWith("ordered_set", [tuple([storedKey, a])]);
+
+        const clauses = [...otherKeys, storedKey].map((headKey) =>
+          clause(tuple([headKey, any])),
+        );
+
+        assert.deepStrictEqual(
+          ets_select(table, Type.list(clauses)),
+          Type.list(),
+        );
+      }
+    });
+
     // Client-only: the server can miss some of these objects, depending on the order of the inserts.
     // The client always keeps them all.
     it("a stored key with a wildcard as a list tail", () => {
