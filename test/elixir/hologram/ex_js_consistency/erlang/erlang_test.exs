@@ -7327,6 +7327,151 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "loading prepared code" do
+    # Returns prepared code of a module with the given name, whose on_load function, if it has one,
+    # gives :b.
+    defp prepare(name, has_on_load? \\ false) do
+      function = {:function, 1, :init, 0, [{:clause, 1, [], [], [{:atom, 1, :b}]}]}
+
+      on_load_forms =
+        if has_on_load?, do: [{:attribute, 1, :on_load, {:init, 0}}, function], else: []
+
+      forms = [{:attribute, 1, :module, name} | on_load_forms]
+      {:ok, ^name, binary} = :compile.forms(forms, [:deterministic])
+
+      on_exit(fn ->
+        :code.purge(name)
+        :code.delete(name)
+        :code.purge(name)
+      end)
+
+      :erlang.prepare_loading(name, binary)
+    end
+
+    # Loads prepared code of modules with the given names at once.
+    defp finish_all(names) do
+      names
+      |> Enum.map(&prepare/1)
+      |> :erlang.finish_loading()
+    end
+
+    # Starts loading a module that has an on_load function, and ends it when the test exits.
+    defp load_pending(name) do
+      {:on_load, [^name]} = :erlang.finish_loading([prepare(name, true)])
+
+      on_exit(fn ->
+        # The purger waits forever for a module that isn't being loaded any more.
+        if pending?(name), do: :erts_code_purger.finish_after_on_load(name, false)
+      end)
+    end
+
+    defp pending?(name) do
+      :erlang.call_on_load_function(name)
+      true
+    rescue
+      ArgumentError -> false
+    end
+
+    test "call_on_load_function/1 returns what the function gives" do
+      load_pending(:erlang_test_pending_1)
+
+      assert :erlang.call_on_load_function(:erlang_test_pending_1) == :b
+      refute :erlang.module_loaded(:erlang_test_pending_1)
+    end
+
+    test "call_on_load_function/1 raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom" do
+      load_module(:erlang_test_pending_2)
+
+      for term <- [:erlang_test_pending_2, :erlang_test_not_loaded, 1] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erlang, :call_on_load_function, [term]}
+      end
+    end
+
+    test "finish_after_on_load/2 makes the module current when it's kept" do
+      load_pending(:erlang_test_pending_3)
+
+      assert :erts_code_purger.finish_after_on_load(:erlang_test_pending_3, true) == :ok
+      assert :erlang.module_loaded(:erlang_test_pending_3)
+    end
+
+    test "finish_after_on_load/2 raises ArgumentError if an argument is invalid" do
+      for args <- [[:erlang_test_not_loaded, true], [1, true]] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erlang, :finish_after_on_load, args}
+      end
+    end
+
+    test "finish_loading/1 loads each module" do
+      names = [:erlang_test_prepared_1, :erlang_test_prepared_2]
+
+      assert finish_all(names) == :ok
+      assert Enum.all?(names, &:erlang.module_loaded/1)
+    end
+
+    test "finish_loading/1, empty list" do
+      assert :erlang.finish_loading([]) == :ok
+    end
+
+    test "finish_loading/1, module that's in the list twice" do
+      names = [:erlang_test_prepared_3, :erlang_test_prepared_4, :erlang_test_prepared_3]
+
+      assert finish_all(names) ==
+               {:duplicated, [:erlang_test_prepared_3]}
+    end
+
+    test "finish_loading/1, modules with old code" do
+      names = [:erlang_test_prepared_5, :erlang_test_prepared_6]
+      Enum.each(names ++ names, &load_module/1)
+
+      assert finish_all(names) ==
+               {:not_purged, [:erlang_test_prepared_6, :erlang_test_prepared_5]}
+    end
+
+    test "finish_loading/1, module with an on_load function" do
+      load_pending(:erlang_test_pending_4)
+
+      refute :erlang.module_loaded(:erlang_test_pending_4)
+    end
+
+    test "finish_loading/1 raises ArgumentError if the argument is not a proper list of prepared code" do
+      loaded = prepare(:erlang_test_prepared_7)
+      :erlang.finish_loading([loaded])
+
+      for term <- [:a, [:a], [loaded], [prepare(:erlang_test_prepared_7) | :a]] do
+        assert_error ArgumentError, "argument error", {:erlang, :finish_loading, [term]}
+      end
+    end
+
+    test "finish_loading/1 raises SystemLimitError if one of several modules has an on_load function" do
+      codes = [prepare(:erlang_test_prepared_8), prepare(:erlang_test_pending_5, true)]
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :finish_loading, [codes]}
+
+      refute :erlang.module_loaded(:erlang_test_prepared_8)
+    end
+
+    test "has_prepared_code_on_load/1 tells whether the module has an on_load function" do
+      code = prepare(:erlang_test_prepared_9)
+      refute :erlang.has_prepared_code_on_load(code)
+
+      code_with_on_load = prepare(:erlang_test_pending_6, true)
+      assert :erlang.has_prepared_code_on_load(code_with_on_load)
+    end
+
+    test "has_prepared_code_on_load/1 raises ArgumentError if the argument is not prepared code" do
+      for term <- [:a, make_ref()] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erlang, :has_prepared_code_on_load, [term]}
+      end
+    end
+  end
+
   describe "check_old_code/1" do
     test "returns false for a module that isn't loaded" do
       assert :erlang.check_old_code(:erlang_test_not_loaded) == false

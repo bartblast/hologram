@@ -1407,6 +1407,44 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang load_module and prepare_loading: arity instead of args", () => {
+      for (const functionName of ["load_module", "prepare_loading"]) {
+        const stacktrace = erlangStacktrace(functionName, Type.integer(2));
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
+    it("erlang load_module and prepare_loading: invalid args", () => {
+      const module = Type.atom("m");
+      const one = Type.integer(1);
+      const notAtom = [one, Type.bitstring("not an atom")];
+      const notBinary = [Type.integer(2), Type.bitstring("not a binary")];
+
+      const cases = [
+        [[module, Type.bitstring("code")], []],
+        [[one, Type.bitstring("code")], [notAtom]],
+        [[module, Type.atom("code")], [notBinary]],
+        [
+          [one, Type.bitstring([1])],
+          [notAtom, notBinary],
+        ],
+        [[one], []],
+      ];
+
+      for (const functionName of ["load_module", "prepare_loading"]) {
+        for (const [args, expected] of cases) {
+          const stacktrace = erlangStacktrace(functionName, Type.list(args));
+
+          const result = format_error(Type.atom("badarg"), stacktrace);
+
+          assert.deepStrictEqual(result, Type.map(expected));
+        }
+      }
+    });
+
     it("erlang check_process_code: arity instead of args", () => {
       for (const arity of [2, 3]) {
         const stacktrace = erlangStacktrace(

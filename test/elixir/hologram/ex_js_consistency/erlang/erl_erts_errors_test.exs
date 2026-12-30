@@ -619,6 +619,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang load_module and prepare_loading: arity instead of args" do
+      for function <- [:load_module, :prepare_loading] do
+        stacktrace = [{:erlang, function, 2, @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "erlang load_module and prepare_loading: invalid args" do
+      for function <- [:load_module, :prepare_loading],
+          {args, expected} <- [
+            {[:m, "code"], %{}},
+            {[1, "code"], %{1 => "not an atom"}},
+            {[:m, :code], %{2 => "not a binary"}},
+            {[1, <<1::1>>], %{1 => "not an atom", 2 => "not a binary"}},
+            {[1], %{}}
+          ] do
+        stacktrace = [{:erlang, function, args, @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "erlang check_process_code: arity instead of args" do
       for arity <- [2, 3] do
         stacktrace = [{:erlang, :check_process_code, arity, @error_info}]

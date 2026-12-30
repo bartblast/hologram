@@ -693,6 +693,74 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the `:setup_js` that lets the client load the given BEAM binaries at run time. The compiler
+  that turns a BEAM file into JS doesn't run on the client yet (TODO: use it, in #2330), so the files
+  are compiled here and the code table finds the JS of a file by its bytes. A file that isn't among them
+  crashes the call. As the table requires, all the functions of a module are pausable and drop their
+  frames. Options:
+
+    * `:pausable_mfas` - functions of other modules that calls can pause in (default: none)
+    * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3` (default: `true`)
+  """
+  @spec loadable_modules_js([binary], keyword) :: String.t()
+  def loadable_modules_js(binaries, opts \\ []) do
+    entries_js =
+      Enum.map_join(binaries, ",\n", fn binary ->
+        "[#{Jason.encode!(Base.encode64(binary))}, #{loadable_module_js(binary, opts)}]"
+      end)
+
+    """
+    {
+      const compiledModules = new Map([#{entries_js}]);
+
+      ERTS.codeLoader.compileModule = (beam) => {
+        const key = Buffer.from(Bitstring.toBytes(beam)).toString("base64");
+
+        if (!compiledModules.has(key)) {
+          throw new Error("the BEAM file isn't among the loadable modules of the run");
+        }
+
+        return compiledModules.get(key);
+      };
+    }
+    """
+  end
+
+  # The {define, onLoad} object of the code table's compileModule(). The on_load instruction starts the
+  # function that the BEAM runs when it loads the module, and does nothing itself.
+  defp loadable_module_js(binary, opts) do
+    read_beam_file = BeamFile.read(binary)
+    on_load = Enum.find(read_beam_file.functions, &(:on_load in &1.body))
+    functions = Enum.map(read_beam_file.functions, &%{&1 | body: List.delete(&1.body, :on_load)})
+
+    beam_file = %{read_beam_file | functions: functions}
+    own_mfas = pausable_mfas(:all, [beam_file], [])
+    outside_mfas = MapSet.new(opts[:pausable_mfas] || [])
+
+    {js, names} =
+      beam_file
+      |> Bytecode.compile(@families,
+        drops_frames?: true,
+        pausable_mfas: MapSet.union(own_mfas, outside_mfas),
+        stacktraces?: Keyword.get(opts, :stacktraces?, true)
+      )
+      |> SharedNames.extract()
+
+    on_load_name = if on_load, do: Atom.to_string(on_load.name)
+
+    """
+    {
+      onLoad: #{Jason.encode!(on_load_name)},
+      define: (Interpreter) => {
+        #{register_atoms_js(body_atoms([js], names))}
+        #{struct_fields_js([beam_file])}
+        #{declare_shared_names([js], names)}
+      },
+    }
+    """
+  end
+
+  @doc """
   Returns the JS that registers the hand ports of Elixir functions, as the runtime does, for the
   `:setup_js` option. Without it the runner has only the Erlang ports. The functions have to be left
   out of the compiled modules with `:ported`.
@@ -1222,7 +1290,7 @@ defmodule Hologram.Test.BytecodeRunner do
     console.error = console.log;
     console.warn = console.log;
 
-    // Set first, as in a build, since the code table hooks into it.
+    // Set first, as in a build, since the code table and the code loader hook into it.
     ERTS.scheduler = Scheduler;
 
     defineRuntimeGlobals();

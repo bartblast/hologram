@@ -778,6 +778,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :crasher, 6}, {:erlang, :exit, 1}},
     {{:erts_internal, :dist_spawn_request, 4}, {:erlang, :_monitor_options, 1}},
     {{:erts_internal, :group_leader, 2}, {:io, :put_chars, 2}},
+    {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_chunks, 1}},
+    {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_module_name, 1}},
+    {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_has_valid_beam_tables, 1}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_spawn_options, 2}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_start_with_options, 5}},
     {{:ets, :_ms_compile, 1}, {:erlang, :*, 2}},
@@ -4133,7 +4136,7 @@ defmodule Hologram.Compiler.CallGraph do
        do: [option_sign_vertex(sign)]
 
   # The file is_loaded/1 gives depends on erlang:pre_loaded/0, whose names are in the code table's
-  # script (see Hologram.Compiler.needs_code_table?/1).
+  # script (see Hologram.Compiler.list_code_scripts/1).
   defp erlang_call_targets({server, :is_loaded, 1} = mfa, from_module, _names_modules?)
        when server in [:code, :code_server] and
               from_module not in @modules_without_loaded_file_edge,

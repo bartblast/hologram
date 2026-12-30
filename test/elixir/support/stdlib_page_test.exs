@@ -85,6 +85,21 @@ defmodule Hologram.Test.StdlibPageTest do
       assert Enum.map(scripts, &elem(&1, 0)) == ["functions", "code_table", "runner"]
     end
 
+    test "loads the code loader's script with the table's when a case loads a module",
+         %{tmp_dir: tmp_dir} do
+      scripts =
+        ~s'false = erlang:has_prepared_code_on_load(make_ref())'
+        |> compile_case!(tmp_dir)
+        |> build_and_read_scripts(tmp_dir)
+
+      assert Enum.map(scripts, &elem(&1, 0)) == [
+               "functions",
+               "code_loader",
+               "code_table",
+               "runner"
+             ]
+    end
+
     test "loads the regex scripts before the runner when a case makes a pattern",
          %{tmp_dir: tmp_dir} do
       scripts =

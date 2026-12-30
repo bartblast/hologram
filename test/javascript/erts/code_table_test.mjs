@@ -5,8 +5,10 @@ import {
   contextFixture,
   defineFunctionFixture,
   defineRuntimeGlobals,
+  loadVersion,
 } from "../support/helpers.mjs";
 
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -38,17 +40,16 @@ const call = (name, functionName = "version") =>
     Interpreter.moduleProxy(name)[`${functionName}/0`](contextFixture()),
   );
 
-const load = (name, value) =>
-  CodeTable.loadModule(name, () => define(name, value));
+const load = (name, value) => loadVersion(name, () => define(name, value));
 
 // Defines a function that waits, and then returns.
-const defineWaiting = (name) =>
-  Interpreter.definePausableFunction(name, "wait", 0, () =>
+const defineWaiting = (name, interpreter = Interpreter) =>
+  interpreter.definePausableFunction(name, "wait", 0, () =>
     Scheduler.pause((stack) => stack.pop()),
   );
 
 const loadWaiting = (name) =>
-  CodeTable.loadModule(name, () => defineWaiting(name));
+  loadVersion(name, (interpreter) => defineWaiting(name, interpreter));
 
 const entryOf = (name, functionName = "wait") =>
   Interpreter.moduleProxy(name)[`${functionName}/0`].entry;
@@ -234,15 +235,18 @@ describe("CodeTable", () => {
         Type,
       });
 
+      ERTS.codeTable = Copy;
+
       try {
         define(NAME, "page");
-        Copy.loadModule(NAME, () => define(NAME, "v1"));
+        load(NAME, "v1");
         assert.equal(call(NAME), "v1");
 
         Scheduler.reset();
 
         assert.equal(call(NAME), "page");
       } finally {
+        ERTS.codeTable = CodeTable;
         Object.assign(Scheduler, originals);
         Scheduler.reset();
       }
@@ -303,8 +307,8 @@ describe("CodeTable", () => {
     it("finds a process whose old code waits for a function of another module", () => {
       defineWaiting(OTHER_NAME);
 
-      CodeTable.loadModule(NAME, () =>
-        Interpreter.definePausableFunction(NAME, "wait", 0, (stack) => {
+      loadVersion(NAME, (interpreter) =>
+        interpreter.definePausableFunction(NAME, "wait", 0, (stack) => {
           stack.push((nextStack) => nextStack.pop());
           return entryOf(OTHER_NAME);
         }),
@@ -317,8 +321,8 @@ describe("CodeTable", () => {
     });
 
     it("doesn't find a process once the old code has returned to its caller", () => {
-      CodeTable.loadModule(NAME, () =>
-        Interpreter.definePausableFunction(NAME, "wait", 0, (stack) =>
+      loadVersion(NAME, (interpreter) =>
+        interpreter.definePausableFunction(NAME, "wait", 0, (stack) =>
           stack.pop(),
         ),
       );
@@ -334,6 +338,7 @@ describe("CodeTable", () => {
       assert.isFalse(CodeTable.isInOldCode(process, NAME));
     });
 
+    // One that starts with a fun is found (see the tests of the loader).
     it("doesn't find a process that hasn't started or has ended", () => {
       loadWaiting(NAME);
       const ended = spawnRunning(entryOf(NAME));
@@ -434,98 +439,6 @@ describe("CodeTable", () => {
     });
   });
 
-  describe("loadModule()", () => {
-    it("makes the new version the current one, with none of the former one's functions", () => {
-      load(NAME, "v1");
-      define(NAME, "v1", "only_in_v1");
-      load(NAME, "v2");
-
-      assert.equal(call(NAME), "v2");
-
-      assert.isFalse(
-        Object.hasOwn(Interpreter.moduleProxy(NAME), "only_in_v1/0"),
-      );
-    });
-
-    it("gives a later script of the page's functions to the page's module", () => {
-      define(NAME, "page");
-      load(NAME, "v1");
-
-      definePageScript(() => define(NAME, "page", "defined_later"));
-
-      assert.equal(call(NAME), "v1");
-
-      assert.isFalse(
-        Object.hasOwn(Interpreter.moduleProxy(NAME), "defined_later/0"),
-      );
-
-      CodeTable.deleteModule(NAME);
-
-      assert.equal(call(NAME), "page");
-      assert.equal(call(NAME, "defined_later"), "page");
-    });
-
-    it("keeps a module that only a later script of the page has", () => {
-      load(NAME, "v1");
-
-      definePageScript(() => define(NAME, "page"));
-
-      assert.equal(call(NAME), "v1");
-
-      CodeTable.deleteModule(NAME);
-
-      assert.equal(call(NAME), "page");
-    });
-
-    it("leaves the functions that the page defines later unmarked, also when the version's code raises", () => {
-      const definePausableFunction = Interpreter.definePausableFunction;
-
-      assert.throws(
-        () =>
-          CodeTable.loadModule(NAME, () => {
-            throw new Error("my error");
-          }),
-        "my error",
-      );
-
-      assert.equal(Interpreter.definePausableFunction, definePausableFunction);
-    });
-
-    it("puts the loaded version back when a script of the page raises", () => {
-      define(NAME, "page");
-      load(NAME, "v1");
-
-      assert.throws(() => {
-        Interpreter.definingScriptDigest = "AAAAAAAA";
-
-        try {
-          assert.equal(call(NAME), "page");
-          throw new Error("my error");
-        } finally {
-          Interpreter.definingScriptDigest = null;
-        }
-      }, "my error");
-
-      assert.equal(call(NAME), "v1");
-    });
-
-    it("keeps the page's modules in place between two scripts defined in one go", () => {
-      define(NAME, "page");
-      load(NAME, "v1");
-
-      try {
-        Interpreter.definingScriptDigest = "AAAAAAAA";
-        Interpreter.definingScriptDigest = "BBBBBBBB";
-
-        assert.equal(call(NAME), "page");
-      } finally {
-        Interpreter.definingScriptDigest = null;
-      }
-
-      assert.equal(call(NAME), "v1");
-    });
-  });
-
   describe("purge()", () => {
     it("returns false for a module without old code, and leaves its current code", () => {
       load(NAME, "v1");
@@ -578,10 +491,10 @@ describe("CodeTable", () => {
     it("kills the running process too when it runs the old code, after the others", () => {
       let isAfterPurge = false;
 
-      CodeTable.loadModule(NAME, () => {
-        defineWaiting(NAME);
+      loadVersion(NAME, (interpreter) => {
+        defineWaiting(NAME, interpreter);
 
-        Interpreter.definePausableFunction(NAME, "purge", 0, () =>
+        interpreter.definePausableFunction(NAME, "purge", 0, () =>
           Scheduler.pause((stack) => {
             CodeTable.purge(NAME);
             isAfterPurge = true;
@@ -643,6 +556,14 @@ describe("CodeTable", () => {
       CodeTable.files.set(OTHER_NAME, Type.charlist("my_file"));
       CodeTable.stick(OTHER_NAME, true);
 
+      CodeLoader.finishLoading([
+        {
+          name: OTHER_NAME,
+          define: () => define(OTHER_NAME, "v2"),
+          onLoad: "init",
+        },
+      ]);
+
       CodeTable.reset();
 
       assert.equal(CodeTable.files.size, 0);
@@ -650,6 +571,7 @@ describe("CodeTable", () => {
       assert.equal(call(NAME), "page");
       assert.isFalse(CodeTable.hasOldCode(NAME));
       assert.isFalse(CodeTable.isLoaded(OTHER_NAME));
+      assert.isFalse(CodeLoader.hasPendingCode(OTHER_NAME));
     });
   });
 
@@ -825,11 +747,15 @@ describe("CodeTable", () => {
         Interpreter: InterpreterCopy,
         Type,
       });
+
+      // The loader works with the table that it finds here.
+      ERTS.codeTable = Copy;
     });
 
     // The copy keeps the deps of its first install, which only sets the table on its own ERTS.
     afterEach(() => {
       Copy.reset();
+      ERTS.codeTable = CodeTable;
       Object.assign(Scheduler, originals);
       globalThis.Hologram.config.stacktraces = false;
     });
@@ -839,8 +765,8 @@ describe("CodeTable", () => {
     const isFoundAfter = (code) => {
       defineWaiting(OTHER_NAME);
 
-      Copy.loadModule(NAME, () =>
-        InterpreterCopy.definePausableFunction(NAME, "run", 0, code),
+      loadVersion(NAME, (interpreter) =>
+        interpreter.definePausableFunction(NAME, "run", 0, code),
       );
 
       const process = spawnRunning(entryOf(NAME, "run"));
@@ -914,8 +840,8 @@ describe("CodeTable", () => {
         });
 
         it("yield() in a tail call keeps the function's marker until the process goes on", () => {
-          Copy.loadModule(NAME, () =>
-            InterpreterCopy.definePausableFunction(
+          loadVersion(NAME, (interpreter) =>
+            interpreter.definePausableFunction(
               NAME,
               "run",
               0,
@@ -948,8 +874,8 @@ describe("CodeTable", () => {
           defineWaiting(OTHER_NAME);
           let hasReturned = false;
 
-          Copy.loadModule(NAME, () =>
-            InterpreterCopy.definePausableFunction(NAME, "run", 0, () => {
+          loadVersion(NAME, (interpreter) =>
+            interpreter.definePausableFunction(NAME, "run", 0, () => {
               Scheduler.dropFrame();
               return entryOf(OTHER_NAME);
             }),

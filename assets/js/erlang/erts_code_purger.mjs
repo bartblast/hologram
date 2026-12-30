@@ -12,6 +12,34 @@ import Type from "../type.mjs";
 // run. Here nothing else runs during the call, so there's no such process.
 
 const Erlang_Erts_Code_Purger = {
+  // Ends the loading of a module that has an on_load function, by whether the function gave ok. Terms of
+  // other types crash the purger's process on the BEAM, and the caller waits forever, as it does for a
+  // module that isn't being loaded.
+  // Start finish_after_on_load/2
+  "finish_after_on_load/2": (module, isKept) => {
+    if (
+      !Type.isAtom(module) ||
+      !Type.isBoolean(isKept) ||
+      !ERTS.codeLoader.hasPendingCode(Type.atomToString(module))
+    ) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_code_purger",
+        "finish_after_on_load",
+        [module, isKept],
+      );
+    }
+
+    ERTS.codeLoader.finishOnLoad(
+      Type.atomToString(module),
+      Type.isTrue(isKept),
+    );
+
+    return Type.atom("ok");
+  },
+  // End finish_after_on_load/2
+  // Deps: []
+
   // Returns {HadOldCode, DidKill}. The caller is killed too when it runs the old code.
   // Start purge/1
   "purge/1": (module) => {

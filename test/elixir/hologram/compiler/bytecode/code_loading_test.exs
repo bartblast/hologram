@@ -2,38 +2,7 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
-  alias Hologram.Compiler.Bytecode
-  alias Hologram.Compiler.Bytecode.BeamFile
-  alias Hologram.Compiler.Bytecode.SharedNames
-
   @moduletag :tmp_dir
-
-  # Returns the :setup_js that defines erlang:load_module/2, which loads the given BEAM binary with all
-  # its functions pausable, whatever binary it gets. Calls to the given MFAs can pause too.
-  defp load_module_js(binary, outside_pausable_mfas, stacktraces?) do
-    %BeamFile{module: module} = beam_file = BeamFile.read(binary)
-    own_mfas = Enum.map(beam_file.functions, &{module, &1.name, &1.arity})
-
-    {js, names} =
-      beam_file
-      |> Bytecode.compile(families(),
-        drops_frames?: true,
-        pausable_mfas: MapSet.new(own_mfas ++ outside_pausable_mfas),
-        stacktraces?: stacktraces?
-      )
-      |> SharedNames.extract()
-
-    """
-    globalThis.Erlang["load_module/2"] = (module, _binary) => {
-      ERTS.codeTable.loadModule(Type.atomToString(module), () => {
-        #{SharedNames.declarations_js(names)}
-        #{js}
-      });
-
-      return Type.tuple([Type.atom("module"), module]);
-    };
-    """
-  end
 
   test "the functions that tell which modules are loaded run like on the BEAM", %{
     tmp_dir: tmp_dir
@@ -165,12 +134,12 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
     setup_js = """
     ERTS.codeTable.preLoadedNames = #{Jason.encode!(pre_loaded_names)};
     ERTS.codeTable.stickyNames = ["lists"];
-    #{load_module_js(loaded, [], true)}
+    #{loadable_modules_js([loaded])}
     """
 
     opts = [
       other_modules: otp_opts[:other_modules],
-      ported: [{:erlang, :load_module, 2} | otp_opts[:ported]],
+      ported: otp_opts[:ported],
       setup_js: setup_js
     ]
 
@@ -344,20 +313,487 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
     main = compile_erlang(source)
     beam_results = run_beam(main, calls)
 
-    erlang_opts =
-      [:erlang]
-      |> otp_module_opts()
-      |> Keyword.update!(:ported, &[{:erlang, :load_module, 2} | &1])
+    erlang_opts = otp_module_opts([:erlang])
 
     for stacktraces? <- [true, false] do
       opts = [
         pausable: :all,
-        setup_js: load_module_js(loaded, [{:code_loading_test_purge, :wait, 1}], stacktraces?),
+        setup_js:
+          loadable_modules_js([loaded],
+            pausable_mfas: [{:code_loading_test_purge, :wait, 1}],
+            stacktraces?: stacktraces?
+          ),
         stacktraces: stacktraces?,
         stacktraces?: stacktraces?
       ]
 
       assert run_js(main, calls, tmp_dir, opts ++ erlang_opts) == beam_results
+    end
+  end
+
+  describe "loading modules at run time" do
+    @loaded_modules [:code_loading_test_new, :code_loading_test_other]
+
+    @new :code_loading_test_new
+    @other :code_loading_test_other
+
+    setup do
+      on_exit(fn ->
+        for module <- @loaded_modules do
+          :code.purge(module)
+          :code.delete(module)
+          :code.purge(module)
+        end
+      end)
+    end
+
+    # Runs the calls with the real functions of code and erlang, on compiled code that can load the
+    # given BEAM files. The source has to get the names of the loaded modules as arguments: a module it
+    # calls by a fixed name counts as one that came with the page, which stays when it's deleted.
+    defp assert_loads_like_beam(source, calls, binaries, tmp_dir) do
+      opts =
+        [:code, :erlang, :lists]
+        |> otp_module_opts()
+        |> Keyword.put(:setup_js, loadable_modules_js(binaries))
+
+      assert_runs_like_beam(source, calls, tmp_dir, opts)
+    end
+
+    # Like assert_loads_like_beam/4, for calls that wait for messages, which only pausable code can.
+    defp assert_waits_like_beam(source, calls, binaries, tmp_dir) do
+      main = compile_erlang(source)
+      setup_js = loadable_modules_js(binaries)
+      opts = otp_module_opts([:code, :erlang, :lists]) ++ [pausable: :all, setup_js: setup_js]
+
+      assert run_js(main, calls, tmp_dir, opts) == run_beam(main, calls)
+    end
+
+    defp version(number, module \\ @new, extra \\ "") do
+      compile_erlang("""
+      -module(#{module}).
+      -export([value/0]).
+      #{extra}
+      value() -> #{number}.
+      """)
+    end
+
+    @tag :capture_log
+    test "a new module, a module that's loaded and files that can't be loaded", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(code_loading_test_loads).
+      -export([binary/3, functions/3, module/2, prepares/2, replaces/3, sticky/2]).
+
+      unload(Module) -> code:purge(Module), code:delete(Module), code:purge(Module).
+
+      binary(Module, File, Binary) ->
+        unload(Module),
+        {code:load_binary(Module, File, Binary), code:is_loaded(Module), value(Module)}.
+
+      module(Module, Binary) ->
+        unload(Module),
+        {erlang:load_module(Module, Binary), value(Module)}.
+
+      prepares(Module, Binary) ->
+        case erlang:prepare_loading(Module, Binary) of
+          Prepared when is_reference(Prepared) -> erlang:has_prepared_code_on_load(Prepared);
+          Error -> Error
+        end.
+
+      replaces(Module, Binary1, Binary2) ->
+        {module, Module} = module_only(Module, Binary1),
+        Fun = fun Module:value/0,
+        First = {value(Module), erlang:check_old_code(Module)},
+        {module, Module} = erlang:load_module(Module, Binary2),
+        Second = {value(Module), Fun(), erlang:check_old_code(Module)},
+        NotPurged = erlang:load_module(Module, Binary1),
+        Third = {code:load_binary(Module, "third.beam", Binary1), value(Module)},
+        {First, Second, NotPurged, Third, erlang:check_old_code(Module), code:purge(Module)}.
+
+      module_only(Module, Binary) -> unload(Module), erlang:load_module(Module, Binary).
+
+      functions(Module, Binary1, Binary2) ->
+        {module, Module} = module_only(Module, Binary1),
+        First = {exported(Module), Module:dropped(), exports(Module)},
+        {module, Module} = erlang:load_module(Module, Binary2),
+        Dropped = try Module:dropped() catch error:Reason -> Reason end,
+        {First, exported(Module), Dropped, exports(Module)}.
+
+      exported(Module) -> erlang:function_exported(Module, dropped, 0).
+      exports(Module) -> lists:sort(Module:module_info(exports)).
+
+      sticky(Module, Binary) ->
+        {module, Module} = module_only(Module, Binary),
+        true = code:stick_mod(Module),
+        Stuck = {code:load_binary(Module, "sticky.beam", Binary), code:delete(Module)},
+        true = code:unstick_mod(Module),
+        {Stuck, code:load_binary(Module, "sticky.beam", Binary)}.
+
+      value(Module) -> try Module:value() catch error:Reason -> Reason end.
+      """
+
+      first = version(1)
+      second = version(2)
+
+      with_function =
+        version(1, @new, "-export([dropped/0]).\ndropped() -> dropped.")
+
+      files = [first, second, with_function, version(1, @other)]
+      truncated = binary_part(first, 0, byte_size(first) - 8)
+
+      calls = [
+        binary: [@new, ~c"new.beam", first],
+        binary: [@new, :new_file, first],
+        binary: [@new, "new.beam", first],
+        binary: [@new, ~c"new.beam", "garbage"],
+        binary: [@new, ~c"new.beam", truncated],
+        binary: [@other, ~c"other.beam", first],
+        binary: [@new, ~c"new.beam", :not_a_binary],
+        binary: ["new", ~c"new.beam", first],
+        module: [@new, first],
+        module: [@new, ""],
+        module: [@other, first],
+        prepares: [@new, first],
+        prepares: [@other, first],
+        prepares: [@new, "garbage"],
+        prepares: [@new, :not_a_binary],
+        prepares: ["new", first],
+        prepares: [@new, <<first::binary, 1::1>>],
+        replaces: [@new, first, second],
+        functions: [@new, with_function, second],
+        sticky: [@new, first]
+      ]
+
+      assert_loads_like_beam(source, calls, files, tmp_dir)
+    end
+
+    test "a second version while a process runs the first one", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(code_loading_test_upgrades).
+      -export([runs_old/2, runs_twice_old/2]).
+
+      load(Binary) -> {module, _} = erlang:load_module(code_loading_test_new, Binary).
+
+      start(Binary) ->
+        code:purge(code_loading_test_new),
+        code:delete(code_loading_test_new),
+        code:purge(code_loading_test_new),
+        load(Binary),
+        spawn_monitor(code_loading_test_new, loop, [1]).
+
+      ask(Pid, Request) ->
+        Pid ! {Request, self()},
+        receive {answer, Answer} -> Answer; {'DOWN', _, process, Pid, Reason} -> {down, Reason} end.
+
+      runs_old(Binary1, Binary2) ->
+        {Pid, _} = start(Binary1),
+        Before = {ask(Pid, version), ask(Pid, helper), ask(Pid, 'fun')},
+        load(Binary2),
+        Old = {ask(Pid, version), ask(Pid, helper), ask(Pid, 'fun')},
+        SoftPurged = erts_code_purger:soft_purge(code_loading_test_new),
+        Upgraded = {ask(Pid, upgrade), ask(Pid, version), ask(Pid, helper), ask(Pid, 'fun')},
+        Purged = code:purge(code_loading_test_new),
+        {Before, Old, SoftPurged, Upgraded, Purged, ask(Pid, version), ask(Pid, stop)}.
+
+      runs_twice_old(Binary1, Binary2) ->
+        {Pid, _} = start(Binary1),
+        {1, 1} = ask(Pid, version),
+        load(Binary2),
+        {code:load_binary(code_loading_test_new, "new.beam", Binary1), ask(Pid, version)}.
+      """
+
+      [first, second] =
+        for number <- [1, 2] do
+          compile_erlang("""
+          -module(code_loading_test_new).
+          -export([loop/1]).
+          loop(State) ->
+            receive
+              {version, From} -> From ! {answer, {#{number}, State}}, loop(State + 1);
+              {helper, From} -> From ! {answer, helper(State)}, loop(State);
+              {'fun', From} -> From ! {answer, (fun(Term) -> {#{number}, Term} end)(State)}, loop(State);
+              {upgrade, From} -> From ! {answer, upgrading}, code_loading_test_new:loop(State);
+              {stop, From} -> From ! {answer, stopped}
+            end.
+          helper(State) -> {helper_#{number}, State}.
+          """)
+        end
+
+      calls = [runs_old: [first, second], runs_twice_old: [first, second]]
+
+      assert_waits_like_beam(source, calls, [first, second], tmp_dir)
+    end
+
+    @tag :capture_log
+    test "modules with an on_load function", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(code_loading_test_on_load).
+      -export([fails/3, loads/2]).
+
+      unload(Module) -> code:purge(Module), code:delete(Module), code:purge(Module).
+      load(Module, Binary) -> code:load_binary(Module, "new.beam", Binary).
+      value(Module) -> erlang:module_loaded(Module) andalso Module:value().
+
+      loads(Module, Binary) ->
+        unload(Module),
+        {load(Module, Binary), value(Module), erlang:module_loaded(Module)}.
+
+      fails(Module, Binary1, Binary2) ->
+        unload(Module),
+        {load(Module, Binary1), load(Module, Binary2), value(Module), erlang:check_old_code(Module)}.
+      """
+
+      with_on_load = fn number, body ->
+        version(number, @new, """
+        -on_load(init/0).
+        init() -> #{body}.
+        """)
+      end
+
+      plain = version(1)
+      succeeding = with_on_load.(2, "ok")
+      calling = with_on_load.(2, "case value() of 2 -> ok end")
+      failing = Enum.map(["failed", "error(failed)", "throw(ok)"], &with_on_load.(2, &1))
+
+      calls =
+        for(binary <- [succeeding, calling | failing], do: {:loads, [@new, binary]}) ++
+          for binary <- [succeeding | failing], do: {:fails, [@new, plain, binary]}
+
+      assert_loads_like_beam(source, calls, [plain, succeeding, calling | failing], tmp_dir)
+    end
+
+    @tag :capture_log
+    test "processes that an on_load function starts", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(code_loading_test_orphans).
+      -export([starts/2, waits/0]).
+
+      waits() -> receive stop -> ok end.
+
+      starts(Binary, Timeout) ->
+        register(code_loading_test_parent, self()),
+        Result = code:load_binary(code_loading_test_new, "new.beam", Binary),
+        unregister(code_loading_test_parent),
+        Pid = receive {started, Started} -> Started end,
+        Monitor = monitor(process, Pid),
+        Ended = receive {'DOWN', Monitor, process, Pid, _} -> ended after Timeout -> running end,
+        exit(Pid, kill),
+        demonitor(Monitor, [flush]),
+        Left = receive Message -> Message after 50 -> none end,
+        code:purge(code_loading_test_new),
+        code:delete(code_loading_test_new),
+        code:purge(code_loading_test_new),
+        {Result, Ended, Left}.
+      """
+
+      versions =
+        for start <- [
+              "spawn(fun() -> receive stop -> ok end end)",
+              "spawn_link(fun() -> receive stop -> ok end end)",
+              "element(1, spawn_monitor(fun() -> receive stop -> ok end end))",
+              "spawn(code_loading_test_orphans, waits, [])",
+              "spawn_link(code_loading_test_orphans, waits, [])",
+              "element(1, spawn_monitor(code_loading_test_orphans, waits, []))"
+            ],
+            result <- ["ok", "failed", "error(failed)", "exit(normal)", "throw(failed)"] do
+          version(1, @new, """
+          -on_load(init/0).
+          init() -> code_loading_test_parent ! {started, #{start}}, #{result}.
+          """)
+        end
+
+      calls = for binary <- versions, do: {:starts, [binary, 300]}
+
+      assert_waits_like_beam(source, calls, versions, tmp_dir)
+    end
+
+    @tag :capture_log
+    test "signals and messages that an on_load function sends to its process", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(code_loading_test_signals).
+      -export([loads/2]).
+
+      loads(Binary, Traps) ->
+        process_flag(trap_exit, Traps),
+        self() ! before,
+        Older = spawn(fun() -> receive stop -> ok end end),
+        monitor(process, Older),
+        register(code_loading_test_parent, self()),
+        register(code_loading_test_older, Older),
+        Result = code:load_binary(code_loading_test_new, "new.beam", Binary),
+        {trap_exit, Trapping} = process_info(self(), trap_exit),
+        process_flag(trap_exit, false),
+        unregister(code_loading_test_parent),
+        exit(Older, kill),
+        Left = [case Message of {'DOWN', _, process, _, Reason} -> {down, Reason}; _ -> Message end
+          || Message <- messages()],
+        Owned = {whereis(code_loading_test_own), ets:whereis(code_loading_test_table)},
+        code:purge(code_loading_test_new),
+        code:delete(code_loading_test_new),
+        code:purge(code_loading_test_new),
+        {Result, Trapping, Left, Owned}.
+
+      messages() -> receive Message -> [Message | messages()] after 50 -> [] end.
+      """
+
+      versions =
+        for body <- [
+              "exit(self(), kill), ok",
+              "self() ! hello, receive Message -> hello = Message, ok end",
+              "process_flag(trap_exit, true), exit(self(), foo), ok",
+              "self() ! hello, ok",
+              "code_loading_test_parent ! hello, ok",
+              "exit(whereis(code_loading_test_older), foo), ok",
+              "register(code_loading_test_own, self()), ok",
+              "ets:new(code_loading_test_table, [named_table]), ok",
+              "monitor(process, code_loading_test_older, [{tag, my_tag}]), ok",
+              "S = self(), spawn(fun() -> exit(S, kill) end), ok",
+              "{Pid, _} = spawn_monitor(fun() -> receive stop -> ok end end), exit(Pid, kill), ok"
+            ] do
+          version(1, @new, """
+          -on_load(init/0).
+          init() -> #{body}.
+          """)
+        end
+
+      calls = for binary <- versions, traps <- [false, true], do: {:loads, [binary, traps]}
+
+      assert_waits_like_beam(source, calls, versions, tmp_dir)
+    end
+
+    @tag :capture_log
+    test "several modules at once", %{tmp_dir: tmp_dir} do
+      # atomic_load/1 and prepare_loading/1 of code start processes and wait for them, which a call
+      # from JavaScript can't, so they run in a process of their own.
+      source = """
+      -module(code_loading_test_several).
+      -export([atomic/1, ensures/1, finishes/2, prepares/1]).
+
+      unload() ->
+        [begin code:purge(Module), code:delete(Module), code:purge(Module) end
+          || Module <- [code_loading_test_new, code_loading_test_other]],
+        ok.
+
+      values() -> [value(Module) || Module <- [code_loading_test_new, code_loading_test_other]].
+      value(Module) -> try Module:value() catch error:Reason -> Reason end.
+
+      in_process(Fun) ->
+        {_, Monitor} = spawn_monitor(fun() -> exit(try {result, Fun()} catch error:Reason -> {error, Reason} end) end),
+        receive {'DOWN', Monitor, process, _, Reason} -> Reason end.
+
+      atomic(Modules) ->
+        unload(),
+        {in_process(fun() -> code:atomic_load(Modules) end), values()}.
+
+      prepares(Modules) ->
+        unload(),
+        in_process(fun() ->
+          case code:prepare_loading(Modules) of
+            {ok, Prepared} -> {values(), code:finish_loading(Prepared), values()};
+            Error -> Error
+          end
+        end).
+
+      ensures(Modules) -> code:ensure_modules_loaded(Modules).
+
+      finishes(Before, Modules) ->
+        unload(),
+        [{module, Module} = erlang:load_module(Module, Binary) || {Module, Binary} <- Before],
+        Prepared = [erlang:prepare_loading(Module, Binary) || {Module, Binary} <- Modules],
+        Result = try erlang:finish_loading(Prepared) catch error:Reason -> {error, Reason} end,
+        {Result, values()}.
+      """
+
+      new = version(1)
+      other = version(2, @other)
+      on_load = version(3, @other, "-on_load(init/0).\ninit() -> ok.")
+
+      calls = [
+        atomic: [[{@new, ~c"new.beam", new}, {@other, ~c"other.beam", other}]],
+        atomic: [[{@new, ~c"new.beam", new}, {@other, ~c"other.beam", on_load}]],
+        atomic: [[{@new, ~c"new.beam", new}, {@other, ~c"other.beam", "garbage"}]],
+        atomic: [[{@new, ~c"new.beam", new}, {@new, ~c"new.beam", new}]],
+        atomic: [[]],
+        atomic: [:abc],
+        prepares: [[{@new, ~c"new.beam", new}, {@other, ~c"other.beam", other}]],
+        prepares: [[{@new, ~c"new.beam", "garbage"}]],
+        ensures: [[:erlang, :lists]],
+        finishes: [[], [{@new, new}, {@other, other}]],
+        finishes: [[], [{@new, new}, {@new, new}]],
+        finishes: [[{@new, new}, {@new, new}], [{@new, new}, {@other, other}]],
+        finishes: [[], [{@new, new}, {@other, on_load}]],
+        finishes: [[], [{@new, "garbage"}]],
+        finishes: [[], []]
+      ]
+
+      assert_waits_like_beam(source, calls, [new, other, on_load], tmp_dir)
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "native records of a version that a new one changed or dropped", %{tmp_dir: tmp_dir} do
+        source = """
+        -module(code_loading_test_records).
+        -export([runs/2]).
+
+        load(Binary) -> {module, _} = erlang:load_module(code_loading_test_new, Binary).
+
+        ask(Pid) ->
+          Pid ! {create, self()},
+          receive {answer, Answer} -> Answer; {'DOWN', _, process, Pid, Reason} -> {down, Reason} end.
+
+        runs(Binary1, Binary2) ->
+          code:purge(code_loading_test_new),
+          code:delete(code_loading_test_new),
+          code:purge(code_loading_test_new),
+          load(Binary1),
+          {Pid, _} = spawn_monitor(code_loading_test_new, loop, []),
+          First = ask(Pid),
+          load(Binary2),
+          {First, ask(Pid)}.
+        """
+
+        body = fn record, value ->
+          """
+          -module(code_loading_test_new).
+          -export([loop/0]).
+          #{record}
+          loop() -> receive {create, From} -> From ! {answer, #{value}}, loop() end.
+          """
+        end
+
+        first =
+          compile_erlang(
+            body.(
+              "-record #point{x = 1, y = 2}.",
+              "(fun(P) -> {P#point.x, P#point.y} end)(#point{x = 5})"
+            )
+          )
+
+        changed = compile_erlang(body.("-record #point{z = 3}.", "(#point{})#point.z"))
+        dropped = compile_erlang(body.("", "none"))
+
+        calls = [runs: [first, changed], runs: [first, dropped]]
+
+        assert_waits_like_beam(source, calls, [first, changed, dropped], tmp_dir)
+      end
+    end
+
+    test "raises an error that names the issue in an app, which can't compile BEAM files yet", %{
+      tmp_dir: tmp_dir
+    } do
+      main =
+        compile_erlang("""
+        -module(code_loading_test_no_compiler).
+        -export([load/2]).
+        load(Module, Binary) -> erlang:load_module(Module, Binary).
+        """)
+
+      assert [{:crash, message}] =
+               run_js(main, [load: [@new, version(1)]], tmp_dir, otp_module_opts([:erlang]))
+
+      assert message =~ "not yet ported"
+      assert message =~ "2330"
     end
   end
 end

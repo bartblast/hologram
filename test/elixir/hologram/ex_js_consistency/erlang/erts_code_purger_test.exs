@@ -40,6 +40,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsCodePurgerTest do
     end)
   end
 
+  describe "finish_after_on_load/2" do
+    # The client-only tests have no counterpart here:
+    # "raises ArgumentError for a module that isn't being loaded, or an argument of another type"
+
+    # Starts loading a version of the module that has an on_load function.
+    defp load_pending do
+      binary =
+        compile_erlang("""
+        -module(#{@module}).
+        -on_load(init/0).
+        init() -> ok.
+        """)
+
+      prepared_code = :erlang.prepare_loading(@module, binary)
+      {:on_load, [@module]} = :erlang.finish_loading([prepared_code])
+      :ok = :erlang.call_on_load_function(@module)
+    end
+
+    test "makes the module current when the function gave ok" do
+      load_pending()
+
+      assert :erts_code_purger.finish_after_on_load(@module, true) == :ok
+      assert :erlang.module_loaded(@module)
+    end
+
+    test "drops the module's new version when the function failed" do
+      load_pending()
+
+      assert :erts_code_purger.finish_after_on_load(@module, false) == :ok
+      refute :erlang.module_loaded(@module)
+    end
+  end
+
   describe "purge/1" do
     test "module that was never loaded" do
       assert :erts_code_purger.purge(:erts_code_purger_test_never_loaded) == {false, false}

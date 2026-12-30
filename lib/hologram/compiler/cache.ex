@@ -61,9 +61,10 @@ defmodule Hologram.Compiler.Cache do
   # when the app's fixed regexes use a property, :regex_used_unicode, which was built with the used
   # regex properties (see Hologram.Compiler.put_regex_chunks/2). So is the chunk with the runtime's
   # atoms, with the signature :runtime_atoms, unless the runtime looks up atoms (see
-  # Hologram.Compiler.put_runtime_atoms_chunk/2), and the code table's, with the signature :code_table
-  # (see Hologram.Compiler.put_code_table_chunk/1). The chunks of the exception callbacks are among
-  # them too, with signatures of their own (see Hologram.Compiler.CallGraph.chunk_key).
+  # Hologram.Compiler.put_runtime_atoms_chunk/2), and the code loader's and the code table's, with
+  # the signatures :code_loader and :code_table (see Hologram.Compiler.put_code_chunks/1). The chunks
+  # of the exception callbacks are among them too, with signatures of their own (see
+  # Hologram.Compiler.CallGraph.chunk_key).
   @type chunks_state :: %{
           bundle_infos: %{CallGraph.chunk_signature() => map},
           gate_held_types: MapSet.t(module),
@@ -116,7 +117,8 @@ defmodule Hologram.Compiler.Cache do
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
   # code makes regex patterns, :regex_compiler when it compiles one from a string,
-  # :runtime_atoms when it looks up atoms, and :code_table when it needs the code table. The waiting
+  # :runtime_atoms when it looks up atoms, and the code scripts it needs (see
+  # Hologram.Compiler.list_code_scripts/1). The waiting
   # MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules that
   # they reached in the waiting graph the page was built with (see
   # Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the ones the dynamic call gate

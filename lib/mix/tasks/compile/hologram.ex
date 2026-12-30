@@ -1170,7 +1170,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         chunks
         |> Compiler.put_regex_chunks(used_regex_properties)
         |> Compiler.put_runtime_atoms_chunk(runtime_mfas)
-        |> Compiler.put_code_table_chunk()
+        |> Compiler.put_code_chunks()
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1309,7 +1309,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         chunk_analysis: chunk_analysis,
         chunks: chunks,
         client_config: client_config,
-        code_table_types: Compiler.list_code_table_types(chunks),
+        code_script_types: Compiler.list_code_script_types(chunks),
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
         gate: gate,
@@ -1837,12 +1837,6 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The name of the code table's chunk when the given MFAs need it (see
-  # Hologram.Compiler.needs_code_table?/1).
-  defp code_table_scripts(mfas) do
-    if Compiler.needs_code_table?(mfas), do: [:code_table], else: []
-  end
-
   defp compile_with_lock(opts) do
     lock_path = Path.join(opts[:build_dir], Reflection.compiler_lock_file_name())
 
@@ -1959,7 +1953,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # code names need, the one with the implementations of the types synced rows can hold, the regex
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
   # the Unicode data they read, the one with the runtime's atoms when the page looks up atoms, and the
-  # code table's when the page or every page needs it.
+  # code table's and the code loader's when the page or every page needs them.
   defp dump_chunk_registry_plt(bundles, context) do
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
@@ -1969,11 +1963,11 @@ defmodule Mix.Tasks.Compile.Hologram do
           context.runtime_types,
           context.held_types,
           context.shared_regex_scripts,
-          code_table_scripts(context.runtime_mfas)
+          Compiler.list_code_scripts(context.runtime_mfas)
         ]),
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
-          code_table_types: context.code_table_types,
+          code_script_types: context.code_script_types,
           pattern_making_types: context.pattern_making_types,
           supervisor: context.supervisor
         )
@@ -3284,14 +3278,14 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
   # client code names, with the regex scripts its functions need (see
   # Hologram.Compiler.list_regex_scripts/2), and :runtime_atoms when they look up atoms, for the chunk
-  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), and :code_table when
-  # they need the code table (see Hologram.Compiler.put_code_table_chunk/1).
+  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), and the code
+  # scripts they need (see Hologram.Compiler.list_code_scripts/1).
   defp list_batch_chunk_types(batch_reach_by_page, context) do
     Map.new(batch_reach_by_page, fn {page_module, reach} ->
       regex_scripts = Compiler.list_regex_scripts(reach.mfas, context.pattern_makers)
       atom_scripts = if Compiler.looks_up_atoms?(reach.mfas), do: [:runtime_atoms], else: []
 
-      scripts = atom_scripts ++ code_table_scripts(reach.mfas) ++ regex_scripts
+      scripts = atom_scripts ++ Compiler.list_code_scripts(reach.mfas) ++ regex_scripts
 
       {page_module, Enum.sort(scripts ++ reach.types)}
     end)

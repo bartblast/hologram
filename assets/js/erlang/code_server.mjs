@@ -18,28 +18,30 @@ const Erlang_Code_Server = {
   // given as an array of characters. Returns an array of characters too.
   // Start _folder_name/1
   "_folder_name/1": (chars) => {
-    const EBIN = [101, 98, 105, 110];
+    const EBIN = "101,98,105,110";
     const HYPHEN = 45;
     const SLASH = 47;
 
-    const parts = chars[0] === SLASH ? [[SLASH]] : [];
-    let part = [];
+    const parts = [[]];
 
-    for (const char of [...chars, SLASH]) {
-      if (char !== SLASH) {
-        part.push(char);
-      } else if (part.length > 0) {
-        parts.push(part);
-        part = [];
+    for (const char of chars) {
+      if (char === SLASH) {
+        parts.push([]);
+      } else {
+        parts.at(-1).push(char);
       }
     }
 
-    const lastPart = parts.at(-1) ?? [];
-    const isEbin = lastPart.join() === EBIN.join();
-    const name = isEbin && parts.length > 1 ? parts.at(-2) : lastPart;
-    const hyphenIndex = name.indexOf(HYPHEN);
+    const folders = parts.filter((part) => part.length > 0);
 
-    return hyphenIndex === -1 ? name : name.slice(0, hyphenIndex);
+    if (chars[0] === SLASH) {
+      folders.unshift([SLASH]);
+    }
+
+    const folder = folders.pop() ?? [];
+    const name = (folder.join() === EBIN && folders.pop()) || folder;
+
+    return name.slice(0, [...name, HYPHEN].indexOf(HYPHEN));
   },
   // End _folder_name/1
   // Deps: []
@@ -56,74 +58,77 @@ const Erlang_Code_Server = {
       return null;
     }
 
-    const chars = [];
+    const chars = Type.listToArray(term).map((item) =>
+      Type.isInteger(item) ? [item] : Erlang_Code_Server["_path_chars/1"](item),
+    );
 
-    for (const item of Type.listToArray(term)) {
-      const itemChars = Type.isInteger(item)
-        ? [item]
-        : Erlang_Code_Server["_path_chars/1"](item);
-
-      if (itemChars === null) {
-        return null;
-      }
-
-      for (const char of itemChars) {
-        chars.push(char);
-      }
-    }
-
-    return chars;
+    return chars.includes(null) ? null : chars.flat();
   },
   // End _path_chars/1
   // Deps: []
 
   // Answers the requests of code's functions in the caller. The client has no file system, so a request
-  // about a folder or a file gets what the server answers for one that isn't there.
+  // about a folder or a file gets what the server answers for one that isn't there. The requests that are
+  // about loading a module are answered in erts/code_loader.mjs.
   // Start call/1
   "call/1": (request) => {
     const table = ERTS.codeTable;
 
-    // The requests without params are atoms, so a tuple with a tag alone isn't a request.
-    const [tag, ...params] = !Type.isTuple(request)
-      ? [request]
-      : Type.tupleSize(request) > 1
-        ? Type.tupleToArray(request)
-        : [];
-
     const nameOf = (term) =>
-      term !== undefined && Type.isAtom(term) ? Type.atomToString(term) : null;
+      term && Type.isAtom(term) ? Type.atomToString(term) : null;
 
+    // Returns the tag of a request with the number of its params, like "purge/1", and the params. The
+    // requests without params are atoms, so a tuple with a tag alone isn't a request.
+    const parse = (term) => {
+      const [tag, ...params] = !Type.isTuple(term)
+        ? [term]
+        : Type.tupleSize(term) > 1
+          ? Type.tupleToArray(term)
+          : [];
+
+      return [`${nameOf(tag)}/${params.length}`, params];
+    };
+
+    const [kind, params] = parse(request);
     const [param] = params;
 
     const buildError = (reason) => Type.tuple([Type.atom("error"), reason]);
     const badName = () => buildError(Type.atom("bad_name"));
     const badDirectory = () => buildError(Type.atom("bad_directory"));
 
-    const tagName = nameOf(tag);
+    // Only pages whose code can load a module have the loader.
+    const answer = ERTS.codeLoader?.answer(kind, params);
+
+    if (answer) {
+      return answer;
+    }
 
     // Null when the first param isn't an atom, which the server checks for the requests about a module's
     // code.
     const moduleName = nameOf(param);
 
     if (moduleName !== null) {
-      switch (`${tagName}/${params.length}`) {
+      switch (kind) {
         case "delete/1": {
-          if (table.hasOldCode(moduleName) || !table.deleteModule(moduleName)) {
-            return Type.boolean(false);
+          const isDeleted =
+            !table.hasOldCode(moduleName) && table.deleteModule(moduleName);
+
+          if (isDeleted) {
+            table.files.delete(moduleName);
           }
 
-          table.files.delete(moduleName);
-
-          return Type.boolean(true);
+          return Type.boolean(isDeleted);
         }
 
         case "get_object_code/1":
           return Type.atom("error");
 
         case "get_object_code_for_loading/1":
-          return table.isLoaded(moduleName)
-            ? Type.tuple([Type.atom("module"), param])
-            : buildError(Type.atom("nofile"));
+          if (table.isLoaded(moduleName)) {
+            return Type.tuple([Type.atom("module"), param]);
+          }
+
+          return buildError(Type.atom("nofile"));
 
         case "purge/1":
           return Type.boolean(table.purge(moduleName));
@@ -133,11 +138,12 @@ const Erlang_Code_Server = {
       }
     }
 
-    switch (`${tagName}/${params.length}`) {
+    switch (kind) {
       case "add_path/3":
         return badDirectory();
 
       case "add_paths/3":
+      case "clear_cache/0":
       case "del_paths/1":
         return Type.atom("ok");
 
@@ -148,21 +154,14 @@ const Erlang_Code_Server = {
             .map(([name, file]) => Type.tuple([Type.atom(name), file])),
         );
 
-      case "clear_cache/0":
-        return Type.atom("ok");
-
       // OTP's server means to give this error for a bad name, but crashes, which stops the node.
       case "del_path/1":
         return Erlang_Code_Server["_path_chars/1"](param) === null
           ? badName()
           : Type.boolean(false);
 
-      case "dir/1": {
-        const isTuple = Type.isTuple(param);
-        const folder = isTuple ? Type.tupleGet(param, 0) : param;
-        const size = isTuple ? Type.tupleSize(param) : 0;
-
-        switch (`${nameOf(folder)}/${size}`) {
+      case "dir/1":
+        switch (parse(param)[0]) {
           case "compiler_dir/0":
           case "root_dir/0":
             return Type.charlist("");
@@ -170,14 +169,13 @@ const Erlang_Code_Server = {
           case "lib_dir/0":
             return Type.charlist("/lib");
 
+          case "lib_dir/1":
           case "lib_dir/2":
-          case "lib_dir/3":
-          case "priv_dir/2":
+          case "priv_dir/1":
             return badName();
         }
 
         return Type.atom("bad request to code");
-      }
 
       case "get_path/0":
         return Type.list();
@@ -216,7 +214,7 @@ const Erlang_Code_Server = {
       case "stick_mod/1":
       case "unstick_mod/1":
         if (moduleName !== null) {
-          table.stick(moduleName, tagName === "stick_mod");
+          table.stick(moduleName, kind === "stick_mod/1");
         }
 
         return Type.boolean(true);

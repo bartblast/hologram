@@ -7,8 +7,10 @@ import {
   assertBoxedTrue,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  loadVersion,
 } from "../support/helpers.mjs";
 
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -27,8 +29,8 @@ describe("Erlang_Erts_Code_Purger", () => {
   const module = Type.atom(NAME);
 
   const loadModule = () =>
-    CodeTable.loadModule(NAME, () =>
-      Interpreter.definePausableFunction(NAME, "wait", 0, () =>
+    loadVersion(NAME, (interpreter) =>
+      interpreter.definePausableFunction(NAME, "wait", 0, () =>
         Scheduler.pause((stack) => stack.pop()),
       ),
     );
@@ -55,6 +57,72 @@ describe("Erlang_Erts_Code_Purger", () => {
     Scheduler.reset();
     ERTS.scheduler = null;
     CodeTable.reset();
+  });
+
+  describe("finish_after_on_load/2", () => {
+    const finish_after_on_load =
+      Erlang_Erts_Code_Purger["finish_after_on_load/2"];
+
+    const compileModule = CodeLoader.compileModule;
+
+    // Starts loading a version of the module that has an on_load function.
+    const loadPending = () => {
+      CodeLoader.compileModule = () => ({
+        define: (interpreter) =>
+          interpreter.definePausableFunction(NAME, "init", 0, (stack) =>
+            stack.pop(),
+          ),
+        onLoad: "init",
+      });
+
+      const reference = CodeLoader.prepare(NAME, Type.bitstring(""));
+      CodeLoader.finishLoading([CodeLoader.preparedCode(reference)]);
+    };
+
+    afterEach(() => {
+      CodeLoader.compileModule = compileModule;
+    });
+
+    it("makes the module current when the function gave ok", () => {
+      loadPending();
+
+      assert.deepStrictEqual(
+        finish_after_on_load(module, Type.boolean(true)),
+        Type.atom("ok"),
+      );
+
+      assert.isTrue(CodeTable.isLoaded(NAME));
+      assert.isFalse(CodeLoader.hasPendingCode(NAME));
+    });
+
+    it("drops the module's new version when the function failed", () => {
+      loadPending();
+
+      assert.deepStrictEqual(
+        finish_after_on_load(module, Type.boolean(false)),
+        Type.atom("ok"),
+      );
+
+      assert.isFalse(CodeTable.isLoaded(NAME));
+      assert.isFalse(CodeLoader.hasPendingCode(NAME));
+    });
+
+    // Client-only test: on the server the caller waits forever.
+    it("raises ArgumentError for a module that isn't being loaded, or an argument of another type", () => {
+      const cases = [
+        [module, Type.boolean(true)],
+        [Type.integer(1), Type.boolean(true)],
+        [module, Type.integer(1)],
+      ];
+
+      for (const args of cases) {
+        assertBoxedError(
+          () => finish_after_on_load(...args),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
   });
 
   describe("purge/1", () => {

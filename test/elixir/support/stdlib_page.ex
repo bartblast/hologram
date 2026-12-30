@@ -170,10 +170,13 @@ defmodule Hologram.Test.StdlibPage do
       |> then(&if(&1 == [], do: [], else: Enum.concat(&1, [:regex_unicode])))
       |> Enum.map(&{to_string(&1), regex_script_js(&1)})
 
-    code_table_scripts =
-      if Compiler.needs_code_table?(mfas),
-        do: [{"code_table", Compiler.build_code_table_js(@js_dir)}],
-        else: []
+    code_scripts =
+      mfas
+      |> Compiler.list_code_scripts()
+      |> Enum.map(fn
+        :code_loader -> {"code_loader", Compiler.build_code_loader_js(@js_dir)}
+        :code_table -> {"code_table", Compiler.build_code_table_js(@js_dir)}
+      end)
 
     ir_modules = Compiler.list_ir_modules(mfas, module_info_plt)
     Compiler.build_missing_ir!(ir_plt, ir_modules)
@@ -189,7 +192,7 @@ defmodule Hologram.Test.StdlibPage do
 
     runner_js = runner_js(suite, clause_heads_js, app_versions)
 
-    {functions_js, code_table_scripts ++ regex_scripts, runner_js}
+    {functions_js, code_scripts ++ regex_scripts, runner_js}
   end
 
   defp build_module_info_plt(suite, suite_modules, sup) do

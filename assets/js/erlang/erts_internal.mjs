@@ -62,6 +62,31 @@ const Erlang_Erts_Internal = {
   // End _beam_chunks/1
   // Deps: []
 
+  // The name of the module that the given chunks of a valid BEAM file define: the first of its atoms.
+  // Start _beam_module_name/1
+  "_beam_module_name/1": (chunks) => {
+    const bytes = chunks.get("AtU8");
+
+    // After the number of atoms comes the size of the first one: in one byte, or, when the number is
+    // negative, in the compact format, which has one byte up to 15 and else two, the high bits first.
+    const isCompact = bytes[0] > 127;
+    const isLong = isCompact && (bytes[4] & 8) !== 0;
+    const start = isLong ? 6 : 5;
+    let size = bytes[4];
+
+    if (isLong) {
+      size = ((bytes[4] >> 5) << 8) | bytes[5];
+    } else if (isCompact) {
+      size = bytes[4] >> 4;
+    }
+
+    return Bitstring.toText(
+      Bitstring.fromBytes(bytes.subarray(start, start + size)),
+    );
+  },
+  // End _beam_module_name/1
+  // Deps: []
+
   // Whether the BEAM would accept the tables in the given chunks of a BEAM file. The terms in the
   // literal table aren't decoded, and the entries of the debug and the record table aren't read,
   // since that would bring the external term decoder and an instruction reader to the page.
@@ -1545,6 +1570,33 @@ const Erlang_Erts_Internal = {
   },
   // End process_flag/3
   // Deps: []
+
+  // The binary has to be a BEAM file of the given module. The code compiled from it isn't defined before
+  // erlang:finish_loading/1 is given the returned reference.
+  // Start prepare_loading/2
+  "prepare_loading/2": (module, binary) => {
+    if (!Type.isAtom(module) || !Type.isBinary(binary)) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "prepare_loading", [
+        module,
+        binary,
+      ]);
+    }
+
+    const name = Type.atomToString(module);
+    const chunks = Erlang_Erts_Internal["_beam_chunks/1"](binary);
+
+    if (
+      chunks === null ||
+      !Erlang_Erts_Internal["_has_valid_beam_tables/1"](chunks) ||
+      Erlang_Erts_Internal["_beam_module_name/1"](chunks) !== name
+    ) {
+      return Type.tuple([Type.atom("error"), Type.atom("badfile")]);
+    }
+
+    return ERTS.codeLoader.prepare(name, binary);
+  },
+  // End prepare_loading/2
+  // Deps: [:erts_internal._beam_chunks/1, :erts_internal._beam_module_name/1, :erts_internal._has_valid_beam_tables/1]
 
   // On the BEAM only the code purger's process can call it. The client has no such process (see
   // erts_code_purger.mjs), so no caller can.

@@ -13,6 +13,7 @@ import {
   assertPortOnceInTrace,
   asyncFunFixture,
   clauseFunFixture,
+  loadVersion,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -43,6 +44,7 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
@@ -14000,12 +14002,205 @@ describe("Erlang", () => {
     });
   });
 
+  describe("loading prepared code", () => {
+    const call_on_load_function = Erlang["call_on_load_function/1"];
+    const finish_after_on_load = Erlang["finish_after_on_load/2"];
+    const finish_loading = Erlang["finish_loading/1"];
+    const has_prepared_code_on_load = Erlang["has_prepared_code_on_load/1"];
+
+    const NAMES = ["erlang_test_loaded", "erlang_test_loaded_2"];
+    const [module, otherModule] = NAMES.map((name) => Type.atom(name));
+    const compileModule = CodeLoader.compileModule;
+
+    // Returns a reference to prepared code of the given module, whose on_load function, if it has one,
+    // gives :b.
+    const prepare = (name, hasOnLoad = false) => {
+      CodeLoader.compileModule = () => ({
+        define: (interpreter) => {
+          Interpreter.defineErlangFunction(name, "f", 0, () => atomA);
+
+          interpreter.definePausableFunction(name, "init", 0, (stack) => {
+            Scheduler.state.x[0] = atomB;
+            return stack.pop();
+          });
+        },
+        onLoad: hasOnLoad ? "init" : null,
+      });
+
+      return CodeLoader.prepare(name, Type.bitstring(""));
+    };
+
+    // Loads a version of the module.
+    const load = (name) => finish_loading(Type.list([prepare(name)]));
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      ERTS.scheduler = null;
+      CodeTable.reset();
+      CodeLoader.compileModule = compileModule;
+    });
+
+    describe("call_on_load_function/1", () => {
+      it("returns what the function gives", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        assert.deepStrictEqual(call_on_load_function(module), atomB);
+        assert.isFalse(CodeTable.isLoaded(NAMES[0]));
+      });
+
+      it("raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom", () => {
+        load(NAMES[0]);
+
+        for (const term of [module, otherModule, Type.integer(1)]) {
+          assertBoxedError(
+            () => call_on_load_function(term),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+    });
+
+    describe("finish_after_on_load/2", () => {
+      it("makes the module current when it's kept", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        assertBoxedTrue(finish_after_on_load(module, Type.boolean(true)));
+        assert.isTrue(CodeTable.isLoaded(NAMES[0]));
+        assert.isFalse(CodeLoader.hasPendingCode(NAMES[0]));
+      });
+
+      it("leaves the module as it is when it isn't kept", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        assertBoxedTrue(finish_after_on_load(module, Type.boolean(false)));
+        assert.isFalse(CodeTable.isLoaded(NAMES[0]));
+        assert.isTrue(CodeLoader.hasPendingCode(NAMES[0]));
+      });
+
+      it("raises ArgumentError if an argument is invalid", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        for (const args of [
+          [otherModule, Type.boolean(true)],
+          [Type.integer(1), Type.boolean(true)],
+          [module, Type.integer(1)],
+        ]) {
+          assertBoxedError(
+            () => finish_after_on_load(...args),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+    });
+
+    describe("finish_loading/1", () => {
+      const problem = (reason, ...modules) =>
+        Type.tuple([Type.atom(reason), Type.list(modules)]);
+
+      it("loads each module", () => {
+        assert.deepStrictEqual(
+          finish_loading(Type.list(NAMES.map((name) => prepare(name)))),
+          Type.atom("ok"),
+        );
+
+        assert.isTrue(CodeTable.isLoaded(NAMES[0]));
+        assert.isTrue(CodeTable.isLoaded(NAMES[1]));
+      });
+
+      it("empty list", () => {
+        assert.deepStrictEqual(finish_loading(Type.list()), Type.atom("ok"));
+      });
+
+      it("module that's in the list twice", () => {
+        const codes = [NAMES[0], NAMES[1], NAMES[0]].map((name) =>
+          prepare(name),
+        );
+
+        assert.deepStrictEqual(
+          finish_loading(Type.list(codes)),
+          problem("duplicated", module),
+        );
+      });
+
+      it("modules with old code", () => {
+        for (const name of [...NAMES, ...NAMES]) {
+          load(name);
+        }
+
+        assert.deepStrictEqual(
+          finish_loading(Type.list(NAMES.map((name) => prepare(name)))),
+          problem("not_purged", otherModule, module),
+        );
+      });
+
+      it("module with an on_load function", () => {
+        assert.deepStrictEqual(
+          finish_loading(Type.list([prepare(NAMES[0], true)])),
+          problem("on_load", module),
+        );
+      });
+
+      it("raises ArgumentError if the argument is not a proper list of prepared code", () => {
+        const loaded = prepare(NAMES[0]);
+        finish_loading(Type.list([loaded]));
+
+        for (const term of [
+          atomA,
+          Type.list([atomA]),
+          Type.list([loaded]),
+          Type.improperList([prepare(NAMES[0]), atomA]),
+        ]) {
+          assertBoxedError(
+            () => finish_loading(term),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+
+      it("raises SystemLimitError if one of several modules has an on_load function", () => {
+        assertBoxedError(
+          () =>
+            finish_loading(
+              Type.list([prepare(NAMES[0]), prepare(NAMES[1], true)]),
+            ),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+
+        assert.isFalse(CodeTable.isLoaded(NAMES[0]));
+      });
+    });
+
+    describe("has_prepared_code_on_load/1", () => {
+      it("tells whether the module has an on_load function", () => {
+        assertBoxedFalse(has_prepared_code_on_load(prepare(NAMES[0])));
+        assertBoxedTrue(has_prepared_code_on_load(prepare(NAMES[0], true)));
+      });
+
+      it("raises ArgumentError if the argument is not prepared code", () => {
+        for (const term of [atomA, Type.reference("a@b", 0, [1])]) {
+          assertBoxedError(
+            () => has_prepared_code_on_load(term),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+    });
+  });
+
   describe("check_old_code/1", () => {
     const check_old_code = Erlang["check_old_code/1"];
     const module = Type.atom("erlang_test_loaded");
 
     const load = () =>
-      CodeTable.loadModule("erlang_test_loaded", () =>
+      loadVersion("erlang_test_loaded", () =>
         Interpreter.defineErlangFunction(
           "erlang_test_loaded",
           "f",
@@ -16884,7 +17079,7 @@ describe("Erlang", () => {
     const module = Type.atom("erlang_test_loaded");
 
     const load = () =>
-      CodeTable.loadModule("erlang_test_loaded", () =>
+      loadVersion("erlang_test_loaded", () =>
         Interpreter.defineErlangFunction(
           "erlang_test_loaded",
           "f",
@@ -27670,7 +27865,7 @@ describe("Erlang", () => {
     const loadedNames = () => Type.listToArray(loaded()).map(Type.atomToString);
 
     const load = () =>
-      CodeTable.loadModule("erlang_test_loaded", () =>
+      loadVersion("erlang_test_loaded", () =>
         Interpreter.defineErlangFunction(
           "erlang_test_loaded",
           "f",

@@ -47,8 +47,10 @@ import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
@@ -568,6 +570,7 @@ export function defineRuntimeGlobals() {
   ERTS.regexUnicode = REGEX_UNICODE;
 
   CodeTable.install({ERTS, Interpreter, Type});
+  CodeLoader.install({ERTS, HologramBoxedError, Interpreter, Type});
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);

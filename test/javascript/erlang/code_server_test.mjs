@@ -6,14 +6,18 @@ import {
   assertBoxedFalse,
   assertBoxedTrue,
   buildArgumentErrorMsg,
+  contextFixture,
   defineRuntimeGlobals,
+  loadVersion,
 } from "../support/helpers.mjs";
 
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Erlang_Code_Server from "../../../assets/js/erlang/code_server.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -40,7 +44,7 @@ describe("Erlang_Code_Server", () => {
 
   // Loads the module the way the code server does.
   const loadModule = () => {
-    CodeTable.loadModule(NAME, () =>
+    loadVersion(NAME, () =>
       Interpreter.defineErlangFunction(NAME, "value", 0, () => Type.integer(1)),
     );
 
@@ -325,6 +329,320 @@ describe("Erlang_Code_Server", () => {
       );
     });
 
+    describe("loading", () => {
+      const OTHER_NAME = "code_server_test_other";
+      const compileModule = CodeLoader.compileModule;
+      const no = Type.boolean(false);
+      const yes = Type.boolean(true);
+
+      const error = (reason) =>
+        Type.tuple([
+          Type.atom("error"),
+          typeof reason === "string" ? Type.atom(reason) : reason,
+        ]);
+
+      const loaded = Type.tuple([Type.atom("module"), module]);
+
+      // Returns a reference to prepared code of the given module, whose value/0 gives 2, and whose on_load
+      // function, if there's one, returns what the given function does.
+      const prepare = (name, onLoad = null) => {
+        CodeLoader.compileModule = () => ({
+          define: (interpreter) => {
+            Interpreter.defineErlangFunction(name, "value", 0, () =>
+              Type.integer(2),
+            );
+
+            if (onLoad !== null) {
+              interpreter.definePausableFunction(name, "init", 0, (stack) => {
+                Scheduler.state.x[0] = onLoad();
+                return stack.pop();
+              });
+            }
+          },
+          onLoad: onLoad === null ? null : "init",
+        });
+
+        return CodeLoader.prepare(name, Type.bitstring(""));
+      };
+
+      const value = (name) =>
+        Interpreter.inspect(
+          Interpreter.moduleProxy(name)["value/0"](contextFixture()),
+        );
+
+      const load = (code, purges, isEnsuring) =>
+        call(Type.atom("load_module"), code, module, file, purges, isEnsuring);
+
+      const finish = (codes, isEnsuring = no) =>
+        call(
+          Type.atom("finish_loading"),
+          Type.list(
+            codes.map(([name, code]) =>
+              Type.tuple([Type.atom(name), Type.tuple([code, file])]),
+            ),
+          ),
+          isEnsuring,
+        );
+
+      beforeEach(() => {
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ERTS.scheduler = null;
+        CodeLoader.compileModule = compileModule;
+      });
+
+      describe("load_module", () => {
+        it("module that isn't loaded", () => {
+          assert.deepStrictEqual(load(prepare(NAME), no, no), loaded);
+
+          assert.equal(value(NAME), "2");
+
+          assert.deepStrictEqual(
+            Erlang_Code_Server["is_loaded/1"](module),
+            Type.tuple([Type.atom("file"), file]),
+          );
+        });
+
+        it("replaces the loaded version, and purges the one before it when asked to", () => {
+          loadModule();
+          loadModule();
+
+          assert.deepStrictEqual(
+            load(prepare(NAME), no, no),
+            error("not_purged"),
+          );
+          assert.equal(value(NAME), "1");
+
+          assert.deepStrictEqual(load(prepare(NAME), yes, no), loaded);
+          assert.equal(value(NAME), "2");
+          assert.isTrue(CodeTable.hasOldCode(NAME));
+        });
+
+        it("leaves a loaded module when it only has to be loaded", () => {
+          loadModule();
+
+          assert.deepStrictEqual(load(prepare(NAME), no, yes), loaded);
+          assert.equal(value(NAME), "1");
+        });
+
+        it("sticky module", () => {
+          loadModule();
+          CodeTable.stick(NAME, true);
+
+          assert.deepStrictEqual(
+            load(prepare(NAME), no, no),
+            error("sticky_directory"),
+          );
+          assert.equal(value(NAME), "1");
+
+          // It has to be loaded for that.
+          CodeTable.deleteModule(NAME);
+          assert.deepStrictEqual(load(prepare(NAME), no, no), loaded);
+        });
+
+        it("on_load function that returns ok", () => {
+          const code = prepare(NAME, () => Type.atom("ok"));
+
+          assert.deepStrictEqual(load(code, no, no), loaded);
+          assert.equal(value(NAME), "2");
+        });
+
+        it("on_load function that returns another term or raises", () => {
+          loadModule();
+
+          const onLoads = [
+            () => Type.atom("my_error"),
+            () => Interpreter.raiseArgumentError("my message"),
+          ];
+
+          for (const onLoad of onLoads) {
+            assert.deepStrictEqual(
+              load(prepare(NAME, onLoad), no, no),
+              error("on_load_failure"),
+            );
+
+            assert.equal(value(NAME), "1");
+            assert.isFalse(CodeLoader.hasPendingCode(NAME));
+          }
+        });
+
+        it("on_load function that raises a JavaScript error", () => {
+          const code = prepare(NAME, () => {
+            throw new Error("my error");
+          });
+
+          assert.throws(() => load(code, no, no), "my error");
+          assert.isFalse(CodeLoader.hasPendingCode(NAME));
+        });
+
+        it("on_load function that sends the caller an exit signal", () => {
+          loadModule();
+
+          const code = prepare(NAME, () =>
+            Erlang["exit/2"](Erlang["self/0"](), Type.atom("kill")),
+          );
+
+          assert.deepStrictEqual(load(code, no, no), error("on_load_failure"));
+          assert.isFalse(CodeLoader.hasPendingCode(NAME));
+          assert.equal(value(NAME), "1");
+        });
+
+        it("caller that runs the purged code", () => {
+          for (const onLoad of [null, () => Type.atom("ok")]) {
+            CodeTable.reset();
+
+            loadVersion(NAME, (interpreter) =>
+              interpreter.definePausableFunction(NAME, "run", 0, (stack) => {
+                load(code, yes, no);
+                return stack.pop();
+              }),
+            );
+
+            const {entry} = Interpreter.moduleProxy(NAME)["run/0"];
+            loadModule();
+            const code = prepare(NAME, onLoad);
+
+            const process = Scheduler.spawn(entry, []);
+            Scheduler.run();
+
+            assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+            assert.equal(value(NAME), "2");
+          }
+        });
+
+        it("on_load function that asks for its module's object code", () => {
+          let result = null;
+
+          const code = prepare(NAME, () => {
+            result = call(Type.atom("get_object_code_for_loading"), module);
+            return Type.atom("ok");
+          });
+
+          assert.deepStrictEqual(load(code, no, no), loaded);
+          assert.deepStrictEqual(result, error("deadlock"));
+        });
+
+        it("new version of a loaded module whose on_load function is running", () => {
+          loadModule();
+          let results = null;
+
+          // The server looks for the running function first, also when the module only has to be loaded.
+          const code = prepare(NAME, () => {
+            results = [no, yes].map((isEnsuring) => load(code, no, isEnsuring));
+            return Type.atom("ok");
+          });
+
+          assert.deepStrictEqual(load(code, no, no), loaded);
+
+          assert.deepStrictEqual(results, [
+            error("deadlock"),
+            error("deadlock"),
+          ]);
+        });
+
+        it("module whose on_load function is running", () => {
+          let result = null;
+          let finishResult = null;
+
+          const code = prepare(NAME, () => {
+            finishResult = finish([[NAME, code]]);
+            result = load(code, no, no);
+
+            return Type.atom("ok");
+          });
+
+          assert.deepStrictEqual(load(code, no, no), loaded);
+          assert.deepStrictEqual(result, error("deadlock"));
+
+          assert.deepStrictEqual(
+            finishResult,
+            error(
+              Type.list([Type.tuple([module, Type.atom("pending_on_load")])]),
+            ),
+          );
+        });
+      });
+
+      it("load_ok and load_error", () => {
+        assert.deepStrictEqual(
+          call(
+            Type.atom("load_ok"),
+            prepare(NAME),
+            module,
+            file,
+            Type.atom("undefined"),
+          ),
+          loaded,
+        );
+
+        assert.equal(value(NAME), "2");
+
+        assertCall(
+          [Type.atom("load_error"), module, Type.atom("nofile")],
+          Type.atom("ok"),
+        );
+      });
+
+      describe("finish_loading", () => {
+        const moduleError = (term, reason) =>
+          error(Type.list([Type.tuple([term, Type.atom(reason)])]));
+
+        it("loads several modules", () => {
+          loadModule();
+
+          const result = finish([
+            [NAME, prepare(NAME)],
+            [OTHER_NAME, prepare(OTHER_NAME)],
+          ]);
+
+          assert.deepStrictEqual(result, Type.atom("ok"));
+          assert.equal(value(NAME), "2");
+          assert.equal(value(OTHER_NAME), "2");
+          assert.equal(CodeTable.files.get(OTHER_NAME), file);
+        });
+
+        it("leaves loaded modules when they only have to be loaded", () => {
+          loadModule();
+
+          const codes = [
+            [NAME, prepare(NAME)],
+            [OTHER_NAME, prepare(OTHER_NAME)],
+          ];
+
+          assert.deepStrictEqual(finish(codes, yes), Type.atom("ok"));
+          assert.equal(value(NAME), "1");
+          assert.equal(value(OTHER_NAME), "2");
+        });
+
+        it("module with old code", () => {
+          loadModule();
+          loadModule();
+
+          const result = finish([
+            [OTHER_NAME, prepare(OTHER_NAME)],
+            [NAME, prepare(NAME)],
+          ]);
+
+          assert.deepStrictEqual(result, moduleError(module, "not_purged"));
+          assert.isFalse(CodeTable.isLoaded(OTHER_NAME));
+        });
+
+        it("sticky module", () => {
+          loadModule();
+          CodeTable.stick(NAME, true);
+
+          assert.deepStrictEqual(
+            finish([[NAME, prepare(NAME)]]),
+            moduleError(module, "sticky_directory"),
+          );
+
+          assert.equal(value(NAME), "1");
+        });
+      });
+    });
+
     // Client-only test: the server ignores such a request, and its caller waits forever.
     it("raises ArgumentError if the server doesn't know the request", () => {
       const requests = [
@@ -336,6 +654,14 @@ describe("Erlang_Code_Server", () => {
         Type.tuple([Type.atom("clear_cache")]),
         Type.tuple([Type.atom("get_path")]),
         Type.tuple([Type.atom("delete"), Type.integer(1)]),
+        Type.tuple([
+          Type.atom("load_module"),
+          Type.atom("my_code"),
+          Type.integer(1),
+          file,
+          Type.boolean(false),
+          Type.boolean(false),
+        ]),
         Type.tuple([Type.integer(1), module]),
       ];
 

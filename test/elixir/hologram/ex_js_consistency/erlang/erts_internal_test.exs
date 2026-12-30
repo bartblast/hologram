@@ -2567,6 +2567,73 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "prepare_loading/2" do
+    setup do
+      [
+        beam:
+          compile_erlang("""
+          -module(erts_internal_test_prepared).
+          -export([value/0]).
+          value() -> 1.
+          """)
+      ]
+    end
+
+    test "returns a reference to the prepared code", %{beam: beam} do
+      result = :erts_internal.prepare_loading(:erts_internal_test_prepared, beam)
+
+      assert is_reference(result)
+      refute :erlang.module_loaded(:erts_internal_test_prepared)
+    end
+
+    test "reads the name in each format that the atom table can have" do
+      # A name over 255 bytes long ends the VM in OTP 29.
+      long_name = :nnnnnnnnnnnnnnnnnnnn
+
+      long_unicode_name =
+        :éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé
+
+      for name <- [:m, long_name, :éó, long_unicode_name] do
+        beam = compile_erlang("-module('#{name}').\n-export([value/0]).\nvalue() -> 1.\n")
+
+        assert is_reference(:erts_internal.prepare_loading(name, beam))
+      end
+    end
+
+    test "returns badfile for a file of another module", %{beam: beam} do
+      assert :erts_internal.prepare_loading(:erts_internal_test_other, beam) ==
+               {:error, :badfile}
+    end
+
+    @tag :capture_log
+    test "returns badfile for a binary that isn't a valid BEAM file" do
+      binaries = [
+        "",
+        "abc",
+        beam_file_with(%{"Code" => nil}),
+        beam_file_with(%{"ExpT" => ints([1, 9, 0, 1])})
+      ]
+
+      for binary <- binaries do
+        assert :erts_internal.prepare_loading(:m, binary) == {:error, :badfile}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not an atom", %{beam: beam} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :prepare_loading, ["m", beam]}
+    end
+
+    test "raises ArgumentError if the second argument is not a binary" do
+      for term <- [:abc, <<1::1, 0::1, 1::1>>] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erts_internal, :prepare_loading, [:m, term]}
+      end
+    end
+  end
+
   describe "purge_module/2" do
     test "raises ErlangError, since the caller isn't the code purger" do
       assert_error ErlangError,

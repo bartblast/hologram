@@ -8,11 +8,13 @@ import {
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
+  loadVersion,
   nativeRecordFixture,
   sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
@@ -899,12 +901,12 @@ describe("Erlang_Erts_Internal", () => {
 
     // The module's wait/0 waits, and its call/1 calls the given fun, but not as a tail call.
     const loadModule = () =>
-      CodeTable.loadModule(NAME, () => {
-        Interpreter.definePausableFunction(NAME, "wait", 0, () =>
+      loadVersion(NAME, (interpreter) => {
+        interpreter.definePausableFunction(NAME, "wait", 0, () =>
           Scheduler.pause((stack) => stack.pop()),
         );
 
-        Interpreter.definePausableFunction(NAME, "call", 1, (stack) => {
+        interpreter.definePausableFunction(NAME, "call", 1, (stack) => {
           Scheduler.state.x[0]();
           return stack.pop();
         });
@@ -4259,6 +4261,102 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.deepStrictEqual(result, badtype);
+    });
+  });
+
+  describe("prepare_loading/2", () => {
+    const prepare_loading = Erlang_Erts_Internal["prepare_loading/2"];
+    const compileModule = CodeLoader.compileModule;
+    const module = Type.atom("m");
+    const file = beamFile(Object.entries(beamTables));
+
+    const badFile = Type.tuple([Type.atom("error"), Type.atom("badfile")]);
+
+    beforeEach(() => {
+      CodeLoader.compileModule = () => ({define: () => null, onLoad: null});
+    });
+
+    afterEach(() => {
+      CodeLoader.compileModule = compileModule;
+    });
+
+    it("returns a reference to the prepared code", () => {
+      const result = prepare_loading(module, file);
+
+      assert.isTrue(Type.isReference(result));
+      assert.equal(CodeLoader.preparedCode(result).name, "m");
+      assert.isFalse(CodeTable.isLoaded("m"));
+    });
+
+    it("reads the name in each format that the atom table can have", () => {
+      const longName = "n".repeat(20);
+
+      const bytesOf = (text) => [...Buffer.from(text)];
+
+      const cases = [
+        ["m", [...ints(2), 1, 109, 1, 102]],
+        [longName, [...ints(2), 20, ...bytesOf(longName), 1, 102]],
+        ["m", [...ints(-2), 0x10, 109, 0x10, 102]],
+        [longName, [...ints(-2), 0x08, 20, ...bytesOf(longName), 0x10, 102]],
+        ["żó", [...ints(-2), 0x40, ...bytesOf("żó"), 0x10, 102]],
+      ];
+
+      for (const [name, atoms] of cases) {
+        const result = prepare_loading(
+          Type.atom(name),
+          beamFileWith({AtU8: atoms}),
+        );
+
+        assert.equal(CodeLoader.preparedCode(result)?.name, name);
+      }
+
+      // The BEAM allows names of up to 255 characters, which can take more bytes.
+      const wideName = "ż".repeat(150);
+
+      const result = prepare_loading(
+        Type.atom(wideName),
+        beamFileWith({
+          AtU8: [...ints(-2), 0x28, 44, ...bytesOf(wideName), 0x10, 102],
+        }),
+      );
+
+      assert.equal(CodeLoader.preparedCode(result)?.name, wideName);
+    });
+
+    it("returns badfile for a file of another module", () => {
+      assert.deepStrictEqual(
+        prepare_loading(Type.atom("other"), file),
+        badFile,
+      );
+    });
+
+    it("returns badfile for a binary that isn't a valid BEAM file", () => {
+      for (const binary of [
+        Type.bitstring(""),
+        Type.bitstring("abc"),
+        beamFileWith({Code: null}),
+        beamFileWith({ExpT: ints(1, 9, 0, 1)}),
+      ]) {
+        assert.deepStrictEqual(prepare_loading(module, binary), badFile);
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => prepare_loading(Type.bitstring("m"), file),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a binary", () => {
+      for (const term of [Type.atom("abc"), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => prepare_loading(module, term),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
   });
 

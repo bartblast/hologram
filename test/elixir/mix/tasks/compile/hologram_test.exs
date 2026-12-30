@@ -9451,8 +9451,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       chunk_infos = cache_state().chunks.bundle_infos
+      code_loader_info = chunk_infos[MapSet.new([:code_loader])]
       code_table_info = chunk_infos[MapSet.new([:code_table])]
 
+      assert File.read!(code_loader_info.static_bundle_path) =~ "pending_on_load"
       assert File.read!(code_table_info.static_bundle_path) =~ "preLoadedNames"
       assert page_bundle_js(@page_deleting_module) =~ ".codeTable"
 
@@ -9472,27 +9474,39 @@ defmodule Mix.Tasks.Compile.HologramTest do
         refute js =~ ~s/"code_server","call"/
       end
 
+      # The page that only deletes a module has no code of the loader either.
+      for {_page, %{bundle_info: info}} <- PLT.get_all(cache_state().pages_plt) do
+        refute File.read!(info.static_bundle_path) =~ ".codeLoader"
+      end
+
       refute File.read!(cache_state().runtime.bundle_info.static_bundle_path) =~
-               ~r/\.codeTable|code_server/
+               ~r/\.codeLoader|\.codeTable|code_server/
 
       # The runtime's atoms are listed in a chunk, for the pages that look up atoms.
       runtime_atoms_info = chunk_infos[MapSet.new([:runtime_atoms])]
 
       for info <- [cache_state().runtime.bundle_info, runtime_atoms_info] do
         refute File.read!(info.static_bundle_path) =~
-                 ~r/beamfile|check_old_code|check_process_code|delete_module|module_loaded|purge/
+                 ~r/beamfile|check_old_code|check_process_code|delete_module|finish_loading|module_loaded|on_load|prepare_loading|purge/
       end
 
       # The scheduler compares exit reasons with "kill", so only the list can be checked for it.
       refute File.read!(runtime_atoms_info.static_bundle_path) =~ ~s/"kill"/
 
-      keys_with_it =
-        for {key, digests} <- load_chunk_registry_items(opts),
-            key != :chunks_digest,
-            code_table_info.digest in digests,
-            do: key
+      registry_items = load_chunk_registry_items(opts)
 
-      assert Enum.sort(keys_with_it) == [{:page, @page_deleting_module}, {:type, :code_table}]
+      keys_with = fn info ->
+        keys =
+          for {key, digests} <- registry_items,
+              key != :chunks_digest,
+              info.digest in digests,
+              do: key
+
+        Enum.sort(keys)
+      end
+
+      assert keys_with.(code_table_info) == [{:page, @page_deleting_module}, {:type, :code_table}]
+      assert keys_with.(code_loader_info) == [{:type, :code_loader}]
     end
 
     test "only a page that looks up atoms lists them, without the runtime's", %{opts: opts} do
