@@ -4,12 +4,14 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
   test "bif_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "bif_SUITE"}, tmp_dir,
       failing: [
-        {"asks the BEAM for the list of its C functions, which the client doesn't have",
-         [:improper_bif_stubs, :specs]},
-        {"asks the code server, which the client doesn't have (#2318), for a module or for " <>
-           "all the loaded ones, and past that asks the BEAM for the list of its C " <>
-           "functions, which the client doesn't have",
-         [:erl_bif_types, :guard_bifs_in_erl_bif_types, :is_builtin, :shadow_comments]},
+        {"ask the BEAM for the list of its C functions, which the client doesn't have",
+         [:erl_bif_types, :guard_bifs_in_erl_bif_types]},
+        {"ask the BEAM for the list of its C functions, which the client doesn't have, and past " <>
+           "that read BEAM files, which the client can't do yet (#1532) and the browser doesn't " <>
+           "have", [:improper_bif_stubs, :shadow_comments, :specs]},
+        {"calls module_info/1 on every loaded module, which works on the client only for the " <>
+           "modules that the page's code names in such a call, and past that asks the BEAM for " <>
+           "the list of its C functions, which the client doesn't have", [:is_builtin]},
         {"calls halt/2, which the client doesn't have, and past that starts another node, " <>
            "which the client can't do", [:erlang_halt]},
         {"needs a port, and the client has none", [:min_max]},
