@@ -2487,6 +2487,29 @@ describe("RegexInterpreter", () => {
         );
       });
 
+      it("does not start at the LF of a CRLF after a skip when a match can start with LF but not with CR", () => {
+        const opts = {newline: "crlf"};
+        const source = "x\\C(*SKIP)z|[\\x09-\\x0c]y";
+
+        assert.isNull(match(source, "x\r\ny", opts));
+
+        // It does after a start that just fails
+        assert.deepEqual(match(source, "a\r\ny", opts), {start: 2, end: 4});
+        assert.deepEqual(match(source, "x\n\ny", opts), {start: 2, end: 4});
+      });
+
+      it("does not try the LF of a CRLF again after a named skip without its mark", () => {
+        const source = "[\\x09-\\x0b](*SKIP:x)z|[\\x09-\\x0b]x";
+
+        assert.isNull(match(source, "\r\nx", {newline: "anycrlf"}));
+
+        // The start position can be there
+        assert.deepEqual(
+          match(source, "\r\nx", {newline: "anycrlf", startPosition: 1}),
+          {start: 1, end: 3},
+        );
+      });
+
       it("matches multiline $ between CR and LF under anycrlf", () => {
         assert.deepEqual(
           match("\\r$", "a\r\nb", {multiline: true, newline: "anycrlf"}),

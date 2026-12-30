@@ -126,7 +126,8 @@ function characterRegexp(codePoint, isCaseless) {
 // field left out when no verb sets it: newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
 // UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
-// true when the parser put it there (see putCrlfStarts()), laterCharacter is a
+// true when the parser put it there and so is skipsLfAfterSkip, which matters only
+// to the interpreter (see putCrlfStarts() for both), laterCharacter is a
 // regexp for what has to come after the first character of a match (see
 // putLaterCharacter()), skipsTornStart is true when the parser found that PCRE2
 // skips the starts inside a character (see putTornStarts()), minLength is the
@@ -176,6 +177,8 @@ export function startOptionSettings(ast) {
       settings.notempty = true;
     } else if (item.name === "NOTEMPTY_ATSTART") {
       settings.notemptyAtStart = true;
+    } else if (item.name === "skipsLfAfterSkip") {
+      settings.skipsLfAfterSkip = true;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
     } else if (item.name === "skipsTornStart") {

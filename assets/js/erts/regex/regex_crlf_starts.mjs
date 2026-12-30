@@ -411,10 +411,10 @@ export function listItems(node) {
 
 // Returns the given tree, with a start option in front when a match can't start
 // between the CR and LF of a CRLF pair, except at the position where the run
-// starts. It's worked out here so that the engine, which more pages download, only
-// reads it. No verb has the option's name, which is the setting that
-// startOptionSettings() reads it into. The settings are the ones in effect, after the
-// pattern's start options.
+// starts, or another one when it can't only after a (*SKIP). It's worked out here so
+// that the engine, which more pages download, only reads it. No verb has the options'
+// names, which are the settings that startOptionSettings() reads them into. The settings
+// are the ones in effect, after the pattern's start options.
 //
 // WARNING: must give the same tree as Hologram.Regex.CrlfStarts.put/3.
 export function putCrlfStarts(ast, opts, settings) {
@@ -422,14 +422,12 @@ export function putCrlfStarts(ast, opts, settings) {
     ERTS.regex.newlineLengthAt(settings.newlineType, "\r\n", 0) ===
     "\r\n".length;
 
-  if (!canBeCrlf || !skipsStartInsideCrlf(ast, opts, settings)) return ast;
+  const name = canBeCrlf ? crlfStartOption(ast, opts, settings) : null;
+  if (name === null) return ast;
 
   return {
     type: "concatenation",
-    items: [
-      {type: "startOption", name: "skipsStartInsideCrlf", value: null},
-      ...listItems(ast),
-    ],
+    items: [{type: "startOption", name, value: null}, ...listItems(ast)],
   };
 }
 
@@ -479,6 +477,110 @@ function applyOptionLetters(letters, {reset, set, unset}) {
 // PCRE2 puts some possessive repeats in an atomic group, as an ordinary repeat.
 function atomicGreedyRepeat(node) {
   return {type: "atomicGroup", content: {...node, mode: "greedy"}};
+}
+
+// Returns the name of the start option for the pattern, or null for none.
+//
+// When the newline can be CR LF, PCRE2 moves a start inside a pair past the LF,
+// unless the pattern has an explicit CR or LF. A pattern whose every branch starts
+// with ^ or .* is tried only after a newline and never inside a pair, so with
+// multiline ^\n finds nothing in "a\r\nb", also when the newline is any and ^ itself
+// matches between CR and LF. That's one of PCRE2's start optimizations, copied on
+// purpose to match the server.
+//
+// Another one makes an exception. PCRE2 jumps to the first character that a match can
+// start with, so when that can be LF but not CR, it jumps over the CR and does start at
+// the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. But after a (*SKIP) to the
+// LF, or when it tries the LF again after a named one without its mark, PCRE2 moves the
+// start past it anyway. Such a pattern has the skipsLfAfterSkip option.
+function crlfStartOption(ast, opts, settings) {
+  const groupNumbers = new Map();
+  const names = new Set();
+  const references = [];
+  let hasNewline = false;
+
+  const visit = (node) => {
+    if (node === null || typeof node !== "object") return;
+
+    switch (node.type) {
+      case "backreference":
+        references.push(node);
+        return;
+
+      case "class":
+        hasNewline ||= hasExplicitNewline(node);
+        return;
+
+      case "classOperation":
+        hasNewline ||= hasExplicitNewlineOperand(node);
+        return;
+
+      case "group":
+        if (node.name !== null) {
+          const numbers = groupNumbers.get(node.name) ?? [];
+          numbers.push(node.number);
+          groupNumbers.set(node.name, numbers);
+        }
+
+        break;
+
+      case "literal":
+        hasNewline ||= isNewlineCodePoint(node.codePoint);
+        return;
+
+      case "startOption":
+        names.add(node.name);
+        return;
+
+      case "verb":
+        names.add(node.verb);
+        return;
+    }
+
+    Object.values(node).forEach(visit);
+  };
+
+  visit(ast);
+
+  const isOptimized =
+    opts.no_start_optimize !== true && !names.has("NO_START_OPT");
+
+  if (!isOptimized) return hasNewline ? null : "skipsStartInsideCrlf";
+
+  const flags = startFlags(opts, settings);
+
+  if (hasNewline) {
+    // PCRE2 checks for that before it looks for a ^ or .* at the start, so (?=^)\n doesn't
+    // count as starting with ^
+    if (firstCodeUnit(ast, flags) >> 1 === 0x0a) return null;
+  } else {
+    const starts = knownStarts(ast, flags);
+
+    if (starts === null || starts.hasCr || !starts.hasLf) {
+      return "skipsStartInsideCrlf";
+    }
+  }
+
+  const referencedBits = new Set(
+    references
+      .flatMap(({name, number}) => number ?? groupNumbers.get(name))
+      .map(groupBit),
+  );
+
+  const isLineStart = startsAtLineStart(
+    ast,
+    {
+      dotall: opts.dotall === true,
+      dotStarCounts: !["NO_DOTSTAR_ANCHOR", "prune", "skip"].some((name) =>
+        names.has(name),
+      ),
+    },
+    referencedBits,
+  );
+
+  if (isLineStart) return "skipsStartInsideCrlf";
+
+  return !hasNewline && names.has("skip") ? "skipsLfAfterSkip" : null;
 }
 
 // Drops the lookaheads before an item that PCRE2 knows takes a character. It doesn't look
@@ -626,100 +728,6 @@ function nextBranchFlags(branch, flags) {
   return listItems(branch)
     .filter((item) => item.type === "optionSetting")
     .reduce(ERTS.regex.applyOptionSetting, flags);
-}
-
-// When the newline can be CR LF, PCRE2 moves a start inside a pair past the LF,
-// unless the pattern has an explicit CR or LF. A pattern whose every branch starts
-// with ^ or .* is tried only after a newline and never inside a pair, so with
-// multiline ^\n finds nothing in "a\r\nb", also when the newline is any and ^ itself
-// matches between CR and LF. That's one of PCRE2's start optimizations, copied on
-// purpose to match the server.
-//
-// Another one makes an exception. PCRE2 jumps to the first character that a match can
-// start with, so when that can be LF but not CR, it jumps over the CR and does start at
-// the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. One case isn't: after a
-// (*SKIP) to the LF, PCRE2 moves the start past it anyway.
-function skipsStartInsideCrlf(ast, opts, settings) {
-  const groupNumbers = new Map();
-  const names = new Set();
-  const references = [];
-  let hasNewline = false;
-
-  const visit = (node) => {
-    if (node === null || typeof node !== "object") return;
-
-    switch (node.type) {
-      case "backreference":
-        references.push(node);
-        return;
-
-      case "class":
-        hasNewline ||= hasExplicitNewline(node);
-        return;
-
-      case "classOperation":
-        hasNewline ||= hasExplicitNewlineOperand(node);
-        return;
-
-      case "group":
-        if (node.name !== null) {
-          const numbers = groupNumbers.get(node.name) ?? [];
-          numbers.push(node.number);
-          groupNumbers.set(node.name, numbers);
-        }
-
-        break;
-
-      case "literal":
-        hasNewline ||= isNewlineCodePoint(node.codePoint);
-        return;
-
-      case "startOption":
-        names.add(node.name);
-        return;
-
-      case "verb":
-        names.add(node.verb);
-        return;
-    }
-
-    Object.values(node).forEach(visit);
-  };
-
-  visit(ast);
-
-  const isOptimized =
-    opts.no_start_optimize !== true && !names.has("NO_START_OPT");
-
-  if (!isOptimized) return !hasNewline;
-
-  const flags = startFlags(opts, settings);
-
-  if (hasNewline) {
-    // PCRE2 checks for that before it looks for a ^ or .* at the start, so (?=^)\n doesn't
-    // count as starting with ^
-    if (firstCodeUnit(ast, flags) >> 1 === 0x0a) return false;
-  } else {
-    const starts = knownStarts(ast, flags);
-    if (starts === null || starts.hasCr || !starts.hasLf) return true;
-  }
-
-  const referencedBits = new Set(
-    references
-      .flatMap(({name, number}) => number ?? groupNumbers.get(name))
-      .map(groupBit),
-  );
-
-  return startsAtLineStart(
-    ast,
-    {
-      dotall: opts.dotall === true,
-      dotStarCounts: !["NO_DOTSTAR_ANCHOR", "prune", "skip"].some((name) =>
-        names.has(name),
-      ),
-    },
-    referencedBits,
-  );
 }
 
 // Returns true when every branch starts with ^ or .*, looking into groups,

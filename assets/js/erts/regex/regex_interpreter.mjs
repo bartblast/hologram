@@ -519,13 +519,17 @@ export default class RegexInterpreter {
       // a newline
       if (opts.anchored === true || isLastInLine(start)) return null;
 
+      let skipsLf = settings.skipsStartInsideCrlf;
+
       if (signal instanceof SkipArgSignal) {
         // Without a mark that has its name, a named (*SKIP) does nothing. PCRE2 finds that
         // out only here, so it tries the same start again without the ones run so far.
         shared.ignoredSkipArgCount = shared.skipArgCount;
+        skipsLf ||= settings.skipsLfAfterSkip;
       } else if (signal instanceof SkipSignal && signal.position > start) {
         // PCRE2 goes on ignoring as many named (*SKIP) verbs at the new start
         start = signal.position;
+        skipsLf ||= settings.skipsLfAfterSkip;
       } else {
         // A start that PCRE2 passes over leaves the count as it is
         if (!isSkipped) shared.ignoredSkipArgCount = 0;
@@ -537,11 +541,7 @@ export default class RegexInterpreter {
       }
 
       // The first start can be there, also when it's tried again
-      if (
-        settings.skipsStartInsideCrlf &&
-        start > startPosition &&
-        isInsideCrlf(subject, start)
-      ) {
+      if (skipsLf && start > startPosition && isInsideCrlf(subject, start)) {
         start++;
       }
     }

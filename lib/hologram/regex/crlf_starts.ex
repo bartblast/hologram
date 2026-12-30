@@ -11,8 +11,8 @@ defmodule Hologram.Regex.CrlfStarts do
 
   Another one makes an exception. PCRE2 jumps to the first character that a match can start with, so
   when that can be LF but not CR, it jumps over the CR and does start at the LF: `[\\t-\\f]b` matches
-  in `"a\\r\\nb"`. Copied on purpose too. One case isn't: after a `(*SKIP)` to the LF, PCRE2 moves the
-  start past it anyway.
+  in `"a\\r\\nb"`. Copied on purpose too. But after a `(*SKIP)` to the LF, or when it tries the LF again
+  after a named one without its mark, PCRE2 moves the start past it anyway.
 
   WARNING: must give the same tree as the client's `putCrlfStarts()` in `regex_crlf_starts.mjs`.
   """
@@ -248,21 +248,23 @@ defmodule Hologram.Regex.CrlfStarts do
   def passed_over?(_node), do: false
 
   @doc """
-  Returns the given tree, with a start option in front when a match can't start inside a CRLF pair.
+  Returns the given tree, with a start option in front when a match can't start inside a CRLF pair, or
+  another one when it can't only after a `(*SKIP)`.
 
-  No verb has the option's name, which is the setting that the client's engine reads it into. Reads
-  the `:no_start_optimize` option and the ones that an option setting can change, like `:caseless`,
-  and ignores the others. The newline, ucp and unicode settings are the ones in effect, after the
-  pattern's start options.
+  No verb has the options' names, which are the settings that the client's engine reads them into.
+  Reads the `:no_start_optimize` option and the ones that an option setting can change, like
+  `:caseless`, and ignores the others. The newline, ucp and unicode settings are the ones in effect,
+  after the pattern's start options.
   """
   @spec put(tuple, list, %{newline: atom, ucp: boolean, unicode: boolean}) :: tuple
   def put(ast, opts, settings) do
-    if settings.newline in @newline_pair_conventions and
-         skips_start_inside_crlf?(ast, opts, settings) do
-      {:concatenation, [{:start_option, "skipsStartInsideCrlf", nil} | list_items(ast)]}
-    else
-      ast
-    end
+    name =
+      if settings.newline in @newline_pair_conventions,
+        do: crlf_start_option(ast, opts, settings)
+
+    if name,
+      do: {:concatenation, [{:start_option, name, nil} | list_items(ast)]},
+      else: ast
   end
 
   @doc """
@@ -431,6 +433,18 @@ defmodule Hologram.Regex.CrlfStarts do
   defp count_group(%{visited_groups: @max_visited_groups} = state), do: {nil, state}
 
   defp count_group(state), do: {false, %{state | visited_groups: state.visited_groups + 1}}
+
+  # Returns the name of the start option for the pattern, or nil for none.
+  defp crlf_start_option(ast, opts, settings) do
+    state =
+      collect(ast, %{group_numbers: %{}, names: MapSet.new(), newline?: false, references: []})
+
+    cond do
+      skips_start_inside_crlf?(ast, opts, settings, state) -> "skipsStartInsideCrlf"
+      not state.newline? and "skip" in state.names -> "skipsLfAfterSkip"
+      true -> nil
+    end
+  end
 
   # A step of drop_lookaheads_before_character/1. The accumulator is the kept steps, the next item that
   # counts and whether it takes a character, which is worked out only when there's a lookaround before
@@ -620,10 +634,7 @@ defmodule Hologram.Regex.CrlfStarts do
     |> MapSet.new(&group_bit/1)
   end
 
-  defp skips_start_inside_crlf?(ast, opts, settings) do
-    state =
-      collect(ast, %{group_numbers: %{}, names: MapSet.new(), newline?: false, references: []})
-
+  defp skips_start_inside_crlf?(ast, opts, settings, state) do
     cond do
       :no_start_optimize in opts or "NO_START_OPT" in state.names ->
         not state.newline?
