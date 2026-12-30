@@ -4,12 +4,17 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
   Each Elixir consistency test has a related unit JavaScript or Elixir feature test.
   Always update both together.
   """
-  use Hologram.Test.BasicCase, async: true
+  use Hologram.Test.BasicCase, async: true, group: :default_inspect_fun
   import ExUnit.CaptureIO
 
   alias Hologram.Query
+  alias Hologram.Test.Fixtures.Entity.Module5, as: EntityModule5
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module2
+  alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3
+  alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4
+  alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module5
+  alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6
 
   @moduletag :consistency
 
@@ -45,6 +50,26 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
     {text, warnings}
   end
+
+  # The client gives an Inspect.Error no stacktrace unless client stacktraces are on, and the short form
+  # that is printed without one has another indentation.
+  defp inspect_without_stacktrace(term, opts) do
+    text = Kernel.inspect(term, opts)
+
+    Regex.replace(
+      ~r/(#Inspect\.Error<\n)(.*?)\n\n  Stacktrace:\n\n.*?\n>/s,
+      text,
+      "\\1  \\2\n>"
+    )
+  end
+
+  defp inspect_marking_atoms(term, _opts) when is_atom(term), do: "<#{term}>"
+
+  defp inspect_marking_atoms(term, opts), do: Inspect.inspect(term, opts)
+
+  defp inspect_marking_integers(term, _opts) when is_integer(term), do: "<#{term}>"
+
+  defp inspect_marking_integers(term, opts), do: Inspect.inspect(term, opts)
 
   # The call is put in a list, so that it isn't a tail call.
   @char_lists_line __ENV__.line + 2
@@ -677,7 +702,129 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, extra: 1, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil, trust: false}"
     end
 
-    # TODO: maps / other structs
+    test "map, struct with an implementation" do
+      assert Kernel.inspect(%Module4{value: {1, "a"}}, []) == ~s'#Module4<{1, "a"}>'
+    end
+
+    test "map, struct without an implementation, prints the fields in the order of defstruct" do
+      assert Kernel.inspect(%Module3{b: 1}, []) ==
+               "%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, a: 2}"
+    end
+
+    test "map, exception" do
+      assert Kernel.inspect(%RuntimeError{message: "abc"}, []) ==
+               ~s'%RuntimeError{message: "abc"}'
+    end
+
+    test "map, struct, missing key" do
+      term = Map.delete(%Module3{}, :b)
+
+      assert Kernel.inspect(term, @sorted_maps) ==
+               "%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3, a: 2}"
+    end
+
+    test "map, struct, extra key" do
+      term = Map.put(%Module3{b: 1}, :c, 3)
+
+      assert Kernel.inspect(term, @sorted_maps) ==
+               "%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3, a: 2, b: 1, c: 3}"
+    end
+
+    test "map, struct of an unknown type" do
+      assert Kernel.inspect(%{__struct__: MyApp.Unknown, a: 1}, @sorted_maps) ==
+               "%{__struct__: MyApp.Unknown, a: 1}"
+    end
+
+    test "map, structs in other terms" do
+      struct = %Module4{value: 1}
+      term = [struct, {struct}, %{a: struct}, %{struct => struct}, [b: struct], [2 | struct]]
+
+      assert Kernel.inspect(term, []) ==
+               "[#Module4<1>, {#Module4<1>}, %{a: #Module4<1>}, %{#Module4<1> => #Module4<1>}, [b: #Module4<1>], [2 | #Module4<1>]]"
+    end
+
+    test "map, structs in structs" do
+      term = %Module3{b: %Module4{value: %Module3{b: 1..2}}, a: [%Module4{}]}
+
+      assert Kernel.inspect(term, []) ==
+               "%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: #Module4<%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1..2, a: 2}>, a: [#Module4<nil>]}"
+    end
+
+    test "map, struct in a query" do
+      term = %Query{entity: MyApp.Task, filter: [{:due_on, :>, ~D[2026-01-02]}]}
+
+      assert Kernel.inspect(term, []) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{:due_on, :>, ~D[2026-01-02]}]}"
+    end
+
+    test "map, entity" do
+      term = %EntityModule5{a_id: "a1", id: "e1", server_created_seq: 1, server_updated_seq: 2}
+
+      assert Kernel.inspect(term, []) ==
+               ~s'%Hologram.Test.Fixtures.Entity.Module5{__meta__: #Hologram.Entity.Metadata<>, a: %Hologram.Entity.NotIncluded{__meta__: %{field: :a}}, a_id: "a1", b: %Hologram.Entity.NotIncluded{__meta__: %{field: :b}}, b_id: nil, created_at: nil, id: "e1", server_created_at: nil, server_created_seq: 1, server_updated_at: nil, server_updated_seq: 2, updated_at: nil}'
+    end
+
+    test "map, struct whose implementation gives changed options, which what comes next follows" do
+      changing = %Module5{result: :hex}
+
+      for {term, expected} <- [
+            {[10, changing, 10], "[10, hex, 0xA]"},
+            {{changing, [1000]}, "{hex, [0x3E8]}"},
+            {[a: changing, b: 10], "[a: hex, b: 0xA]"},
+            {%{changing => 10}, "%{hex => 0xA}"},
+            {[[changing], 10], "[[hex], 0xA]"},
+            {[%Module4{value: changing}, 10], "[#Module4<hex>, 0xA]"},
+            {[%Query{entity: changing, take: 10}, 10],
+             "[%Hologram.Query{entity: hex, take: 10}, 10]"}
+          ] do
+        assert Kernel.inspect(term, []) == expected
+      end
+    end
+
+    test "map, struct whose implementation gives the empty document" do
+      empty = %Module5{result: []}
+
+      for {term, expected} <- [
+            {empty, ""},
+            {[empty], "[]"},
+            {[1, empty, 2], "[1, 2]"},
+            {[empty, 1], "[1]"},
+            {[1, empty], "[1]"},
+            {[empty, empty], "[]"},
+            {[1 | empty], "[1]"},
+            {[empty | 1], "[1]"},
+            {{empty, %{}, 1}, "{%{}, 1}"},
+            {[a: empty, b: 1], "[a: , b: 1]"}
+          ] do
+        assert Kernel.inspect(term, []) == expected
+      end
+
+      assert Kernel.inspect([empty, 1, 2, 3], limit: 2) == "[1, ...]"
+    end
+
+    # The client's messages have the arguments
+    test "map, struct whose implementation gives something else than a document" do
+      wrong = %Module5{result: :foo}
+
+      for {term, expected_mfa} <- [
+            {wrong, "group/2"},
+            {[wrong], "concat/2"},
+            {{wrong}, "nest/3"},
+            {[1, wrong], ~s'"-inlined-concat/2-"/2'},
+            {[wrong, 1], ~s'"-inlined-concat/2-"/2'},
+            {{1, wrong}, ~s'"-inlined-concat/2-"/2'},
+            {[1 | wrong], ~s'"-inlined-concat/2-"/2'},
+            {[wrong | 1], ~s'"-inlined-concat/2-"/2'},
+            {[a: wrong], "concat/2"},
+            {%{1 => wrong}, "concat/2"},
+            {%{wrong => 1}, "concat/2"},
+            {%Query{entity: wrong}, "concat/2"}
+          ] do
+        expected_msg = "no function clause matching in Inspect.Algebra." <> expected_mfa
+
+        assert_raise FunctionClauseError, expected_msg, fn -> Kernel.inspect(term, []) end
+      end
+    end
 
     test "PID" do
       result =
@@ -786,6 +933,27 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
 
       assert Kernel.inspect(term, limit: 3) ==
                "[%Hologram.Query{entity: MyApp.Task, filter: [...], ...}, 1, 2]"
+    end
+
+    test "limit option, counts the fields of a struct without an implementation" do
+      term = [%Module3{b: 1}, 3]
+
+      for {limit, expected} <- [
+            {0, "[...]"},
+            {1, "[%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{...}, ...]"},
+            {2, "[%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, ...}, ...]"},
+            {3, "[%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, a: 2}, ...]"},
+            {4, "[%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, a: 2}, 3]"}
+          ] do
+        assert Kernel.inspect(term, limit: limit) == expected
+      end
+    end
+
+    test "limit option, counts what an implementation took of it" do
+      term = [%Module4{value: [1, 2]}, 3]
+
+      assert Kernel.inspect(term, limit: 3) == "[#Module4<[1, 2]>, ...]"
+      assert Kernel.inspect(term, limit: 4) == "[#Module4<[1, 2]>, 3]"
     end
 
     test "limit option, counts the bytes of a non-printable bitstring" do
@@ -910,6 +1078,13 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "%Hologram.Query{entity: MyApp.Task,\n skip: 0, take: 20}"
     end
 
+    test "pretty and width options, structs in structs" do
+      term = %Module3{b: %Module4{value: %Module3{b: 1}}, a: [1, 2]}
+
+      assert Kernel.inspect(term, pretty: true, width: 20) ==
+               "%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{\n  b: #Module4<%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{\n    b: 1,\n    a: 2\n  }>,\n  a: [1, 2]\n}"
+    end
+
     test "pretty and width options, list with a nested container, which prints an item per line" do
       assert Kernel.inspect([:a, {1, 2}, :b], pretty: true, width: 9) ==
                "[\n  :a,\n  {1, 2},\n  :b\n]"
@@ -1017,6 +1192,10 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
     test "base option, prints the bounds and the step of a range" do
       assert Kernel.inspect(1..255, base: :hex) == "0x1..0xFF"
       assert Kernel.inspect(255..-1//-16, base: :hex) == "0xFF..-0x1//-0x10"
+    end
+
+    test "base option, prints the integers of a struct" do
+      assert Kernel.inspect(%Module4{value: 10}, base: :hex) == "#Module4<0xA>"
     end
 
     test "base option, prints the integers of a query" do
@@ -1500,8 +1679,255 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
                "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{}, skip: nil, sort: [], source: nil, take: 20, trust: false}"
     end
 
+    test "structs option, false, prints a struct with an implementation as a map" do
+      term = %Module4{value: %Module4{value: 1}}
+
+      assert Kernel.inspect(term, [structs: false] ++ @sorted_maps) ==
+               "%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4, value: %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4, value: 1}}"
+    end
+
     test "structs option, true, prints a range as a range" do
       assert Kernel.inspect([1..2], [structs: true] ++ @sorted_maps) == "[1..2]"
+    end
+
+    test "safe option, true, prints the error an implementation raises" do
+      term = %Module6{kind: :error, reason: %RuntimeError{message: "a\n\nb\n"}}
+
+      for opts <- [[], [safe: true], [safe: 1]] do
+        assert inspect_without_stacktrace([term, 1], opts ++ @sorted_maps) ==
+                 ~s'[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n\n      b\n      """\n\n  while inspecting:\n\n      %{\n        __struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6,\n        kind: :error,\n        nested: nil,\n        reason: %RuntimeError{message: "a\\n\\nb\\n"}\n      }\n>, 1]'
+      end
+    end
+
+    test "safe option, true, prints a reason that isn't an exception as one" do
+      term = %Module6{kind: :error, reason: :badarith}
+
+      assert inspect_without_stacktrace(term, [width: 200] ++ @sorted_maps) ==
+               ~s'#Inspect.Error<\n    got ArithmeticError with message:\n\n      """\n      bad argument in arithmetic expression\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: :badarith}\n>'
+    end
+
+    test "safe option, true, prints a struct that raises inside another that raises as a map" do
+      reason = %RuntimeError{message: "a"}
+      term = %Module6{kind: :error, nested: %Module6{kind: :error, reason: 1}, reason: reason}
+
+      assert inspect_without_stacktrace(term, [width: 500] ++ @sorted_maps) ==
+               ~s'#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: 1}, reason: %RuntimeError{message: "a"}}\n>'
+    end
+
+    test "safe option, true, prints the error raised inside a query" do
+      term = %Query{entity: MyApp.Task, take: 20}
+
+      # The limit hides the take field in the map
+      assert inspect_without_stacktrace(term, [base: :abc, limit: 3] ++ @sorted_maps) ==
+               ~s'#Inspect.Error<\n    got CaseClauseError with message:\n\n      """\n      no case clause matching:\n\n          :abc\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, ...}\n>'
+    end
+
+    test "safe option, true, raises the error raised when the struct is printed as a map" do
+      assert_error CaseClauseError, "no case clause matching:\n\n    :abc\n", fn ->
+        Kernel.inspect(1..2, base: wrap_term(:abc))
+      end
+
+      assert Process.get(:inspect_trap) == nil
+    end
+
+    test "safe option, false, raises the error" do
+      term = %Module6{kind: :error, reason: %RuntimeError{message: "a"}}
+
+      for safe <- [false, nil] do
+        error =
+          assert_raise Inspect.Error, fn ->
+            Kernel.inspect([term], [safe: safe, width: 200] ++ @sorted_maps)
+          end
+
+        assert error == %Inspect.Error{
+                 exception_message: "a",
+                 exception_module: RuntimeError,
+                 inspected_struct:
+                   ~s'%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: %RuntimeError{message: "a"}}',
+                 stacktrace: []
+               }
+      end
+    end
+
+    test "safe option, a throw and an exit pass through" do
+      for kind <- [:throw, :exit] do
+        term = %Module6{kind: kind, reason: :abc}
+
+        assert {^kind, :abc} =
+                 (try do
+                    Kernel.inspect([term])
+                  catch
+                    caught_kind, reason -> {caught_kind, reason}
+                  end)
+      end
+    end
+
+    test "safe option, the trap is deleted after a raise" do
+      term = %Module6{kind: :error, reason: %RuntimeError{message: "a"}}
+
+      Kernel.inspect(term)
+      assert Process.get(:inspect_trap) == nil
+
+      assert_raise Inspect.Error, fn -> Kernel.inspect(term, safe: false) end
+      assert Process.get(:inspect_trap) == nil
+    end
+
+    test "safe option, the trap is deleted after a throw" do
+      nested = %Module6{kind: :throw, reason: :abc}
+      term = %Module6{kind: :error, nested: nested, reason: %RuntimeError{message: "a"}}
+
+      assert catch_throw(Kernel.inspect(term)) == :abc
+      assert Process.get(:inspect_trap) == nil
+    end
+
+    test "safe option, a struct that raises is printed as a map when the trap is set" do
+      Process.put(:inspect_trap, true)
+      term = %Module6{kind: :error, reason: 1}
+
+      assert Kernel.inspect([term, 2], @sorted_maps) ==
+               "[%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, kind: :error, nested: nil, reason: 1}, 2]"
+
+      assert Process.get(:inspect_trap) == true
+    end
+
+    test "inspect_fun option, gets every nested term" do
+      term = [1, {2, %{3 => 1..2, a: [b: 4]}}, "a", %Module4{value: [5 | 6]}]
+
+      assert Kernel.inspect(term, [inspect_fun: &inspect_marking_integers/2] ++ @sorted_maps) ==
+               ~s'[<1>, {<2>, %{<3> => <1>..<2>, :a => [b: <4>]}}, "a", #Module4<[<5> | <6>]>]'
+    end
+
+    test "inspect_fun option, gets structs" do
+      fun = fn
+        %Module4{}, _opts -> "hidden"
+        %Query{}, _opts -> "query"
+        term, opts -> Inspect.inspect(term, opts)
+      end
+
+      term = [%Module4{value: 1}, %Module3{a: %Module4{}, b: 1}, @filtered_query]
+
+      assert Kernel.inspect(term, inspect_fun: fun) ==
+               "[hidden, %Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, a: hidden}, query]"
+    end
+
+    test "inspect_fun option, gets the values of a query" do
+      assert Kernel.inspect(@filtered_query, inspect_fun: &inspect_marking_integers/2) ==
+               "%Hologram.Query{entity: MyApp.Task, filter: [{:priority, :in, [<255>]}], take: <20>}"
+    end
+
+    test "inspect_fun option, with limit, pretty and width" do
+      term = [1, {2, 3}, %Module4{value: [4, 5]}, 6]
+      opts = [inspect_fun: &inspect_marking_integers/2]
+
+      assert Kernel.inspect(term, [limit: 4] ++ opts) == "[<1>, {<2>, <3>}, ...]"
+
+      assert Kernel.inspect(term, [pretty: true, width: 20] ++ opts) ==
+               "[\n  <1>,\n  {<2>, <3>},\n  #Module4<[<4>,\n   <5>]>,\n  <6>\n]"
+    end
+
+    test "inspect_fun option, gives back options for what comes next" do
+      fun = fn
+        :hex, opts -> {"hex", %{opts | base: :hex}}
+        :default, opts -> {"default", %{opts | inspect_fun: &Inspect.inspect/2}}
+        :limit, opts -> {"limit", %{opts | limit: 1}}
+        term, opts -> inspect_marking_atoms(term, opts)
+      end
+
+      assert Kernel.inspect([255, :hex, {255}, :a, :default, :a, 255], inspect_fun: fun) ==
+               "[255, hex, {0xFF}, <a>, default, :a, 0xFF]"
+
+      assert Kernel.inspect([1, :limit, 2, 3], inspect_fun: fun) == "[1, limit, 2, ...]"
+    end
+
+    test "inspect_fun option, with structs: false" do
+      opts = [inspect_fun: &inspect_marking_integers/2, structs: false] ++ @sorted_maps
+
+      assert Kernel.inspect([%Module4{value: 1}], opts) ==
+               "[%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4, value: <1>}]"
+    end
+
+    test "inspect_fun option, lets through what it raises for a term that isn't a struct" do
+      fun = fn _term, _opts -> raise "a" end
+
+      assert_error RuntimeError, "a", fn -> Kernel.inspect([1], inspect_fun: fun) end
+    end
+
+    test "inspect_fun option, prints the error it raises for a struct with the default function" do
+      fun = fn
+        %Module4{}, _opts -> raise "a"
+        term, opts -> inspect_marking_integers(term, opts)
+      end
+
+      opts = [inspect_fun: fun, width: 200] ++ @sorted_maps
+
+      assert inspect_without_stacktrace([%Module4{value: 1}, 2], opts) ==
+               ~s'[#Inspect.Error<\n    got RuntimeError with message:\n\n      """\n      a\n      """\n\n  while inspecting:\n\n      %{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module4, value: 1}\n>, <2>]'
+
+      assert_raise Inspect.Error, fn -> Kernel.inspect(%Module4{}, [safe: false] ++ opts) end
+    end
+
+    test "inspect_fun option, raises BadFunctionError if it isn't a function" do
+      assert_error BadFunctionError, "expected a function, got: :abc", fn ->
+        Kernel.inspect(1, inspect_fun: wrap_term(:abc))
+      end
+    end
+
+    test "inspect_fun option, calls another function of Inspect with two params" do
+      assert_error UndefinedFunctionError,
+                   "function Inspect.nope/2 is undefined or private",
+                   fn ->
+                     Kernel.inspect(1, inspect_fun: Function.capture(Inspect, :nope, 2))
+                   end
+    end
+
+    test "inspect_fun option, defaults to the function set with Inspect.Opts.default_inspect_fun/1" do
+      previous_fun = Inspect.Opts.default_inspect_fun()
+
+      # Tests of other modules run at the same time in the same VM, so only this atom is printed in another way.
+      # The modules that set the default are in one group, which runs them one after another.
+      default_fun = fn
+        :inspect_fun_test, _opts -> "marked"
+        term, opts -> previous_fun.(term, opts)
+      end
+
+      Inspect.Opts.default_inspect_fun(default_fun)
+
+      try do
+        assert Kernel.inspect([1, :inspect_fun_test]) == "[1, marked]"
+
+        assert Kernel.inspect([1, :inspect_fun_test], inspect_fun: &Inspect.inspect/2) ==
+                 "[1, :inspect_fun_test]"
+
+        fun = fn
+          %Module4{}, _opts -> raise "a"
+          term, opts -> Inspect.inspect(term, opts)
+        end
+
+        text = Kernel.inspect(%Module4{value: :inspect_fun_test}, inspect_fun: fun)
+        assert text =~ "value: marked"
+      after
+        Inspect.Opts.default_inspect_fun(previous_fun)
+      end
+    end
+
+    test "inspect_fun option, raises what the default function raises" do
+      previous_fun = Inspect.Opts.default_inspect_fun()
+
+      # Raises only for this atom, for the reason given in the test above
+      default_fun = fn
+        :inspect_fun_test, _opts -> raise "a"
+        term, opts -> previous_fun.(term, opts)
+      end
+
+      Inspect.Opts.default_inspect_fun(default_fun)
+
+      try do
+        assert_error RuntimeError, "a", fn ->
+          Kernel.inspect([1, wrap_term(:inspect_fun_test)])
+        end
+      after
+        Inspect.Opts.default_inspect_fun(previous_fun)
+      end
     end
 
     # The client's message has no arguments

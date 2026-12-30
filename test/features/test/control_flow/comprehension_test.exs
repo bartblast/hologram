@@ -365,18 +365,13 @@ defmodule HologramFeatureTests.ControlFlow.ComprehensionTest do
                           end
     end
 
-    # TODO: expect the BEAM form, %HologramFeatureTests.StructFixture1{name: "acc", value: 6},
-    # once struct inspect is implemented (see the "TODO: inspect structs" note on
-    # Inspector.#inspectMap in assets/js/inspector.mjs). Both sides render structs as
-    # plain maps for now - the page inspects with Hologram.Commons.KernelUtils.inspect/1,
-    # which mirrors the client, so server and client agree on this text.
     feature "matches a struct pattern accumulator", %{session: session} do
       session
       |> visit(ComprehensionPage)
       |> click(button("Reducer with struct accumulator"))
       |> assert_text(
         css("#result"),
-        ~s(%{__struct__: HologramFeatureTests.StructFixture1, name: "acc", value: 6})
+        ~s(%HologramFeatureTests.StructFixture1{name: "acc", value: 6})
       )
     end
   end

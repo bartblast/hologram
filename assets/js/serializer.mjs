@@ -83,9 +83,6 @@ export default class Serializer {
   // Returns what is written in place of the value: what its toJSON() gives when it has one, like a
   // Date, or the value itself. Each toJSON() result is kept, so a walk that starts over sees the
   // same objects again.
-  //
-  // This and the method below aren't # methods, as they run for every nested value and the es2021
-  // bundle turns a call to a private static method into a checked one.
   static _jsonForm(value, key, walk) {
     const valueType = typeof value;
 

@@ -88,6 +88,7 @@ const Erlang_Ets = {
       case "data":
         throw new HologramInterpreterError(
           "the :data ETS info item is not yet implemented in Hologram",
+          {isUnported: true},
         );
 
       case "decentralized_counters":

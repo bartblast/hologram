@@ -33,6 +33,7 @@ const Elixir_Exception = {
         "Exception.format_stacktrace/1 needs a stacktrace on the client - the " +
           "one Elixir reads from the calling process when given none isn't " +
           "kept there. Pass __STACKTRACE__ or a stacktrace of your own.",
+        {isUnported: true},
       );
     }
 

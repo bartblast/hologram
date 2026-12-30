@@ -7695,7 +7695,9 @@ defmodule Hologram.CompilerTest do
       [_full_match, destructured] =
         Regex.run(~r/const \{(.*?)\} = deps;/s, build_data_model_js(""))
 
-      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) == runtime_deps
+      # Only the regex engine's script takes Inspector, see build_regex_engine_js/1.
+      assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) ==
+               List.delete(runtime_deps, ["Inspector"])
     end
   end
 
@@ -9043,6 +9045,7 @@ defmodule Hologram.CompilerTest do
                "regex_parse_error.mjs",
                "regex_parser.mjs",
                "regex_property_names.mjs",
+               "regex_risky_length.mjs",
                "regex_torn_starts.mjs"
              ]
 
@@ -9064,7 +9067,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "RegexEngine.provideDeps({Bitstring, ERTS, Type});\nERTS.regex = RegexEngine;"
+               "RegexEngine.provideDeps({Bitstring, ERTS, Inspector: deps.Inspector, Interpreter, Type});\nERTS.regex = RegexEngine;"
              )
 
       refute String.contains?(result, "RegexCompiler")
@@ -10531,6 +10534,37 @@ defmodule Hologram.CompilerTest do
 
       assert digest != "STALE222"
       assert File.ls!(output_dir) == []
+    end
+
+    # Rewritten for browsers without them, private members are bigger and several times slower.
+    test "keeps private class members and static blocks" do
+      opts = bundling_opts("bundle_4_private_members")
+
+      entry_file_path = Path.join(opts[:tmp_dir], "runtime.entry.js")
+
+      File.write!(entry_file_path, """
+      class MyClass {
+        static #myField = 1;
+
+        static {
+          globalThis.myVar = MyClass.#myMethod();
+        }
+
+        static #myMethod() {
+          return MyClass.#myField++;
+        }
+      }
+      """)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(nil, entry_file_path, "runtime", opts)
+
+      js = File.read!(static_bundle_path)
+
+      assert js =~ ~r/static#\w+=1;/
+      assert js =~ "static{globalThis.myVar="
+      assert js =~ ~r/static#\w+\(\)\{return/
+      refute js =~ "WeakMap"
     end
 
     # V8 compiles a parenthesized function while it loads the script, instead of going through its
@@ -12041,6 +12075,33 @@ defmodule Hologram.CompilerTest do
       assert String.Chars.URI in impls
       refute String.Chars.Integer in impls
       refute String.Chars.List in impls
+    end
+
+    test "keeps the implementations a page reaches only without their ported functions", %{
+      module_info_plt: module_info_plt
+    } do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      call_graph =
+        page
+        |> grow_page_graph({Inspect, :inspect, 2}, module_info_plt)
+        |> CallGraph.remove_manually_ported_mfas()
+
+      page_mfas =
+        call_graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_mfas(page, PLT.start(), CallGraph.module_info_plt(call_graph))
+
+      reachable_modules = MapSet.new(page_mfas, fn {module, _function, _arity} -> module end)
+      dropped = dropped_protocol_impls(Inspect, reachable_modules, module_info_plt)
+
+      ported_impls =
+        for type <- CallGraph.built_in_protocol_types(), do: Module.safe_concat(Inspect, type)
+
+      for impl <- ported_impls do
+        refute {impl, :inspect, 2} in page_mfas
+        refute Atom.to_string(impl) in dropped
+      end
     end
   end
 

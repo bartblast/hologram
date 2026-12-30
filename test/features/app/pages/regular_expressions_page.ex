@@ -36,6 +36,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
       <button id="long texts" $click="long texts"> long texts </button>
       <button id="lookbehind with an offset" $click="lookbehind with an offset"> lookbehind with an offset </button>
+      <button id="match limit" $click="match limit"> match limit </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
       <button id="nested groups far over limit" $click="nested groups far over limit"> nested groups far over limit </button>
@@ -282,6 +283,24 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     put_state(component, :result, result)
   end
 
+  # The page's compiler parses the literal, the client parses the pattern made at runtime.
+  def action(:"match limit", _params, component) do
+    subject = wrap_term(String.duplicate("a", 25) <> "b")
+
+    runtime_regex =
+      "(a+)+$"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      match_or_limit_error(~r/(a+)+$/, subject),
+      match_or_limit_error(runtime_regex, subject),
+      :re.run(subject, "(a+)+$", [:report_errors])
+    ]
+
+    put_state(component, :result, result)
+  end
+
   def action(:"match operator", _params, component) do
     put_state(component, :result, wrap_term("aaa bbb") =~ ~r/b+/)
   end
@@ -403,6 +422,12 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     closing = String.duplicate(")", count)
 
     Regex.compile(opening <> "a" <> closing)
+  end
+
+  defp match_or_limit_error(regex, subject) do
+    Regex.match?(regex, subject)
+  rescue
+    SystemLimitError -> :limit_error
   end
 
   # The major and minor version, like "10.48" for "10.48 2026-08-31".

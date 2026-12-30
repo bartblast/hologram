@@ -5,6 +5,7 @@ import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
 
 import ERTS from "../../../../assets/js/erts.mjs";
+import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -48,7 +49,9 @@ describe("RegexInterpreter", () => {
       // Returns how many copies of the item the quantifier has room for
       const copyCount = (source) => {
         const ast = RegexParser.parse(`${source}(*THEN)`);
-        const [quantifier] = ast.items;
+
+        // A start option can come first
+        const quantifier = ast.items.at(-2);
 
         const [[start, end], [itemStart, itemEnd]] = addressesOf(ast, [
           quantifier,
@@ -1756,6 +1759,8 @@ describe("RegexInterpreter", () => {
           ["\\bfoo", "xfoo foo", {}, 5, 8],
           ["\\Gb", "ab", {startPosition: 1}, 1, 2],
           ["(?m)^b", "a\nb", {}, 2, 3],
+          ["[ß\\D]a", "1-a", {}, 1, 3],
+          ["(?=a|(?i)a)[aA]b", "eab", {}, 1, 3],
         ]) {
           assert.deepEqual(
             match(source, subject, {...opts, matchLimit: 100}),
@@ -1798,6 +1803,34 @@ describe("RegexInterpreter", () => {
             source,
           );
         }
+      });
+
+      it("counts no steps at the starts where no extended class can match", () => {
+        for (const [source, subject, isTried, opts] of [
+          ["(?[ [a-f] - [b] ])", "b", false, {}],
+          ["(?[ [a-f] - [b] ])", "b", false, {unicode: true}],
+          ["(?[ [a-f] - [b] ])", "a", true, {}],
+          ["(?[ [a-f] - [b] ])", "", false, {}],
+          ["(?[ [\\d] ])", "x", false, {}],
+          ["(?[ [\\d] ])", "x", true, {ucp: true}],
+        ]) {
+          assert.deepEqual(
+            matchFull(source, subject, {
+              matchLimit: 0,
+              reportErrors: true,
+              ...opts,
+            }),
+            isTried ? {limitError: "match_limit"} : null,
+            `${source} on "${subject}"`,
+          );
+        }
+      });
+
+      // It takes several seconds when each lookahead searches the rest of the row
+      it("checks each start quickly when many lookaheads are in a row", () => {
+        const source = "(?=)".repeat(800) + "[ab]";
+
+        assert.isNull(match(source, "c".repeat(1_000), {matchLimit: 2_000}));
       });
 
       it("counts steps with ucp only at the starts that PCRE2 tries", () => {
@@ -1912,6 +1945,78 @@ describe("RegexInterpreter", () => {
           assert.equal(
             limitError({matchLimitRecursion: matchLimitRecursion - 1}),
             "match_limit_recursion",
+          );
+        });
+      }
+
+      // A repeat passes over the positions without the character that has to follow it,
+      // and still counts the steps that PCRE2 takes there. Each row has the lowest limits
+      // that PCRE2 ends without an error with, then the match.
+      for (const [
+        description,
+        source,
+        subject,
+        opts,
+        matchLimit,
+        matchLimitRecursion,
+        end,
+        captures = [null],
+      ] of [
+        ["a greedy repeat", "\\w*b", "abaa", {}, 6, 3, 2],
+        ["a lazy repeat", "\\w*?b", "aaab", {}, 6, 3, 4],
+        ["an ungreedy repeat", "\\w*b", "aaab", {ungreedy: true}, 6, 3, 4],
+        ["a limited greedy repeat", "\\w{1,3}b|aa", "aaaab", {}, 5, 3, 2],
+        ["a limited lazy repeat", "\\w{1,3}?b|aa", "aaaab", {}, 6, 3, 2],
+        ["a greedy repeat to the end", "\\w*b|a", "aaa", {}, 6, 3, 1],
+        ["a lazy repeat to the end", "\\w*?b|a", "aaa", {}, 7, 3, 1],
+        ["surrogate pairs", ".*b", "a😀ba", {unicode: true}, 5, 3, 4],
+        ["lazy surrogate pairs", ".*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a greedy \\C", "\\C*b", "é😀ba", {unicode: true}, 5, 3, 4],
+        ["a lazy \\C", "\\C*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a \\C in a character", "\\C\\C*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a dot in a character", "\\C.*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["firstline", "\\w*b|a", "aa\nb", {firstline: true}, 5, 3, 1],
+        [
+          "a capture before a repeat that fails",
+          "(a)\\w*?b|(a)",
+          "aaa",
+          {},
+          8,
+          4,
+          1,
+          [null, null, {start: 0, end: 1}],
+        ],
+        [
+          "a capture of an earlier round",
+          "(?:(a)\\w*b)+",
+          "abaaba",
+          {},
+          8,
+          6,
+          5,
+          [null, {start: 0, end: 1}],
+        ],
+      ]) {
+        it(`counts the steps of passed over positions for ${description}`, () => {
+          const run = (limits) =>
+            matchFull(source, subject, {
+              ...opts,
+              ...limits,
+              reportErrors: true,
+            });
+
+          const expected = {start: 0, end, captures};
+
+          assert.deepEqual(run({}), expected);
+          assert.deepEqual(run({matchLimit, matchLimitRecursion}), expected);
+
+          assert.deepEqual(run({matchLimit: matchLimit - 1}), {
+            limitError: "match_limit",
+          });
+
+          assert.deepEqual(
+            run({matchLimitRecursion: matchLimitRecursion - 1}),
+            {limitError: "match_limit_recursion"},
           );
         });
       }
@@ -2174,7 +2279,8 @@ describe("RegexInterpreter", () => {
 
       assert.throws(
         () => RegexInterpreter.match(ast, ""),
-        "unsupported AST node for interpretation: scriptRun",
+        HologramInterpreterError,
+        "Function :re.run/3 is not yet ported for the scriptRun part of a pattern.",
       );
     });
 
@@ -3342,6 +3448,7 @@ describe("RegexInterpreter", () => {
         // looked in the text
         for (const [source, subject, opts] of [
           ["(|.|(?1)\\na)(?1)$", "\na"],
+          ["([ab]*b|(?1)a)$", "baaa"],
           ["^((?=.*)|(?1)a)b", "aab"],
           ["((?<=b?a?)|(?1)b)$", "bb"],
           ["^(|b\\1|(?1)(b)?\\1?)$", "bb"],

@@ -50,7 +50,6 @@ const CONTAINER_TYPES = new Set([
 const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
 
 // The pairs an equality check has put off, the left and the right term of each, one after another.
-// It's kept outside the class, as private static fields are slow in the es2021 bundle.
 const deferredPairs = [];
 
 export default class Interpreter {
@@ -1628,11 +1627,11 @@ export default class Interpreter {
   // the raise site, so the frame is present in every environment. It stands
   // in place of the port function's own dispatch frame - the BEAM shows the
   // BIF frame, not both - which also lets it carry a different identity
-  // (e.g. :lists.flatmap/2 reporting as :erlang.++/2).
+  // (e.g. :ets._select_batch_ordered/3 reporting as :ets.reverse/3).
   // To keep raise sites small, the reason is given unboxed and args is a
   // plain array of boxed terms. A non-null cause is an unboxed atom or a
   // boxed term planted as the error_info map's cause entry, refining the
-  // formatter's diagnosis the way OTP raise sites do (e.g. :binary.replace/4
+  // formatter's diagnosis the way OTP raise sites do (e.g. :os.set_signal/2
   // planting :badopt).
   // The format module defaults to the one the raising module's OTP
   // application defines, so a raise site states it only to depart from that.
@@ -1927,7 +1926,9 @@ export default class Interpreter {
     arity,
     unportedCase = null,
   ) {
-    const module = Interpreter.inspect(Type.atom(moduleExName));
+    // Without the default inspect_fun, which may be what called the function: it would be called again
+    // for the name, without an end.
+    const module = Inspector.inspectAtom(Type.atom(moduleExName));
     const forCase = unportedCase === null ? "" : ` for ${unportedCase}`;
 
     const message =
@@ -1935,7 +1936,7 @@ export default class Interpreter {
       `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
       `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
 
-    throw new HologramInterpreterError(message);
+    throw new HologramInterpreterError(message, {isUnported: true});
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one
@@ -2220,7 +2221,7 @@ export default class Interpreter {
   // With exact set, numbers compare in map key order: an integer precedes
   // any float, and -0.0 precedes 0.0. Otherwise integers and floats compare
   // by value, so 1 equals 1.0 and -0.0 equals 0.0.
-  // It isn't a # method for the same reason as the steps below.
+  // It isn't a # method, as the comparer outside the class takes it.
   static _compareStep(term1, term2, depth, exact) {
     if (term1 === term2) return 0;
 
@@ -2278,8 +2279,7 @@ export default class Interpreter {
     }
   }
 
-  // The steps of isEqual() and isStrictlyEqual() run for every nested pair. They aren't # methods, as
-  // the es2021 bundle turns a call to a private static method into a checked one.
+  // The steps of isEqual() and isStrictlyEqual() run for every nested pair.
   static _isEqualStep(left, right, depth) {
     if (left === right) return true;
 
@@ -4068,8 +4068,8 @@ export default class Interpreter {
 
 const $ = Interpreter;
 
-// It's kept outside the class, as private static fields are slow in the es2021 bundle. The mode it
-// passes to the step is whether numbers compare exactly. Only keys are sorted, always exactly.
+// The mode it passes to the step is whether numbers compare exactly. Only keys are sorted, always
+// exactly.
 const comparer = createTermComparer(Interpreter._compareStep);
 
 // Runs an equality step on terms nested deeper than the JS stack allows. A pair that the step puts

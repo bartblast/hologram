@@ -172,10 +172,10 @@ defmodule Hologram.Regex.MinimumLengthTest do
       assert min_length("(?2)(x|(bbbb|c(?1)))(z)\\3", []) == 7
     end
 
-    test "gives none when a group is only in itself through calls" do
-      assert min_length("(aaa|b(?1))", []) == nil
-      assert min_length("(aaa|b(?1)?)(c)\\2", []) == nil
-      assert min_length("(aaa|b(?1))(c)\\2", []) == nil
+    test "counts a group that is only in itself through calls" do
+      assert min_length("(aaa|b(?1))", []) == 3
+      assert min_length("(aaa|b(?1)?)(c)\\2", []) == 3
+      assert min_length("(aaa|b(?1))(c)\\2", []) == 5
     end
 
     test "gives none for a backreference outside the group that it points to" do
@@ -191,11 +191,42 @@ defmodule Hologram.Regex.MinimumLengthTest do
       assert min_length("(aa|b\\1?)\\C{1,2}") == nil
     end
 
+    test "gives it for a risky pattern" do
+      assert min_length("(?:a|aa){30}", []) == 30
+      assert min_length("(?:a|aa){30}") == 30
+      assert min_length("(ab)(?1)", []) == 4
+      assert min_length("(aa|b\\1?)(a+)+$", []) == 3
+      assert min_length("(?:a|aa){30}\\C+") == 31
+    end
+
+    test "gives a least number of characters of 1 for a risky pattern" do
+      assert min_length("(a+)+$", []) == 1
+      assert min_length("(a|a)*$", []) == nil
+    end
+
+    test "gives the same for a risky pattern with and without auto-possessification" do
+      cases = [
+        {"(a+)+b+c", 3},
+        {"(a|a)*b{2,}c?d", 3},
+        {"(?:a|aa){30}\\d+x*", 31},
+        {"(a+b*)+$", 1},
+        {"(\\w+\\s*)+(\\d{3,}-)\\2", 9}
+      ]
+
+      for {source, length} <- cases do
+        assert {source, min_length(source, [])} == {source, length}
+
+        assert {source, min_length("(*NO_AUTO_POSSESS)" <> source, [])} == {source, length}
+      end
+    end
+
     test "puts nothing without start optimizations" do
       assert min_length("ab\\C+", [:unicode, :no_start_optimize]) == nil
       assert min_length("(*NO_START_OPT)ab\\C+") == nil
       assert min_length("(aa|b\\1?)", [:no_start_optimize]) == nil
       assert min_length("(*NO_START_OPT)(aa|b\\1?)", []) == nil
+      assert min_length("(?:a|aa){30}", [:no_start_optimize]) == nil
+      assert min_length("(*NO_START_OPT)(?:a|aa){30}", []) == nil
     end
 
     test "puts nothing without unicode or \\C" do

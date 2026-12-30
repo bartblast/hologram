@@ -32,7 +32,6 @@ class MissingOrder {
 // when that's true. All the sorts of one comparison must use the same mode, as what they give is
 // remembered by the terms alone.
 //
-// The state lives in local variables, as es2021 bundles turn private fields into WeakMap lookups.
 // It's a function declaration, as KeyOrder can call it before this module runs: the import cycle
 // term_comparer -> deep_walk -> type -> persistent_map -> key_order leads back here.
 export default function createTermComparer(step) {

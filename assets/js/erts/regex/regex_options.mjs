@@ -71,36 +71,78 @@ export function isFoundByServer(
   laterCharacter.lastIndex = start + 1;
   if (laterCharacter.test(subject)) return true;
 
-  // Without unicode each character of the subject is one byte
-  return (
-    isUnicode && ERTS.utf8Encoder.encode(subject.slice(start)).length >= limit
-  );
+  return hasBytes(subject, start, limit, isUnicode);
 }
 
-// Returns the first position at or after the given one with a character that every
-// match needs, or null when there is none, so no match can start there or later.
-// Without a known needed character it's Infinity.
+// Returns the last start up to which every match has a needed character after it, or
+// null when there's no such character at or after the given position, so no match can
+// start there or later. Without a known needed character it's Infinity.
 //
-// An anchored run tries only one start, so in a long text the search for the
-// character could take longer than the match. PCRE2 has the same limit.
+// PCRE2 looks for the character only after the first byte of a match when it knows that
+// one, see putNeededCharacter().
+//
+// In a long text the search for the character could take longer than the match, so PCRE2
+// skips it when at least 5,000 bytes are left in an anchored run, and 5,000,000 in any
+// other. The second limit counts only when the match limit can end the run. Without that
+// a pattern like \w+@ could take hours.
+//
+// Of a longer character PCRE2 looks only for the last UTF-8 byte, which other characters can
+// have too. So when the match limit can end the run, where the server can then give a limit
+// error, a character with that byte is enough.
+//
+// hasLimit tells whether a match limit is given. The short needed character, which PCRE2
+// doesn't look for, counts only without one and in a text too short to reach the default
+// limit, since otherwise the server can give a limit error.
 export function neededCharacterPosition(
   settings,
   subject,
   position,
-  isAnchored,
+  {hasLimit, isAnchored, isUnicode},
 ) {
-  const {neededCharacter} = settings;
+  const {
+    neededAfterStart,
+    neededByte,
+    neededCharacter,
+    riskyLength,
+    shortNeededCharacter,
+  } = settings;
 
-  if (
-    neededCharacter === undefined ||
-    (isAnchored && subject.length - position >= 5000)
-  ) {
-    return Infinity;
+  const canReachLimit = hasLimit || riskyLength !== undefined;
+  let byteLimit = Infinity;
+
+  if (isAnchored) byteLimit = 5000;
+  else if (canReachLimit) byteLimit = 5000000;
+
+  if (subject.length - position >= byteLimit) return Infinity;
+
+  const isShort = !hasLimit && subject.length < riskyLength;
+
+  let lastStart = Infinity;
+
+  for (const [regexp, skippedLength] of [
+    [neededCharacter, neededAfterStart ? 1 : 0],
+    [isShort ? shortNeededCharacter : undefined, 0],
+  ]) {
+    if (regexp === undefined) continue;
+
+    regexp.lastIndex = position + skippedLength;
+
+    const match = regexp.exec(subject);
+
+    // The bytes are counted only here, since that takes longer than the search
+    if (match === null) {
+      if (hasBytes(subject, position, byteLimit, isUnicode)) return Infinity;
+
+      // The short needed character isn't used here, so this is the only one
+      return isUnicode && !isShort && canReachLimit && neededByte !== undefined
+        ? lastStartBeforeByte(subject, position, neededByte, neededAfterStart)
+        : null;
+    }
+
+    lastStart = Math.min(lastStart, match.index - skippedLength);
   }
 
-  neededCharacter.lastIndex = position;
-
-  return neededCharacter.exec(subject)?.index ?? null;
+  return lastStart;
 }
 
 function asciiKinds(letters) {
@@ -122,8 +164,59 @@ function characterRegexp(codePoint, isCaseless) {
   return new RegExp(`[${items.join("")}]`, isCaseless ? "giu" : "gu");
 }
 
+// Returns true when the text has at least the given number of bytes from the position on.
+// A UTF-16 unit takes 1 to 3 bytes. Without unicode each character is one byte. The position
+// can be inside a character, see regex_torn_positions.mjs.
+function hasBytes(subject, position, count, isUnicode) {
+  const characterStart = Math.floor(position);
+  const takenByteCount = (position - characterStart) * 4;
+  const wholeCount = count + takenByteCount;
+  const length = subject.length - characterStart;
+
+  return (
+    length >= wholeCount ||
+    (isUnicode &&
+      length * 3 >= wholeCount &&
+      ERTS.utf8Encoder.encode(subject.slice(characterStart)).length >=
+        wholeCount)
+  );
+}
+
+// Returns the last start that has the given UTF-8 continuation byte after it, or null when the
+// byte isn't there at or after the given position. When isAfterStart is true, the byte that a
+// match starts with doesn't count. It searches from the end, so that a run needs it at most twice.
+// Positions inside a character are described in regex_torn_positions.mjs.
+function lastStartBeforeByte(subject, position, byte, isAfterStart) {
+  const skippedLength = isAfterStart ? 0.25 : 0;
+
+  for (let index = subject.length - 1; index >= Math.floor(position); index--) {
+    let codePoint = subject.charCodeAt(index);
+
+    if (codePoint < 0x80) continue;
+
+    // The low half of a surrogate pair
+    if (codePoint >= 0xdc00 && codePoint <= 0xdfff && index > 0) {
+      index--;
+      codePoint = subject.codePointAt(index);
+    }
+
+    let byteIndex = 1;
+    if (codePoint >= 0x800) byteIndex = 2;
+    if (codePoint >= 0x10000) byteIndex = 3;
+
+    for (let rest = codePoint; byteIndex > 0; byteIndex--, rest >>= 6) {
+      const start = index + byteIndex * 0.25 - skippedLength;
+
+      if ((0x80 | (rest & 0x3f)) === byte && start >= position) return start;
+    }
+  }
+
+  return null;
+}
+
 // Returns what a parsed pattern's start-of-pattern option verbs set, each
-// field left out when no verb sets it: newline and bsr_anycrlf hold the last
+// field left out when no verb sets it: anchored is true when a pattern can match only at
+// the start of the text (see putNeededCharacter()), newline and bsr_anycrlf hold the last
 // verb's value and beat the matching compile option, unicode is true when a
 // UTF verb is present, ucp is true when a UCP verb is, skipsStartInsideCrlf is
 // true when the parser put it there and so is skipsLfAfterSkip, which matters only
@@ -132,18 +225,26 @@ function characterRegexp(codePoint, isCaseless) {
 // putLaterCharacter()), skipsTornStart is true when the parser found that PCRE2
 // skips the starts inside a character (see putTornStarts()), minLength is the
 // least number of characters that PCRE2 finds a match to have (see
-// putMinimumLength()), neededCharacter is a regexp for the character that the
-// parser found in every match (see putNeededCharacter()), noStartOptimize is true
-// when a NO_START_OPT verb is present, and matchLimit and
-// matchLimitRecursion hold the lowest value among their verbs. The limits matter
-// only to the interpreter, which takes the lower of a limit verb and the run
-// limit, and uses a limit verb in place of the default when no run limit is given.
+// putMinimumLength()), neededAfterStart is true when PCRE2 looks for the needed character
+// only after the first one of a match, neededByte is the last UTF-8 byte of the needed
+// character when that takes more than one and its case matters, neededCharacter is a regexp
+// for the character that the parser found in every match (see putNeededCharacter()),
+// noStartOptimize is true
+// when a NO_START_OPT verb is present, riskyLength is the length of the shortest
+// text on which a match could exceed the default match limit (see putRiskyLength()),
+// shortNeededCharacter is like neededCharacter, but only for texts below that length,
+// and matchLimit and matchLimitRecursion hold the lowest value among their verbs.
+// The limits matter only to the interpreter, which takes the lower of a limit verb
+// and the run limit, and uses a limit verb in place of the default when no run
+// limit is given.
 export function startOptionSettings(ast) {
   const settings = {};
 
   for (const item of startOptions(ast)) {
     if (NEWLINE_VERBS[item.name] !== undefined) {
       settings.newline = NEWLINE_VERBS[item.name];
+    } else if (item.name === "anchored") {
+      settings.anchored = true;
     } else if (item.name === "BSR_ANYCRLF") {
       settings.bsr_anycrlf = true;
     } else if (item.name === "BSR_UNICODE") {
@@ -167,16 +268,26 @@ export function startOptionSettings(ast) {
       );
     } else if (item.name === "minLength") {
       settings.minLength = item.value;
+    } else if (item.name === "neededAfterStart") {
+      settings.neededAfterStart = true;
     } else if (item.name === "neededCaselessCharacter") {
       settings.neededCharacter = characterRegexp(item.value, true);
     } else if (item.name === "neededCharacter") {
       settings.neededCharacter = characterRegexp(item.value, false);
+
+      if (item.value >= 0x80) settings.neededByte = 0x80 | (item.value & 0x3f);
     } else if (item.name === "NO_START_OPT") {
       settings.noStartOptimize = true;
     } else if (item.name === "NOTEMPTY") {
       settings.notempty = true;
     } else if (item.name === "NOTEMPTY_ATSTART") {
       settings.notemptyAtStart = true;
+    } else if (item.name === "riskyLength") {
+      settings.riskyLength = item.value;
+    } else if (item.name === "shortNeededCaselessCharacter") {
+      settings.shortNeededCharacter = characterRegexp(item.value, true);
+    } else if (item.name === "shortNeededCharacter") {
+      settings.shortNeededCharacter = characterRegexp(item.value, false);
     } else if (item.name === "skipsLfAfterSkip") {
       settings.skipsLfAfterSkip = true;
     } else if (item.name === "skipsStartInsideCrlf") {

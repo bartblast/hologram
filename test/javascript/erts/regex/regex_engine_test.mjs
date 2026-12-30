@@ -1559,6 +1559,339 @@ describe("RegexEngine", () => {
       });
     });
 
+    describe("a subject on which a match could exceed the default limit", () => {
+      const compileNative = (source) => {
+        const compiled = RegexCompiler.compile(source);
+        assert.equal(compiled.strategy, "native");
+
+        return compiled;
+      };
+
+      const cases = [
+        ["(a+)+$", "a".repeat(24) + "b"],
+        ["(a|a)*$", "a".repeat(24) + "b"],
+        ["(.+)*x$", "a".repeat(23) + "xb"],
+      ];
+
+      for (const [source, subject] of cases) {
+        it(`stops ${source} at the limit`, () => {
+          const compiled = compileNative(source);
+
+          assert.isNull(RegexEngine.match(compiled, subject));
+
+          assert.deepEqual(
+            RegexEngine.match(compiled, subject, {reportErrors: true}),
+            {limitError: "match_limit"},
+          );
+        }).timeout(30_000);
+      }
+
+      it("takes the interpreter from the risky length on", () => {
+        const compiled = compileNative("(a+)+$");
+        const {riskyLength} = compiled.startOptionSettings;
+
+        sinon.spy(compiled.regexp, "exec");
+
+        const matchSpan = (length, runOpts = {}) => {
+          const {start, end} = RegexEngine.match(
+            compiled,
+            "a".repeat(length),
+            runOpts,
+          );
+
+          return [start, end];
+        };
+
+        assert.deepEqual(matchSpan(riskyLength - 1), [0, riskyLength - 1]);
+        sinon.assert.calledOnce(compiled.regexp.exec);
+
+        assert.deepEqual(matchSpan(riskyLength), [0, riskyLength]);
+        sinon.assert.calledOnce(compiled.regexp.exec);
+
+        // The text before the start position counts too
+        assert.deepEqual(
+          matchSpan(riskyLength, {startPosition: riskyLength - 1}),
+          [riskyLength - 1, riskyLength],
+        );
+
+        sinon.assert.calledOnce(compiled.regexp.exec);
+      });
+
+      it("skips the starts where no match can begin from the risky length on", () => {
+        const text = "hello wonderful world and more";
+
+        for (const [source, subject, expected] of [
+          ["(?!(a+)+$)b", "a".repeat(30) + "cb", [31, 32]],
+          ["(?!(?:\\w+\\s?)+$)[^\\w\\s]+", `${text} $`, [31, 32]],
+          ["(?=(?:\\w+\\s?)+;|x)(?i:X)y", `${text} xy`, [31, 33]],
+          ["(?=(?:\\w+\\s?)+;|\\s)\\s\\d", `${text} 5`, [30, 32]],
+        ]) {
+          const compiled = compileNative(source);
+          const {riskyLength} = compiled.startOptionSettings;
+
+          assert.isAtLeast(subject.length, riskyLength);
+
+          const result = RegexEngine.match(compiled, subject, {
+            reportErrors: true,
+          });
+
+          assert.deepEqual([result.start, result.end], expected);
+        }
+      });
+
+      it("looks for the needed character in a long text when the pattern isn't risky", () => {
+        const compiled = RegexCompiler.compile("\\w+é", {
+          caseless: true,
+          unicode: true,
+        });
+
+        const {neededCharacter, riskyLength} = compiled.startOptionSettings;
+        const exec = sinon.spy(neededCharacter, "exec");
+
+        assert.isUndefined(riskyLength);
+        assert.isNull(RegexEngine.match(compiled, "a".repeat(8_000)));
+        sinon.assert.calledOnce(exec);
+      });
+
+      it("looks for the short needed character only below the risky length and without a limit", () => {
+        const compiled = RegexCompiler.compile("([ab]{1,9}){1,9}k", {
+          caseless: true,
+          unicode: true,
+        });
+
+        const {riskyLength, shortNeededCharacter} =
+          compiled.startOptionSettings;
+
+        const isLookedFor = (length, runOpts = {}) => {
+          const exec = sinon.spy(shortNeededCharacter, "exec");
+
+          RegexEngine.match(compiled, "a".repeat(length), runOpts);
+
+          exec.restore();
+
+          return exec.called;
+        };
+
+        assert.isTrue(isLookedFor(riskyLength - 1));
+        assert.isTrue(isLookedFor(riskyLength - 1, {notempty: true}));
+        assert.isFalse(isLookedFor(riskyLength - 1, {matchLimit: 100}));
+        assert.isFalse(isLookedFor(riskyLength - 1, {matchLimitRecursion: 5}));
+        assert.isFalse(isLookedFor(riskyLength));
+      });
+
+      it("looks for the needed character only after the first one of a match", () => {
+        const match = (pattern, subject) =>
+          RegexEngine.match(RegexCompiler.compile(pattern), subject, {
+            matchLimit: 1_000,
+            reportErrors: true,
+          });
+
+        const text = "a".repeat(44);
+        const limitError = {limitError: "match_limit"};
+
+        assert.isNull(match('"(?:[^"]+)*"', '"' + text));
+        assert.isNull(match('"(?:[^"]+)*"', 'a"' + text));
+        assert.deepEqual(match('(?m)^"(?:[^"]+)*"', '"' + text), limitError);
+        assert.isNotNull(match('"(?:[^"]+)*"', '"a"'));
+        assert.isNotNull(match('"(?:[^"]+)*"', '""'));
+        assert.isNotNull(match('"(?:[^"]+)*"', 'b""'));
+      });
+
+      it("doesn't run the native engine when the only needed character is the first one", () => {
+        const compiled = compileNative('"(?:[^"]+)*"');
+        const exec = sinon.spy(compiled.regexp, "exec");
+
+        assert.isNull(RegexEngine.match(compiled, '"aa'));
+        sinon.assert.notCalled(exec);
+      });
+
+      it("tries only the first start when the pattern is anchored by itself", () => {
+        const compiled = RegexCompiler.compile("(?s).*x(?:a|a)+b", {});
+        const {neededCharacter} = compiled.startOptionSettings;
+        const exec = sinon.spy(neededCharacter, "exec");
+
+        // Another start would look for a "b" after the first one
+        assert.isNull(RegexEngine.match(compiled, "b" + "a".repeat(100)));
+        sinon.assert.calledOnce(exec);
+      });
+
+      it("tries only the first start in the native engine when the pattern is anchored by itself", () => {
+        const compiled = compileNative("(?:x|^){0}a(?:a|a)*b");
+
+        assert.isNull(RegexEngine.match(compiled, "cab"));
+        assert.equal(RegexEngine.match(compiled, "abcab").start, 0);
+        assert.isNull(RegexEngine.match(compiled, "abcab", {startPosition: 2}));
+        assert.equal(
+          RegexEngine.match(compiled, "abcab", {startPosition: 3}).start,
+          3,
+        );
+      });
+
+      it("counts the bytes of a text only when it lacks the needed character", () => {
+        const compiled = RegexCompiler.compile("(?:é|é)+b", {unicode: true});
+        const encode = sinon.spy(ERTS.utf8Encoder, "encode");
+
+        RegexEngine.match(compiled, "é".repeat(2_400) + "b", {anchored: true});
+        const isCountedWithCharacter = encode.called;
+
+        RegexEngine.match(compiled, "é".repeat(2_400), {anchored: true});
+        const isCountedWithout = encode.called;
+
+        encode.restore();
+
+        assert.isFalse(isCountedWithCharacter);
+        assert.isTrue(isCountedWithout);
+      });
+
+      it("doesn't look for the needed character in 5,000 bytes when the pattern is anchored", () => {
+        const match = (pattern, subject, opts = {}, runOpts = {}) =>
+          RegexEngine.match(RegexCompiler.compile(pattern, opts), subject, {
+            matchLimit: 1_000,
+            reportErrors: true,
+            ...runOpts,
+          });
+
+        const limitError = {limitError: "match_limit"};
+        const unicode = {unicode: true};
+
+        for (const pattern of ["^(?:a|a)+b", "(?s).*(?:a|a)+b"]) {
+          assert.isNull(match(pattern, "a".repeat(4_999)), pattern);
+          assert.deepEqual(match(pattern, "a".repeat(5_000)), limitError);
+        }
+
+        assert.isNull(match("(?:a|a)+b", "a".repeat(5_000)));
+
+        assert.isNull(match("^(?:é|é)+b", "é".repeat(2_499), unicode));
+
+        assert.deepEqual(
+          match("^(?:é|é)+b", "é".repeat(2_500), unicode),
+          limitError,
+        );
+
+        assert.deepEqual(
+          match("(?:é|é)+b", "é".repeat(2_500), unicode, {anchored: true}),
+          limitError,
+        );
+
+        assert.isNull(match("^(?:é|é)+b", "é".repeat(2_500)));
+      });
+
+      it("looks only for the last byte of a needed character", () => {
+        const match = (pattern, subject, runOpts = {}) =>
+          RegexEngine.match(
+            RegexCompiler.compile(pattern, {unicode: true}),
+            subject,
+            {matchLimit: 1_000, reportErrors: true, ...runOpts},
+          );
+
+        const limitError = {limitError: "match_limit"};
+        const start = "a".repeat(30);
+
+        // "é" is C3 A9
+        for (const character of ["©", "\u1a40", "\u{1f929}", "\u{29000}"]) {
+          assert.deepEqual(
+            match("(?:a|a){30}é", start + character),
+            limitError,
+          );
+        }
+
+        for (const character of ["x", "è", "\u1a00", "\u{1f600}"]) {
+          assert.isNull(match("(?:a|a){30}é", start + character));
+        }
+
+        assert.isNull(match("(?:a|a){30}é", "©" + start));
+
+        // With a limit given it's the same for a pattern without a risky length
+        assert.deepEqual(match("a+a+é", "a".repeat(1_500) + "©"), limitError);
+        assert.isNull(match("a+a+é", "a".repeat(1_500) + "x"));
+
+        // The first byte of the match is passed over
+        assert.deepEqual(match("a(?:a|a){29}é", start + "©"), limitError);
+        assert.isNull(match("a(?:a|a){29}é", "©" + start));
+      });
+
+      it("doesn't look for the needed character in 5,000,000 bytes when a match limit counts", () => {
+        const match = (pattern, subject, opts = {}, runOpts = {}) =>
+          RegexEngine.match(RegexCompiler.compile(pattern, opts), subject, {
+            reportErrors: true,
+            ...runOpts,
+          });
+
+        const limit = {matchLimit: 1_000};
+        const limitError = {limitError: "match_limit"};
+        const start = "a".repeat(30);
+        const unicode = {unicode: true};
+
+        assert.isNull(
+          match("(?:a|a){30}b", start + "x".repeat(4_999_969), {}, limit),
+        );
+
+        assert.deepEqual(
+          match("(?:a|a){30}b", start + "x".repeat(4_999_970), {}, limit),
+          limitError,
+        );
+
+        assert.isNull(
+          match("(?:a|a){30}b", start + "é".repeat(2_499_984), unicode, limit),
+        );
+
+        assert.deepEqual(
+          match("(?:a|a){30}b", start + "é".repeat(2_499_985), unicode, limit),
+          limitError,
+        );
+
+        assert.deepEqual(
+          match("\\w+b", "a".repeat(5_000_000), {}, limit),
+          limitError,
+        );
+
+        // Without a limit it would take too long
+        assert.isNull(match("\\w+b", "a".repeat(5_000_000)));
+      });
+
+      it("leaves out the bytes before a start inside a character when it counts the ones left", () => {
+        const compiled = RegexCompiler.compile("\\C(?:a+)+b\\C", {
+          unicode: true,
+        });
+
+        // The first match ends after the first byte of the é
+        const match = (count) =>
+          RegexEngine.matchGlobal(compiled, "xabé" + "a".repeat(count), {
+            anchored: true,
+            matchLimit: 1_000,
+            reportErrors: true,
+          });
+
+        assert.deepEqual(match(4_998), [
+          {start: 0, end: 3.25, captures: [null]},
+        ]);
+        assert.deepEqual(match(4_999), {limitError: "match_limit"});
+      });
+
+      it("stops a risky pattern on an empty text", () => {
+        const compiled = compileNative("(?:a?|b?){24}(?!)");
+
+        assert.deepEqual(
+          RegexEngine.match(compiled, "", {reportErrors: true}),
+          {limitError: "match_limit"},
+        );
+      }).timeout(30_000);
+
+      it("takes the native engine at any length without a risky length", () => {
+        const compiled = compileNative("(a|b)*c");
+        assert.isUndefined(compiled.startOptionSettings.riskyLength);
+
+        sinon.spy(compiled.regexp, "exec");
+
+        assert.equal(
+          RegexEngine.match(compiled, "a".repeat(1_000) + "c").end,
+          1_001,
+        );
+
+        sinon.assert.calledOnce(compiled.regexp.exec);
+      });
+    });
+
     describe("when the native engine throws", () => {
       const compileThrowing = (regexpKey, source, opts = {}) => {
         const compiled = RegexCompiler.compile(source, opts);
@@ -1866,7 +2199,8 @@ describe("RegexEngine", () => {
         // A limit verb in the pattern or a limit option would skip the native engine
         compiled.startOptionSettings.matchLimit = 50;
 
-        const subject = "a".repeat(20) + "b";
+        // Short enough for the native engine to run first
+        const subject = "a".repeat(14) + "b";
 
         assert.isNull(RegexEngine.match(compiled, subject));
 
@@ -2512,6 +2846,19 @@ describe("RegexEngine", () => {
         {limitError: "match_limit"},
       );
     });
+
+    it("stops at the default limit", () => {
+      const subject = "x " + "a".repeat(24) + "b";
+
+      assert.deepEqual(
+        matchGlobal("x|(a+)+$", subject, {}, {reportErrors: true}),
+        {limitError: "match_limit"},
+      );
+
+      assert.deepEqual(matchGlobal("x|(a+)+$", subject), [
+        {start: 0, end: 1, captures: [null, null]},
+      ]);
+    }).timeout(30_000);
 
     it("continues at the previous match end", () => {
       assert.deepEqual(matchGlobal("a\\Kb", "abab"), [
