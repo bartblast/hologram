@@ -32787,6 +32787,20 @@ describe("Erlang", () => {
           performance.now = originalNow;
         }
       });
+
+      it("adds the clock offset", () => {
+        const originalNow = performance.now;
+
+        try {
+          performance.now = () => 1000.25;
+          ERTS.clockOffset = 500.5;
+
+          assertBoxedStrictEqual(monotonic_time(), Type.integer(1_500_750_000));
+        } finally {
+          performance.now = originalNow;
+          ERTS.clockOffset = 0;
+        }
+      });
     });
   });
 
@@ -39365,6 +39379,50 @@ describe("Erlang", () => {
         timeLeft(9_223_372_035_000, absolute),
         9_223_372_034_000,
       );
+    });
+
+    describe("with a clock offset", () => {
+      beforeEach(() => {
+        ERTS.clockOffset = 500.5;
+      });
+
+      afterEach(() => {
+        ERTS.clockOffset = 0;
+      });
+
+      it("sends the message when the monotonic time reaches an absolute time", () => {
+        // The monotonic time is 1_500.5 ms here.
+        send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
+
+        clock.tick(99);
+        assert.deepStrictEqual(Scheduler.current().mailbox, []);
+
+        clock.tick(2);
+        assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      });
+
+      it("doesn't change a relative time", () => {
+        assert.strictEqual(timeLeft(5_000, relative), 5_000);
+      });
+
+      it("accepts times up to the end of the clock", () => {
+        assert.strictEqual(
+          timeLeft(9_223_372_035_000, absolute),
+          9_223_372_033_500,
+        );
+
+        assert.strictEqual(
+          timeLeft(9_223_372_033_499, relative),
+          9_223_372_033_499,
+        );
+      });
+
+      it("raises ArgumentError if a relative time ends after the end of the clock", () => {
+        assertInvalid(
+          [Type.integer(9_223_372_033_500), ERTS.INIT_PID, message, relative],
+          [[1, "exceeds the maximum supported time value"]],
+        );
+      });
     });
 
     it("raises ArgumentError if an absolute time is before the start of the clock", () => {

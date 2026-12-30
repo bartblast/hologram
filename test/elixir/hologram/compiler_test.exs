@@ -211,6 +211,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module51
   alias Hologram.Test.Fixtures.Compiler.Module52
   alias Hologram.Test.Fixtures.Compiler.Module9
+  alias Hologram.Test.NodeRunner
 
   @root_dir Reflection.root_dir()
   @js_dir Path.join([@root_dir, "assets", "js"])
@@ -756,6 +757,18 @@ defmodule Hologram.CompilerTest do
   # the imports itself leaves out.
   defp reject_js_import_mfas(mfas) do
     Enum.reject(mfas, fn {module, _function, _arity} -> Reflection.js_imports?(module) end)
+  end
+
+  # Runs the given script in node, which has no document, like a web worker, and returns the value
+  # of the given expression after it.
+  defp run_without_document(js, result_js, tmp_dir) do
+    script_path = Path.join(tmp_dir, "script.mjs")
+    File.write!(script_path, "#{js}\nconsole.log(JSON.stringify(#{result_js}));\n")
+
+    {output, status} = NodeRunner.run([script_path], tmp_dir, "running the script", 30_000)
+    assert status == 0, output
+
+    Jason.decode!(output)
   end
 
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
@@ -1468,10 +1481,12 @@ defmodule Hologram.CompilerTest do
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
 
       js_fragment_3 =
-        ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
+        ~S"digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
       js_fragment_4 = "define: ((deps) => {"
-      js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+
+      js_fragment_5 =
+        ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       js_fragment_6 =
         ~s/console.debug("Hologram: page script executed in", PerformanceTimer.diff(startTime));/
@@ -5460,10 +5475,12 @@ defmodule Hologram.CompilerTest do
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
 
       js_fragment_3 =
-        ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
+        ~S"digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
       js_fragment_4 = "define: ((deps) => {"
-      js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+
+      js_fragment_5 =
+        ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       assert String.contains?(result, js_fragment_1)
       assert String.contains?(result, js_fragment_2)
@@ -7674,12 +7691,22 @@ defmodule Hologram.CompilerTest do
         globalThis.Hologram.sync = {model: {}};
       });
 
-      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+      globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
       """
 
       result = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
 
       assert normalize_newlines(result) == normalize_newlines(expected)
+    end
+
+    @tag :tmp_dir
+    test "leaves the function behind in a realm without a document", %{tmp_dir: tmp_dir} do
+      js = build_data_model_js("globalThis.Hologram.sync = {model: {}};")
+
+      result =
+        run_without_document(js, "typeof globalThis.Hologram.pendingDataModel", tmp_dir)
+
+      assert result == "function"
     end
 
     # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
@@ -9014,7 +9041,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
 
@@ -9081,7 +9108,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
 
@@ -9124,7 +9151,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
     end
   end
@@ -9167,8 +9194,24 @@ defmodule Hologram.CompilerTest do
 
       assert String.ends_with?(
                result,
-               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
              )
+    end
+
+    @tag :tmp_dir
+    test "leaves its code behind in a realm without a document, with no digest", %{
+      tmp_dir: tmp_dir
+    } do
+      js = "globalThis.Hologram = {};\n" <> build_runtime_atoms_js(["put_state"])
+
+      result =
+        run_without_document(
+          js,
+          "globalThis.Hologram.pendingScripts.map(({define, digest}) => [typeof define, typeof digest])",
+          tmp_dir
+        )
+
+      assert result == [["function", "undefined"]]
     end
   end
 
