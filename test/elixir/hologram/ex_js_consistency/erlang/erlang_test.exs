@@ -2958,6 +2958,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert_error BadArityError, expected_msg, fn -> :erlang.apply(fun, [1]) end
     end
+
+    test "raises BadArityError if there are 1022 arguments", %{fun_no_args: fun} do
+      args = List.duplicate(1, 1_022)
+      expected_msg = build_bad_arity_error_msg(fun, args)
+
+      assert_error BadArityError, expected_msg, fn -> :erlang.apply(fun, args) end
+    end
+
+    test "raises SystemLimitError if there are 1023 arguments", %{fun_no_args: fun} do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :apply, [fun, List.duplicate(1, 1_023)]}
+    end
+
+    test "raises ArgumentError if an improper list has 1022 elements before the tail", %{
+      fun_no_args: fun
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :apply, [fun, List.duplicate(1, 1_022) ++ 1]}
+    end
+
+    test "raises SystemLimitError if an improper list has 1023 elements before the tail", %{
+      fun_no_args: fun
+    } do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :apply, [fun, List.duplicate(1, 1_023) ++ 1]}
+    end
+
+    test "raises SystemLimitError if the first argument is not a function and there are 1023 arguments" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :apply, [:a, List.duplicate(1, 1_023)]}
+    end
+
+    test "error frame carries args and error_info for too many arguments" do
+      fun = wrap_term(:a)
+      args = List.duplicate(1, 1_023)
+
+      top_frame =
+        try do
+          :erlang.apply(fun, args)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :apply, [:a, args], @erts_info}
+    end
   end
 
   describe "apply/3" do
@@ -3050,6 +3099,61 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error UndefinedFunctionError, expected_msg, fn ->
         :erlang.apply(Module1, :nonexistent_fun, [1, 2])
       end
+    end
+
+    test "raises UndefinedFunctionError if there are 1023 arguments" do
+      expected_msg =
+        build_undefined_function_error_msg({NonexistentModule, :fun_0, 1_023}, [], false)
+
+      assert_error UndefinedFunctionError, expected_msg, fn ->
+        :erlang.apply(NonexistentModule, :fun_0, List.duplicate(1, 1_023))
+      end
+    end
+
+    test "raises SystemLimitError if there are 1024 arguments" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :apply, [Module1, :fun_0, List.duplicate(1, 1_024)]}
+    end
+
+    test "raises ArgumentError if an improper list has 1023 elements before the tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :apply, [Module1, :fun_0, List.duplicate(1, 1_023) ++ 1]}
+    end
+
+    test "raises SystemLimitError if an improper list has 1024 elements before the tail" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :apply, [Module1, :fun_0, List.duplicate(1, 1_024) ++ 1]}
+    end
+
+    test "raises ArgumentError if the first argument is not an atom and there are 1024 arguments" do
+      expected_msg =
+        "you attempted to apply a function on 123. Modules (the first argument of apply) must always be an atom"
+
+      assert_error ArgumentError,
+                   expected_msg,
+                   {:erlang, :apply, [123, :fun_0, List.duplicate(1, 1_024)]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom and there are 1024 arguments" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :apply, [Module1, 123, List.duplicate(1, 1_024)]}
+    end
+
+    test "error frame carries args and error_info for too many arguments" do
+      args = List.duplicate(1, 1_024)
+
+      top_frame =
+        try do
+          :erlang.apply(Module1, :fun_0, args)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :apply, [Module1, :fun_0, args], @erts_info}
     end
 
     test "error frame carries args and error_info" do
@@ -22351,6 +22455,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         exit_reason_of_spawned(fn -> :erlang.spawn(Module1, :nonexistent_fun, [1, 2]) end)
 
       assert {:undef, [{Module1, :nonexistent_fun, [1, 2], _location} | _rest]} = reason
+    end
+
+    @tag :capture_log
+    test "fails only the spawned process if there are 1024 arguments" do
+      args = List.duplicate(1, 1_024)
+      reason = exit_reason_of_spawned(fn -> :erlang.spawn(Module1, :fun_0, args) end)
+
+      assert {:system_limit, [{:erlang, :apply, [Module1, :fun_0, ^args], _location} | _rest]} =
+               reason
     end
 
     test "raises ArgumentError if the first argument is not an atom" do

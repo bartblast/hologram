@@ -5694,6 +5694,63 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises BadArityError if there are 1022 arguments", () => {
+      const args = Array(1022).fill(integer1);
+
+      assertBoxedError(
+        () => apply(funNoArgs, Type.list(args)),
+        "BadArityError",
+        buildBadArityErrorMsg(funNoArgs, args),
+      );
+    });
+
+    it("raises SystemLimitError if there are 1023 arguments", () => {
+      assertBoxedError(
+        () => apply(funNoArgs, Type.list(Array(1023).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 1022 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(funNoArgs, Type.improperList(Array(1023).fill(integer1))),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 1023 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(funNoArgs, Type.improperList(Array(1024).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the first argument is not a function and there are 1023 arguments", () => {
+      assertBoxedError(
+        () => apply(atomA, Type.list(Array(1023).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("error frame carries args and error_info for too many arguments", () => {
+      const args = Type.list(Array(1023).fill(integer1));
+      let caught;
+
+      try {
+        apply(atomA, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("apply", Type.list([atomA, args])),
+      ]);
+    });
+
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
       const fun = waitingFunFixture(["elem"], (_context) => Type.integer(0));
@@ -5948,6 +6005,29 @@ describe("Erlang", () => {
           "argument error",
         );
       }
+    });
+
+    it("raises SystemLimitError if there are 1023 arguments, also when the first one is not a function", async () => {
+      const args = Type.list(Array(1023).fill(integer1));
+
+      for (const fun of [asyncFunFixture(["a", "b"], body), atomA]) {
+        await assertBoxedErrorAsync(
+          () => apply(fun, args),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      }
+    });
+
+    it("raises BadArityError if there are 1022 arguments", async () => {
+      const fun = asyncFunFixture(["a", "b"], body);
+      const args = Array(1022).fill(integer1);
+
+      await assertBoxedErrorAsync(
+        () => apply(fun, Type.list(args)),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
     });
 
     it("raises BadArityError if arity doesn't match", async () => {
@@ -6268,6 +6348,71 @@ describe("Erlang", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(module, "nonexistent_fun", 2),
       );
+    });
+
+    it("raises UndefinedFunctionError if there are 1023 arguments", () => {
+      const module = Type.alias("NonexistentModule");
+
+      assertBoxedError(
+        () => apply(module, fun, Type.list(Array(1023).fill(integer1))),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(module, "fun_0", 1023, false),
+      );
+    });
+
+    it("raises SystemLimitError if there are 1024 arguments", () => {
+      assertBoxedError(
+        () => apply(module, fun, Type.list(Array(1024).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 1023 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(module, fun, Type.improperList(Array(1024).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 1024 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(module, fun, Type.improperList(Array(1025).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom and there are 1024 arguments", () => {
+      assertBoxedError(
+        () => apply(integer123, fun, Type.list(Array(1024).fill(integer1))),
+        "ArgumentError",
+        "you attempted to apply a function on 123. Modules (the first argument of apply) must always be an atom",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom and there are 1024 arguments", () => {
+      assertBoxedError(
+        () => apply(module, integer123, Type.list(Array(1024).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info for too many arguments", () => {
+      const args = Type.list(Array(1024).fill(integer1));
+      let caught;
+
+      try {
+        apply(module, fun, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("apply", Type.list([module, fun, args])),
+      ]);
     });
 
     it("error frame carries args and error_info", () => {
@@ -40105,6 +40250,14 @@ describe("Erlang", () => {
         spawn(module, Type.atom("nonexistent_fun"), list1),
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(module, "nonexistent_fun", 2),
+      );
+    });
+
+    it("fails only the spawned process if there are 1024 arguments", () => {
+      assertFailsOnlySpawned(
+        spawn(module, fun, Type.list(Array(1024).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
       );
     });
 

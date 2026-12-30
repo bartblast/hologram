@@ -4027,9 +4027,14 @@ const Erlang = {
     // The BEAM shows no frame of apply's own once it has called the fun, but
     // keeps the caller's when apply fails, even after a tail call, and with it
     // the frame the caller returns to, like a failed tail fun call.
-    if (!Type.isProperList(args)) {
+    const errorReason = Interpreter.applyArgsError(
+      args,
+      Interpreter.MAX_APPLY2_ARGS,
+    );
+
+    if (errorReason !== null) {
       ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
     }
 
     if (!Type.isAnonymousFunction(fun)) {
@@ -4055,9 +4060,14 @@ const Erlang = {
 
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
-    if (!Type.isProperList(args)) {
+    const errorReason = Interpreter.applyArgsError(
+      args,
+      Interpreter.MAX_APPLY2_ARGS,
+    );
+
+    if (errorReason !== null) {
       ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
     }
 
     if (!Type.isAnonymousFunction(fun)) {

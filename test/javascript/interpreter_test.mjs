@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildArgumentErrorMsg,
@@ -741,6 +742,37 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("applyArgsError()", () => {
+    const a = Type.atom("a");
+
+    it("returns null for a list with as many items as the limit", () => {
+      assert.isNull(Interpreter.applyArgsError(Type.list([a, a]), 2));
+    });
+
+    it("returns system_limit for a list with more items than the limit", () => {
+      assert.strictEqual(
+        Interpreter.applyArgsError(Type.list([a, a, a]), 2),
+        "system_limit",
+      );
+    });
+
+    it("doesn't count the tail of an improper list", () => {
+      assert.strictEqual(
+        Interpreter.applyArgsError(Type.improperList([a, a, a]), 2),
+        "badarg",
+      );
+
+      assert.strictEqual(
+        Interpreter.applyArgsError(Type.improperList([a, a, a, a]), 2),
+        "system_limit",
+      );
+    });
+
+    it("returns badarg for a term that isn't a list", () => {
+      assert.strictEqual(Interpreter.applyArgsError(a, 2), "badarg");
+    });
+  });
+
   describe("applySync()", () => {
     afterEach(() => {
       delete globalThis.Erlang_Aaa_Bbb;
@@ -872,6 +904,19 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(
         result,
         Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("raises SystemLimitError for 1024 args", async () => {
+      await assertBoxedErrorAsync(
+        () =>
+          Interpreter.asyncApply(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.list(Array(1024).fill(Type.integer(1))),
+          ),
+        "SystemLimitError",
+        "a system limit has been reached",
       );
     });
 
