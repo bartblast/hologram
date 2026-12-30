@@ -40,6 +40,7 @@ import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
+import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -1818,6 +1819,8 @@ describe("Navigation", () => {
 
   describe("a page that raises while it is put on screen", () => {
     let frames,
+      originalComponentsEpoch,
+      originalIsServedStateMounted,
       pushStateStub,
       reloadStub,
       replaceLocationStub,
@@ -1839,6 +1842,8 @@ describe("Navigation", () => {
 
     beforeEach(() => {
       frames = [];
+      originalComponentsEpoch = PageEpochs.componentsEpoch;
+      originalIsServedStateMounted = PageMount.isServedStateMounted;
       window.requestAnimationFrame = (callback) => frames.push(callback);
       seedCurrentPage();
 
@@ -1862,7 +1867,9 @@ describe("Navigation", () => {
       pushStateStub.restore();
 
       delete window.requestAnimationFrame;
+      PageEpochs.componentsEpoch = originalComponentsEpoch;
       PageEpochs.deadEpochs.clear();
+      PageMount.isServedStateMounted = originalIsServedStateMounted;
       showNoticeStub.restore();
       PageRender.virtualDocument = null;
       App.subscriptionReceiptRegistry.releaseClaims();

@@ -6505,6 +6505,7 @@ describe("BackForward", () => {
       delete globalThis.Hologram._recordPopstate;
       BootState.state = "pending";
       BootState.waiters = [];
+      PageEpochs.deadEpochs.clear();
       history.replaceState(null, null);
       sessionStorage.removeItem("hologram_reload_note");
     });

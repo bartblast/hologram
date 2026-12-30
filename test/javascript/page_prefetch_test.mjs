@@ -30,7 +30,8 @@ const cid1 = Type.bitstring("my_component_1");
 const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
 
 describe("PagePrefetch", () => {
-  let originalCount,
+  let originalComponentsEpoch,
+    originalCount,
     originalDeadEpochs,
     originalDomEpoch,
     originalRegistryEpoch;
@@ -43,6 +44,7 @@ describe("PagePrefetch", () => {
   };
 
   beforeEach(() => {
+    originalComponentsEpoch = PageEpochs.componentsEpoch;
     originalDeadEpochs = new Set(PageEpochs.deadEpochs);
     originalCount = Navigation.count;
     originalDomEpoch = PageEpochs.domEpoch;
@@ -51,6 +53,7 @@ describe("PagePrefetch", () => {
 
   afterEach(() => {
     Navigation.count = originalCount;
+    PageEpochs.componentsEpoch = originalComponentsEpoch;
     PageEpochs.deadEpochs = originalDeadEpochs;
     PageEpochs.domEpoch = originalDomEpoch;
     PageEpochs.registryEpoch = originalRegistryEpoch;
