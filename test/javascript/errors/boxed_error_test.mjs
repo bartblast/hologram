@@ -885,6 +885,32 @@ describe("HologramBoxedError", () => {
         struct,
       );
     });
+
+    describe("a struct whose __exception__ isn't true", () => {
+      const struct = Type.struct("MyError", [
+        [Type.atom("__exception__"), Type.boolean(false)],
+      ]);
+
+      afterEach(() => {
+        delete globalThis.Elixir_BadStructError;
+      });
+
+      it("is wrapped with an Elixir that has BadStructError", () => {
+        globalThis.Elixir_BadStructError = {};
+
+        assert.deepStrictEqual(
+          HologramBoxedError.rawStruct(struct, Type.list()),
+          erlangError(struct),
+        );
+      });
+
+      it("is given back with an Elixir that doesn't have it", () => {
+        assert.strictEqual(
+          HologramBoxedError.rawStruct(struct, Type.list()),
+          struct,
+        );
+      });
+    });
   });
 
   describe("underived()", () => {

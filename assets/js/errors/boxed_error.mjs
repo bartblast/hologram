@@ -110,7 +110,15 @@ export default class HologramBoxedError extends Error {
   // function adds: the details of why a call failed, and the message about a key read from a term
   // that isn't a map.
   static rawStruct(reason, boxedStacktrace) {
-    if (Type.isException(reason)) return reason;
+    // Elixir below 1.20, which has BadStructError, wraps a struct whose __exception__ isn't true in an
+    // ErlangError.
+    if (
+      Type.isException(reason) &&
+      (Type.isTrue(Type.mapGet(reason, Type.atom("__exception__"))) ||
+        !Interpreter.moduleProxy(Type.alias("BadStructError")))
+    ) {
+      return reason;
+    }
 
     let struct = null;
 
