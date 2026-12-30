@@ -2988,7 +2988,8 @@ defmodule Hologram.Migration.GeneratorTest do
            "the add_attribute of :city and the add_attribute of :kind"},
           {"an attribute it gives that is a to-one above", "to_one",
            "add_attribute :city, :string\nadd_relationship :kind, MyApp.User",
-           [{:city, :string, []}, {:kind, :string, []}], [], "the add_attribute of :kind"},
+           [{:city, :string, []}, {:kind, :string, []}], [],
+           "the delete_relationship of :kind and the add_attribute of :kind"},
           {"the type change of an attribute it gives that needs a value", "type",
            "add_attribute :city, :string\nadd_attribute :kind, :integer, optional: true",
            [{:city, :string, []}, {:kind, :string, []}], [], "the type change of :kind"},
@@ -2996,7 +2997,138 @@ defmodule Hologram.Migration.GeneratorTest do
            "add_attribute :city, :string\nadd_attribute :kind, :string",
            [{:city, :string, []}, {:code, :string, []}, {:kind, :string, []}],
            [{:owner, MyApp.User, []}],
-           "the add_attribute of :code and the add_relationship of :owner"}
+           "the add_attribute of :code and the add_relationship of :owner"},
+          {"a required attribute it leaves out whose delete waits for an answer",
+           "waiting_attribute",
+           "add_attribute :city, :string\nadd_attribute :code, :string\n" <>
+             "add_attribute :kind, :string\nadd_attribute :rank, :string, default: \"none\"",
+           [{:city, :string, []}, {:kind, :string, []}, {:note, :string, [optional: true]}], [],
+           "an optional: true on :code, which is still required there"},
+          {"a required to-one it leaves out whose delete waits for an answer", "waiting_to_one",
+           "add_attribute :city, :string\nadd_attribute :kind, :string\n" <>
+             "add_relationship :owner, MyApp.User", [{:city, :string, []}, {:kind, :string, []}],
+           [{:boss, MyApp.User, [optional: true]}],
+           "an optional: true on :owner, which is still required there"},
+          {"no attribute turned optional above it, its delete waiting for nothing,", "relaxed",
+           "add_attribute :city, :string\nadd_attribute :code, :string\n" <>
+             "add_attribute :kind, :integer, optional: true",
+           [{:city, :string, []}, {:kind, :string, []}], [], "the type change of :kind"},
+          {"an attribute that can be renamed to one it has to give", "rename",
+           "add_attribute :city, :string\nadd_attribute :code, :string\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :string, []}], [],
+           "an optional: true on :code, which is still required there, and the add_attribute of " <>
+             ":rank, or the rename_attribute of :code to :rank instead"},
+          {"an attribute that can be renamed to one of another type it has to give",
+           "rename_type",
+           "add_attribute :city, :string\nadd_attribute :code, :string\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :integer, []}], [],
+           "an optional: true on :code, which is still required there, and the add_attribute of " <>
+             ":rank, or the rename_attribute of :code to :rank with its new type instead"},
+          {"no rename of a to-one to one of another target it has to give", "rename_target",
+           "add_attribute :city, :string\nadd_attribute :kind, :string\n" <>
+             "add_relationship :owner, MyApp.User", [{:city, :string, []}, {:kind, :string, []}],
+           [{:boss, MyApp.Zone, []}],
+           "an optional: true on :owner, which is still required there, and the " <>
+             "add_relationship of :boss"},
+          {"an enum that can be renamed to one with more values it has to give", "rename_values",
+           "add_attribute :city, :string\nadd_attribute :code, :enum, values: [:a]\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :enum, [values: [:a, :b]]}], [],
+           "an optional: true on :code, which is still required there, and the add_attribute of " <>
+             ":rank, or the rename_attribute of :code to :rank with its new values instead"},
+          {"what the new type can't take of an attribute that can be renamed to one it has to give",
+           "rename_dropped",
+           "add_attribute :city, :string\n" <>
+             "add_attribute :code, :string, default: \"x\", max_length: 3\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :integer, []}], [],
+           "the add_attribute of :rank, or the rename_attribute of :code to :rank with " <>
+             "default: nil, max_length: nil and its new type instead"},
+          {"no rename of an attribute to one whose type its values can't follow to",
+           "rename_unsupported",
+           "add_attribute :city, :string\nadd_attribute :code, :boolean\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :date, []}], [],
+           "an optional: true on :code, which is still required there, and the add_attribute of " <>
+             ":rank"},
+          {"an optional attribute that can be renamed to one it has to give", "rename_optional",
+           "add_attribute :city, :string\nadd_attribute :code, :string, optional: true\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :string, []}], [],
+           "the add_attribute of :rank, or the rename_attribute of :code to :rank instead"},
+          {"an optional attribute that can be renamed to one of another type it has to give",
+           "rename_optional_type",
+           "add_attribute :city, :string\nadd_attribute :code, :string, optional: true\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :integer, []}], [],
+           "the add_attribute of :rank, or the rename_attribute of :code to :rank with its new " <>
+             "type instead"},
+          {"two attributes that can be renamed to one it has to give", "rename_two",
+           "add_attribute :city, :string\nadd_attribute :code, :string\n" <>
+             "add_attribute :kind, :string\nadd_attribute :label, :string",
+           [{:city, :string, []}, {:kind, :string, []}, {:rank, :string, []}], [],
+           "an optional: true on :code, which is still required there, an optional: true on " <>
+             ":label, which is still required there, and the add_attribute of :rank, or the " <>
+             "rename_attribute of :code or :label to :rank instead"},
+          {"a to-one in the place of an attribute it gives that can be renamed to one it doesn't",
+           "room", "add_attribute :city, :string\nadd_relationship :kind, MyApp.User",
+           [{:city, :string, []}, {:kind, :string, []}], [{:boss, MyApp.User, [optional: true]}],
+           "the delete_relationship of :kind, or its rename_relationship to :boss with " <>
+             "optional: true, and the add_attribute of :kind"},
+          {"a to-one in the place of an attribute it gives that can be renamed to one it has to give",
+           "room_needed", "add_attribute :city, :string\nadd_relationship :kind, MyApp.User",
+           [{:city, :string, []}, {:kind, :string, []}], [{:boss, MyApp.User, []}],
+           "the delete_relationship of :kind, the add_relationship of :boss, or the " <>
+             "rename_relationship of :kind to :boss instead, and the add_attribute of :kind"},
+          {"no rename to a to-one whose column another attribute holds", "room_held",
+           "add_attribute :boss_id, :string\nadd_attribute :city, :string\n" <>
+             "add_relationship :kind, MyApp.User", [{:city, :string, []}, {:kind, :string, []}],
+           [{:boss, MyApp.User, [optional: true]}],
+           "the delete_relationship of :kind, an optional: true on :boss_id, which is still " <>
+             "required there, and the add_attribute of :kind, or the rename_attribute of " <>
+             ":boss_id to :kind instead"},
+          {"one rename of two members taking each other's columns", "room_swapped",
+           "add_attribute :boss_id, :string\nadd_attribute :city, :string\n" <>
+             "add_attribute :kind, :string\nadd_relationship :owner, MyApp.User",
+           [{:city, :string, []}, {:kind, :string, []}, {:owner_id, :string, []}],
+           [{:boss, MyApp.User, []}],
+           "the delete_attribute of :boss_id, the delete_relationship of :owner, the " <>
+             "add_attribute of :owner_id, or the rename_attribute of :boss_id to :owner_id " <>
+             "instead, and the add_relationship of :boss"},
+          {"a to-one turning into a to-many whose column an attribute it has to give takes",
+           "column_to_many",
+           "add_attribute :city, :string\nadd_attribute :kind, :string\n" <>
+             "add_relationship :owner, MyApp.User",
+           [{:city, :string, []}, {:kind, :string, []}, {:owner_id, :string, []}],
+           [{:owner, [MyApp.User], []}],
+           "the change of :owner to a to-many and the add_attribute of :owner_id"},
+          {"a to-one whose column an attribute it has to give takes", "column_to_one",
+           "add_attribute :city, :string\nadd_attribute :kind, :string\n" <>
+             "add_relationship :owner, MyApp.User",
+           [{:city, :string, []}, {:kind, :string, []}, {:owner_id, :string, []}], [],
+           "the delete_relationship of :owner and the add_attribute of :owner_id"},
+          {"an attribute whose column a to-one it has to give takes", "column_attribute",
+           "add_attribute :city, :string\nadd_attribute :kind, :string\n" <>
+             "add_attribute :owner_id, :string", [{:city, :string, []}, {:kind, :string, []}],
+           [{:owner, MyApp.User, []}],
+           "the delete_attribute of :owner_id and the add_relationship of :owner"},
+          {"the type change of an attribute it has to give", "gives_type",
+           "add_attribute :city, :string\nadd_attribute :code, :integer, optional: true\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:code, :string, []}, {:kind, :string, []}], [],
+           "the type change of :code"},
+          {"the new values of an enum it has to give", "gives_values",
+           "add_attribute :city, :string\nadd_attribute :code, :enum, values: [:a, :c]\n" <>
+             "add_attribute :kind, :string",
+           [{:city, :string, []}, {:code, :enum, [values: [:a, :b]]}, {:kind, :string, []}], [],
+           "the new values of :code"},
+          {"the new target of a to-one it has to give", "gives_target",
+           "add_attribute :city, :string\nadd_attribute :kind, :string\n" <>
+             "add_relationship :boss, MyApp.Trip, optional: true",
+           [{:city, :string, []}, {:kind, :string, []}], [{:boss, MyApp.User, []}],
+           "the new target of :boss"}
         ] do
       test "names #{label} in what a create needs above it" do
         opts = opts!("missing_#{unquote(dir)}")
@@ -3042,6 +3174,212 @@ defmodule Hologram.Migration.GeneratorTest do
           |> String.replace(~r/\s+(# *)?/, " ")
 
         assert text =~ "Write what the create needs of MyApp.Zone above it: #{unquote(parts)}."
+      end
+    end
+
+    # Zone's :kind gives its place to an attribute that Trip's create gives, and Zone reads User through
+    # it.
+    test "names a spare name for a to-one a create needs gone above it when a path below goes through it" do
+      opts = opts!("missing_read_through")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User do
+             add_attribute :n, :string
+           end
+
+           create_entity_type MyApp.Trip do
+             add_attribute :kind, :string
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :m, :string, optional: true
+             add_relationship :kind, MyApp.User
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.User => %{},
+          MyApp.Trip => %{
+            attributes: [{:m, :string, [optional: true]}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:kind, :string, []}, {:n, :string, [optional: true]}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      text =
+        path
+        |> File.read!()
+        |> String.replace(~r/\s+(# *)?/, " ")
+
+      assert text =~ "backfill: kind.n"
+
+      assert text =~
+               "Write what the create needs of MyApp.Zone above it: the " <>
+                 "rename_relationship of :kind to a spare name with optional: true, for the backfill " <>
+                 "reading it, and the add_attribute of :kind."
+    end
+
+    # Zone's block has a line that needs a value, so it stays below Trip's create, and its own create
+    # reads the attribute whose name Trip's needs.
+    test "names a spare name for an attribute a create needs gone above it when the target's own create reads it" do
+      opts = opts!("missing_read_by_create")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+             add_relationship :kind, MyApp.User
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :kind, :string
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.User => %{},
+          MyApp.Trip => %{
+            attributes: [{:kind, :string, []}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:city, :string, []}],
+            relationships: [{:kind, MyApp.User, []}, {:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      text =
+        path
+        |> File.read!()
+        |> String.replace(~r/\s+(# *)?/, " ")
+
+      assert text =~ "backfill: create(kind: kind)"
+
+      assert text =~
+               "Write what the create needs of MyApp.Zone above it: the rename_attribute of :kind " <>
+                 "to a spare name, for the backfill reading it, and the add_relationship of :kind."
+    end
+
+    # Trip's :rank moves to Zone, where it's optional, and Trip can hold a nil there.
+    test "names the optional: true of a rename to an attribute a create can give a nil" do
+      opts = opts!("missing_rename_nil")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+             add_attribute :rank, :string, optional: true
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :code, :string
+             add_attribute :m, :string, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Trip => %{
+            attributes: [{:m, :string, [optional: true]}],
+            relationships: [{:zone, MyApp.Zone, [optional: true]}]
+          },
+          MyApp.Zone => %{
+            attributes: [{:city, :string, []}, {:rank, :string, [optional: true]}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      text =
+        path
+        |> File.read!()
+        |> String.replace(~r/\s+(# *)?/, " ")
+
+      assert text =~
+               "Write what the create needs of MyApp.Zone above it: an optional: true on :code, " <>
+                 "which is still required there, and the add_attribute of :rank, or the " <>
+                 "rename_attribute of :code to :rank with optional: true instead."
+    end
+
+    # Zone's :code turns optional above Trip's create, by a line of the draft or by the developer, and
+    # Zone's own create moves it to Trip, together with :m, which the rows made above hold a value in.
+    for {label, dir, attributes, named} <- [
+          {"the draft makes optional", "lifted", [{:city, :string, []}],
+           "update_attribute :code, optional: true"},
+          {"the developer has to make optional", "advised",
+           [{:city, :string, []}, {:rank, :string, []}],
+           "above it: an optional: true on :code, which is still required there, and the " <>
+             "add_attribute of :rank."}
+        ] do
+      test "says a create is refused over a nil in an attribute #{label} above it" do
+        opts = opts!("nil_note_#{unquote(dir)}")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Trip do
+               add_attribute :city, :string
+               add_attribute :rank, :string
+             end
+
+             create_entity_type MyApp.Zone do
+               add_attribute :city, :string
+               add_attribute :code, :string
+               add_attribute :m, :string, default: "x"
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Trip => %{
+              attributes: [{:code, :string, []}, {:m, :string, [optional: true]}],
+              relationships: [{:zone, MyApp.Zone, [optional: true]}]
+            },
+            MyApp.Zone => %{
+              attributes: unquote(Macro.escape(attributes)),
+              relationships: [{:trip, MyApp.Trip, [optional: true]}]
+            }
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        text =
+          path
+          |> File.read!()
+          |> String.replace(~r/\s+(# *)?/, " ")
+
+        assert text =~
+                 "but a row whose :code is nil is refused, so give it a value, like code: " <>
+                   "coalesce(code, <value>)"
+
+        # No rename of :code, which would take away the name the create reads.
+        assert text =~ unquote(named)
       end
     end
 

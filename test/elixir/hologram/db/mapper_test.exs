@@ -27,6 +27,17 @@ defmodule Hologram.DB.MapperTest do
     |> Enum.find(&(&1.name == name))
   end
 
+  describe "attribute_sql_type/3" do
+    test "gives a scalar the type its values are held in" do
+      assert attribute_sql_type(Module1, :my_attr, :integer) == "int8"
+    end
+
+    test "names an enum's type after the entity type and the attribute" do
+      assert attribute_sql_type(Module1, :my_attr, :enum) ==
+               "test_fixtures_entity_module1_my_attr_$enum"
+    end
+  end
+
   describe "columns/1" do
     test "derives only system columns for entity type with no declarations" do
       assert columns(Module1) == [

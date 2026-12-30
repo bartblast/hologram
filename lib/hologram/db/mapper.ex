@@ -24,6 +24,15 @@ defmodule Hologram.DB.Mapper do
   @sequence_columns ["server_created_seq", "server_updated_seq"]
 
   @doc """
+  Returns the PostgreSQL type of the column that the attribute of the given entity type, with the
+  given name and type, is held in. Each enum attribute has a type of its own, named after it.
+  """
+  @spec attribute_sql_type(module, atom, atom) :: String.t()
+  def attribute_sql_type(entity_type, name, type) do
+    sql_type(type, table_segments(entity_type), name)
+  end
+
+  @doc """
   Returns the column definitions derived from the given entity type module, in physical order:
   id, declared attributes sorted by name, to-one relationship references sorted by name,
   system timestamps, the framework's revisions column, sort-key companions, search-key companions.
