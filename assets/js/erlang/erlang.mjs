@@ -9358,7 +9358,7 @@ const Erlang = {
     // depth limit but with equal entries kept, matching the BEAM - this is what
     // makes reraise preserve traces. The struct and message derive against
     // it, since they may read its top frame and the message shows it.
-    const maxDepth = ERTS.callStack.MAX_TRACE_DEPTH;
+    const maxDepth = ERTS.callStack.maxTraceDepth();
 
     error.stacktrace =
       entries.length > maxDepth ||
@@ -9786,6 +9786,89 @@ const Erlang = {
   },
   // End start_timer/4
   // Deps: [:erlang._start_timer/5]
+
+  // Start system_flag/2
+  // TODO: support the remaining system flags.
+  "system_flag/2": (flag, value) => {
+    // The highest backtrace_depth. The BEAM takes a higher one, but sets this one.
+    const MAX_BACKTRACE_DEPTH = 64n;
+
+    // The largest small integer on a 64-bit BEAM
+    const MAX_SMALL = 2n ** 59n - 1n;
+
+    // The flags the BEAM has and the client doesn't
+    const UNPORTED_FLAGS = [
+      "cpu_topology",
+      "debug_flags",
+      "dirty_cpu_schedulers_online",
+      "erts_alloc",
+      "fullsweep_after",
+      "internal_cpu_topology",
+      "max_heap_size",
+      "microstate_accounting",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "multi_scheduling",
+      "outstanding_system_requests_limit",
+      "reset_seq_trace",
+      "scheduler_bind_type",
+      "scheduler_wall_time",
+      "scheduling_statistics",
+      "sequential_tracer",
+      "system_logger",
+      "trace_control_word",
+    ];
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "system_flag",
+        [flag, value],
+        undefined,
+        cause,
+      );
+
+    const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
+
+    if (name === "backtrace_depth") {
+      const depth = Type.isInteger(value) ? Type.integerToBigInt(value) : -1n;
+
+      if (depth < 0n || depth > MAX_SMALL) {
+        raiseBadarg();
+      }
+
+      const previousDepth = ERTS.callStack.backtraceDepth;
+
+      ERTS.callStack.backtraceDepth = Number(
+        depth > MAX_BACKTRACE_DEPTH ? MAX_BACKTRACE_DEPTH : depth,
+      );
+
+      return Type.integer(previousDepth);
+    }
+
+    // All Elixir code runs on the main thread, so the count can only be set to the 1 it already is.
+    if (name === "schedulers_online") {
+      if (!Interpreter.isStrictlyEqual(value, Type.integer(1))) {
+        raiseBadarg();
+      }
+
+      return Type.integer(1);
+    }
+
+    // The BEAM knows time_offset only with the value finalize.
+    if (
+      UNPORTED_FLAGS.includes(name) ||
+      (name === "time_offset" &&
+        Interpreter.isStrictlyEqual(value, Type.atom("finalize")))
+    ) {
+      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
+    }
+
+    raiseBadarg("badopt");
+  },
+  // End system_flag/2
+  // Deps: []
 
   // Start system_info/1
   // TODO: support the remaining system info items.

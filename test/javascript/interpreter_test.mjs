@@ -2483,6 +2483,29 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(Interpreter.boxStacktrace(error), limited);
     });
 
+    it("boxStacktrace() cuts to the backtrace depth of the raise, not of the read", () => {
+      CallStack.backtraceDepth = 3;
+      const shortError = new HologramBoxedError(Type.atom("my_reason"));
+      shortError.stacktrace = frames;
+
+      assert.deepStrictEqual(Interpreter.boxStacktrace(error), limited);
+
+      CallStack.backtraceDepth = 20;
+
+      assert.deepStrictEqual(
+        Interpreter.boxStacktrace(shortError),
+        boxed([1, 2, 3]),
+      );
+    });
+
+    it("boxStacktrace() gives one entry for an error raised with a backtrace depth of 0", () => {
+      CallStack.backtraceDepth = 0;
+      error = new HologramBoxedError(Type.atom("my_reason"));
+      error.stacktrace = frames;
+
+      assert.deepStrictEqual(Interpreter.boxStacktrace(error), boxed([1]));
+    });
+
     it("boxStacktrace() gives an already boxed stacktrace as it is", () => {
       error.stacktrace = boxed([1, 1]);
 
@@ -21752,6 +21775,16 @@ describe("Interpreter", () => {
       assert.notStrictEqual(thrown.stacktrace, error.stacktrace);
       assert.deepStrictEqual(thrown.stacktrace, [frame]);
       assert.strictEqual(thrown.stacktrace[0], error.stacktrace[0]);
+    });
+
+    it("keeps the backtrace depth of the caught error in a new error", () => {
+      CallStack.backtraceDepth = 3;
+
+      const thrown = raised(() =>
+        Interpreter.rawRaise(Type.atom("throw"), Type.atom("other"), error),
+      );
+
+      assert.equal(thrown.maxTraceDepth, 8);
     });
 
     it("raises a new error when the class changed", () => {

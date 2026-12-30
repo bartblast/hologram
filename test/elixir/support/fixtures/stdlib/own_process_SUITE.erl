@@ -5,13 +5,13 @@
 -export([has_own_process/1, has_own_process_without_wait/1, waits_for_message/1,
          waits_with_timeout/1, raises/1, gets_exit_signal/1, waits_forever/1, passes_after_wait/1,
          leaves_process_and_message/1, finds_no_process_or_message/1, gets_process_status/1,
-         sets_schedulers_online/1, gets_no_allocator_info/1, gets_time_zone/1]).
+         sets_backtrace_depth/1, finds_default_backtrace_depth/1, gets_no_allocator_info/1, gets_time_zone/1]).
 
 all() ->
     [has_own_process, has_own_process_without_wait, waits_for_message, waits_with_timeout, raises,
      gets_exit_signal, waits_forever, passes_after_wait, not_exported, leaves_process_and_message,
-     finds_no_process_or_message, gets_process_status, sets_schedulers_online,
-     gets_no_allocator_info, gets_time_zone].
+     finds_no_process_or_message, gets_process_status, sets_backtrace_depth,
+     finds_default_backtrace_depth, gets_no_allocator_info, gets_time_zone].
 
 init_per_testcase(Case, Config) ->
     undefined = put(case_name, Case),
@@ -82,9 +82,14 @@ gets_process_status(_Config) ->
     receive {'DOWN', Ref, process, Pid, normal} -> ok end,
     undefined = erts_debug:get_internal_state({process_status, Pid}).
 
-sets_schedulers_online(_Config) ->
-    1 = erlang:system_flag(schedulers_online, 1),
-    {'EXIT', {badarg, _}} = catch erlang:system_flag(schedulers_online, 2),
+%% The case after it finds the default depth.
+sets_backtrace_depth(_Config) ->
+    8 = erlang:system_flag(backtrace_depth, 3),
+    3 = erlang:system_flag(backtrace_depth, 4),
+    ok.
+
+finds_default_backtrace_depth(_Config) ->
+    8 = erlang:system_flag(backtrace_depth, 8),
     ok.
 
 gets_no_allocator_info(_Config) ->

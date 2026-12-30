@@ -5,7 +5,7 @@
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
 // defineApplicationControl(), defineInternalState(), defineProtocolImpls(), defineRuntimeStatistics(),
-// defineSchedulersOnline(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
+// defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
 // and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -60,7 +60,12 @@ const TIME_ZONE = "Europe/Warsaw";
 //
 // With it off there is nothing but the dictionary and the tables to clear, since the functions that
 // would leave anything else raise without a scheduler, and the root process is the only one.
+//
+// The depth of stacktraces is reset too. The BEAM keeps it for the whole node, so there a case that
+// changes it changes it for the cases after it.
 function clearProcessState() {
+  ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+
   if (ERTS.scheduler !== null) {
     ERTS.scheduler.reset();
     return;
@@ -238,28 +243,6 @@ function defineRuntimeStatistics() {
     lastTime = time;
 
     return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
-  });
-}
-
-// Replaces erlang:system_flag/2, which the client doesn't have, with one that answers only for
-// schedulers_online, as a BEAM with one scheduler does: the count can only be set to the 1 it already
-// is. timer_bif_SUITE sets it around the timers it tests. To be removed if the function is ported.
-function defineSchedulersOnline() {
-  const count = Type.integer(1);
-
-  replaceFunction("erlang", "system_flag", 2, (flag, value) => {
-    if (!Interpreter.isStrictlyEqual(flag, Type.atom("schedulers_online"))) {
-      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
-    }
-
-    if (!Interpreter.isStrictlyEqual(value, count)) {
-      Interpreter.raiseBifError("badarg", "erlang", "system_flag", [
-        flag,
-        value,
-      ]);
-    }
-
-    return count;
   });
 }
 
@@ -722,7 +705,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineInternalState();
   defineProtocolImpls();
   defineRuntimeStatistics();
-  defineSchedulersOnline();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();

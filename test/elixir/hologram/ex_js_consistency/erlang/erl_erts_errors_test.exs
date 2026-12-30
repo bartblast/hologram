@@ -3425,6 +3425,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang system_flag: invalid flag" do
+      stacktrace = [
+        {:erlang, :system_flag, [:bad, 1],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid system flag"}
+    end
+
+    test "erlang system_flag: invalid value" do
+      stacktrace = [{:erlang, :system_flag, [:backtrace_depth, -1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid value for this system flag"
+             }
+    end
+
     test "erlang system_info: invalid item" do
       stacktrace = [{:erlang, :system_info, [:bad], @error_info}]
 

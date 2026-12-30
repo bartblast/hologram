@@ -319,7 +319,7 @@ export default class Interpreter {
   static boxStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
-      : CallStack.boxFrames(error.stacktrace);
+      : CallStack.boxFrames(error.stacktrace, error.maxTraceDepth);
   }
 
   // Takes the error a compiled function's catch block caught, before its handler runs. The error's
@@ -391,6 +391,8 @@ export default class Interpreter {
     newError.stacktrace = Array.isArray(stacktrace)
       ? stacktrace.slice()
       : stacktrace;
+
+    newError.maxTraceDepth = error.maxTraceDepth;
 
     // The struct and message may read the raising frame, and the message shows
     // the stacktrace, so they derive against the one it now carries.
