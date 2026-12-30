@@ -9295,7 +9295,10 @@ defmodule Hologram.CompilerTest do
       entry_file_path = Path.join(tmp_dir, "runtime.entry.js")
       File.write!(entry_file_path, with_lookup)
 
-      assert list_runtime_body_atoms(entry_file_path, @js_dir) == names
+      error_entry_file_path = Path.join(tmp_dir, "runtime-errors.entry.js")
+      File.write!(error_entry_file_path, "")
+
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, @js_dir) == names
     end
 
     test "holds a stub for each function of the error bundle, before its own functions", %{
@@ -11927,13 +11930,34 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  test "create_error_bundle_entry_file/4", %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
+    mfas = [{ArithmeticError, :message, 1}]
+
+    opts = [
+      erlang_info_plt: erlang_info_plt([ArithmeticError]),
+      js_dir: @js_dir,
+      module_info_plt: module_info_plt,
+      tmp_dir: Path.join([@tmp_dir, "tests", "compiler", "create_error_bundle_entry_file_4"])
+    ]
+
+    clean_dir(opts[:tmp_dir])
+
+    entry_file_path = create_error_bundle_entry_file(mfas, ir_plt, @mfa_sets, opts)
+
+    assert entry_file_path == Path.join(opts[:tmp_dir], "runtime-errors.entry.js")
+    assert File.read!(entry_file_path) == build_error_bundle_js(mfas, ir_plt, @mfa_sets, opts)
+  end
+
   test "create_runtime_entry_file/5", %{
     erlang_info_plt: erlang_info_plt,
     ir_plt: ir_plt,
     runtime_mfas: runtime_mfas
   } do
+    error_mfas = [{ArithmeticError, :message, 1}]
+
     opts = [
       erlang_info_plt: erlang_info_plt,
+      error_bundle: %{js: "", mfas: error_mfas},
       js_dir: @js_dir,
       subsystems: [:data_layer],
       tmp_dir: Path.join([@tmp_dir, "tests", "compiler", "create_runtime_entry_file_5"])
@@ -11943,7 +11967,7 @@ defmodule Hologram.CompilerTest do
 
     entry_file_path =
       create_runtime_entry_file(
-        runtime_mfas,
+        runtime_mfas -- error_mfas,
         ir_plt,
         @mfa_sets,
         [],
@@ -11954,6 +11978,11 @@ defmodule Hologram.CompilerTest do
 
     js = File.read!(entry_file_path)
     assert "to_list/1" in defined_erlang_functions(js, Enum)
+
+    assert rendered_error_stubs(js) ==
+             error_mfas
+             |> list_error_stubs(@mfa_sets, opts)
+             |> Map.new()
   end
 
   describe "data_model_bundle/3" do
@@ -15052,9 +15081,9 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_runtime_body_atoms/2" do
+  describe "list_runtime_body_atoms/3" do
     setup do
-      dir = Path.join([@tmp_dir, "tests", "compiler", "list_runtime_body_atoms_2"])
+      dir = Path.join([@tmp_dir, "tests", "compiler", "list_runtime_body_atoms_3"])
       clean_dir(dir)
 
       write_file = fn path, js ->
@@ -15072,26 +15101,51 @@ defmodule Hologram.CompilerTest do
       entry_file_path =
         write_file.("runtime.entry.js", ~s/Type.atom("in_entry"); Type.atom("shared");/)
 
+      error_entry_file_path =
+        write_file.("runtime-errors.entry.js", ~s/Type.atom("in_error_entry");/)
+
       write_file.("js/a.mjs", ~s/Type.atom("shared"); Type.atom("in_file");/)
 
-      [entry_file_path: entry_file_path, js_dir: Path.join(dir, "js"), write_file: write_file]
+      [
+        entry_file_path: entry_file_path,
+        error_entry_file_path: error_entry_file_path,
+        js_dir: Path.join(dir, "js"),
+        write_file: write_file
+      ]
     end
 
-    test "lists the atoms of the entry file and of the JS files, each once and in order", %{
+    test "lists the atoms of the entry files and of the JS files, each once and in order", %{
       entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path,
       js_dir: js_dir,
       write_file: write_file
     } do
       write_file.("js/nested/b.mjs", ~s/Type.atom("in_nested");/)
 
-      assert list_runtime_body_atoms(entry_file_path, js_dir) ==
-               ["in_entry", "in_file", "in_nested", "shared"]
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) ==
+               ["in_entry", "in_error_entry", "in_file", "in_nested", "shared"]
+    end
+
+    # A constant is made when its script runs, which the runtime's does on every page, while the error
+    # bundle's waits for the first error.
+    test "lists the atoms of the constants in the error bundle's entry file alone", %{
+      js_dir: js_dir,
+      write_file: write_file
+    } do
+      js = fn atom -> ~s/const c0 = Type.atom("#{atom}");\n/ end
+
+      entry_file_path = write_file.("runtime.entry.js", js.("in_constant"))
+      error_entry_file_path = write_file.("runtime-errors.entry.js", js.("in_error_constant"))
+
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) ==
+               ["in_error_constant", "in_file", "shared"]
     end
 
     test "lists the modules that Hologram's own JS names in its helpers' calls", %{
-      entry_file_path: entry_file_path
+      entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path
     } do
-      names = list_runtime_body_atoms(entry_file_path, @js_dir)
+      names = list_runtime_body_atoms(entry_file_path, error_entry_file_path, @js_dir)
 
       for name <- [
             "Elixir.ArgumentError",
@@ -15106,34 +15160,51 @@ defmodule Hologram.CompilerTest do
 
     test "leaves out the ports and the files that aren't JS", %{
       entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path,
       js_dir: js_dir,
       write_file: write_file
     } do
       write_file.("js/erlang/lists.mjs", ~s/Type.atom("in_port");/)
       write_file.("js/notes.md", ~s/Type.atom("in_notes");/)
 
-      assert list_runtime_body_atoms(entry_file_path, js_dir) == ["in_entry", "in_file", "shared"]
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) == [
+               "in_entry",
+               "in_error_entry",
+               "in_file",
+               "shared"
+             ]
     end
 
     test "finds the JS files in a dir with glob characters in its path", %{
       entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path,
       write_file: write_file
     } do
       js_file_path = write_file.("[work]/js/a.mjs", ~s/Type.atom("in_work");/)
 
-      assert list_runtime_body_atoms(entry_file_path, Path.dirname(js_file_path)) ==
-               ["in_entry", "in_work", "shared"]
+      assert list_runtime_body_atoms(
+               entry_file_path,
+               error_entry_file_path,
+               Path.dirname(js_file_path)
+             ) ==
+               ["in_entry", "in_error_entry", "in_work", "shared"]
     end
 
     # Windows needs a privilege to make symlinks.
     @tag :skip_on_windows
     test "skips the dangling link an editor leaves next to an open file", %{
       entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path,
       js_dir: js_dir
     } do
       File.ln_s!("user@host.123", Path.join(js_dir, ".#a.mjs"))
 
-      assert list_runtime_body_atoms(entry_file_path, js_dir) == ["in_entry", "in_file", "shared"]
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) == [
+               "in_entry",
+               "in_error_entry",
+               "in_file",
+               "shared"
+             ]
     end
   end
 
@@ -18078,8 +18149,9 @@ defmodule Hologram.CompilerTest do
       kept_runtime = %{
         app_versions: [hologram: "1.0.0"],
         bundle_info: %{digest: "a"},
-        js_binding_modules: MapSet.new([Module1]),
-        mfas: [{Module1, :fun_1, 0}]
+        eager_mfas: [{Module1, :fun_1, 0}],
+        error_mfas: [{Module1, :fun_2, 0}],
+        js_binding_modules: MapSet.new([Module1])
       }
 
       [kept_runtime: kept_runtime]
@@ -18088,7 +18160,7 @@ defmodule Hologram.CompilerTest do
     test "false when nothing differs", %{kept_runtime: kept_runtime} do
       refute runtime_changed?(
                kept_runtime,
-               kept_runtime.mfas,
+               kept_runtime,
                kept_runtime.js_binding_modules,
                kept_runtime.app_versions
              )
@@ -18097,16 +18169,25 @@ defmodule Hologram.CompilerTest do
     test "true when there is no kept runtime", %{kept_runtime: kept_runtime} do
       assert runtime_changed?(
                nil,
-               kept_runtime.mfas,
+               kept_runtime,
                kept_runtime.js_binding_modules,
                kept_runtime.app_versions
              )
     end
 
-    test "true when the MFAs differ", %{kept_runtime: kept_runtime} do
+    test "true when the eager MFAs differ", %{kept_runtime: kept_runtime} do
       assert runtime_changed?(
                kept_runtime,
-               [{Module2, :fun_1, 0}],
+               %{kept_runtime | eager_mfas: [{Module2, :fun_1, 0}]},
+               kept_runtime.js_binding_modules,
+               kept_runtime.app_versions
+             )
+    end
+
+    test "true when the error MFAs differ", %{kept_runtime: kept_runtime} do
+      assert runtime_changed?(
+               kept_runtime,
+               %{kept_runtime | error_mfas: [{Module2, :fun_2, 0}]},
                kept_runtime.js_binding_modules,
                kept_runtime.app_versions
              )
@@ -18115,7 +18196,7 @@ defmodule Hologram.CompilerTest do
     test "true when the JS binding modules differ", %{kept_runtime: kept_runtime} do
       assert runtime_changed?(
                kept_runtime,
-               kept_runtime.mfas,
+               kept_runtime,
                MapSet.new([Module2]),
                kept_runtime.app_versions
              )
@@ -18124,7 +18205,7 @@ defmodule Hologram.CompilerTest do
     test "true when the app versions differ", %{kept_runtime: kept_runtime} do
       assert runtime_changed?(
                kept_runtime,
-               kept_runtime.mfas,
+               kept_runtime,
                kept_runtime.js_binding_modules,
                hologram: "1.0.1"
              )

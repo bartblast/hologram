@@ -10,6 +10,7 @@ import BrowserLocation from "./browser_location.mjs";
 import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import Debouncer from "./debouncer.mjs";
+import ErrorCode from "./error_code.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -204,6 +205,10 @@ export default class Hologram {
     window.addEventListener("unhandledrejection", (event) => {
       UncaughtErrors.handle(event.reason);
     });
+
+    // The code that builds error messages is fetched after a mount (see PageMount), which fails while
+    // the browser is offline.
+    window.addEventListener("online", () => ErrorCode.preload());
   }
 
   static #listenForPageEvents() {

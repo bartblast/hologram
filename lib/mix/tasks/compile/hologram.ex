@@ -18,16 +18,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       from each page to the `MapSet` of pages it links to, as the last compile that built the page
       found them, or as this compile finds them for a page no compile has built), returns the
       pages to build now, a non-empty list of some of them, or `:stop` to leave the rest pending
-      for the next compile. The runtime bundle and the chunk bundles, when they are rebuilt, and
-      the data model bundle, when it is written anew, are built with the first batch, or alone
-      when the first answer is `:stop`. Defaults to every page in one batch.
+      for the next compile. The runtime bundle with the error bundle and the chunk bundles, when they
+      are rebuilt, and the data model bundle, when it is written anew, are built with the first batch,
+      or alone when the first answer is `:stop`. Defaults to every page in one batch.
 
     * `:bundles_built` - called after each batch is on disk and named by the page digest PLT dump,
-      with the page modules built, preceded by `:runtime` when the runtime bundle was built, by
-      `:data_model` when the data model bundles on disk changed and by `:chunks` when the chunk
-      bundles were built, in that order. Called with `[:data_model]` alone when a compile builds
-      nothing else but changes the data model bundles, and not at all when it builds and changes
-      nothing. Defaults to doing nothing.
+      with the page modules built, preceded by `:runtime` when the runtime bundle and the error
+      bundle were built, which are always built together, by `:data_model` when the data model
+      bundles on disk changed and by `:chunks` when the chunk bundles were built, in that order.
+      Called with `[:data_model]` alone when a compile builds nothing else but changes the data
+      model bundles, and not at all when it builds and changes nothing. Defaults to doing nothing.
 
   ## Data model
 
@@ -78,10 +78,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       pages reach, with what it holds of each Erlang module, and the module infos it was brought
       in line with, which the next compile diffs the beams against.
 
-    * the compile state dump - the after picture: what each page, the runtime bundle and the
-      chunk bundles were built from, the pages still to build, what the compile derived for the
-      bundles and what the data layer was derived from. The next compile keeps the bundles the diff
-      does not reach.
+    * the compile state dump - the after picture: what each page, the runtime bundle, the error
+      bundle and the chunk bundles were built from, the pages still to build, what the compile
+      derived for the bundles and what the data layer was derived from. The next compile keeps the
+      bundles the diff does not reach.
 
     * the page digest dump - the digest of each page's bundle, which the router serves.
 
@@ -939,7 +939,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
       # was built from, when a module it carries was edited or had its waiting functions or copies
       # changed, or when its file is gone. The client config it sets is one of its inputs (see
-      # Hologram.Compiler.client_config/0): the pages carry none of it.
+      # Hologram.Compiler.client_config/0): the pages carry none of it. The error bundle holds the
+      # functions of the runtime that only error reporting needs, and is kept or rebuilt with it.
       client_config = Compiler.client_config()
 
       runtime_bundle_kept? =
@@ -948,7 +949,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           client_config: client_config,
           js_binding_modules: runtime_js_binding_modules,
           js_fingerprints: js_fingerprints,
-          mfas: runtime_mfas,
+          runtime_analysis: runtime_analysis,
           static_dir: opts[:static_dir],
           subsystems: subsystems
         )
@@ -1097,8 +1098,9 @@ defmodule Mix.Tasks.Compile.Hologram do
           subsystems: subsystems
         )
 
-      # The runtime's entry file, none for a kept bundle, and the names of its atoms, which a chunk of
-      # their own registers (see Hologram.Compiler.build_runtime_atoms_js/1).
+      # The entry files of the runtime and the error bundle, none when they are kept, and the names of
+      # their atoms, which a chunk of their own registers (see
+      # Hologram.Compiler.build_runtime_atoms_js/1).
       {runtime_entry_files_info, runtime_body_atoms} =
         if runtime_bundle_kept? do
           {[], cache.runtime.body_atoms}
@@ -1110,17 +1112,43 @@ defmodule Mix.Tasks.Compile.Hologram do
           |> Compiler.list_ir_modules(new_module_info_plt)
           |> then(&Compiler.build_missing_module_defs!(ir_plt, &1, new_module_info_plt))
 
+          error_mfas = runtime_analysis.error_mfas
+
+          error_entry_file_path =
+            Compiler.create_error_bundle_entry_file(
+              error_mfas,
+              ir_plt,
+              mfa_sets,
+              Keyword.put(
+                entry_file_opts,
+                :runtime_js_binding_modules,
+                runtime_js_binding_modules
+              )
+            )
+
           runtime_entry_file_path =
             Compiler.create_runtime_entry_file(
-              runtime_mfas,
+              runtime_analysis.eager_mfas,
               ir_plt,
               mfa_sets,
               app_versions,
-              entry_file_opts
+              Keyword.put(entry_file_opts, :error_bundle, %{
+                js: File.read!(error_entry_file_path),
+                mfas: error_mfas
+              })
             )
 
-          {[{nil, runtime_entry_file_path, "runtime"}],
-           Compiler.list_runtime_body_atoms(runtime_entry_file_path, opts[:js_dir])}
+          runtime_body_atoms =
+            Compiler.list_runtime_body_atoms(
+              runtime_entry_file_path,
+              error_entry_file_path,
+              opts[:js_dir]
+            )
+
+          {[
+             {nil, runtime_entry_file_path, "runtime"},
+             {nil, error_entry_file_path, "runtime-errors"}
+           ], runtime_body_atoms}
         end
 
       # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
@@ -1277,16 +1305,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       # names are served too until the first batch replaces the ones to rebuild. With them, the
       # struct types the client code of each page names, as its last built state recorded them,
       # which decide the chunks the page preloads.
+      kept_runtime = if(runtime_bundle_kept?, do: cache.runtime)
+
       bundles =
         %{
           chunks:
             initial_chunk_bundles_info(cache.chunks, kept_chunk_bundles_info, chunks_to_build),
+          error: kept_runtime[:error_bundle_info],
           page_chunk_types:
             Map.new(kept_pages ++ old_page_states, fn {page_module, page_state} ->
               {page_module, page_state.chunk_types}
             end),
           pages: initial_page_bundles_info(kept_pages, old_page_states, opts[:static_dir]),
-          runtime: if(runtime_entry_files_info == [], do: cache.runtime.bundle_info)
+          runtime: kept_runtime[:bundle_info]
         }
 
       # The links a page's last built state found, or its own listing found for a page with no
@@ -1378,22 +1409,17 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
       # Whatever ended the batches, the static dir keeps the bundles the page digest PLT names, the
-      # runtime bundle, the data model bundle and the chunk bundles.
+      # runtime bundle, the error bundle, the data model bundle and the chunk bundles.
       served_bundles_info =
         Enum.reject(
-          [bundles.runtime | Map.values(bundles.pages)] ++ Map.values(bundles.chunks),
+          [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
+            Map.values(bundles.chunks),
           &is_nil/1
         )
 
       named_build_static_artifacts =
         served_bundles_info
-        |> Enum.flat_map(fn info ->
-          [
-            info.static_bundle_path,
-            Compiler.gzip_path(info.static_bundle_path),
-            info.static_source_map_path
-          ]
-        end)
+        |> Enum.flat_map(&bundle_file_paths/1)
         |> Enum.concat(data_model_bundle_artifacts(data_model_bundle))
 
       Enum.each(old_build_static_artifacts -- named_build_static_artifacts, &File.rm/1)
@@ -1781,6 +1807,15 @@ defmodule Mix.Tasks.Compile.Hologram do
     context.opts[:bundles_built].(built_entries)
 
     new_bundles
+  end
+
+  # The files of a bundle in the static dir: the bundle, its gzip copy and its source map.
+  defp bundle_file_paths(bundle_info) do
+    [
+      bundle_info.static_bundle_path,
+      Compiler.gzip_path(bundle_info.static_bundle_path),
+      bundle_info.static_source_map_path
+    ]
   end
 
   # Builds the IR the given chunks' entry files read.
@@ -2320,8 +2355,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
-  # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle. The
-  # chunk bundles are recorded together (see keep_built_chunk_bundles/2).
+  # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle and the
+  # error bundle. The chunk bundles are recorded together (see keep_built_chunk_bundles/2).
   defp keep_built_bundles(built_bundles_info, batch, context) do
     Enum.each(built_bundles_info, fn
       %{bundle_name: "chunk"} ->
@@ -2354,6 +2389,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
         Cache.put_page(page_module, page_state, mfas)
 
+      # Recorded with the runtime's, below.
+      %{bundle_name: "runtime-errors"} ->
+        :ok
+
       %{bundle_name: "runtime"} = bundle_info ->
         context.runtime_analysis
         |> Map.merge(%{
@@ -2362,6 +2401,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           bundle_info: bundle_info,
           client_config: context.client_config,
           dynamic_calls: context.gate.runtime,
+          error_bundle_info: Enum.find(built_bundles_info, &(&1.bundle_name == "runtime-errors")),
           js_binding_modules: context.runtime_js_binding_modules,
           subsystems: context.subsystems
         })
@@ -2472,23 +2512,28 @@ defmodule Mix.Tasks.Compile.Hologram do
   # own (see write_data_model_bundle/2), so a data model edit leaves the runtime bundle as it is.
   # Its bundle, gzip copy and source map are all required, since nothing else in the compile would
   # recreate a missing one.
+  #
+  # All of it goes for the error bundle too, which is one unit with the runtime bundle: the runtime has
+  # a stub for each of its functions, so neither fits an older build of the other.
   defp keep_runtime_bundle?(nil, _reaching_modules, _inputs), do: false
 
   defp keep_runtime_bundle?(kept_runtime, reaching_modules, inputs) do
+    bundle_infos = [kept_runtime.bundle_info, kept_runtime.error_bundle_info]
+
     not Compiler.runtime_changed?(
       kept_runtime,
-      inputs[:mfas],
+      inputs[:runtime_analysis],
       inputs[:js_binding_modules],
       inputs[:app_versions]
     ) and
       kept_runtime.client_config == inputs[:client_config] and
       kept_runtime.subsystems == inputs[:subsystems] and
-      not Compiler.js_inputs_changed?(
-        kept_runtime.bundle_info.js_inputs,
-        inputs[:js_fingerprints]
+      not Enum.any?(
+        bundle_infos,
+        &Compiler.js_inputs_changed?(&1.js_inputs, inputs[:js_fingerprints])
       ) and
-      runtime_modules_untouched?(inputs[:mfas], reaching_modules) and
-      Compiler.usable_bundle?(kept_runtime.bundle_info, inputs[:static_dir])
+      runtime_modules_untouched?(inputs[:runtime_analysis].mfas, reaching_modules) and
+      Enum.all?(bundle_infos, &Compiler.usable_bundle?(&1, inputs[:static_dir]))
   end
 
   # The kept runtime state describes the bundle this compile replaces. A compile that fails during
@@ -2496,8 +2541,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the state is forgotten when the runtime is rebuilt: without it the next compile rebuilds the
   # runtime. A kept bundle keeps its state, but what the runtime's dynamic calls open is taken again
   # whenever the graph changes (the page callers of the exposed runtime functions move with the
-  # pages), and so is the split of its MFAs (a function can become an eager one while the runtime's MFAs
-  # stay the same). A later compile that keeps the runtime's MFAs reads both from the state.
+  # pages), and so are the struct types its code names and the MFAs the pages leave out, which can
+  # change while the MFAs of the two bundles stay the same. A later compile that keeps the runtime's
+  # MFAs reads them all from the state.
   defp keep_runtime_state(kept_runtime, [], runtime_analysis, runtime_dynamic_calls) do
     new_runtime =
       kept_runtime
@@ -2726,6 +2772,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       %{bundle_name: "runtime"} = bundle_info, acc ->
         %{acc | runtime: bundle_info}
+
+      %{bundle_name: "runtime-errors"} = bundle_info, acc ->
+        %{acc | error: bundle_info}
     end)
   end
 
@@ -3650,21 +3699,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.remove_data_model_bundles(context.opts[:static_dir], kept_bundle_path)
   end
 
-  # The runtime bundle is found by scanning the static dir rather than through the page digest PLT,
-  # so the ones a built runtime replaces go before the registry reloads, which could otherwise pick
-  # one over it. Found by name rather than through the kept state, which a compile that failed after
-  # bundling has forgotten while the old runtime is still on disk.
+  # The runtime bundle and the error bundle are found by scanning the static dir rather than through
+  # the page digest PLT, so the ones that built ones replace go before the registry reloads, which could
+  # otherwise pick one over them. Found by name rather than through the kept state, which a compile that
+  # failed after bundling has forgotten while the old ones are still on disk.
   defp remove_replaced_runtime_bundles(built_bundles_info, static_dir) do
-    case Enum.find(built_bundles_info, &(&1.bundle_name == "runtime")) do
-      nil ->
+    case Enum.filter(built_bundles_info, &(&1.bundle_name in ["runtime", "runtime-errors"])) do
+      [] ->
         :ok
 
-      bundle_info ->
-        kept_paths = [
-          bundle_info.static_bundle_path,
-          Compiler.gzip_path(bundle_info.static_bundle_path),
-          bundle_info.static_source_map_path
-        ]
+      bundles_info ->
+        kept_paths = Enum.flat_map(bundles_info, &bundle_file_paths/1)
 
         static_dir
         |> File.ls!()

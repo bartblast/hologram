@@ -105,7 +105,8 @@ export default class ErrorCode {
   }
 
   // Fetches the script ahead of the first error, at low priority, unless it's there or on its way. A
-  // failure is silent, as the first error tries again.
+  // failure is silent, as the first error tries again. So is a document that enforces Trusted Types and
+  // refuses the runtime's policy, where setting the script's URL throws: the page must work on.
   static preload() {
     const path = $.#path();
 
@@ -121,7 +122,14 @@ export default class ErrorCode {
     $.isPreloading = true;
 
     const script = document.createElement("script");
-    script.src = TrustedTypes.scriptUrl(path);
+
+    try {
+      script.src = TrustedTypes.scriptUrl(path);
+    } catch {
+      $.isPreloading = false;
+      return;
+    }
+
     script.async = true;
     script.fetchPriority = "low";
 

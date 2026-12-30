@@ -589,14 +589,16 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
-  Returns the JS that registers the hand ports of Elixir functions, as the runtime does, for the
-  `:setup_js` option. Without it the runner has only the Erlang ports. The functions have to be left
+  Returns the JS that registers the hand ports of Elixir functions, as the runtime and the error
+  bundle do, for the `:setup_js` option. Without it the runner has only the Erlang ports. The functions have to be left
   out of the compiled modules with `:ported`.
   """
   @spec ported_functions_js() :: String.t()
   def ported_functions_js do
     """
+    const {default: ErrorPorts} = await import("#{import_url("assets/js/elixir/error_ports.mjs")}");
     const {default: PortedFunctions} = await import("#{import_url("assets/js/ported_functions.mjs")}");
+    ErrorPorts.define();
     PortedFunctions.define();
     """
   end

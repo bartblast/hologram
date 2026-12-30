@@ -1,10 +1,6 @@
 "use strict";
 
-import Bitstring from "./bitstring.mjs";
-import ErrorPorts from "./elixir/error_ports.mjs";
-import HologramBoxedError from "./errors/boxed_error.mjs";
 import Interpreter from "./interpreter.mjs";
-import Type from "./type.mjs";
 
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
 import ManuallyPortedElixirException from "./elixir/exception.mjs";
@@ -21,12 +17,10 @@ import ManuallyPortedElixirStringUnicode from "./elixir/string/unicode.mjs";
 import ManuallyPortedElixirTask from "./elixir/task.mjs";
 
 // Registers the manually ported Elixir functions, except the data layer's, which are defined in
-// data_layer.mjs.
+// data_layer.mjs, and the ones that only error reporting needs, which the error bundle defines (see
+// elixir/error_ports.mjs).
 export default class PortedFunctions {
   static define() {
-    ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
-    ErrorPorts.define();
-
     Interpreter.defineManuallyPortedFunction(
       "Code",
       "ensure_compiled/1",

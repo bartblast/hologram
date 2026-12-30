@@ -61,19 +61,30 @@ Benchee.run(
     call_graph_for_pages =
       CallGraph.remove_runtime_mfas!(call_graph, runtime_analysis.shared_mfas)
 
-    runtime_entry_file_path =
-      Compiler.create_runtime_entry_file(
-        runtime_analysis.mfas,
-        ir_plt,
-        mfa_sets,
-        app_versions,
-        entry_file_opts
-      )
-
     runtime_js_binding_modules =
       runtime_analysis.eager_mfas
       |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
       |> MapSet.new()
+
+    error_entry_file_path =
+      Compiler.create_error_bundle_entry_file(
+        runtime_analysis.error_mfas,
+        ir_plt,
+        mfa_sets,
+        Keyword.put(entry_file_opts, :runtime_js_binding_modules, runtime_js_binding_modules)
+      )
+
+    runtime_entry_file_path =
+      Compiler.create_runtime_entry_file(
+        runtime_analysis.eager_mfas,
+        ir_plt,
+        mfa_sets,
+        app_versions,
+        Keyword.put(entry_file_opts, :error_bundle, %{
+          js: File.read!(error_entry_file_path),
+          mfas: runtime_analysis.error_mfas
+        })
+      )
 
     mfas_by_page =
       page_modules
@@ -92,7 +103,11 @@ Benchee.run(
         {entry_name, entry_file_path, "page"}
       end)
 
-    entry_files_info = [{"runtime", runtime_entry_file_path, "runtime"} | page_entry_files_info]
+    entry_files_info = [
+      {"runtime", runtime_entry_file_path, "runtime"},
+      {"runtime-errors", error_entry_file_path, "runtime-errors"}
+      | page_entry_files_info
+    ]
 
     {entry_files_info, opts}
   end,

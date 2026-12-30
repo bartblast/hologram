@@ -42,7 +42,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 8
+  @dump_version 9
 
   # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
   # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
@@ -140,7 +140,7 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The body atoms are the names of the runtime's atoms (see
-  # Hologram.Compiler.list_runtime_body_atoms/2). They say whether the chunk with those names still
+  # Hologram.Compiler.list_runtime_body_atoms/3). They say whether the chunk with those names still
   # holds the right ones, and what it registers when it's rebuilt while the runtime is kept.
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
@@ -149,6 +149,7 @@ defmodule Hologram.Compiler.Cache do
           client_config: String.t(),
           dynamic_calls: CallGraph.runtime_dynamic_calls(),
           eager_mfas: [mfa],
+          error_bundle_info: map,
           error_mfas: [mfa],
           error_types: MapSet.t(module),
           js_binding_modules: MapSet.t(module),
@@ -434,6 +435,7 @@ defmodule Hologram.Compiler.Cache do
       state
       |> put_dumped_field(:runtime, runtime_state)
       |> add_js_input_paths(runtime_state.bundle_info)
+      |> add_js_input_paths(runtime_state.error_bundle_info)
 
     {:reply, :ok, new_state}
   end
@@ -622,10 +624,10 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Keeps what the runtime bundle was built from: its MFAs, the struct types its code names, the JS
-  import modules it registers (which every page bundle leaves out), the application versions it
-  carries and the info of its bundle. nil forgets it, so that the next compile rebuilds the runtime
-  bundle. The files the bundle read (`bundle_info.js_inputs`) join the kept paths.
+  Keeps what the runtime bundle and the error bundle were built from: their MFAs, the struct types
+  their code names, the JS import modules the runtime registers (which every page bundle leaves out),
+  the application versions it carries and the infos of the two bundles. nil forgets it, so that the
+  next compile rebuilds both. The files the bundles read (their `js_inputs`) join the kept paths.
   """
   @spec put_runtime(runtime_state | nil) :: :ok
   def put_runtime(runtime_state) do

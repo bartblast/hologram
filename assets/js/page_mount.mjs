@@ -12,6 +12,7 @@ import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
+import ErrorCode from "./error_code.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import Hologram from "./hologram.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
@@ -372,6 +373,9 @@ export default class PageMount {
       );
 
       ActionRunner.run();
+
+      // Not before, so that the fetch takes nothing from the first render.
+      ErrorCode.preload();
     });
   }
 

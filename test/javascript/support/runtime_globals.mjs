@@ -559,7 +559,7 @@ export function defineRuntimeGlobals() {
   // The script with the Unicode data comes with the compiler's.
   ERTS.regexUnicode = REGEX_UNICODE;
 
-  // PortedFunctions.define() does this in a browser.
+  // The error bundle does this in a browser.
   ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
 
   defineGlobalModule("Erlang", Erlang);

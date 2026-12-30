@@ -124,10 +124,12 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
-  # The client runtime files that define the manually ported functions: the runtime's own, and the
-  # data layer's, which defines the functions of Hologram.Auth, DB, Entity, Job and Query.
+  # The client runtime files that define the manually ported functions: the runtime's own, the error
+  # bundle's, which defines the ones that only error reporting needs, and the data layer's, which
+  # defines the functions of Hologram.Auth, DB, Entity, Job and Query.
   @runtime_js_paths [
     Path.join([Reflection.root_dir(), "assets", "js", "data_layer.mjs"]),
+    Path.join([Reflection.root_dir(), "assets", "js", "elixir", "error_ports.mjs"]),
     Path.join([Reflection.root_dir(), "assets", "js", "ported_functions.mjs"])
   ]
 
@@ -10330,11 +10332,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   # Registering an MFA here takes the transpiled original OUT of every bundle, and the client
-  # runtime is where the replacement is put in - by hand, in ported_functions.mjs or, for the data
-  # layer's modules, in data_layer.mjs. Miss that half and the function is simply gone: the
-  # browser answers a call to it with UndefinedFunctionError, which no Elixir test and no
-  # JavaScript test of the port itself can see, because both call the port directly rather than
-  # through the interpreter's registry.
+  # runtime is where the replacement is put in - by hand, in ported_functions.mjs, in
+  # elixir/error_ports.mjs for the ones only error reporting needs or, for the data layer's modules,
+  # in data_layer.mjs. Miss that half and the function is simply gone: the browser answers a call to
+  # it with UndefinedFunctionError, which no Elixir test and no JavaScript test of the port itself can
+  # see, because both call the port directly rather than through the interpreter's registry.
   #
   # Matched over ANY whitespace between the two arguments rather than over the newline and indent
   # the formatter happens to write: a Windows checkout reads that file with CRLF, and a run there
@@ -12656,6 +12658,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       runtime_analysis: result
     } do
       assert Enum.sort(result.eager_mfas ++ result.error_mfas) == result.mfas
+    end
+
+    # Eager code can call the protocol with a value of the implementation's type, which must not load the
+    # error bundle.
+    test "the dispatch code of a protocol with an eager implementation is eager", %{
+      runtime_analysis: result
+    } do
+      eager_protocols =
+        for {impl, :__impl__, 1} <- result.eager_mfas, uniq: true, do: impl.__impl__(:protocol)
+
+      assert Enumerable in eager_protocols
+
+      error_dispatchers =
+        for {protocol, :impl_for, 1} <- result.error_mfas,
+            protocol in eager_protocols,
+            do: protocol
+
+      assert error_dispatchers == []
     end
 
     test "the lists are sorted", %{runtime_analysis: result} do

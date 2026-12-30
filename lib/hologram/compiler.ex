@@ -1613,7 +1613,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the JavaScript source of the script that registers the atoms with the given names, the ones
-  the runtime names (see `list_runtime_body_atoms/2`), so that a lookup finds them before the runtime's
+  the runtime names (see `list_runtime_body_atoms/3`), so that a lookup finds them before the runtime's
   code makes them. It's a chunk of its own (see `put_runtime_atoms_chunk/2`), which only the pages and
   the types whose code looks up atoms load, so the names are downloaded once and cached. Like
   `build_chunk_js/4`, it leaves its code for the runtime to define.
@@ -1640,7 +1640,7 @@ defmodule Hologram.Compiler do
   `assets/js/script_registry.mjs`).
 
   A runtime that looks up atoms (see `looks_up_atoms?/1`) registers the ones it names (see
-  `list_runtime_body_atoms/2`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
+  `list_runtime_body_atoms/3`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
 
   With an error bundle, the script holds what must be there before that bundle is: a stub for each
   of its functions (see `list_error_stubs/3`), the field names of the struct types it defines, and
@@ -2097,7 +2097,7 @@ defmodule Hologram.Compiler do
   `build_regex_used_unicode_js/2` and `build_runtime_atoms_js/1`. Takes the options
   `create_page_entry_files/5` takes, with the modules whose JS bindings the runtime script registers
   as the `runtime_js_binding_modules:` opt. The names of the runtime's atoms (see
-  `list_runtime_body_atoms/2`) are the `runtime_body_atoms:` opt, and the used regex properties (see
+  `list_runtime_body_atoms/3`) are the `runtime_body_atoms:` opt, and the used regex properties (see
   `list_used_regex_properties/2`) the `used_regex_properties:` opt. Each is required when the chunk
   made from it is among the given ones.
   """
@@ -2193,9 +2193,20 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Creates the entry file of the error bundle (see `build_error_bundle_js/4`, whose options it takes),
+  in the dir the `:tmp_dir` opt gives.
+  """
+  @spec create_error_bundle_entry_file([mfa], PLT.t(), mfa_sets, T.opts()) :: T.file_path()
+  def create_error_bundle_entry_file(error_mfas, ir_plt, mfa_sets, opts) do
+    error_mfas
+    |> build_error_bundle_js(ir_plt, mfa_sets, opts)
+    |> create_entry_file("runtime-errors", opts[:tmp_dir])
+  end
+
+  @doc """
   Creates runtime bundle entry file. Requires the `:subsystems` option: the keys of the optional
   runtime subsystems to render. The `erlang_info_plt:` opt, which is required too, and the
-  `compiled_erlang_plt:` opt are the ones `build_runtime_js/5` takes.
+  `compiled_erlang_plt:` and `error_bundle:` opts are the ones `build_runtime_js/5` takes.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_runtime_entry_file_5/README.md
   """
@@ -2211,6 +2222,7 @@ defmodule Hologram.Compiler do
     |> build_runtime_js(ir_plt, mfa_sets, app_versions,
       compiled_erlang_plt: opts[:compiled_erlang_plt],
       erlang_info_plt: Keyword.fetch!(opts, :erlang_info_plt),
+      error_bundle: opts[:error_bundle],
       js_dir: opts[:js_dir],
       module_info_plt: opts[:module_info_plt],
       module_metadata: opts[:module_metadata],
@@ -3191,16 +3203,24 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the sorted names of the runtime's atoms, which the runtime registers when it looks up
   atoms, and a chunk of their own otherwise (see `put_runtime_atoms_chunk/2`): the ones the function
-  bodies in its entry file name (see `Hologram.Compiler.BodyAtoms.list/1`), and the ones Hologram's
-  own JavaScript in the given dir makes when it runs. The dir's `erlang` folder is left out: its
-  functions are rendered into the bundles that need them.
+  bodies in its entry file name (see `Hologram.Compiler.BodyAtoms.list/1`), all the ones in the entry
+  file of the error bundle, which makes none before the first error, and the ones Hologram's own
+  JavaScript in the given dir makes when it runs. The dir's `erlang` folder is left out: its functions
+  are rendered into the bundles that need them.
   """
-  @spec list_runtime_body_atoms(T.file_path(), T.file_path()) :: [String.t()]
-  def list_runtime_body_atoms(entry_file_path, js_dir) do
-    entry_file_path
-    |> File.read!()
-    |> BodyAtoms.list()
-    |> Enum.concat(list_own_js_atoms(js_dir))
+  @spec list_runtime_body_atoms(T.file_path(), T.file_path(), T.file_path()) :: [String.t()]
+  def list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) do
+    runtime_atoms =
+      entry_file_path
+      |> File.read!()
+      |> BodyAtoms.list()
+
+    error_atoms =
+      error_entry_file_path
+      |> File.read!()
+      |> BodyAtoms.list_all()
+
+    (runtime_atoms ++ error_atoms ++ list_own_js_atoms(js_dir))
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -4117,17 +4137,29 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Whether the runtime bundle must be rebuilt because its inputs differ from the ones the kept runtime
-  state was built from: its MFAs, the JS import modules it registers (which every page bundle leaves
-  out) and the application versions it carries. True when there is no kept state.
+  Whether the runtime bundle and the error bundle must be rebuilt because their inputs differ from the
+  ones the kept runtime state was built from: the MFAs of each (the `:eager_mfas` and the `:error_mfas`
+  of the given `CallGraph.runtime_analysis/1` result), the JS import modules the runtime registers (which
+  every page bundle leaves out) and the application versions it carries. True when there is no kept
+  state.
   """
-  @spec runtime_changed?(map | nil, [mfa], MapSet.t(module), keyword(String.t())) :: boolean
-  def runtime_changed?(kept_runtime, runtime_mfas, js_binding_modules, app_versions)
+  @spec runtime_changed?(
+          map | nil,
+          %{
+            :eager_mfas => [mfa],
+            :error_mfas => [mfa],
+            optional(atom) => any
+          },
+          MapSet.t(module),
+          keyword(String.t())
+        ) :: boolean
+  def runtime_changed?(kept_runtime, runtime_analysis, js_binding_modules, app_versions)
 
-  def runtime_changed?(nil, _runtime_mfas, _js_binding_modules, _app_versions), do: true
+  def runtime_changed?(nil, _runtime_analysis, _js_binding_modules, _app_versions), do: true
 
-  def runtime_changed?(kept_runtime, runtime_mfas, js_binding_modules, app_versions) do
-    kept_runtime.mfas != runtime_mfas or
+  def runtime_changed?(kept_runtime, runtime_analysis, js_binding_modules, app_versions) do
+    kept_runtime.eager_mfas != runtime_analysis.eager_mfas or
+      kept_runtime.error_mfas != runtime_analysis.error_mfas or
       kept_runtime.js_binding_modules != js_binding_modules or
       kept_runtime.app_versions != app_versions
   end
@@ -6234,7 +6266,7 @@ defmodule Hologram.Compiler do
   end
 
   # The names of the atoms that Hologram's own JavaScript in the given dir makes when it runs, without
-  # the ports (see list_runtime_body_atoms/2).
+  # the ports (see list_runtime_body_atoms/3).
   defp list_own_js_atoms(js_dir) do
     # The dir is passed apart from the pattern, so that glob characters in its own path, a project dir
     # named like "[work]" say, aren't read as a pattern. The wildcard also matches hidden files, like

@@ -529,6 +529,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # Matches a bundle that lists an atom which only Hologram's own JavaScript names.
   @runtime_atom_listed ~r/registerAtoms\(\[[^\]]*Elixir\.Hologram\.Template\.TrustedHTML/
 
+  # An atom which only the code of the error bundle names.
+  @error_bundle_atom "override_segment_position"
+
   # The signature of the chunk with the runtime's atoms.
   @runtime_atoms_signature MapSet.new([:runtime_atoms])
   @used_unicode_signature MapSet.new([:regex_used_unicode])
@@ -581,6 +584,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @unrendered_component Hologram.Test.Fixtures.Compiler.Module47
 
   @reflection_schema Hologram.Test.Fixtures.Compiler.CallGraph.Module24
+
+  # The files bundled into the given bundle, from its source map.
+  defp bundle_sources(bundle_info) do
+    bundle_info.static_source_map_path
+    |> File.read!()
+    |> Jason.decode!()
+    |> Map.fetch!("sources")
+  end
 
   # The files of the dev tools that the runtime holds.
   defp bundled_dev_tools_files do
@@ -1161,6 +1172,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
     {ctime, inode, mtime, size}
   end
 
+  # A module with functions in the kept error bundle and none in the kept runtime bundle, whose beam a
+  # save can rewrite.
+  defp find_editable_error_module do
+    %{editable_modules: editable_modules, runtime: runtime} = cache_state()
+    eager_modules = MapSet.new(runtime.eager_mfas, &elem(&1, 0))
+
+    module =
+      Enum.find_value(runtime.error_mfas, fn {module, _function, _arity} ->
+        module in editable_modules and module not in eager_modules and module
+      end)
+
+    assert module
+
+    module
+  end
+
   # A module the kept runtime carries whose beam a save can rewrite, since only such a beam is
   # rechecked, so that a fake edit of it is seen. No page and no chunk is built from this one, so the
   # edit rebuilds the runtime alone.
@@ -1473,14 +1500,24 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Cache.put_module_infos(dumped_at && {dumped_at, dump_token}, editable_modules)
   end
 
-  # Moves the kept runtime bundle, its gzip copy and its source map to the names of an older build,
-  # and has the kept runtime state name them, as if an earlier compile had built that runtime.
+  # Moves the kept runtime bundle and error bundle, their gzip copies and their source maps to the names
+  # of an older build, and has the kept runtime state name them, as if an earlier compile had built that
+  # runtime. Returns the info of the runtime bundle.
   defp put_kept_runtime_bundle_under_old_digest(opts) do
     runtime = cache_state().runtime
     old_bundle_path = Path.join(opts[:static_dir], "runtime-OLDRUNTM.js")
     old_bundle_info = move_bundle_files(runtime.bundle_info, "OLDRUNTM", old_bundle_path)
 
-    Cache.put_runtime(%{runtime | bundle_info: old_bundle_info})
+    old_error_bundle_path = Path.join(opts[:static_dir], "runtime-errors-OLDERROR.js")
+
+    old_error_bundle_info =
+      move_bundle_files(runtime.error_bundle_info, "OLDERROR", old_error_bundle_path)
+
+    Cache.put_runtime(%{
+      runtime
+      | bundle_info: old_bundle_info,
+        error_bundle_info: old_error_bundle_info
+    })
 
     old_bundle_info
   end
@@ -1508,10 +1545,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # The files bundled into the runtime, as its source map lists them.
   defp runtime_sources do
-    cache_state().runtime.bundle_info.static_source_map_path
-    |> File.read!()
-    |> Jason.decode!()
-    |> Map.fetch!("sources")
+    bundle_sources(cache_state().runtime.bundle_info)
   end
 
   # Compiles, and returns the entries of the bundles it built.
@@ -2234,30 +2268,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
+  # The runtime bundle and the error bundle, each with its gzip copy and its source map.
   defp test_runtime_bundle(opts) do
-    num_runtime_bundles =
-      opts[:static_dir]
-      |> Path.join("runtime-????????.js")
-      |> Path.wildcard()
-      |> Enum.count()
+    for name <- ["runtime", "runtime-errors"], suffix <- [".js", ".js.gz", ".js.map"] do
+      paths =
+        opts[:static_dir]
+        |> Path.join("#{name}-????????#{suffix}")
+        |> Path.wildcard()
 
-    assert num_runtime_bundles == 1
-
-    num_runtime_gzip_copies =
-      opts[:static_dir]
-      |> Path.join("runtime-????????.js.gz")
-      |> Path.wildcard()
-      |> Enum.count()
-
-    assert num_runtime_gzip_copies == 1
-
-    num_runtime_source_maps =
-      opts[:static_dir]
-      |> Path.join("runtime-????????.js.map")
-      |> Path.wildcard()
-      |> Enum.count()
-
-    assert num_runtime_source_maps == 1
+      assert [_path] = paths
+    end
   end
 
   # Waits until the given process sleeps, which the compiler does only between two tries to take one of
@@ -6941,11 +6961,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       {record_built, recorded_built} = record_calls()
 
-      old_paths = [
-        old_bundle_info.static_bundle_path,
-        Compiler.gzip_path(old_bundle_info.static_bundle_path),
-        old_bundle_info.static_source_map_path
-      ]
+      old_paths =
+        for bundle_info <- [old_bundle_info, cache_state().runtime.error_bundle_info],
+            path <- [
+              bundle_info.static_bundle_path,
+              Compiler.gzip_path(bundle_info.static_bundle_path),
+              bundle_info.static_source_map_path
+            ] do
+          path
+        end
+
+      assert Enum.all?(old_paths, &File.exists?/1)
 
       # Which of the old runtime's files are still on disk when a batch is reported, before the
       # cleanup at the end of the compile.
@@ -7302,7 +7328,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Application.put_env(:hologram, :client_stacktraces, not Hologram.client_stacktraces?())
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       assert cache_state().bundle_inputs.client_stacktraces? == Hologram.client_stacktraces?()
       test_page_bundles(opts)
@@ -7312,7 +7338,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {7, compile_state} = load_compile_state_dump(opts)
+      {9, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7335,7 +7361,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {7, compile_state} = load_compile_state_dump(opts)
+      {9, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7539,7 +7565,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Application.put_env(:hologram, :client_stacktraces, not Hologram.client_stacktraces?())
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       test_page_bundles(opts)
     end
@@ -7552,9 +7578,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_recompile()
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
-      assert {7, _compile_state} = load_compile_state_dump(opts)
+      assert {9, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7569,7 +7595,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_recompile()
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       refute File.exists?(marker_path)
     end
@@ -7585,7 +7611,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fake_recompile()
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       test_page_bundles(opts)
     end
@@ -7662,7 +7688,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {7, compile_state} = load_compile_state_dump(opts)
+      {9, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -7753,6 +7779,165 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert cache_state().runtime.client_config == Compiler.client_config()
+    end
+
+    test "puts the functions that only error reporting needs in the error bundle", %{opts: opts} do
+      run(opts)
+
+      %{bundle_info: bundle_info, error_bundle_info: error_bundle_info} = cache_state().runtime
+
+      assert Path.basename(error_bundle_info.static_bundle_path) =~
+               ~r/^runtime-errors-[A-Z2-7]{8}\.js$/
+
+      runtime_js = File.read!(bundle_info.static_bundle_path)
+      error_js = File.read!(error_bundle_info.static_bundle_path)
+
+      # A sentence of erl_erts_errors, which only the message of an error that ERTS raised has.
+      message = "not an iolist term"
+
+      refute runtime_js =~ message
+      assert error_js =~ message
+
+      refute runtime_js =~ ~r/pendingErrorCode=[^=]/
+      assert error_js =~ "globalThis.Hologram.pendingErrorCode="
+
+      hand_ports = [
+        "elixir/erlang_error.mjs",
+        "elixir/function_clause_error.mjs",
+        "elixir/protocol/undefined_error.mjs"
+      ]
+
+      error_sources = bundle_sources(error_bundle_info)
+
+      for path <- hand_ports do
+        refute Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/#{path}"))
+        assert Enum.any?(error_sources, &String.ends_with?(&1, "/assets/js/#{path}"))
+      end
+
+      # The runtime's classes come from the runtime, not from a second copy.
+      refute Enum.any?(error_sources, &String.ends_with?(&1, "/assets/js/interpreter.mjs"))
+    end
+
+    test "keeps the error bundle with the runtime bundle when an edit reaches neither", %{
+      opts: opts
+    } do
+      run(opts)
+      runtime = cache_state().runtime
+
+      fake_edit(Module7)
+
+      refute :runtime in run_recording_built(opts)
+
+      assert Map.take(cache_state().runtime, [:bundle_info, :error_bundle_info]) ==
+               Map.take(runtime, [:bundle_info, :error_bundle_info])
+
+      test_runtime_bundle(opts)
+    end
+
+    test "rebuilds both bundles when a function moves from one to the other", %{opts: opts} do
+      run(opts)
+
+      old_bundle_info = put_kept_runtime_bundle_under_old_digest(opts)
+      runtime = cache_state().runtime
+      [eager_mfa | other_eager_mfas] = runtime.eager_mfas
+
+      Cache.put_runtime(%{
+        runtime
+        | eager_mfas: other_eager_mfas,
+          error_mfas: Enum.sort([eager_mfa | runtime.error_mfas])
+      })
+
+      fake_edit(Module7)
+
+      assert :runtime in run_recording_built(opts)
+
+      new_runtime = cache_state().runtime
+
+      assert eager_mfa in new_runtime.eager_mfas
+      assert new_runtime.bundle_info != old_bundle_info
+      assert new_runtime.error_bundle_info != runtime.error_bundle_info
+
+      test_runtime_bundle(opts)
+    end
+
+    test "rebuilds both bundles when a module with functions in the error bundle alone was edited",
+         %{opts: opts} do
+      run(opts)
+
+      old_bundle_info = put_kept_runtime_bundle_under_old_digest(opts)
+      old_error_bundle_info = cache_state().runtime.error_bundle_info
+
+      fake_edit(find_editable_error_module())
+
+      assert :runtime in run_recording_built(opts)
+      assert cache_state().runtime.bundle_info != old_bundle_info
+      assert cache_state().runtime.error_bundle_info != old_error_bundle_info
+
+      test_runtime_bundle(opts)
+    end
+
+    test "rebuilds both bundles when a file of the error bundle is gone", %{opts: opts} do
+      run(opts)
+
+      for path_fun <- [
+            & &1.static_bundle_path,
+            &Compiler.gzip_path(&1.static_bundle_path),
+            & &1.static_source_map_path
+          ] do
+        cache_state().runtime.error_bundle_info
+        |> path_fun.()
+        |> File.rm!()
+
+        assert run_recording_built(opts) == [:runtime]
+        test_runtime_bundle(opts)
+      end
+    end
+
+    test "rebuilds both bundles when a file the error bundle read changed", %{opts: opts} do
+      run(opts)
+
+      path = Path.join(@compile_fixtures_dir, "runtime_js_fixture.mjs")
+
+      runtime = cache_state().runtime
+      error_bundle_info = %{runtime.error_bundle_info | js_inputs: %{path => {:digest, "old"}}}
+      Cache.put_runtime(%{runtime | error_bundle_info: error_bundle_info})
+
+      assert run_recording_built(opts) == [:runtime]
+      assert cache_state().runtime.error_bundle_info == runtime.error_bundle_info
+    end
+
+    test "rebuilds both bundles when a hand port of the error bundle was edited", %{opts: opts} do
+      run(opts)
+
+      old_bundle_info = put_kept_runtime_bundle_under_old_digest(opts)
+      old_error_bundle_info = cache_state().runtime.error_bundle_info
+
+      # The edit is faked in the kept state: the inputs hold another size of the files.
+      %{bundle_inputs: bundle_inputs} = cache_state()
+
+      {hand_ports, other_js_sources} =
+        Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
+          path in [
+            "elixir/erlang_error.mjs",
+            "elixir/function_clause_error.mjs",
+            "elixir/protocol/undefined_error.mjs"
+          ]
+        end)
+
+      assert length(hand_ports) == 3
+
+      edited_hand_ports =
+        Enum.map(hand_ports, fn {path, mtime, size} -> {path, mtime, size + 1} end)
+
+      js_sources = Enum.sort(edited_hand_ports ++ other_js_sources)
+      Cache.put_bundle_inputs(%{bundle_inputs | js_sources: js_sources})
+
+      run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
+
+      assert cache_state().runtime.bundle_info != old_bundle_info
+      assert cache_state().runtime.error_bundle_info != old_error_bundle_info
+
+      test_runtime_bundle(opts)
     end
 
     test "keeps the optional subsystems the runtime bundle was built with", %{opts: opts} do
@@ -7935,7 +8120,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Application.put_env(:hologram, :pausable_execution, true)
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
       test_runtime_bundle(opts)
@@ -8852,7 +9037,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       fresh_static_dir_opts = Keyword.put(opts, :static_dir, fresh_static_dir)
 
       assert count_built_bundles(fn -> run(fresh_static_dir_opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       test_chunk_bundles(fresh_static_dir_opts)
       test_page_bundles(fresh_static_dir_opts)
@@ -9464,6 +9649,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "every page lists its atoms once the runtime looks up atoms", %{opts: opts} do
       run(opts)
 
+      refute File.read!(cache_state().runtime.bundle_info.static_bundle_path) =~
+               @error_bundle_atom
+
       runtime_mfa =
         Enum.find(cache_state().runtime.mfas, fn {module, _function, _arity} ->
           Reflection.alias?(module)
@@ -9491,6 +9679,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       runtime_js = File.read!(cache_state().runtime.bundle_info.static_bundle_path)
       assert runtime_js =~ @runtime_atom_listed
+
+      # The atoms of the error bundle are there before that bundle is.
+      assert runtime_js =~ ~r/registerAtoms\(\[[^\]]*"#{@error_bundle_atom}"/
 
       assert page_bundle_js(Module1) =~ "registerAtoms("
       refute page_bundle_js(Module1) =~ @runtime_atom_listed
@@ -9831,7 +10022,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert MapSet.size(cache_state().pending_pages) < @num_pages
 
       assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 1 + num_chunk_bundles()
+               @num_pages + 2 + num_chunk_bundles()
 
       test_chunk_bundles(opts)
       test_page_bundles(opts)
@@ -10780,27 +10971,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
                cache_state()
     end
 
-    # The split of the runtime's MFAs can change while the MFAs, and so the bundle, stay the same.
-    test "updates the split of the kept runtime state's MFAs when the runtime bundle is kept",
+    # The MFAs the pages leave out can change while the ones of the runtime and the error bundle, and
+    # so the two bundles, stay the same.
+    test "updates the kept runtime state's shared MFAs when the runtime bundle is kept",
          %{opts: opts} do
       run(opts)
 
       %{runtime: runtime} = cache_state()
-      [eager_mfa | other_eager_mfas] = runtime.eager_mfas
 
-      Cache.put_runtime(%{
-        runtime
-        | eager_mfas: other_eager_mfas,
-          error_mfas: Enum.sort([eager_mfa | runtime.error_mfas]),
-          shared_mfas: List.delete(runtime.shared_mfas, eager_mfa)
-      })
-
+      Cache.put_runtime(%{runtime | shared_mfas: tl(runtime.shared_mfas)})
       fake_edit(@reflection_open_page)
 
       run(opts)
 
       new_runtime = cache_state().runtime
-      keys = [:bundle_info, :eager_mfas, :error_mfas, :shared_mfas]
+      keys = [:bundle_info, :error_bundle_info, :shared_mfas]
 
       assert Map.take(new_runtime, keys) == Map.take(runtime, keys)
     end

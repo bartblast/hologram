@@ -10,6 +10,7 @@
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
+import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -537,6 +538,10 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
 
   ERTS.appVersions = appVersions;
   ERTS.pcre2Version = pcre2Version;
+
+  // The page holds all the functions, so there is no error bundle to define these.
+  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+  ErrorPorts.define();
 
   PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);

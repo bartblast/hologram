@@ -688,6 +688,27 @@ describe("ErrorCode", () => {
       assert.equal(scripts.length, 2);
     });
 
+    // With Trusted Types enforced and the runtime's policy refused, setting a script's URL throws.
+    it("is silent when the document refuses the script's URL, and can fetch again after it", () => {
+      const createElement = sinon.stub(document, "createElement").returns({
+        set src(_url) {
+          throw new TypeError("This document requires 'TrustedScriptURL'");
+        },
+      });
+
+      ErrorCode.preload();
+
+      assert.isEmpty(scripts);
+      assert.isFalse(ErrorCode.isPreloading);
+      assert.isNull(ErrorCode.status);
+      sinon.assert.notCalled(warn);
+
+      createElement.restore();
+      ErrorCode.preload();
+
+      assert.equal(scripts.length, 1);
+    });
+
     it("leaves the loaded script for the first error", () => {
       ErrorCode.preload();
       globalThis.Hologram.pendingErrorCode = defineFunctions;
