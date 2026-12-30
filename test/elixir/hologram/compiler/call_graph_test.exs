@@ -92,6 +92,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module84
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module85
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module86
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module87
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -1971,6 +1972,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert option_edges(call_graph) == [
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
+               {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
                {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
                {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
                {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
@@ -12097,6 +12099,43 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_edge(call_graph, {Module58, :heavy_format_by_name, 2}, {:io_lib, :format, 2})
       reached_mfas = reached_pretty_printer_mfas(call_graph, :heavy_format_by_name, 2)
       assert gated_mfas -- reached_mfas == []
+    end
+
+    test "includes qlc only for the functions that can evaluate a qlc query", %{
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_non_discoverable_edges()
+      |> build_module(Module87)
+
+      for module <- [:elixir, :elixir_erl, :erl_eval] do
+        build_compiled_module(call_graph, module)
+      end
+
+      # The module isn't known, so the call itself leads to none of erl_eval's functions. Whatever
+      # makes it erl_eval reaches them.
+      add_edge(call_graph, {Module87, :erlang_eval_by_name, 2}, {:erl_eval, :expr, 2})
+
+      graph = get_graph(call_graph)
+
+      for {function, arity, qlc?} <- [
+            {:elixir_eval, 2, false},
+            {:erlang_eval, 1, true},
+            {:erlang_eval_by_name, 2, true},
+            {:erlang_eval_string, 1, true}
+          ] do
+        mfas =
+          reachable_mfas(
+            graph,
+            [{Module87, function, arity}],
+            MapSet.new(),
+            module_info_plt_fixture()
+          )
+
+        assert {function, {:erl_eval, :expr, 6} in mfas} == {function, true}
+
+        assert {function, {:qlc, :transform_from_evaluator, 2} in mfas} == {function, qlc?}
+      end
     end
 
     test "follows a gated call whichever is reached first, the call or the option vertex" do

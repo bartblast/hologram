@@ -111,6 +111,38 @@ defmodule Hologram.Compiler.FixedOptions do
       ],
       modules: [:io, :io_lib, :io_lib_format]
     },
+    # Evaluating qlc:q/1,2 on a list comprehension in Erlang's abstract code compiles it, which needs
+    # Erlang's compiler. Of the Elixir code that is evaluated only a for over a bitstring gets there, and
+    # it raises anyway, since qlc needs the bindings as a list and Elixir has them in a map. Elixir gives
+    # a list only in elixir_erl:definition_to_anonymous/5, which only defmodule needs. In Elixir 1.19
+    # elixir:eval_forms/4 calls erl_eval itself, and in 1.20 elixir:erl_eval/3 does.
+    qlc_query: %{
+      gated: [
+        {{:erl_eval, :expr, 6}, {:qlc, :transform_from_evaluator, 2}}
+      ],
+      guarded: %{
+        {:erl_eval, :eval_str, 1} => :heavy,
+        {:erl_eval, :expr, 2} => :heavy,
+        {:erl_eval, :expr, 3} => :heavy,
+        {:erl_eval, :expr, 4} => :heavy,
+        {:erl_eval, :expr, 5} => :heavy,
+        {:erl_eval, :expr_list, 2} => :heavy,
+        {:erl_eval, :expr_list, 3} => :heavy,
+        {:erl_eval, :expr_list, 4} => :heavy,
+        {:erl_eval, :exprs, 2} => :heavy,
+        {:erl_eval, :exprs, 3} => :heavy,
+        {:erl_eval, :exprs, 4} => :heavy
+      },
+      # Exception evaluates only the patterns and guards of a function's clauses.
+      forwarders: [
+        {Exception, :all},
+        {:elixir, :erl_eval, 3},
+        {:elixir, :eval_forms, 4},
+        {:elixir_erl, :definition_to_anonymous, 5},
+        {:erl_eval, :all}
+      ],
+      modules: [:erl_eval]
+    },
     # The port of String.replace/3 calls String.replace/4 for any args but strings with a non-empty
     # pattern. A subject that isn't a string doesn't count, since the port raises that error itself.
     # Naming String isn't a sign: Elixir's own code that every app runs names it, so the runtime would
@@ -205,7 +237,7 @@ defmodule Hologram.Compiler.FixedOptions do
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
-  @type rule :: :pretty_print | :replace_args | :unknown_feature
+  @type rule :: :pretty_print | :qlc_query | :replace_args | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
   # a list or a tuple with a known number of elements, the module a protocol's impl_for!/1 returned,

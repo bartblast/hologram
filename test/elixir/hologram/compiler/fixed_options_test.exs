@@ -22,6 +22,17 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   ]
 
   @heavy_functions [
+    {:erl_eval, :eval_str, 1},
+    {:erl_eval, :expr, 2},
+    {:erl_eval, :expr, 3},
+    {:erl_eval, :expr, 4},
+    {:erl_eval, :expr, 5},
+    {:erl_eval, :expr_list, 2},
+    {:erl_eval, :expr_list, 3},
+    {:erl_eval, :expr_list, 4},
+    {:erl_eval, :exprs, 2},
+    {:erl_eval, :exprs, 3},
+    {:erl_eval, :exprs, 4},
     {:erl_features, :info, 1},
     {:erl_features, :keywords, 1},
     {:erl_features, :long, 1},
@@ -148,7 +159,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
     test "heavy whatever the args" do
       for {module, _function, arity} = mfa <- @heavy_functions do
-        rule = if module == :erl_features, do: :unknown_feature, else: :pretty_print
+        rule =
+          case module do
+            :erl_eval -> :qlc_query
+            :erl_features -> :unknown_feature
+            _io_module -> :pretty_print
+          end
+
         args = List.duplicate({:fixed, ~c"~s"}, arity)
 
         assert {mfa, fixed_call_signs(mfa, args)} == {mfa, [option: rule]}
@@ -203,6 +220,8 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     end
 
     test "a function that isn't guarded" do
+      assert fixed_call_signs({:erl_eval, :new_bindings, 0}, []) == []
+      assert fixed_call_signs({:erl_eval, :partial_eval, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib, :write, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib_format, :fwrite_g, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib_format, :indentation, 2}, [:unknown, :unknown]) == []
@@ -246,6 +265,18 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       end
     end
 
+    test "a function that evaluates Elixir code" do
+      for from <- [
+            {Exception, :blame_arg, 3},
+            {:elixir, :erl_eval, 3},
+            {:elixir, :eval_forms, 4},
+            {:elixir_erl, :definition_to_anonymous, 5},
+            {:erl_eval, :eval_str, 1}
+          ] do
+        assert {from, fixed_call_signs({:erl_eval, :expr, 4}, :unknown, from)} == {from, []}
+      end
+    end
+
     test "other functions of the same modules" do
       for from <- [
             {:erl_features, :approved, 1},
@@ -255,6 +286,9 @@ defmodule Hologram.Compiler.FixedOptionsTest do
         assert {from, fixed_call_signs({:erl_features, :info, 1}, [:unknown], from)} ==
                  {from, [option: :unknown_feature]}
       end
+
+      assert fixed_call_signs({:erl_eval, :expr, 4}, :unknown, {:elixir, :eval_quoted, 4}) ==
+               [option: :qlc_query]
 
       assert fixed_call_signs({:io_lib, :format, 2}, :unknown, {:io_lib, :do_format_prompt, 2}) ==
                [option: :pretty_print]
@@ -391,6 +425,9 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert call_signs(@caller, :unknown, {:fixed, :info}, [:unknown]) ==
                [option_by_name: :unknown_feature]
+
+      assert call_signs(@caller, :unknown, {:fixed, :expr}, [:unknown, :unknown]) ==
+               [option_by_name: :qlc_query]
     end
 
     test "of String.replace/3" do
@@ -461,6 +498,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   describe "module_signs/2" do
     test "the modules of the rules" do
       for {module, rule} <- [
+            {:erl_eval, :qlc_query},
             {:erl_features, :unknown_feature},
             {:io, :pretty_print},
             {:io_lib, :pretty_print},
@@ -514,7 +552,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   test "rules/0" do
-    assert Enum.sort(rules()) == [:pretty_print, :replace_args, :unknown_feature]
+    assert Enum.sort(rules()) == [:pretty_print, :qlc_query, :replace_args, :unknown_feature]
   end
 
   test "source_function/2" do
