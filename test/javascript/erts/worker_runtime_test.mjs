@@ -153,9 +153,10 @@ describe("WorkerRuntime", () => {
     restoreSaved();
   });
 
-  const assertFailed = (reason) =>
+  const assertFailed = (reason, digests) =>
     assert.deepStrictEqual(posted().at(-1), {
       type: "failed",
+      digests: digests,
       reason: reason,
       startedCalls: [],
     });
@@ -358,18 +359,19 @@ describe("WorkerRuntime", () => {
       start({scripts: [scriptA]});
 
       assert.lengthOf(posted(), 1);
-      assertFailed("Error: my_error");
+      assertFailed("Error: my_error", ["AAAAAAAA"]);
     });
 
     it("fails when the data model bundle left nothing behind", () => {
       delete globalThis.Hologram.sync;
       scriptBodies[DATA_MODEL_PATH] = () => {};
 
-      start();
+      start({scripts: [scriptA]});
 
       assert.lengthOf(posted(), 1);
       assertFailed(
         "HologramRuntimeError: Failed to load the data model bundle",
+        [],
       );
     });
 
@@ -382,7 +384,7 @@ describe("WorkerRuntime", () => {
       start({scripts: [scriptA, scriptB]});
 
       assert.lengthOf(posted(), 1);
-      assertFailed("Error: my_error");
+      assertFailed("Error: my_error", ["AAAAAAAA", "BBBBBBBB"]);
     });
 
     it("fails, defining nothing, when a script doesn't announce itself", () => {
@@ -393,6 +395,7 @@ describe("WorkerRuntime", () => {
       assert.lengthOf(posted(), 1);
       assertFailed(
         `HologramRuntimeError: Failed to run script: 1 of 2 announced themselves: ${scriptA.path}, ${scriptB.path}`,
+        ["AAAAAAAA", "BBBBBBBB"],
       );
 
       assert.notInclude(events, "define b BBBBBBBB");
@@ -437,7 +440,7 @@ describe("WorkerRuntime", () => {
 
       send({type: "load", script: scriptB});
 
-      assertFailed("Error: my_error");
+      assertFailed("Error: my_error", ["BBBBBBBB"]);
     });
 
     it("fails when the definition raises", () => {
@@ -448,7 +451,7 @@ describe("WorkerRuntime", () => {
 
       send({type: "load", script: scriptB});
 
-      assertFailed("Error: my_error");
+      assertFailed("Error: my_error", ["BBBBBBBB"]);
     });
 
     it("fails when the script doesn't announce itself", () => {
@@ -458,6 +461,7 @@ describe("WorkerRuntime", () => {
 
       assertFailed(
         `HologramRuntimeError: Failed to run script: 0 of 1 announced themselves: ${scriptB.path}`,
+        ["BBBBBBBB"],
       );
     });
   });
@@ -789,6 +793,7 @@ describe("WorkerRuntime", () => {
 
       assertAnswer({
         type: "failed",
+        digests: ["BBBBBBBB"],
         reason: "Error: my_error",
         startedCalls: [2],
       });

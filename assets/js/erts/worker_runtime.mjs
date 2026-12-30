@@ -25,8 +25,9 @@ import Utils from "../utils.mjs";
 //   * assets - the asset manifest, after a live reload of the CSS
 //   * call - a function to run, as the serialized tuple {module, function, args}, and the call's id
 //
-// The worker answers start with ready, and an error in start or load with failed. It answers a call
-// with its id and one of:
+// The worker answers start with ready, and an error in start or load with failed, which has the digests
+// of the scripts it was loading, none when the error came before them. It answers a call with its id and
+// one of:
 //
 //   * result - what the function returned, serialized
 //   * raised - what it raised, threw or exited with, as the serialized tuple {kind, value}
@@ -71,7 +72,7 @@ export default class WorkerRuntime {
         break;
 
       case "load":
-        $.#failOnError(() => $.#loadScripts([message.script]));
+        $.#loadScripts([message.script]);
         break;
 
       case "release":
@@ -81,7 +82,7 @@ export default class WorkerRuntime {
         break;
 
       case "start":
-        $.#failOnError(() => $.#start(message));
+        $.#start(message);
         break;
     }
   }
@@ -146,30 +147,29 @@ export default class WorkerRuntime {
     }
   }
 
-  // Calls the function, and when it raises, tells the page that the worker failed.
-  static #failOnError(fun) {
+  // Calls the function, and when it raises, tells the page that the worker failed, with the digests of
+  // the scripts that the function loads. Returns whether it went through.
+  static #failOnError(digests, fun) {
     try {
       fun();
+      return true;
     } catch (error) {
       $.hasFailed = true;
 
       globalThis.postMessage({
         type: "failed",
+        digests: digests,
         reason: String(error),
         startedCalls: [...$.startedCalls],
       });
-    }
-  }
 
-  static #importScripts(paths) {
-    globalThis.importScripts(
-      ...paths.map((path) => TrustedTypes.scriptUrl(path)),
-    );
+      return false;
+    }
   }
 
   // Imports the scripts, each given as {digest, path}, and defines their functions. A script can't tell
   // its digest without a document, so what the scripts left behind is matched with them by order.
-  static #loadScripts(scripts) {
+  static #importAndDefine(scripts) {
     if (scripts.length === 0) {
       return;
     }
@@ -193,11 +193,25 @@ export default class WorkerRuntime {
     PageCode.definePendingScripts();
   }
 
-  static #start({
+  static #importScripts(paths) {
+    globalThis.importScripts(
+      ...paths.map((path) => TrustedTypes.scriptUrl(path)),
+    );
+  }
+
+  // Returns whether the scripts were loaded.
+  static #loadScripts(scripts) {
+    return $.#failOnError(
+      scripts.map(({digest}) => digest),
+      () => $.#importAndDefine(scripts),
+    );
+  }
+
+  // Everything that comes before the page's scripts.
+  static #prepare({
     assetManifest,
     clientCreation,
     localTermHashSeed,
-    scripts,
     timeOffset,
     timeOrigin,
   }) {
@@ -220,10 +234,15 @@ export default class WorkerRuntime {
     $.dataLayer?.defineManuallyPortedFunctions();
 
     AssetPathRegistry.populate(assetManifest);
+  }
 
-    $.#loadScripts(scripts);
-
-    globalThis.postMessage({type: "ready"});
+  static #start(message) {
+    if (
+      $.#failOnError([], () => $.#prepare(message)) &&
+      $.#loadScripts(message.scripts)
+    ) {
+      globalThis.postMessage({type: "ready"});
+    }
   }
 }
 

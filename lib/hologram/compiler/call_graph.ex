@@ -1345,6 +1345,9 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     ui_events_class: [
       {:maps, :get, 2}
+    ],
+    worker_pool_class: [
+      {:erlang, :time_offset, 0}
     ]
   ]
 
