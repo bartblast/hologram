@@ -9986,9 +9986,20 @@ const Erlang = {
 
     const monotonicTime = Erlang["monotonic_time/0"]();
 
-    return Type.integer(
-      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime),
-    );
+    const currentOffset =
+      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime);
+
+    const drift =
+      ERTS.keptTimeOffset === null ? null : currentOffset - ERTS.keptTimeOffset;
+
+    // The clocks are read one after the other, and the system one moves in whole milliseconds, so their
+    // difference is never quite the same. A change of more than 10 ms is a real one, like after sleep
+    // or when the OS clock was set.
+    if (drift === null || drift > 10_000_000n || drift < -10_000_000n) {
+      ERTS.keptTimeOffset = currentOffset;
+    }
+
+    return Type.integer(ERTS.keptTimeOffset);
   },
   // End time_offset/0
   // Deps: [:erlang.monotonic_time/0, :os.system_time/0]

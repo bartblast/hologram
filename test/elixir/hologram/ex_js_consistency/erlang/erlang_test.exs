@@ -23561,6 +23561,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert abs(offset - expected) < 10_000_000
     end
+
+    test "returns the same value each time it is called" do
+      offsets = Enum.map(1..1_000, fn _index -> :erlang.time_offset() end)
+
+      assert [_offset] = Enum.uniq(offsets)
+    end
   end
 
   describe "time_offset/1" do

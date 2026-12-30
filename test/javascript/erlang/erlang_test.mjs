@@ -42479,12 +42479,119 @@ describe("Erlang", () => {
       const offset = Type.integerToBigInt(time_offset());
 
       // The offset should be close to system_time - monotonic_time
-      // Allow small timing drift between calls (10 ms = 10_000_000 ns)
+      // Allow small timing drift between calls (10 ms = 10_000_000 ns),
+      // on top of the 10 ms the kept offset can be away
       const expected = systemTime - monotonicTime;
       const diff = offset - expected;
       const absDiff = diff < 0n ? -diff : diff;
 
-      assert.isTrue(absDiff < 10_000_000n);
+      assert.isTrue(absDiff < 20_000_000n);
+    });
+
+    it("returns the same value each time it is called", () => {
+      const offsets = new Set();
+
+      for (let i = 0; i < 1_000; ++i) {
+        offsets.add(Type.integerToBigInt(time_offset()));
+      }
+
+      assert.equal(offsets.size, 1);
+    });
+
+    describe("client-only behaviour", () => {
+      const offset = 1_712_345_678_000_000_000n;
+      const limit = 10_000_000n;
+
+      let originalKeptTimeOffset, originalMonotonicTime, originalSystemTime;
+
+      // Sets the clocks so that the difference between them is the given one.
+      const setClocks = (difference) => {
+        const monotonicTime = 5_000_123_456n;
+
+        Erlang["monotonic_time/0"] = () => Type.integer(monotonicTime);
+
+        Erlang_Os["system_time/0"] = () =>
+          Type.integer(monotonicTime + difference);
+      };
+
+      beforeEach(() => {
+        originalKeptTimeOffset = ERTS.keptTimeOffset;
+        originalMonotonicTime = Erlang["monotonic_time/0"];
+        originalSystemTime = Erlang_Os["system_time/0"];
+
+        ERTS.keptTimeOffset = null;
+      });
+
+      afterEach(() => {
+        ERTS.keptTimeOffset = originalKeptTimeOffset;
+        Erlang["monotonic_time/0"] = originalMonotonicTime;
+        Erlang_Os["system_time/0"] = originalSystemTime;
+      });
+
+      it("returns the clocks' difference on the first call", () => {
+        setClocks(offset);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(offset));
+      });
+
+      it("returns the kept offset when the difference moves within the limit", () => {
+        setClocks(offset);
+        time_offset();
+
+        for (const change of [1n, -1n, limit, -limit]) {
+          setClocks(offset + change);
+
+          assertBoxedStrictEqual(time_offset(), Type.integer(offset));
+        }
+      });
+
+      it("returns and keeps the new difference when it moves up past the limit", () => {
+        setClocks(offset);
+        time_offset();
+
+        const newOffset = offset + limit + 1n;
+        setClocks(newOffset);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+
+        setClocks(newOffset + limit);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+      });
+
+      it("returns and keeps the new difference when it moves down past the limit", () => {
+        setClocks(offset);
+        time_offset();
+
+        const newOffset = offset - limit - 1n;
+        setClocks(newOffset);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+
+        setClocks(newOffset - limit);
+
+        assertBoxedStrictEqual(time_offset(), Type.integer(newOffset));
+      });
+
+      it("is followed by time_offset/1", () => {
+        const native = Type.atom("native");
+
+        setClocks(offset);
+        time_offset();
+        setClocks(offset + limit);
+
+        assertBoxedStrictEqual(
+          Erlang["time_offset/1"](native),
+          Type.integer(offset),
+        );
+
+        setClocks(offset + limit + 1n);
+
+        assertBoxedStrictEqual(
+          Erlang["time_offset/1"](native),
+          Type.integer(offset + limit + 1n),
+        );
+      });
     });
   });
 

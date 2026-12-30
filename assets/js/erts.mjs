@@ -172,6 +172,10 @@ export default class ERTS {
     owner.groupLeader = pid;
   }
 
+  // The offset :erlang.time_offset/0 gives, in nanoseconds, or null before its first call. Kept because
+  // the difference between the two clocks it comes from changes a bit from one reading to the next.
+  static keptTimeOffset = null;
+
   // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
   // whole page load.
   static lastNowMicroseconds = 0n;

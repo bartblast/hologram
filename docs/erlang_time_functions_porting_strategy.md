@@ -10,7 +10,9 @@ Erlang's time system is built on this core relationship:
 Erlang System Time = Erlang Monotonic Time + Time Offset
 ```
 
-In Erlang, this formula is fundamental because Erlang System Time and OS System Time can differ due to Erlang's time correction mechanisms. However, in our JavaScript implementation, we don't have time correction - both `:erlang.system_time/0` and `:os.system_time/0` map directly to `Date.now()`. Since OS system time and Erlang system time are identical in our environment, all functions that need system time (`:erlang.system_time/0`, `:erlang.system_time/1`, `:erlang.time_offset/0`) use `:os.system_time` directly rather than going through `:erlang.system_time`. The formula still holds implicitly: `time_offset` is derived as `os.system_time - monotonic_time`, so the relationship remains mathematically consistent.
+In Erlang, this formula is fundamental because Erlang System Time and OS System Time can differ due to Erlang's time correction mechanisms. However, in our JavaScript implementation, we don't have time correction - both `:erlang.system_time/0` and `:os.system_time/0` map directly to `Date.now()`. Since OS system time and Erlang system time are identical in our environment, all functions that need system time (`:erlang.system_time/0`, `:erlang.system_time/1`, `:erlang.time_offset/0`) use `:os.system_time` directly rather than going through `:erlang.system_time`. The formula still holds, within a small limit: `time_offset` is derived as `os.system_time - monotonic_time`.
+
+On the BEAM the offset stays the same in the default time warp mode. The difference between the two JavaScript clocks doesn't: they are read one after the other, and `Date.now()` moves in whole milliseconds. So `:erlang.time_offset/0` keeps the offset it gave in `ERTS.keptTimeOffset` and gives it again, until the difference is more than 10 ms away from it, like after sleep or when the OS clock was set. Then it keeps and gives the new difference. The system time still comes straight from the OS clock, so it can differ from `monotonic_time + time_offset` by up to those 10 ms.
 
 ## Architecture
 
@@ -44,7 +46,7 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
 | Function | Implementation |
 |----------|----------------|
-| `:erlang.time_offset/0` | `os.system_time() - erlang.monotonic_time()` (uses OS time directly, see Background) |
+| `:erlang.time_offset/0` | `os.system_time() - erlang.monotonic_time()`, kept in `ERTS.keptTimeOffset` until the difference moves by more than 10 ms (uses OS time directly, see Background) |
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
 | `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
 | `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
