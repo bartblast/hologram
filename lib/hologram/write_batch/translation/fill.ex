@@ -514,20 +514,46 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
     new_data = part(entry, "new_data")
 
-    # The value of another write of the row isn't read where this one sets the field too.
+    own = Map.get(context.held_back, context.index, MapSet.new())
+
+    # The value of another write of the row isn't read where this one sets the field too, to one that lands.
+    reads_replaced? =
+      Enum.any?(replaced, fn {field, index} ->
+        index == context.index or not is_map_key(new_data, field) or field in own
+      end)
+
     outdated? =
       (result == :skip and filled_without_log?(fill, entry, context)) or
-        Enum.any?(replaced, fn {field, index} ->
-          index == context.index or not is_map_key(new_data, field)
-        end)
+        (reads_replaced? and not value_stands?(fill, entry, context))
 
     {outdated?, replaced}
+  end
+
+  # Whether a fill of nils gives the same value with the log, for the batch without the values held back, as it
+  # gives without it, like when a later write of the row that no newer edit had replaced sets what it reads. A nil
+  # doesn't stand where the field needs a value.
+  defp value_stands?(%{nulls_only: false}, _entry, _context), do: false
+
+  defp value_stands?(fill, entry, context) do
+    landing = %{
+      context
+      | batch: context.landing_batch,
+        logs_elsewhere?: false,
+        mark?: false,
+        settles?: false
+    }
+
+    standing = plain_value(fill, entry, landing)
+
+    standing != nil and (standing != {:ok, nil} or optional?(fill, context)) and
+      plain_value(fill, entry, without_log(context)) == standing
   end
 
   @doc """
   Returns whether the value the given fill gives the write is made from a field held back: the fill reads one
   of the write itself, or gives another value, or none, for the batch without those of its writes. A stored value
-  one of them loses to is read either way, so it makes no difference.
+  one of them loses to is read either way, so it makes no difference. Neither does one of the write itself where a
+  fill of nils gives the same value without it, unless that's nil.
   """
   @spec reads_held_back?(t, map, context) :: boolean
   def reads_held_back?(_fill, _entry, %{held_back: held_back}) when held_back == %{}, do: false
@@ -536,12 +562,13 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     own = Map.get(context.held_back, context.index, MapSet.new())
     context = %{context | mark?: false, settles?: false}
 
-    reads_own? =
-      fill
-      |> read_fields(context)
-      |> Enum.any?(&(&1 in own))
-
     given = plain_value(fill, entry, context)
+
+    reads_own? =
+      (not fill.nulls_only or given == {:ok, nil}) and
+        fill
+        |> read_fields(context)
+        |> Enum.any?(&(&1 in own))
 
     given != nil and
       (reads_own? or
@@ -749,11 +776,13 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     do: is_tuple(value_without_log(fill, entry, context))
 
   defp value_without_log(fill, entry, context) do
-    {result, _replaced, _settled} =
-      value(fill, entry, %{context | log: nil, mark?: false, superseded: MapSet.new()})
+    {result, _replaced, _settled} = value(fill, entry, without_log(context))
 
     result
   end
+
+  defp without_log(context),
+    do: %{context | log: nil, mark?: false, superseded: MapSet.new()}
 
   defp optional?(fill, context),
     do: forward(fill, context) != :error and not required?(fill, context)

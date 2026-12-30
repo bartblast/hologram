@@ -13439,6 +13439,86 @@ defmodule Hologram.WriteBatch.OldModelTest do
     end)
   end
 
+  # The later city is newer than the edit that replaced the first one, or older than it too. One that clears the
+  # city leaves nothing to fill the title from.
+  test "fills an old update's nil from a later write no newer edit had replaced, without the oplog too" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:area, :keeper]))
+    from = &%Value{term: {:name, [&1]}}
+    hint = visit_member(Visit, :hint, :string, backfill: from.(:city), optional: true)
+    delete = &%{op: :delete_attribute, entity_type: Visit, name: &1}
+    title_from = &change_attribute(Visit, :title, optional: false, backfill: from.(&1))
+
+    for ops <- [
+          [title_from.(:city), delete.(:city)],
+          # The same through a field made from the city.
+          [hint, title_from.(:hint), delete.(:hint), delete.(:city)]
+        ],
+        {city, minutes, filled} <- [
+          {"Mine", 12, [{"update", %{"title" => "Mine"}}]},
+          {"Mine", 25, []},
+          {nil, 12, []}
+        ] do
+      stand_logged(base, ops)
+
+      visit = create_newer_visit()
+
+      writes = [
+        older_city(visit, %{"title" => nil}),
+        visit_update(visit, %{"city" => city}, stamp: stamp_ago(minutes))
+      ]
+
+      capture_log(fn ->
+        assert [{^filled, _superseded}, {^filled, _also_superseded}] = translate_last_ways(writes)
+      end)
+    end
+  end
+
+  # The title is made from a hint, which is made from the city. A newer edit had replaced each one sent, but for
+  # those that clear the field.
+  test "fills no old update's nil from values held back or replaced that look the same, without the oplog" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:area, :keeper]))
+    from = &[optional: false, backfill: %Value{term: {:name, [&1]}}]
+
+    stand_logged(Enum.concat(base, [visit_member(Visit, :hint, :string, optional: true)]), [
+      change_attribute(Visit, :hint, from.(:city)),
+      change_attribute(Visit, :title, from.(:hint)),
+      %{op: :delete_attribute, entity_type: Visit, name: :hint},
+      %{op: :delete_attribute, entity_type: Visit, name: :city}
+    ])
+
+    for {city_minutes, updates} <- [
+          {10,
+           [
+             {28, %{"hint" => "Same", "title" => nil}},
+             {12, %{"city" => "Same", "hint" => nil}}
+           ]},
+          {10,
+           [
+             {28, %{"hint" => "Same"}},
+             {12, %{"city" => "Same", "hint" => nil, "title" => nil}}
+           ]},
+          # The hint and the city are cleared in the end, which leaves nothing to fill the title from.
+          {20,
+           [
+             {28, %{"title" => nil}},
+             {27, %{"city" => "Older", "hint" => nil}},
+             {12, %{"city" => nil, "hint" => nil}}
+           ]}
+        ] do
+      visit = create_visit(%{title: "Newer"})
+      log_old_edit(Visit, visit.id, 20, %{"hint" => "Newer"})
+      log_old_edit(Visit, visit.id, city_minutes, %{"city" => "Newer"})
+
+      writes =
+        for {minutes, new_data} <- updates,
+            do: visit_update(visit, new_data, stamp: stamp_ago(minutes))
+
+      capture_log(fn ->
+        assert [_with_log, {[], _superseded}] = translate_last_ways(writes)
+      end)
+    end
+  end
+
   # The title moved to the stop's label, which is then filled from the hint of its area, made from the area's code.
   test "tells of an old update's nil moved to another row and left out there under the name it was sent" do
     base = Enum.reject(visit_base(), &(&1[:name] == :keeper))
