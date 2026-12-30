@@ -5900,6 +5900,74 @@ describe("Batches", () => {
     });
   });
 
+  describe("holdsUnanswered()", () => {
+    const seal = () => {
+      LocalDatabase.actorKey = "u1";
+
+      Batches.open("todos");
+      wrote("t1");
+
+      return Batches.close();
+    };
+
+    const answer = {
+      overridden_values: {},
+      replacement_values: {},
+      status: "confirmed",
+    };
+
+    beforeEach(() => {
+      sinon.stub(SyncStream, "scheduleRender");
+    });
+
+    it("is false with nothing sealed", () => {
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+
+    it("is true for a batch in the queue until it's answered", () => {
+      const batch = seal();
+
+      assert.isTrue(Batches.holdsUnanswered());
+
+      Batches.settle(batch.seq, answer);
+
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+
+    it("is true for a batch put aside for another user until it's answered", () => {
+      const batch = seal();
+      Batches.releaseForeign("u2");
+
+      assert.isTrue(Batches.holdsUnanswered());
+
+      Batches.settle(batch.seq, answer);
+
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+
+    it("is true for a batch put aside while its filing is out, until the store holds it", async () => {
+      let file;
+
+      sinon
+        .stub(Durability, "fileBatch")
+        .returns(new Promise((resolve) => (file = resolve)));
+
+      Durability.mode = "indexeddb";
+
+      const batch = seal();
+      Batches.releaseForeign("u2");
+
+      assert.isTrue(Batches.holdsUnanswered());
+
+      // The store gives the number while it files the batch.
+      batch.seal(1);
+      file(true);
+      await waitForEventLoop();
+
+      assert.isFalse(Batches.holdsUnanswered());
+    });
+  });
+
   describe("recorded()", () => {
     it("settles once every sealed batch is written down", async () => {
       Batches.open("todos");

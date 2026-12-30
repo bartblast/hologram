@@ -110,7 +110,7 @@ export default class Batches {
   // while it runs, for a caller that has to know when it has finished.
   static #drain = null;
 
-  // Whether a request carrying a batch of this tab's queue is out, unanswered (see isSending).
+  // Whether a send of a batch of this tab's queue is under way (see isSending).
   static #isRequestOut = false;
 
   // Batches let go of while their filing was still in flight (see disown).
@@ -385,6 +385,19 @@ export default class Batches {
   // a change of user until that user is signed in again. Not one still being filed.
   static heldFor(owner) {
     return Batches.#setAside.has(owner ?? null);
+  }
+
+  // Whether this tab holds a sealed batch nobody answered, of any user: in the queue, or put aside at
+  // a change of user until its owner is signed in again. One answered while it was put aside is done
+  // (see releaseForeign).
+  static holdsUnanswered() {
+    return [
+      Batches.pending,
+      ...Batches.#setAside.values(),
+      ...Batches.#filingAside.values(),
+    ]
+      .flat()
+      .some((batch) => batch.seq === null || !Batches.#answered.has(batch.seq));
   }
 
   // The marks another tab sent with rows it holds (see landedOn), taken into the batches this tab
@@ -1184,8 +1197,9 @@ export default class Batches {
     return Batches.pending[0]?.seq ?? null;
   }
 
-  // Whether a batch of this tab's queue is on its way to the server right now. Not between two
-  // tries of one, while the retry waits out its backoff.
+  // Whether a send of a batch of this tab's queue is under way: its request is out, or the server
+  // refused it and the refusal is still being taken in, which can take a new stream or a wait for the
+  // store (see Writes.send). Not between two tries of one, while the retry waits out its backoff.
   static isSending() {
     return Batches.#isRequestOut;
   }

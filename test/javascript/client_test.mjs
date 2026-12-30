@@ -1958,7 +1958,10 @@ describe("Client", () => {
       globalThis.Hologram = {csrfToken: "test-csrf-token-123"};
 
       originalDataLayer = Hologram.dataLayer;
-      Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
+      Hologram.dataLayer = {
+        catchUpIdentity: sinon.spy(),
+        saved: sinon.stub().resolves(),
+      };
 
       originalInstanceId = App.instanceId;
       originalInstanceToken = App.instanceToken;
@@ -2171,6 +2174,52 @@ describe("Client", () => {
         assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
       });
 
+      it("reloads the page only once what the tab wrote is saved", async () => {
+        let save;
+
+        Hologram.dataLayer.saved.returns(
+          new Promise((resolve) => (save = resolve)),
+        );
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          }),
+        );
+
+        const answering = Client.sendSyncOps("my_token", REQUEST, OPS);
+        await waitForEventLoop();
+
+        sinon.assert.calledOnce(Hologram.dataLayer.saved);
+        sinon.assert.notCalled(reloadStub);
+
+        save();
+
+        assert.isNull(await answering);
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.calledOnce(fetching);
+      });
+
+      it("answers null without reloading when the page takes another seal while it waits to reload", async () => {
+        Hologram.dataLayer.saved.callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+        });
+
+        fetching.resolves(
+          new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          }),
+        );
+
+        assert.isNull(await Client.sendSyncOps("my_token", REQUEST, OPS));
+
+        sinon.assert.calledOnce(Hologram.dataLayer.saved);
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
       // The refusal is about the seal the request went with, not the one the page holds now: the
       // request is asked again with it (see LazyQueries).
       it("answers null without reloading when the page holds another seal than the request went with", async () => {
@@ -2237,7 +2286,10 @@ describe("Client", () => {
       globalThis.Hologram = {csrfToken: "token-1", pageUserSeal: "seal-1"};
 
       originalDataLayer = Hologram.dataLayer;
-      Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
+      Hologram.dataLayer = {
+        catchUpIdentity: sinon.spy(),
+        saved: sinon.stub().resolves(),
+      };
 
       reattachStub = sinon.stub(Sse, "reattach").resolves(true);
       reloadStub = sinon.stub(BrowserLocation, "reload");
@@ -2363,19 +2415,75 @@ describe("Client", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
+    // It can't go a third time, and would fail only because of the wait.
+    it("reloads the page for a request sent again even when the page takes another seal while it waits to reload", async () => {
+      Hologram.dataLayer.saved.callsFake(async () => {
+        globalThis.Hologram.pageUserSeal = "seal-2";
+      });
+
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-2",
+        false,
+        "seal-1",
+      );
+
+      assert.equal(outcome, "reloading");
+      sinon.assert.calledOnce(reloadStub);
+    });
+
     it("answers failed without reloading when the browser moved to another user and the caller doesn't let the page reload", async () => {
       const outcome = await Client.takeRefusal(
         refused({"hologram-user-changed": "true"}),
         "token-1",
         true,
         "seal-1",
-        false,
+        () => false,
       );
 
       assert.equal(outcome, "failed");
+      sinon.assert.notCalled(Hologram.dataLayer.saved);
       sinon.assert.notCalled(reloadStub);
       sinon.assert.notCalled(reattachStub);
       assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
+    it("checks the stream against the refusal's identity once, after the page reloads", async () => {
+      IdentityTracker.init("1.tag-1");
+
+      let save;
+
+      Hologram.dataLayer.saved.returns(
+        new Promise((resolve) => (save = resolve)),
+      );
+
+      const answering = Client.takeRefusal(
+        refused({
+          "hologram-user-changed": "true",
+          [IdentityTracker.HEADER]: "2.tag-2",
+        }),
+        "token-1",
+        true,
+        "seal-1",
+      );
+
+      await waitForEventLoop();
+
+      assert.equal(IdentityTracker.tag, "2.tag-2");
+      sinon.assert.notCalled(reloadStub);
+      sinon.assert.notCalled(Hologram.dataLayer.catchUpIdentity);
+
+      save();
+
+      assert.equal(await answering, "reloading");
+      sinon.assert.calledOnce(reloadStub);
+      sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+
+      assert.isTrue(
+        reloadStub.firstCall.calledBefore(
+          Hologram.dataLayer.catchUpIdentity.firstCall,
+        ),
+      );
     });
 
     // The refusal is about the seal the request went with, which can name the same user as the
@@ -3156,6 +3264,97 @@ describe("Client", () => {
         sinon.assert.calledOnce(fetchStub);
         sinon.assert.notCalled(reattachStub);
         assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      describe("while the page waits to reload", () => {
+        let originalDataLayer;
+
+        beforeEach(() => {
+          originalDataLayer = Hologram.dataLayer;
+
+          Hologram.dataLayer = {
+            actorKeyChanges: () => 0,
+            catchUpIdentity: sinon.spy(),
+            commandIdentity: () => null,
+            saved: sinon.stub().resolves(),
+          };
+
+          fetchStub = sinon.stub(globalThis, "fetch");
+          fetchStub.resolves(accepted());
+
+          fetchStub
+            .onFirstCall()
+            .resolves(refused({"hologram-user-changed": "true"}));
+        });
+
+        afterEach(() => {
+          Hologram.dataLayer = originalDataLayer;
+        });
+
+        it("goes on waiting for its answer, and reloads once what the tab wrote is saved", async () => {
+          let save;
+
+          Hologram.dataLayer.saved.returns(
+            new Promise((resolve) => (save = resolve)),
+          );
+
+          let settled = false;
+
+          const sending = Client.sendCommand(command).finally(() => {
+            settled = true;
+          });
+
+          await waitForEventLoop();
+
+          sinon.assert.calledOnce(Hologram.dataLayer.saved);
+          sinon.assert.notCalled(reloadStub);
+          assert.isFalse(settled);
+          assert.equal(Client.sentCommands.size, 1);
+
+          save();
+          await sending;
+
+          sinon.assert.calledOnce(reloadStub);
+          sinon.assert.calledOnce(fetchStub);
+          assert.equal(Client.sentCommands.size, 0);
+        });
+
+        it("sends the command again when the page takes another seal", async () => {
+          Hologram.dataLayer.saved.callsFake(async () => {
+            globalThis.Hologram.pageUserSeal = "seal-2";
+          });
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledOnce(Hologram.dataLayer.saved);
+          sinon.assert.notCalled(reloadStub);
+          sinon.assert.calledTwice(fetchStub);
+
+          assert.equal(
+            fetchStub.secondCall.args[1].headers["X-Hologram-User-Seal"],
+            "seal-2",
+          );
+        });
+
+        // It can't go a third time, and would report a failure only because of the wait.
+        it("reloads for the command sent again even when the page takes another seal", async () => {
+          let seal = 1;
+
+          Hologram.dataLayer.saved.callsFake(async () => {
+            seal += 1;
+            globalThis.Hologram.pageUserSeal = `seal-${seal}`;
+          });
+
+          fetchStub
+            .onSecondCall()
+            .resolves(refused({"hologram-user-changed": "true"}));
+
+          await Client.sendCommand(command);
+
+          sinon.assert.calledTwice(Hologram.dataLayer.saved);
+          sinon.assert.calledTwice(fetchStub);
+          sinon.assert.calledOnce(reloadStub);
+        });
       });
 
       // The refusal is about the seal the command went with, not the one the page holds now, which

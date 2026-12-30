@@ -103,8 +103,9 @@ export default class Writes {
   // sender (see Sse.connect) can be the one the recovery waits for, and both go on once that time is
   // over.
   //
-  // The page doesn't reload while this tab holds writes only in its memory, which the reload would
-  // lose. The refusal is "failed" then.
+  // The page reloads once the store holds what this tab wrote, or after a deadline (see
+  // DataLayer.saved). It doesn't reload while the tab holds writes and has no store, whoever made
+  // them, since the reload could lose them. The refusal is "failed" then.
   //
   // A 400 is different again - it means this client built a malformed envelope, which is a bug in
   // the framework rather than an answer about the writes, so it is raised loudly.
@@ -169,7 +170,7 @@ export default class Writes {
           sentToken,
           mayRecover,
           sentSeal,
-          !Hologram.dataLayer?.holdsUnsentWrites(),
+          () => !Hologram.dataLayer?.holdsWritesWithNoStore(),
         );
 
         return {httpStatus: 403, refusal, status: "failed"};

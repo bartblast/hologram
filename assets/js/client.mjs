@@ -453,8 +453,8 @@ export default class Client {
   // A command the CSRF check refused because the browser moved to another session of the same user,
   // which another tab loading at the same time can cause, is sent once more after the tab takes the
   // session's token and reattaches its stream under it (see #recoverToken). One whose browser moved
-  // to another user reloads the page instead, so a command never runs as someone else than the user
-  // the page shows.
+  // to another user reloads the page instead, once this tab's writes are saved, so a command never
+  // runs as someone else than the user the page shows.
   //
   // A redirect the reply carries, which the command's middleware ended it with, is followed only
   // when no navigation began since the command was sent, so that what the visitor did last is what
@@ -538,7 +538,7 @@ export default class Client {
   // moves the tab onto that session as a refused command does (see #recoverToken), and answers null,
   // so that LazyQueries asks again: the stream reattached under the session starts a sync session
   // of its own, which is asked for everything. One whose browser moved to another user reloads the
-  // page, and answers null too.
+  // page once this tab's writes are saved, and answers null too.
   static async sendSyncOps(token, {number, replaces}, ops) {
     const controller = new AbortController();
 
@@ -593,7 +593,13 @@ export default class Client {
         return response.status;
       }
 
-      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+      refusal = await $.#readRefusal(
+        response,
+        sentToken,
+        true,
+        sentSeal,
+        identity,
+      );
 
       if (refusal === null) {
         return response.status;
@@ -623,14 +629,15 @@ export default class Client {
   // with (see #readRefusal), "reloading" when the browser moved to another user and the page
   // reloads, and "failed" for any other refusal. Only the first refusal of a request may
   // recover: mayRecover is false for the reply to one sent again, which answers "failed" unless it
-  // reloads. With mayReload false the page is left as it is when the browser moved to another user,
-  // and the answer is "failed", for a caller that would lose something to the reload.
+  // reloads. mayReload says whether the page may reload when the browser moved to another user, for a
+  // caller that could lose something to it: while it answers false, the page is left as it is and the
+  // answer is "failed". It's a function, since what it says can change while the page waits to reload.
   static async takeRefusal(
     response,
     sentToken,
     mayRecover,
     sentSeal,
-    mayReload = true,
+    mayReload = () => true,
   ) {
     let identity = null;
     let refusal = null;
@@ -638,9 +645,10 @@ export default class Client {
     try {
       identity = $.observeIdentity(response);
 
-      refusal = $.#readRefusal(
+      refusal = await $.#readRefusal(
         response,
         sentToken,
+        mayRecover,
         sentSeal,
         identity,
         mayReload,
@@ -749,7 +757,13 @@ export default class Client {
         );
 
       if (!response.ok) {
-        const refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+        const refusal = await $.#readRefusal(
+          response,
+          sentToken,
+          mayRecover,
+          sentSeal,
+          identity,
+        );
 
         if (refusal === $.#RELOADING) {
           return null;
@@ -798,13 +812,19 @@ export default class Client {
   // it moved to another session of the same user, and null for any other refusal. Takes the seal
   // the request went with and what observeIdentity answered for the reply.
   //
-  // The page reloads only while it still holds the seal the request was sent with. One mounted
-  // since, or told of its user by a reply since, holds another seal, which the refusal says nothing
-  // about: it can name the same user, each seal being encrypted anew, or the one the page acts for
-  // now. The request is sent once more with it then, for the server to answer for the page as it
-  // is, as a refusal to recover from with no token to take (see #recoverToken).
+  // The page reloads only if it still holds the seal the request was sent with when the refusal
+  // comes. One mounted since, or told of its user by a reply since, holds another seal, which the
+  // refusal says nothing about: it can name the same user, each seal being encrypted anew, or the
+  // one the page acts for now. The request is sent once more with it then, for the server to answer
+  // for the page as it is, as a refusal to recover from with no token to take (see #recoverToken).
   //
-  // With mayReload false nothing reloads, and a refusal that would is one of the others.
+  // It reloads once this tab's writes are in the store, which the reload would otherwise cut short,
+  // or after a deadline (see DataLayer.saved). The page is live through that wait and the store can
+  // fail during it, so the seal is compared and mayReload asked again after it. A link clicked during
+  // the wait loses to the reload unless its page is mounted by then. With mayRecover false the
+  // request can't go once more, so a seal that changed during the wait doesn't stop the reload: the
+  // request would fail only because of the wait. Where mayReload answers false nothing reloads, and
+  // a refusal that would is one of the others.
   //
   // A refusal to recover from names the identity the browser's session holds now, the server
   // having made the token for the session the request's cookie carried. Its tag is taken in even
@@ -814,23 +834,34 @@ export default class Client {
   // as made for another identity. The answer of the settlement already under way names the same
   // tag. The identity observeIdentity answered is updated to match, so that the stream catches up
   // with it at once (see catchUpIdentity).
-  static #readRefusal(
+  static async #readRefusal(
     response,
     sentToken,
+    mayRecover,
     sentSeal,
     identity,
-    mayReload = true,
+    mayReload = () => true,
   ) {
     if (response.status !== 403) {
       return null;
     }
 
     if (response.headers.get("hologram-user-changed") === "true") {
-      if (globalThis.Hologram.pageUserSeal !== sentSeal) {
+      const holdsSentSeal = () => globalThis.Hologram.pageUserSeal === sentSeal;
+
+      if (!holdsSentSeal()) {
         return {sentToken, token: null};
       }
 
-      if (!mayReload) {
+      if (mayReload()) {
+        await Hologram.dataLayer?.saved();
+      }
+
+      if (mayRecover && !holdsSentSeal()) {
+        return {sentToken, token: null};
+      }
+
+      if (!mayReload()) {
         return null;
       }
 

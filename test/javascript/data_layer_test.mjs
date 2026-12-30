@@ -2540,6 +2540,73 @@ describe("DataLayer", () => {
     });
   });
 
+  describe("holdsWritesWithNoStore()", () => {
+    let originalActorKey, originalMode;
+
+    const seal = () => {
+      Batches.open("todos");
+
+      Batches.current().append({
+        entity_id: "t1",
+        entity_type: "MyApp.Todo",
+        op: "delete",
+        stamp: 1,
+      });
+
+      return Batches.close();
+    };
+
+    beforeEach(() => {
+      originalActorKey = LocalDatabase.actorKey;
+      LocalDatabase.actorKey = "u1";
+
+      originalMode = Durability.mode;
+      Durability.mode = "memory";
+
+      Batches.reset();
+      sinon.stub(SyncStream, "scheduleRender");
+    });
+
+    afterEach(() => {
+      Batches.reset();
+      Durability.mode = originalMode;
+      LocalDatabase.actorKey = originalActorKey;
+    });
+
+    it("is false with no write", () => {
+      assert.isFalse(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is true for a write in the queue", () => {
+      seal();
+
+      assert.isTrue(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is false in a tab with a store", () => {
+      seal();
+      Durability.mode = "indexeddb";
+
+      assert.isFalse(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is true in a tab that holds its writes back or doesn't send", () => {
+      seal();
+      sinon.stub(SyncStream, "holdsWrites").returns(true);
+      sinon.stub(Tabs, "sends").returns(false);
+
+      assert.isTrue(DataLayer.holdsWritesWithNoStore());
+    });
+
+    it("is true for a write put aside for another user", () => {
+      seal();
+      Batches.releaseForeign("u2");
+
+      assert.equal(Batches.pendingCount(), 0);
+      assert.isTrue(DataLayer.holdsWritesWithNoStore());
+    });
+  });
+
   it("isSending()", () => {
     const isSending = sinon.stub(Batches, "isSending").returns(true);
 
