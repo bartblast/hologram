@@ -92,7 +92,8 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - Each stateful instance is initialized exactly once: `init/3` (props, component, server) runs when its lifecycle starts during server-side page rendering, `init/2` (props, component) when it is dynamically added to an already-loaded page. The one exception: when a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and each `init/3` that the second render reaches runs again.
 - `init/3` can return a `Component` struct, a `Server` struct, or a `{component, server}` tuple.
 - Both `init/3` and `init/2` are optional.
-- `put_action` and `put_command` work in both `init/3` and `init/2`, and `put_page` works in `init/2`. They take effect once the component is mounted in the browser. In `init/3`, use `put_command` only for slow work that should start after the page shows, and do everything else in `init/3` itself.
+- `put_action` and `put_command` work in both `init/3` and `init/2`, and `put_page` works in `init/2`. They take effect once the component is mounted in the browser. In `init/3`, use `put_command` only for slow loading that should start after the page shows, and load everything else in `init/3` itself.
+- **Never** act on the user's behalf in `init/3`, or in a command or action that it puts, such as by deleting a post or sending an email. They run on every page load, and another site can link to the page. Do it in a command the user triggers, like with a click or a form submit.
 - **Never** call `put_page` in `init/3` of a page, layout or component: it raises `Hologram.MisuseError`. Use `put_redirect` in the page's `init/3` or in middleware. If the page should show first, put an action that calls `put_page`.
 - Use `<slot />` for child content. **Not** `<:slot>` or `inner_block`.
 - Templates can be defined as a `template/0` function with `~HOLO` sigil, or in a colocated `.holo` file (same name, same directory).
