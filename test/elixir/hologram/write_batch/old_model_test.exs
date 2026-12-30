@@ -13348,6 +13348,8 @@ defmodule Hologram.WriteBatch.OldModelTest do
     base = Enum.reject(visit_base(), &(&1[:name] in [:area, :keeper, :title]))
     kind = visit_member(Stop, :kind, :string, default: "any")
     filled_later = change_attribute(Stop, :label, optional: false, backfill: "Filled")
+    computed = %Value{term: {:coalesce, [name: [:label], value: "Filled"]}}
+    computed_later = change_attribute(Stop, :label, optional: false, backfill: computed)
     linked = {"update", %{}}
 
     for {field, added, ops, given, second, made} <- [
@@ -13356,6 +13358,9 @@ defmodule Hologram.WriteBatch.OldModelTest do
            [{"create", %{"open" => true}}, linked]},
           # A later step fills one left empty.
           {:label, [], [filled_later], [open: {:value, true}], [],
+           [{"create", %{"label" => "Filled", "open" => true}}, linked]},
+          # So does one that reads the field it fills.
+          {:label, [], [computed_later], [open: {:value, true}], [],
            [{"create", %{"label" => "Filled", "open" => true}}, linked]},
           # No row is made for nothing else.
           {:label, [], [], [], [], []},

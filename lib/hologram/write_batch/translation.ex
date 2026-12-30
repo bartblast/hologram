@@ -3066,12 +3066,12 @@ defmodule Hologram.WriteBatch.Translation do
 
   defp batch_rows(walked), do: BatchRows.new(walked.writes, &unreadable(walked, &1))
 
-  defp fill_write({_entry, index} = write, walked, fill, context) do
-    {entry, _index} = write = refillable(write, walked, fill)
+  defp fill_write({_entry, index} = write, walked, fill, step_context) do
+    {{entry, _index} = write, read_context} = refillable(write, walked, fill, step_context)
 
     context =
       write_context(
-        %{context | superseded: left_out(walked, write, context)},
+        %{read_context | superseded: left_out(walked, write, read_context)},
         walked,
         write
       )
@@ -3107,14 +3107,22 @@ defmodule Hologram.WriteBatch.Translation do
     end
   end
 
-  # A row made for an update has nil in place of a value held back, which a later fill of nils fills.
-  defp refillable({%{"op" => "create"} = entry, key} = write, walked, %{nulls_only: true} = fill) do
+  # A row made for an update has nil in place of a value held back, which a later fill of nils fills. The fill reads
+  # the batch without the values held back, that nil included, so what it gives isn't made from one.
+  defp refillable(
+         {%{"op" => "create"} = entry, key} = write,
+         walked,
+         %{nulls_only: true} = fill,
+         context
+       ) do
     if held_back?(walked, key, fill.field),
-      do: {put_in(entry, ["new_data", fill.field], nil), key},
-      else: write
+      do:
+        {{put_in(entry, ["new_data", fill.field], nil), key},
+         %{context | batch: context.landing_batch, held_back: %{}}},
+      else: {write, context}
   end
 
-  defp refillable(write, _walked, _fill), do: write
+  defp refillable(write, _walked, _fill, context), do: {write, context}
 
   # A value that didn't settle its field can't settle one made from it either.
   defp put_settled(walked, index, field, {result, nil}),
