@@ -1759,7 +1759,8 @@ defmodule Hologram.Migration do
 
   # An op isn't told what surrounds it, but an alias reaches only the code of the scope it's declared
   # in, so each op declares one of its own, which tells at the end of the body where the op sits (see
-  # validate_no_control_flow!/1).
+  # validate_no_control_flow!/1). The name is built from a per-module counter, bounded by the source.
+  # sobelow_skip ["DOS.BinToAtom"]
   defp scope_mark(caller) do
     index =
       caller.module
