@@ -852,38 +852,63 @@ defmodule Hologram.Controller do
 
   Answers 403 when the request doesn't carry the token of its instance (see
   `Hologram.Realtime.InstanceToken`).
+
+  A request with no session is answered 401, except one that comes with an empty session and the
+  user seal of a visitor with no session entries (see `Hologram.Runtime.Session.seal_user/1`). That
+  one starts a session, so that a visitor's tab whose browser lost its session gets its stream and
+  can send its writes. A sign-in answered while such a handshake is on its way is replaced by it.
   """
   @spec handle_sse_handshake_request(Plug.Conn.t()) :: Plug.Conn.t()
   def handle_sse_handshake_request(initial_conn) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    case Session.get_session_id(conn) do
-      nil ->
-        conn
-        |> Plug.Conn.send_resp(401, "Unauthorized")
-        |> Plug.Conn.halt()
-
-      session_id ->
-        case read_payload(conn, :receipts, &is_binary/1) do
-          {:ok, payload} -> handle_sse_handshake_payload(conn, session_id, payload)
-          :error -> send_text(conn, 400, "Bad Request")
-        end
+    # The seal is checked before the payload is read, so that a request with neither a session nor a
+    # seal that lets it start one costs next to nothing.
+    if Session.get_session_id(conn) || may_start_visitor_session?(conn) do
+      case read_payload(conn, :receipts, &is_binary/1) do
+        {:ok, payload} -> handle_sse_handshake_payload(conn, payload)
+        :error -> send_text(conn, 400, "Bad Request")
+      end
+    else
+      conn
+      |> Plug.Conn.send_resp(401, "Unauthorized")
+      |> Plug.Conn.halt()
     end
   end
 
   # Not compared with the identity the registry holds, since a tab reconnects with a handshake after
   # its session changed too.
-  defp handle_sse_handshake_payload(conn, session_id, payload) do
+  defp handle_sse_handshake_payload(conn, payload) do
     instance_token = Map.get(payload, "instance_token")
 
     if InstanceToken.valid?(instance_token, payload.instance_id) do
-      answer_sse_handshake(conn, session_id, payload)
+      session_started? = Session.get_session_id(conn) == nil
+      conn_with_session = if session_started?, do: start_handshake_session(conn), else: conn
+
+      answer_sse_handshake(conn_with_session, payload, session_started?)
     else
       forbid(conn, "SSE handshake instance token check failed")
     end
   end
 
-  defp answer_sse_handshake(conn, session_id, payload) do
+  # The CSRF token goes in with the session: the tab's next write, sent with the token of the session
+  # it lost, is then refused with this one's and writes no session of its own.
+  defp start_handshake_session(conn) do
+    {conn_with_csrf_token, _tokens} = CSRFProtection.ensure_tokens(conn)
+
+    Session.init(conn_with_csrf_token)
+  end
+
+  # Whether the page that sent the request acts for a visitor with no session entries, whom a new
+  # session stands for as well as the lost one did. It can't stand for a signed-in user, or for a
+  # visitor the app kept something about.
+  defp may_start_visitor_session?(conn) do
+    Plug.Conn.get_session(conn) == %{} and
+      Session.compare_user_seal(conn, get_user_seal(conn)) == :same_user
+  end
+
+  defp answer_sse_handshake(conn, payload, session_started?) do
+    session_id = Session.get_session_id(conn)
     current_user_id = Session.get_user_id(conn)
 
     %{instance_id: instance_id, receipts: receipts} = payload
@@ -924,7 +949,9 @@ defmodule Hologram.Controller do
           sessionReplica: %{
             id: session_replica_id,
             token: ReplicaIdentity.issue(session_replica_id, session_id, current_user_id)
-          }
+          },
+          # The client asks for a session again only once it knows that the browser kept this one.
+          sessionStarted: session_started?
         },
         payload,
         session_id,
@@ -2365,13 +2392,10 @@ defmodule Hologram.Controller do
   defp refuse_csrf(conn, came_with_session?) do
     Logger.warning("CSRF token validation failed")
 
-    seal =
-      case Plug.Conn.get_req_header(conn, "x-hologram-user-seal") do
-        [seal | _rest] -> seal
-        [] -> nil
-      end
-
-    comparison = if came_with_session?, do: Session.compare_user_seal(conn, seal), else: :invalid
+    comparison =
+      if came_with_session?,
+        do: Session.compare_user_seal(conn, get_user_seal(conn)),
+        else: :invalid
 
     conn =
       case comparison do
@@ -2410,6 +2434,14 @@ defmodule Hologram.Controller do
     case Plug.Conn.get_session(conn, CSRFProtection.session_key()) do
       token when is_binary(token) -> {:ok, token}
       _fallback -> :error
+    end
+  end
+
+  # The seal of the user the page that sent the request acts for (see Session.seal_user/1).
+  defp get_user_seal(conn) do
+    case Plug.Conn.get_req_header(conn, "x-hologram-user-seal") do
+      [seal | _rest] -> seal
+      [] -> nil
     end
   end
 
