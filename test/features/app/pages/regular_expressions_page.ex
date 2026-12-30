@@ -84,6 +84,16 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       |> wrap_term()
       |> Regex.compile!()
 
+    runtime_skipped_start =
+      "(*COMMIT)a"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_skipped_start_inside_line =
+      ".*?(*THEN)b"
+      |> wrap_term()
+      |> Regex.compile!()
+
     too_large_limit = wrap_term("(*LIMIT_MATCH=4294967296)a")
 
     result = [
@@ -95,6 +105,10 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.run(runtime_then_after_group, "abc"),
       Regex.run(~r/(*NOTEMPTY)a*?/, "a"),
       Regex.run(runtime_notempty, "a"),
+      Regex.run(~r/(*COMMIT)a/, "ba"),
+      Regex.run(runtime_skipped_start, "ba"),
+      Regex.run(~r/.*?(*THEN)b/, "ab"),
+      Regex.run(runtime_skipped_start_inside_line, "ab"),
       Regex.compile(too_large_limit)
     ]
 
