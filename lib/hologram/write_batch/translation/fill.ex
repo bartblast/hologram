@@ -121,29 +121,33 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # other row's fill may read, as the batch right before the op spells them. The unreadable fields are those
   # of the write whose values can't be known: one a fill couldn't give it, and one holding a value no cast
   # took, which is also there as uncast when that's all that is wrong with it. The superseded fields are
-  # those no fill gave the write's row, as a newer edit had replaced what they'd be made from. The log is
-  # nil when no step deletes a field an update of the batch sets, or one of another row that a fill reads
-  # with logs_elsewhere? set, or when its point can't be read in the oplog, and in the last way a write is
-  # rewritten. The logs_elsewhere? flag says whether a fill of the write that doesn't settle reads the log
-  # for the fields of other rows, and the step is how many steps lead to the model. The logged fields are, by
-  # the key of the write holding them, those a fill made from what the log says, as the batch right before
-  # the op spells them, and the kept_out ones, given the same way, are those the fills of the write may not
-  # read: those of the batch's other writes when it goes without copies, and its own too when a value is
-  # checked for being made from the log. The logged_types are the logged fields again, each with the label
-  # of its type. The mark? flag says whether one made is checked so. The write settles when it's an update
-  # of the batch's own whose own field is filled. The fields given as as_filled are those an earlier
-  # translation of the batch settled in its row, under their current names. The settled fields are, by the
-  # key of the write a fill gave them, those winning over the revision the row holds, and the unsettled ones
-  # those any other fill gave a value.
+  # those no fill gave the write's row, as a newer edit had replaced what they'd be made from. The held back
+  # fields are, by the key of the write holding them, those that won't land for that reason, though the other
+  # fills may read them, as the batch right before the op spells them, and the landing batch is the batch's rows
+  # without them. The log is nil when no step deletes a field an update of the batch sets, or one of another
+  # row that a fill reads with logs_elsewhere? set, or when its point can't be read in the oplog, and in the
+  # last way a write is rewritten. The logs_elsewhere? flag says whether a fill of the write that doesn't
+  # settle reads the log for the fields of other rows, and the step is how many steps lead to the model. The
+  # logged fields are, by the key of the write holding them, those a fill made from what the log says, as the
+  # batch right before the op spells them, and the kept_out ones, given the same way, are those the fills of
+  # the write may not read: those of the batch's other writes when it goes without copies, and its own too
+  # when a value is checked for being made from the log. The logged_types are the logged fields again, each
+  # with the label of its type. The mark? flag says whether one made is checked so. The write settles when
+  # it's an update of the batch's own whose own field is filled. The fields given as as_filled are those an
+  # earlier translation of the batch settled in its row, under their current names. The settled fields are,
+  # by the key of the write a fill gave them, those winning over the revision the row holds, and the
+  # unsettled ones those any other fill gave a value.
   @type context :: %{
           actor_id: Entity.id() | nil,
           as_filled: list(String.t()),
           batch: BatchRows.t(),
           current: %{atom => any},
           entity: module,
+          held_back: %{BatchRows.key() => MapSet.t(field)},
           hidden: %{BatchRows.key() => MapSet.t(field)},
           index: BatchRows.key() | nil,
           kept_out: %{BatchRows.key() => MapSet.t(field)},
+          landing_batch: BatchRows.t(),
           later: list(History.step()),
           log: Past.log() | nil,
           logged: %{BatchRows.key() => MapSet.t(field)},
@@ -496,6 +500,60 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   def read_fields(_fill, _context), do: []
 
   @doc """
+  Returns whether the value the given fill gives the write without the oplog is made from one that a newer edit
+  had replaced, by the log of the context. It is too when the fill gives none with the log, as it reads such a
+  value of another row. With it come the fields of the write's row whose values such an edit had replaced, each
+  with the key of the write setting it.
+  """
+  @spec outdated(t, map, context) :: {boolean, list({String.t(), BatchRows.key()})}
+  def outdated(fill, entry, context) do
+    {result, replaced, _settled} =
+      value(fill, entry, %{context | logs_elsewhere?: false, mark?: false, settles?: false})
+
+    new_data = part(entry, "new_data")
+
+    # The value of another write of the row isn't read where this one sets the field too.
+    outdated? =
+      (result == :skip and filled_without_log?(fill, entry, context)) or
+        Enum.any?(replaced, fn {field, index} ->
+          index == context.index or not is_map_key(new_data, field)
+        end)
+
+    {outdated?, replaced}
+  end
+
+  @doc """
+  Returns whether the value the given fill gives the write is made from a field held back: the fill reads one
+  of the write itself, or gives another value, or none, for the batch without those of its writes. A stored value
+  one of them loses to is read either way, so it makes no difference.
+  """
+  @spec reads_held_back?(t, map, context) :: boolean
+  def reads_held_back?(_fill, _entry, %{held_back: held_back}) when held_back == %{}, do: false
+
+  def reads_held_back?(fill, entry, context) do
+    own = Map.get(context.held_back, context.index, MapSet.new())
+    context = %{context | mark?: false, settles?: false}
+
+    reads_own? =
+      fill
+      |> read_fields(context)
+      |> Enum.any?(&(&1 in own))
+
+    given = plain_value(fill, entry, context)
+
+    given != nil and
+      (reads_own? or
+         plain_value(fill, entry, %{context | batch: context.landing_batch}) != given)
+  end
+
+  defp plain_value(fill, entry, context) do
+    case value(fill, entry, context) do
+      {{:ok, value, _read, _hidden?, _logged?}, _replaced, _settled} -> {:ok, value}
+      _none -> nil
+    end
+  end
+
+  @doc """
   Returns whether the given fill reads a superseded field of the context.
   """
   @spec reads_superseded?(t, context) :: boolean
@@ -675,7 +733,11 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
-  defp filled_without_log?(fill, entry, context),
+  @doc """
+  Returns whether the given fill gives the write a value when it doesn't read the oplog.
+  """
+  @spec filled_without_log?(t, map, context) :: boolean
+  def filled_without_log?(fill, entry, context),
     do: is_tuple(value_without_log(fill, entry, context))
 
   defp value_without_log(fill, entry, context) do

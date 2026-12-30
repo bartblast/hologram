@@ -90,6 +90,40 @@ defmodule Hologram.WriteBatch.Translation.BatchRows do
     for {{^label, id}, [life | _earlier]} <- rows, do: {id, life}
   end
 
+  @doc """
+  Returns the given rows without the given fields, held by the key of the write they're taken from: a create is
+  left with nil for one, an update without it, and a link with its relationship among them is no change of its row.
+  """
+  @spec without(t, %{key => MapSet.t(String.t() | {:links, String.t()})}) :: t
+  def without(rows, fields_by_key) when fields_by_key == %{}, do: rows
+
+  def without(rows, fields_by_key) do
+    Map.new(rows, fn {row, lives} -> {row, Enum.map(lives, &life_without(&1, fields_by_key))} end)
+  end
+
+  defp life_without(life, fields_by_key) do
+    changes =
+      for {entry, key, unreadable} <- life.changes,
+          fields = Map.get(fields_by_key, key, MapSet.new()),
+          {:links, entry["relationship"]} not in fields,
+          do: {entry_without(entry, fields), key, unreadable}
+
+    %{life | changes: changes}
+  end
+
+  defp entry_without(%{"new_data" => %{} = new_data} = entry, fields) do
+    {taken, left} = Map.split(new_data, MapSet.to_list(fields))
+
+    if entry["op"] == "create",
+      do: %{
+        entry
+        | "new_data" => Map.merge(left, Map.new(taken, fn {name, _value} -> {name, nil} end))
+      },
+      else: %{entry | "new_data" => left}
+  end
+
+  defp entry_without(entry, _fields), do: entry
+
   defp untouched, do: %{base: :rest, changes: [], gone: false}
 
   # A cancel carries no value, and one of a row gone already is applied as nothing, so it is no change
