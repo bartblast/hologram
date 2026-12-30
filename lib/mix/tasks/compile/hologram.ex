@@ -667,7 +667,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       # What the chunks hold is derived from the graph alone, since the graph holds every struct
       # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
       # graph as it was keeps it. With no chunk state kept (after a change of the bundle inputs, or
-      # after a compile that failed while bundling) it is derived again.
+      # when the compile started from a build dir with no compile state it can use) it is derived
+      # again.
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and

@@ -3594,7 +3594,8 @@ defmodule Hologram.Compiler do
       `:relist_all?`. A kept page it has no list for is rebuilt then.
     * `:pending_pages` - the pages an earlier compile left unbuilt (see
       `Hologram.Compiler.Cache.put_pending_pages/1`); they are rebuilt whether or not the edit reaches
-      them. Defaults to none.
+      them. It can also hold removed pages that haven't been reported yet, which match none of the
+      given pages. Defaults to none.
     * `:reaching_modules` - the modules whose JavaScript can differ from what the kept bundles hold:
       the ones that reach the changed ones, from
       `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the ones whose waiting functions or
