@@ -261,6 +261,7 @@ export default class RegexInterpreter {
 
     const subroutines = new Map([[0, {flags: patternFlags, node: ast}]]);
     const assertionAccepts = new Set();
+    let hasNamedSkip = false;
     let hasSubroutine = false;
     let hasThen = false;
     let isInAssertion = false;
@@ -346,6 +347,7 @@ export default class RegexInterpreter {
           return flags;
 
         case "verb":
+          hasNamedSkip ||= node.verb === "skip" && node.name !== null;
           hasThen ||= node.verb === "then";
 
           if (node.verb === "accept" && isInAssertion) {
@@ -365,6 +367,7 @@ export default class RegexInterpreter {
     return {
       addresses: hasThen ? $.#numberNodes(ast) : null,
       assertionAccepts,
+      hasNamedSkip,
       hasSubroutine,
       hasThen,
       looksBehindInLookbehind,
@@ -526,12 +529,14 @@ export default class RegexInterpreter {
 
     // PCRE2 passes over the starts where no match can begin before it counts any step or
     // runs any call. That shows only when a limit is given, when a match can reach the default
-    // one, see putRiskyLength(), or when a call at such a start would end the search with
-    // a recursion loop, like the one of (?=(a|(?1)c))a on "ba". With firstline it does that
-    // only up to the first newline, which is always tried.
+    // one, see putRiskyLength(), when a call at such a start would end the search with
+    // a recursion loop, like the one of (?=(a|(?1)c))a on "ba", or when there's a named (*SKIP),
+    // since a failed start resets the number of ignored ones and a start passed over doesn't.
+    // With firstline it does that only up to the first newline, which is always tried.
     const skipsStarts =
       (hasLimit ||
         patternData.hasSubroutine ||
+        patternData.hasNamedSkip ||
         subject.length >= settings.riskyLength) &&
       opts.no_start_optimize !== true &&
       settings.noStartOptimize !== true;

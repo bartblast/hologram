@@ -2437,6 +2437,17 @@ describe("RegexInterpreter", () => {
         ]);
       });
 
+      it("goes on ignoring as many past the starts that PCRE2 passes over", () => {
+        const source = "[\\t-\\f](*SKIP:x)z|[\\t-\\f]b";
+        const subject = "a\r\nc\r\nb";
+        const opts = {newline: "crlf"};
+
+        assertMatches([
+          [source, subject, [5, 7], opts],
+          [source, subject, null, {...opts, no_start_optimize: true}],
+        ]);
+      });
+
       it("ignores none at the start after one that fails", () => {
         assertMatches([["a(*SKIP:x)b|c(*:x)d(*SKIP:x)z|cd", "acd", null]]);
       });
