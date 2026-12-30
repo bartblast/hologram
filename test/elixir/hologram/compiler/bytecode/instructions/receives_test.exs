@@ -674,6 +674,59 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     end
   end
 
+  describe "erlang:garbage_collect/1,2" do
+    @describetag :tmp_dir
+
+    test "answers for a live process, one that has ended and the caller", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_garbage_collect).
+      -export([f/1]).
+      f(Options) ->
+        self() ! before,
+        Live = spawn(fun() -> receive stop -> ok end end),
+        Dead = spawn(fun() -> receive stop -> ok end end),
+        Monitor = erlang:monitor(process, Dead),
+        Dead ! stop,
+        receive {'DOWN', Monitor, process, Dead, normal} -> ok end,
+        Results = [{erlang:garbage_collect(Pid), collect(Pid, Options)}
+                   || Pid <- [Live, Dead, self()]],
+        IsAlive = is_process_alive(Live),
+        Live ! stop,
+        {Results, IsAlive, receive M -> M end, receive M2 -> M2 after 0 -> none end}.
+      collect(Pid, Options) ->
+        case erlang:garbage_collect(Pid, Options) of
+          async -> receive {garbage_collect, Id, Result} -> {async, Id, Result} end;
+          Result -> Result
+        end.
+      """
+
+      calls =
+        for options <- [
+              [],
+              [type: :major],
+              [type: :minor],
+              [async: {:id, 1}],
+              [async: 1, type: :minor]
+            ],
+            do: {:f, [options]}
+
+      {:erlang, binary, _file} = :code.get_object_code(:erlang)
+      beam_file = BeamFile.read(binary)
+
+      # Only the functions the calls run, so they don't replace the hand ports of the others.
+      functions =
+        Enum.filter(
+          beam_file.functions,
+          &({&1.name, &1.arity} in [garbage_collect: 1, garbage_collect: 2, get_gc_opts: 2])
+        )
+
+      assert run_js(compile_erlang(source), calls, tmp_dir,
+               other_modules: [%{beam_file | functions: functions}],
+               pausable: :all
+             ) == run_beam(compile_erlang(source), calls)
+    end
+  end
+
   describe "erlang:hibernate/0" do
     @describetag :tmp_dir
 
