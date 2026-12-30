@@ -1011,27 +1011,126 @@ defmodule Hologram.Migration.Generator do
     early_blocks = for {block, _late} <- splits, not empty_block?(block), do: block
     fill_blocks = for {_early, block} <- splits, not empty_block?(block), do: block
 
-    {plain_blocks, early_blocks, order_blocks(fill_blocks)}
+    {plain_blocks, early_blocks, order_blocks(fill_blocks, path_reads(plan))}
   end
 
   # A create backfill gives its target's members, so the target's block comes above. One reading
   # through a to-one needs its target as it was, so the target's block comes below.
-  defp order_blocks([]), do: []
+  defp order_blocks([], _path_reads), do: []
 
   # With every block left needing another, the next one is in a cycle that needs none outside it, so
   # only blocks that need each other both ways are out of place.
-  defp order_blocks(blocks) do
+  defp order_blocks(blocks, path_reads) do
     needs = Map.new(blocks, &{elem(&1, 1), needed_types(&1, blocks)})
 
     next =
       Enum.find(blocks, &(needs[elem(&1, 1)] == [])) ||
-        Enum.find(blocks, fn {:block, entity_type, _ops, _questions} ->
+        blocks
+        |> Enum.find(fn {:block, entity_type, _ops, _questions} ->
           needs
           |> reachable_types(entity_type)
           |> Enum.all?(&(entity_type in reachable_types(needs, &1)))
         end)
+        |> make_way(blocks, path_reads)
 
-    [next | order_blocks(List.delete(blocks, next))]
+    [next | order_blocks(List.delete(blocks, next), path_reads)]
+  end
+
+  # The block that goes first in place of the given one, picked from a cycle. A temporary to-one's
+  # create is refused when it gives a link back that its target only gets below, so the target's block
+  # goes above it when it can, with what has to stand above that one before it. Otherwise the given
+  # block stays first.
+  defp make_way({:block, entity_type, _ops, _questions} = block, blocks, path_reads) do
+    late_links = for block <- blocks, name <- late_links(block), do: {elem(block, 1), name}
+
+    late_values =
+      for block <- blocks, name <- late_values(block, path_reads), do: {elem(block, 1), name}
+
+    above =
+      Map.new(blocks, fn block ->
+        {elem(block, 1), late_targets(block, late_links ++ late_values) ++ readers(block, blocks)}
+      end)
+
+    first_type =
+      block
+      |> late_targets(late_links)
+      |> Enum.find_value(entity_type, &topmost_type(&1, above, [entity_type]))
+
+    List.keyfind!(blocks, first_type, 1)
+  end
+
+  # The type to write first for the given one to stand with its temporary to-ones' creates and the
+  # paths reading it working: itself, or one of those that have to stand above it. Nil when one of
+  # them has to stand below a type waiting for it.
+  defp topmost_type(entity_type, above, waiting_types) do
+    waiting_types = [entity_type | waiting_types]
+
+    if Enum.any?(above[entity_type], &(&1 in waiting_types)) do
+      nil
+    else
+      topmost_types = Enum.map(above[entity_type], &topmost_type(&1, above, waiting_types))
+
+      if nil in topmost_types, do: nil, else: List.first(topmost_types, entity_type)
+    end
+  end
+
+  # The types that temporary to-ones' creates in the block make rows of, giving one of the late
+  # members, each as its type and name.
+  defp late_targets({:block, _entity_type, _ops, questions}, late_members) do
+    for question <- questions,
+        %{value: {:create, pairs}, later_ops: [_op | _ops]} = move <-
+          Map.get(question, :moves, []),
+        Enum.any?(pairs, fn {name, _field} -> {move.target, name} in late_members end),
+        do: move.target
+  end
+
+  # The to-ones that point to their target only in the block itself: the added ones, and those whose
+  # change of target waits for an answer. Any other change of target goes above a create giving it,
+  # but for a to-many narrowing to a to-one, which is refused wherever it stands.
+  defp late_links({:block, _entity_type, ops, questions}) do
+    withheld_ops = Enum.flat_map(questions, & &1.withheld_ops)
+
+    added = for %{op: :add_relationship, name: name} <- ops ++ withheld_ops, do: name
+
+    retargeted =
+      for %{op: :update_relationship, name: name, changes: changes} <- withheld_ops,
+          Keyword.has_key?(changes, :type),
+          do: name
+
+    added ++ retargeted
+  end
+
+  # The attributes that take what a create gives only in the block itself: the added ones, and those
+  # whose new type or enum values can't go above the create, as they wait for an answer or a suggested
+  # path reads the attribute.
+  defp late_values({:block, entity_type, ops, questions}, path_reads) do
+    withheld_ops = Enum.flat_map(questions, & &1.withheld_ops)
+
+    added = for %{op: :add_attribute, name: name} <- ops ++ withheld_ops, do: name
+
+    changed =
+      for op <- ops ++ withheld_ops,
+          name = changed_value(op),
+          op in withheld_ops or {entity_type, name} in path_reads,
+          do: name
+
+    added ++ changed
+  end
+
+  defp changed_value(%{op: :add_enum_value, attribute: name}), do: name
+
+  defp changed_value(%{op: :update_attribute, name: name, changes: changes}) do
+    if Keyword.has_key?(changes, :type), do: name
+  end
+
+  defp changed_value(_op), do: nil
+
+  # The types whose suggested paths read the block's type, among the given ones.
+  defp readers({:block, entity_type, _ops, _questions}, blocks) do
+    for {:block, other_type, _other_ops, questions} <- blocks,
+        other_type != entity_type,
+        {:path, entity_type} in all_move_ends(questions),
+        do: other_type
   end
 
   # The types whose blocks, among the given ones, the block comes below.

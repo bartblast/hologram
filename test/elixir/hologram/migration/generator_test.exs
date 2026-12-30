@@ -1402,6 +1402,130 @@ defmodule Hologram.Migration.GeneratorTest do
             "    delete_relationship :tmp_trip\n"}
        ]}
 
+    # The source gains no to-one, so its create stands on a temporary one, and its target only gets the
+    # to-one it gives in its own block, which comes above whatever the types are called.
+    temporary_link_cases =
+      for {source, target, target_name, label} <- [
+            {MyApp.Trip, MyApp.Zone, "zone", "sorting after it"},
+            {MyApp.Zone, MyApp.Trip, "trip", "sorting before it"}
+          ] do
+        temporary = "tmp_#{target_name}"
+
+        {"an extract through a temporary to-one into a target #{label}, with one the other way",
+         "extract_temporary_to_#{target_name}",
+         [
+           """
+           create_entity_type #{inspect(source)} do
+             add_attribute :city, :string
+             add_attribute :m, :string, optional: true
+           end
+
+           create_entity_type #{inspect(target)} do
+             add_attribute :city, :string, optional: true
+             add_attribute :m, :string, optional: true
+           end
+           """
+         ],
+         %{
+           source => %{attributes: [{:m, :string, [optional: true]}]},
+           target => %{
+             attributes: [{:city, :string, [optional: true]}],
+             relationships: [{:back, source, [optional: true]}]
+           }
+         },
+         [
+           "    add_relationship :back, #{inspect(source)}, optional: true\n" <>
+             "    delete_attribute :m\n  end\n\n" <>
+             "  update_entity_type #{inspect(source)} do\n"
+         ],
+         [
+           {"resolve! :move, attributes: [:m], to: #{inspect(source)}\n", ""},
+           {"    add_relationship :back, #{inspect(source)}, optional: true\n",
+            "    add_relationship :back, #{inspect(source)}, optional: true, " <>
+              "backfill: create(m: m)\n"},
+           {"resolve! :move, attributes: [:city], to: #{inspect(target)}\n",
+            "add_relationship :#{temporary}, #{inspect(target)}, optional: true, " <>
+              "backfill: create(city: city, back_id: id)\n" <>
+              "    delete_relationship :#{temporary}\n"}
+         ]}
+      end
+
+    # Zone's :boss only points to Trip once the fill question is answered, so it can't go above.
+    temporary_withheld_case =
+      {"an extract through a temporary to-one into a target whose to-one turns required pointing back at the source, with one the other way",
+       "extract_temporary_withheld",
+       [
+         """
+         create_entity_type MyApp.Order
+
+         create_entity_type MyApp.Trip do
+           add_attribute :city, :string
+           add_attribute :m, :string, optional: true
+         end
+
+         create_entity_type MyApp.Zone do
+           add_attribute :city, :string, optional: true
+           add_attribute :m, :string, optional: true
+           add_relationship :boss, MyApp.Order, optional: true
+         end
+         """
+       ],
+       %{
+         MyApp.Order => %{},
+         MyApp.Trip => %{attributes: [{:m, :string, [optional: true]}]},
+         MyApp.Zone => %{
+           attributes: [{:city, :string, [optional: true]}],
+           relationships: [{:boss, MyApp.Trip, []}]
+         }
+       }, [],
+       [
+         {"resolve! :fill, attributes: [:boss]",
+          "update_relationship :boss, type: MyApp.Trip\n" <>
+            "    update_relationship :boss, optional: false, backfill: create(m: m)"},
+         {"resolve! :move, attributes: [:city], to: MyApp.Zone\n",
+          "add_relationship :tmp_zone, MyApp.Zone, optional: true, " <>
+            "backfill: create(city: city, boss_id: id)\n" <>
+            "    delete_relationship :tmp_zone\n"}
+       ]}
+
+    # Zone's :boss goes above Trip's create, and Trip's path reads the :n Zone loses, so Trip's block
+    # stays above Zone's.
+    temporary_read_case =
+      {"an extract through a temporary to-one into a target a merge reads",
+       "extract_temporary_read",
+       [
+         """
+         create_entity_type MyApp.Order
+
+         create_entity_type MyApp.Zone do
+           add_attribute :n, :string
+           add_attribute :p, :string, optional: true
+           add_relationship :boss, MyApp.Order
+         end
+
+         create_entity_type MyApp.Trip do
+           add_attribute :p, :string
+           add_relationship :zone, MyApp.Zone, optional: true
+         end
+         """
+       ],
+       %{
+         MyApp.Order => %{},
+         MyApp.Trip => %{attributes: [{:n, :string, [optional: true]}]},
+         MyApp.Zone => %{
+           attributes: [{:p, :string, [optional: true]}],
+           relationships: [{:boss, MyApp.Trip, [optional: true]}]
+         }
+       }, ["  update_entity_type MyApp.Zone do\n    delete_attribute :n\n  end\nend\n"],
+       [
+         {"resolve! :attributes, deleted: [:p], added: [:n]",
+          "add_attribute :n, :string, optional: true, backfill: zone.n"},
+         {"resolve! :move, attributes: [:p], to: MyApp.Zone\n",
+          "add_relationship :tmp_zone, MyApp.Zone, optional: true, " <>
+            "backfill: create(p: p, boss_id: id)\n" <>
+            "    delete_relationship :tmp_zone\n    delete_attribute :p\n"}
+       ]}
+
     # Trip gives Zone's members values that can be nil, beside one that makes the row anyway.
     lifted_nil_cases = [
       {"an extract giving nils to attributes its target turns optional, with one the other way",
@@ -2103,7 +2227,10 @@ defmodule Hologram.Migration.GeneratorTest do
               lifted_value_cases ++
               [lifted_two_creates_case] ++
               lifted_retarget_cases ++
-              [lifted_retarget_each_other_case] ++ lifted_nil_cases ++ lifted_ring_cases
+              [lifted_retarget_each_other_case] ++
+              temporary_link_cases ++
+              [temporary_withheld_case, temporary_read_case] ++
+              lifted_nil_cases ++ lifted_ring_cases
         ] do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
@@ -2786,6 +2913,45 @@ defmodule Hologram.Migration.GeneratorTest do
 
       assert below =~ "backfill: create(city: city)"
       refute below =~ "trip_id:"
+    end
+
+    test "keeps a type a path reads below the reader, whose temporary to-one's create needs a to-one added there" do
+      opts = opts!("temporary_read_added")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Zone do
+             add_attribute :n, :string
+             add_attribute :p, :string, optional: true
+           end
+
+           create_entity_type MyApp.Trip do
+             add_attribute :p, :string
+             add_relationship :zone, MyApp.Zone, optional: true
+           end
+           """}
+        ])
+
+      current =
+        model(%{
+          MyApp.Trip => %{attributes: [{:n, :string, [optional: true]}]},
+          MyApp.Zone => %{
+            attributes: [{:p, :string, [optional: true]}],
+            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+          }
+        })
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      draft = File.read!(path)
+
+      assert [above, _below] =
+               String.split(draft, "    add_relationship :trip, MyApp.Trip, optional: true\n")
+
+      assert above =~ "backfill: zone.n"
+      assert above =~ "add_relationship :tmp_zone, MyApp.Zone, optional: true, backfill: create("
     end
 
     test "lifts nothing over a nil given by a create that leaves out its link back" do
@@ -5471,6 +5637,105 @@ defmodule Hologram.Migration.GeneratorTest do
       assert trip =~ "# Write what the create needs of MyApp.Zone above it.\n"
       refute rendered =~ "Write what takes away what it reads"
       refute zone =~ "Write what the create needs"
+    end
+
+    # Each type is given as its attributes and to-ones before the file and after it. An attribute moves
+    # to the type gaining it, through a to-one the source gains, a to-one it loses, or a temporary one.
+    for {label, types, order} <- [
+          # Address, Carrier and Depot each make rows of the next through a temporary to-one, so none of
+          # them can go first with its create standing. Trip and Zone need only each other.
+          {"keeps the first block of a cycle when only one of another cycle could go above it",
+           %{
+             MyApp.Address => {[:a], [], [:c], [depot: MyApp.Depot]},
+             MyApp.Carrier => {[:b], [], [:a], [address: MyApp.Address]},
+             MyApp.Depot => {[:c], [], [:b], [carrier: MyApp.Carrier]},
+             MyApp.Trip => {[:d], [], [:e], [zone: MyApp.Zone]},
+             MyApp.Zone => {[:e], [], [:d], [trip: MyApp.Trip]}
+           }, ~w(Address Depot Carrier Trip Zone)},
+          # The same cycle, with Bus in it, which can go first but gets none of the creates standing.
+          {"keeps the first block of a cycle when the one that could go above it doesn't help its create",
+           %{
+             MyApp.Address => {[:a, :x], [], [:c, :y], [bus: MyApp.Bus, depot: MyApp.Depot]},
+             MyApp.Bus => {[:y], [], [:x], [address: MyApp.Address]},
+             MyApp.Carrier => {[:b], [], [:a], [address: MyApp.Address]},
+             MyApp.Depot => {[:c], [], [:b], [carrier: MyApp.Carrier]}
+           }, ~w(Address Bus Depot Carrier)},
+          # Address reads Zone, so Zone stays below its create wherever Trip goes.
+          {"keeps the first block of a cycle when it reads the target of its temporary to-one's create",
+           %{
+             MyApp.Address => {[:p, :q], [zone: MyApp.Zone], [:n, :r], [trip: MyApp.Trip]},
+             MyApp.Trip => {[:r], [], [:q], [address: MyApp.Address]},
+             MyApp.Zone => {[:n], [], [:p], [owner: MyApp.Address]}
+           }, ~w(Address Trip Zone)},
+          # Depot, the target, makes rows of Carrier through a temporary to-one, and reads it too.
+          {"keeps the first block of a cycle when the target's own create would be refused above it",
+           %{
+             MyApp.Address => {[:p], [], [:q], []},
+             MyApp.Carrier => {[:n, :s], [], [:r], [owner: MyApp.Depot]},
+             MyApp.Depot =>
+               {[:q, :r], [carrier: MyApp.Carrier], [:n, :p, :s], [address: MyApp.Address]}
+           }, ~w(Address Carrier Depot)},
+          # Trip, the target, gives Zone's :v its new type, which waits below Yard's path reading it.
+          {"puts what the target's own create needs above it first in a cycle",
+           %{
+             MyApp.Address => {[:a], [], [:k], []},
+             MyApp.Order => {[], [], [], []},
+             MyApp.Trip => {[:v], [], [:a], [owner: MyApp.Address]},
+             MyApp.Yard => {[:k], [zone: MyApp.Zone], [v: :integer], [address: MyApp.Address]},
+             MyApp.Zone => {[v: :integer], [boss: MyApp.Order], [:v], [boss: MyApp.Trip]}
+           }, ~w(Yard Zone Trip Address)},
+          # Address makes rows of Carrier through a temporary to-one, and Depot reads Carrier.
+          {"puts the target of a temporary to-one's create first in a cycle, below the block reading it",
+           %{
+             MyApp.Address => {[:p], [], [:z], []},
+             MyApp.Carrier => {[:n], [], [:p], [owner: MyApp.Address]},
+             MyApp.Depot => {[:z], [carrier: MyApp.Carrier], [:n], [address: MyApp.Address]}
+           }, ~w(Depot Carrier Address)}
+        ] do
+      test label do
+        optional = [optional: true]
+        types = unquote(Macro.escape(types))
+
+        attribute = fn
+          {name, type}, opts -> {name, type, opts}
+          name, opts -> {name, :string, opts}
+        end
+
+        replayed =
+          types
+          |> Map.new(fn {type, {attributes, links, _new_attributes, _new_links}} ->
+            {type,
+             %{
+               attributes: Enum.map(attributes, &attribute.(&1, [])),
+               relationships: Enum.map(links, fn {name, target} -> {name, target, optional} end)
+             }}
+          end)
+          |> model()
+
+        current =
+          types
+          |> Map.new(fn {type, {_old_attributes, _old_links, attributes, links}} ->
+            {type,
+             %{
+               attributes: Enum.map(attributes, &attribute.(&1, optional)),
+               relationships: Enum.map(links, fn {name, target} -> {name, target, optional} end)
+             }}
+          end)
+          |> model()
+
+        rendered =
+          replayed
+          |> Diff.diff(current)
+          |> render(@module)
+
+        written =
+          ~r/^  update_entity_type MyApp\.(\w+) do$/m
+          |> Regex.scan(rendered, capture: :all_but_first)
+          |> Enum.concat()
+
+        assert written == unquote(order)
+        assert rendered =~ "add_relationship :tmp_"
+      end
     end
 
     test "puts blocks that need each other below another such pair one needs" do
