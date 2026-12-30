@@ -36,6 +36,7 @@ import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
@@ -1357,6 +1358,55 @@ describe("BackForward", () => {
           );
         } finally {
           loadNewPageStub.restore();
+        }
+      });
+
+      // The page left is given up by then and still on screen, under the entry of the restored one.
+      it("has the entry reloaded, with the notice, when putting it in place raises", async () => {
+        seedSnapshot("history-chunks-raising");
+
+        // The answer's promise carries the restore's error.
+        fetchStub.callsFake((_pageModule, onSuccess) =>
+          onSuccess("restored-1"),
+        );
+
+        const reloadStub = sinon.stub(BrowserLocation, "reload");
+        const showNoticeStub = sinon.stub(PageFailureNotice, "show");
+
+        const restoreStub = sinon
+          .stub(PageMount, "restorePageState")
+          .throws(new Error("my restore error"));
+
+        let thrownError = null;
+
+        try {
+          const popstate = BackForward.handlePopstateEvent({
+            state: "history-chunks-raising",
+          }).catch((error) => {
+            thrownError = error;
+          });
+
+          await flushPromises();
+          announce("SNAPSHOT");
+          await flushPromises();
+          announce("restored-1");
+          await popstate;
+          await flushPromises();
+
+          // The registry can hold parts of both pages, so nothing of it is saved.
+          assert.isTrue(PageTransition.isPageOnItsWay);
+
+          sinon.assert.calledOnce(restoreStub);
+          assert.equal(thrownError?.message, "my restore error");
+          sinon.assert.calledOnce(reloadStub);
+          assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+          sinon.assert.calledOnce(showNoticeStub);
+        } finally {
+          restoreStub.restore();
+          reloadStub.restore();
+          showNoticeStub.restore();
+          PageTransition.end();
+          PageEpochs.deadEpochs.clear();
         }
       });
 
@@ -3672,7 +3722,43 @@ describe("BackForward", () => {
 
         sinon.assert.calledOnce(reloadStub);
         sinon.assert.notCalled(fetchPageDigestStub);
-        assert.equal(Navigation.count, navigationCount);
+        assert.equal(Navigation.count, navigationCount + 1);
+      });
+
+      it("takes over from a page still on its way when the start failed while the page is mounting", async () => {
+        BootState.state = "failed";
+        PageMount.isMounting = true;
+        const navigationCount = Navigation.count;
+
+        try {
+          await BackForward.handlePopstateEvent({
+            state: "history-before-first-render-7",
+          });
+        } finally {
+          PageMount.isMounting = false;
+        }
+
+        assert.equal(Navigation.count, navigationCount + 1);
+      });
+
+      // A link clicked before Back, whose page would be put on screen under the entry gone back to.
+      it("shows nothing of a page still on its way when the start failed", async () => {
+        BootState.state = "failed";
+
+        const loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
+        sinon.stub(Navigation, "pagePath").returns("/clicked");
+
+        await Navigation.goTo(Type.alias("Hologram.Test.Fixtures.Clicked"));
+        const [showPage] = fetchPageStub.firstCall.args;
+
+        await BackForward.handlePopstateEvent({
+          state: "history-before-first-render-6",
+        });
+
+        showPage({type: "page"});
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(loadNewPageStub);
       });
 
       // Without the note the reload would be checked again, and a script's push taken for a press

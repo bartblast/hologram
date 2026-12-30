@@ -24,6 +24,7 @@ import MountGate from "./mount_gate.mjs";
 import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PagePrefetch from "./page_prefetch.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
@@ -78,9 +79,13 @@ export default class PageMount {
         return;
       }
 
+      const handleFailure = $.#failureHandler(navigation);
+
       try {
-        $.#mount(isPageModuleRegistered);
+        $.#mount(isPageModuleRegistered, handleFailure);
       } catch (error) {
+        handleFailure();
+
         Hologram.dataLayer?.reconnectIfFollowed();
         BootState.fail();
 
@@ -181,6 +186,27 @@ export default class PageMount {
     MountData.holdRestored(scrollPosition);
   }
 
+  // What the mount about to start does when it, or its first render, raises, as a function. It tells
+  // the person. A page restored in a document that has rendered before is also handed over to the
+  // browser, since the page left is still on screen then, under the entry of the restored one (see
+  // Navigation.recoverEntry). The document that loads mounts the server's state, not the snapshot,
+  // so this can't repeat. Not once a later navigation took over, which brings a page of its own.
+  //
+  // What it goes by is read here, before the mount: the mount moves MountData.isExpected on, and
+  // a document's first render sets the virtual document before it's done.
+  static #failureHandler(navigation) {
+    const isLeftPageOnScreen =
+      !MountData.isExpected && PageRender.virtualDocument !== null;
+
+    return () => {
+      PageFailureNotice.show();
+
+      if (isLeftPageOnScreen && !Navigation.isTakenOver(navigation)) {
+        Navigation.recoverEntry(navigation);
+      }
+    };
+  }
+
   // Whether what's waiting to mount was made for an identity the tab has moved on from while its
   // code loaded. A page's state and rows aren't the current user's, and mounting it would take the
   // tab back to that user. A page of the same user in a new session has nothing to lose. A
@@ -234,7 +260,7 @@ export default class PageMount {
     }
   }
 
-  static #mount(isPageModuleRegistered) {
+  static #mount(isPageModuleRegistered, handleFailure) {
     // Nothing armed by the page the user left is dropped here. It is dropped at the instant the
     // user leaves instead - in PageTransition.show and BackForward.handlePopstateEvent - which
     // is the last point at which all of it provably belongs to the page being left. Its scheduled
@@ -279,7 +305,7 @@ export default class PageMount {
     // have put its own in place.
     const serverError = MountData.takeServerError();
 
-    $.#renderFirst(epoch, serverError);
+    $.#renderFirst(epoch, serverError, handleFailure);
   }
 
   // Queues what the page starts with: the mount's own actions, or what a restored page was still
@@ -322,8 +348,9 @@ export default class PageMount {
     ActionQueue.append(waitingEntries);
   }
 
-  // Renders the page for the first time, in the next frame, which lets its actions run.
-  static #renderFirst(epoch, serverError) {
+  // Renders the page for the first time, in the next frame, which lets its actions run. The given
+  // function handles a render that raises (see #failureHandler).
+  static #renderFirst(epoch, serverError, handleFailure) {
     window.requestAnimationFrame(() => {
       // The render below is what puts the mounted page's markup on screen (see #mount), so the
       // displayed epoch catches up here. Before the render rather than after it: the patch runs the
@@ -342,6 +369,13 @@ export default class PageMount {
       // done.
       try {
         PageRender.render();
+      } catch (error) {
+        // When a later page has begun since, the notice would say something about that one.
+        if (PageEpochs.latest() === epoch) {
+          handleFailure();
+        }
+
+        throw error;
       } finally {
         // A template expression is app code and can raise, so the flag is cleared on the way out
         // either way. Leaving it set would hold every action from here on.

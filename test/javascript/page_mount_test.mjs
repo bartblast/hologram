@@ -53,6 +53,7 @@ import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
@@ -79,7 +80,8 @@ describe("PageMount", () => {
     originalHistoryId,
     originalPagePath,
     originalState,
-    originalUrl;
+    originalUrl,
+    showNoticeStub;
 
   // The page a test starts with stands under the address bar's URL. The runtime sets the failure
   // handler when the document starts, which no test here does.
@@ -98,11 +100,15 @@ describe("PageMount", () => {
 
     ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
       PageCode.handleScriptFailure(digest, path, isFetchFailure);
+
+    // The real one leaves a timer behind, and many tests have a mount raise.
+    showNoticeStub = sinon.stub(PageFailureNotice, "show");
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
   // report the failure with.
   afterEach(() => {
+    showNoticeStub.restore();
     history.replaceState(originalState, "", originalUrl);
 
     BackForward.historyId = originalHistoryId;
@@ -1904,6 +1910,263 @@ describe("PageMount", () => {
       runFrame();
 
       assert.isNull(overlay());
+    });
+  });
+
+  describe("a page whose mount or first render raises", () => {
+    let assetPathEntries,
+      frames,
+      instanceId,
+      instanceToken,
+      reloadStub,
+      sandbox;
+
+    let testCount = 0;
+
+    // Modules of each test's own: the mount registers them, and a page whose module is registered
+    // doesn't wait for its bundle.
+    const pagePayload = (name) => ({
+      ...payloadFor(`raising-${testCount}-${name}`),
+      identityPeriod: IdentityTracker.period,
+      pageModule: serialized(
+        Type.atom(`Elixir.Hologram.Test.Fixtures.Raising${testCount}.${name}`),
+      ),
+    });
+
+    const runFrame = () => frames.splice(0).forEach((frame) => frame());
+
+    // Up to the frame of the first render.
+    const mountPage = async (name) => {
+      const payload = pagePayload(name);
+
+      await Navigation.loadNewPage("/target", payload);
+      runFrame();
+
+      ScriptRegistry.statuses.set(payload.pageDigest, "loaded");
+      MountGate.settle();
+
+      return BackForward.historyId;
+    };
+
+    // Two pages, with the first one's history id.
+    const visitTwoPages = async () => {
+      const historyId = await mountPage("PageA");
+      runFrame();
+      await mountPage("PageB");
+      runFrame();
+
+      return historyId;
+    };
+
+    const errorOf = async (promise) => {
+      try {
+        await promise;
+      } catch (error) {
+        return error;
+      }
+
+      return null;
+    };
+
+    beforeEach(() => {
+      IdentityTracker.init("tag-1");
+      sandbox = sinon.createSandbox();
+
+      testCount += 1;
+
+      assetPathEntries = AssetPathRegistry.entries;
+      frames = [];
+      instanceId = App.instanceId;
+      instanceToken = App.instanceToken;
+
+      globalThis.Hologram.assetManifest = {};
+      window.requestAnimationFrame = (callback) => frames.push(callback);
+
+      reloadStub = sandbox.stub(BrowserLocation, "reload");
+      sandbox.stub(PageRender, "render");
+      sandbox.stub(window, "scrollTo");
+      sandbox.stub(Sse, "start");
+      seedCurrentPage();
+    });
+
+    afterEach(() => {
+      sandbox.restore();
+
+      delete window.requestAnimationFrame;
+      delete globalThis.Hologram.assetManifest;
+
+      clearIdentityTracker();
+      App.instanceId = instanceId;
+      App.instanceToken = instanceToken;
+      AssetPathRegistry.entries = assetPathEntries;
+      LiveReload.pageBundleDigests.clear();
+      PageFailureNotice.reset();
+      PageRender.virtualDocument = null;
+      PageUser.identityPeriod = null;
+      removeBundleScripts();
+      sessionStorage.clear();
+      ComponentRegistry.clear();
+    });
+
+    it("shows the notice when the mount raises", async () => {
+      sandbox
+        .stub(ActionScheduler, "queueServerInits")
+        .throws(new Error("my mount error"));
+
+      const error = await errorOf(mountPage("PageA"));
+
+      assert.equal(error?.message, "my mount error");
+      sinon.assert.called(showNoticeStub);
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("shows the notice when the first render raises", async () => {
+      PageRender.render.throws(new Error("my render error"));
+
+      await mountPage("PageA");
+
+      sinon.assert.notCalled(showNoticeStub);
+      assert.throws(() => runFrame(), "my render error");
+      sinon.assert.called(showNoticeStub);
+
+      await waitForEventLoop();
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("takes the notice down once a later render finishes", async () => {
+      const notice = () =>
+        document.getElementById("hologram-page-failure-notice");
+
+      showNoticeStub.restore();
+      sandbox.useFakeTimers({toFake: ["setTimeout"]});
+
+      PageRender.render.throws(new Error("my render error"));
+
+      await mountPage("PageA");
+      assert.throws(() => runFrame(), "my render error");
+      assert.isNotNull(notice());
+
+      const pageRender = {sel: "html", data: {}, children: []};
+
+      PageRender.render.restore();
+      sandbox.stub(Renderer, "renderPage").returns(pageRender);
+      sandbox.stub(Vdom, "patchVirtualDocument").returns(pageRender);
+      PageRender.render();
+
+      assert.isNull(notice());
+    });
+
+    // The notice would speak of the page on screen, which is another one by then.
+    it("shows no notice when a later page came before the first render raised", async () => {
+      PageRender.render.throws(new Error("my render error"));
+
+      await mountPage("PageA");
+      await Navigation.loadNewPage("/next", pagePayload("PageB"));
+      const [renderPageA, showPageB] = frames.splice(0);
+
+      showPageB();
+      assert.throws(() => renderPageA(), "my render error");
+
+      sinon.assert.notCalled(showNoticeStub);
+    });
+
+    it("reloads the entry when a restored page's mount raises", async () => {
+      const historyId = await visitTwoPages();
+
+      sandbox
+        .stub(ActionScheduler, "queuePendingActions")
+        .throws(new Error("my mount error"));
+
+      const error = await errorOf(
+        BackForward.handlePopstateEvent({state: historyId}),
+      );
+
+      await waitForEventLoop();
+
+      assert.equal(error?.message, "my mount error");
+      sinon.assert.called(showNoticeStub);
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("reloads the entry when a restored page's first render raises", async () => {
+      const historyId = await visitTwoPages();
+
+      PageRender.render.throws(new Error("my render error"));
+
+      await BackForward.handlePopstateEvent({state: historyId});
+      assert.throws(() => runFrame(), "my render error");
+      await waitForEventLoop();
+
+      sinon.assert.called(showNoticeStub);
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    // The entry's page stays given up until the browser loads it, so a jump to a #fragment meanwhile
+    // can't leave it on screen.
+    it("reloads the entry when the browser moves between #fragments before the reload", async () => {
+      const historyId = await visitTwoPages();
+      let endSave;
+
+      PageRender.render.throws(new Error("my render error"));
+
+      await BackForward.handlePopstateEvent({state: historyId});
+
+      Hologram.dataLayer = {
+        reconnectIfFollowed: () => null,
+        saved: () =>
+          new Promise((resolve) => {
+            endSave = resolve;
+          }),
+      };
+
+      assert.throws(() => runFrame(), "my render error");
+
+      Hologram.dataLayer = null;
+
+      await BackForward.handlePopstateEvent({state: null});
+      endSave();
+      await waitForEventLoop();
+
+      sinon.assert.calledOnce(reloadStub);
+    });
+
+    it("reloads nothing when a later navigation began before a restored page's first render raised", async () => {
+      const historyId = await visitTwoPages();
+
+      PageRender.render.throws(new Error("my render error"));
+
+      await BackForward.handlePopstateEvent({state: historyId});
+      Navigation.begin();
+      assert.throws(() => runFrame(), "my render error");
+      await waitForEventLoop();
+
+      assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.called(showNoticeStub);
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    // A document the browser loaded for Back or Forward would otherwise load over and over.
+    it("reloads nothing when a page restored on a document load raises", async () => {
+      await mountPage("PageA");
+      runFrame();
+
+      PageRender.virtualDocument = null;
+      MountData.holdRestored([0, 0]);
+
+      // The boot render keeps the server's render before it's done.
+      PageRender.render.callsFake(() => {
+        PageRender.virtualDocument = {sel: "html", data: {}, children: []};
+        throw new Error("my render error");
+      });
+
+      PageMount.mountWhenReady(true);
+      assert.throws(() => runFrame(), "my render error");
+      await waitForEventLoop();
+
+      sinon.assert.called(showNoticeStub);
+      sinon.assert.notCalled(reloadStub);
     });
   });
 

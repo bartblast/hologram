@@ -77,7 +77,8 @@ describe("PageTransition", () => {
     originalHistoryId,
     originalPagePath,
     originalState,
-    originalUrl;
+    originalUrl,
+    showNoticeStub;
 
   // The page a test starts with stands under the address bar's URL. The runtime sets the failure
   // handler when the document starts, which no test here does.
@@ -96,11 +97,15 @@ describe("PageTransition", () => {
 
     ScriptRegistry.failureHandler = (digest, path, isFetchFailure) =>
       PageCode.handleScriptFailure(digest, path, isFetchFailure);
+
+    // The real one leaves a timer behind.
+    showNoticeStub = sinon.stub(PageFailureNotice, "show");
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
   // report the failure with.
   afterEach(() => {
+    showNoticeStub.restore();
     history.replaceState(originalState, "", originalUrl);
 
     BackForward.historyId = originalHistoryId;
@@ -331,6 +336,43 @@ describe("PageTransition", () => {
       }
 
       assert.equal(savedSnapshot("history-left-page", "/left").url, "/left");
+    });
+  });
+
+  describe("fail()", () => {
+    let giveUpStub;
+
+    beforeEach(() => {
+      giveUpStub = sinon.stub(ActionScheduler, "giveUpPendingJsInterop");
+      MountGate.pendingMount = () => null;
+    });
+
+    afterEach(() => {
+      giveUpStub.restore();
+      MountGate.cancel();
+    });
+
+    it("gives up the page when the registry doesn't hold it", () => {
+      PageEpochs.beginOnScreen();
+
+      PageTransition.fail();
+
+      assert.isNull(MountGate.pendingMount);
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.calledOnce(giveUpStub);
+      sinon.assert.calledOnce(showNoticeStub);
+    });
+
+    it("keeps the page's epoch alive when the registry holds the page", () => {
+      PageEpochs.beginOnScreen();
+      PageEpochs.mount();
+
+      PageTransition.fail();
+
+      assert.isNull(MountGate.pendingMount);
+      assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.notCalled(giveUpStub);
+      sinon.assert.calledOnce(showNoticeStub);
     });
   });
 
@@ -1391,6 +1433,7 @@ describe("PageTransition", () => {
           .callsFake((_action) => null);
 
         warnStub = sinon.stub(console, "warn");
+        showNoticeStub.restore();
       });
 
       afterEach(() => {

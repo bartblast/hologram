@@ -224,11 +224,14 @@ export default class PagePrefetch {
   }
 
   // Whether the browser loads a link's page rather than the app. It does in a tab the server
-  // stopped serving, and when a Back or Forward has left the page on screen. The click takes over
-  // from that Back or Forward, so if the link's own request failed too, nothing would replace the
-  // left page, which runs no actions any more.
+  // stopped serving, and when the page on screen runs no actions any more: a Back or Forward has
+  // left it, or its epoch is dead (see PageEpochs.deadEpochs). The click takes over from
+  // whatever was to replace that page, like the Back or Forward, or the reload that waits after a
+  // restored page's first render raised (see Navigation.recoverEntry). So if the link's own request
+  // failed too, the page would stay. One that has just arrived and waits for its mount isn't such a
+  // page.
   static #isLoadedAfresh() {
-    return Navigation.isStopped() || PageEpochs.isPageOnScreenLeft();
+    return Navigation.isStopped() || PageEpochs.isLeft(PageEpochs.domEpoch);
   }
 
   static #isTimedOut(mapKey) {

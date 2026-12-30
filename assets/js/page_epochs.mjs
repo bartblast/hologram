@@ -11,9 +11,9 @@ export default class PageEpochs {
   static componentsEpoch = 0;
 
   // Made public to make tests easier
-  // Epochs whose navigation failed before it could mount, or whose page never mounted because the
-  // document's start failed, for good or until a Back or Forward gave the page up - nothing can ever
-  // answer for them.
+  // Epochs whose navigation failed before it could mount, whose page never mounted because the
+  // document's start failed, for good or until a Back or Forward gave the page up, or whose restored
+  // page raised in its mount or first render - nothing can ever answer for them.
   static deadEpochs = new Set();
 
   // The epoch of the page whose markup is on screen.
@@ -42,13 +42,6 @@ export default class PageEpochs {
   // only brings the two level.
   static isLeft(epoch) {
     return epoch < $.latest() || $.deadEpochs.has(epoch);
-  }
-
-  // Whether the page on screen is one a Back or Forward has left, while the page it goes to isn't
-  // there yet. A page that has just arrived and waits for its mount isn't one: the screen is ahead
-  // then.
-  static isPageOnScreenLeft() {
-    return $.registryEpoch > $.domEpoch;
   }
 
   // Whether the page on screen is the one the registry answers for. It isn't from the moment a new

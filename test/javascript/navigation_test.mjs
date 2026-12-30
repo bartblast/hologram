@@ -21,20 +21,25 @@ import {
   seedCurrentPage,
 } from "./support/page_payloads.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
+import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
+import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -1808,6 +1813,217 @@ describe("Navigation", () => {
         assert.equal(pushStateStub.firstCall.args[2], "/second");
         assert.isNull(bundleScript("superseded-3"));
       });
+    });
+  });
+
+  describe("a page that raises while it is put on screen", () => {
+    let frames,
+      pushStateStub,
+      reloadStub,
+      replaceLocationStub,
+      replaceStateStub,
+      showNoticeStub;
+
+    const runFrames = () => frames.splice(0).forEach((frame) => frame());
+
+    // A field that can't be decoded raises once the page's epoch has begun.
+    const raisingPayload = (pageDigest) => ({
+      ...payloadFor(pageDigest),
+      componentRegistry: [4, {t: "m", d: ["i1"]}],
+    });
+
+    const raiseBeforeEpoch = () =>
+      sinon
+        .stub(ActionScheduler, "dropPendingJsInterop")
+        .throws(new Error("my early error"));
+
+    beforeEach(() => {
+      frames = [];
+      window.requestAnimationFrame = (callback) => frames.push(callback);
+      seedCurrentPage();
+
+      BackForward.historyId = "history-left-page";
+
+      pushStateStub = sinon.stub(history, "pushState");
+      reloadStub = sinon.stub(BrowserLocation, "reload");
+      replaceLocationStub = sinon.stub(BrowserLocation, "replace");
+      replaceStateStub = sinon.stub(history, "replaceState");
+
+      // The real one leaves a timer behind.
+      showNoticeStub = sinon.stub(PageFailureNotice, "show");
+    });
+
+    afterEach(() => {
+      // Restored one by one: the outer describe has stubs of its own.
+      ActionScheduler.dropPendingJsInterop.restore?.();
+      replaceStateStub.restore();
+      replaceLocationStub.restore();
+      reloadStub.restore();
+      pushStateStub.restore();
+
+      delete window.requestAnimationFrame;
+      PageEpochs.deadEpochs.clear();
+      showNoticeStub.restore();
+      PageRender.virtualDocument = null;
+      App.subscriptionReceiptRegistry.releaseClaims();
+      sessionStorage.clear();
+      removeBundleScripts();
+    });
+
+    it("goes into a new history entry, with the notice", async () => {
+      await Navigation.loadNewPage("/target", raisingPayload("raising-1"));
+      assert.throws(runFrames);
+
+      sinon.assert.calledOnceWithExactly(
+        pushStateStub,
+        BackForward.historyId,
+        null,
+        "/target",
+      );
+
+      assert.notEqual(BackForward.historyId, "history-left-page");
+      sinon.assert.calledOnce(showNoticeStub);
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.notCalled(reloadStub);
+      sinon.assert.notCalled(replaceLocationStub);
+    });
+
+    it("goes into the given history entry, with the notice", async () => {
+      await Navigation.loadNewPage(
+        "/entry",
+        raisingPayload("raising-2"),
+        0,
+        "history-entry-raising",
+      );
+
+      assert.throws(runFrames);
+
+      sinon.assert.calledOnceWithExactly(
+        replaceStateStub,
+        "history-entry-raising",
+        null,
+        "/entry",
+      );
+
+      sinon.assert.notCalled(pushStateStub);
+      assert.equal(BackForward.historyId, "history-entry-raising");
+      sinon.assert.calledOnce(showNoticeStub);
+    });
+
+    it("changes nothing when it raises before the page left is given up", async () => {
+      raiseBeforeEpoch();
+      const epoch = PageEpochs.domEpoch;
+
+      await Navigation.loadNewPage("/target", payloadFor("raising-3"));
+      assert.throws(runFrames, "my early error");
+      await waitForEventLoop();
+
+      sinon.assert.notCalled(pushStateStub);
+      sinon.assert.notCalled(replaceStateStub);
+      sinon.assert.notCalled(reloadStub);
+      sinon.assert.notCalled(replaceLocationStub);
+      assert.equal(BackForward.historyId, "history-left-page");
+      assert.equal(PageEpochs.domEpoch, epoch);
+      assert.isFalse(PageEpochs.deadEpochs.has(epoch));
+      sinon.assert.notCalled(showNoticeStub);
+    });
+
+    // The page left can't stay there: the browser is on another entry.
+    it("loads the entry the browser went to when it raises before the page left is given up", async () => {
+      raiseBeforeEpoch();
+
+      await Navigation.loadNewPage(
+        "/entry",
+        payloadFor("raising-4"),
+        0,
+        "history-entry-raising",
+      );
+
+      assert.throws(runFrames, "my early error");
+      await waitForEventLoop();
+
+      sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
+      sinon.assert.notCalled(replaceStateStub);
+      assert.equal(BackForward.historyId, "history-left-page");
+    });
+
+    it("cancels the waiting mount of an earlier navigation", async () => {
+      await Navigation.loadNewPage("/first", payloadFor("raising-5"));
+      runFrames();
+      assert.isNotNull(MountGate.pendingMount);
+
+      await Navigation.loadNewPage("/second", raisingPayload("raising-6"));
+      assert.throws(runFrames);
+
+      assert.isNull(MountGate.pendingMount);
+    });
+
+    // Browsers limit how often a page may change the history.
+    it("is given up, with the notice, when the browser refuses the history entry", async () => {
+      pushStateStub.throws(new Error("my history error"));
+
+      await Navigation.loadNewPage("/target", raisingPayload("raising-10"));
+      assert.throws(runFrames, "my history error");
+
+      sinon.assert.calledOnce(showNoticeStub);
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+    });
+
+    // The registry holds the page by then, so what belongs to it isn't dropped.
+    it("goes into history and isn't given up when its mount raises, the tab holding its code", async () => {
+      const isRegisteredStub = sinon
+        .stub(PageCode, "isPageModuleRegistered")
+        .returns(true);
+
+      const queueStub = sinon
+        .stub(ActionScheduler, "queueServerInits")
+        .throws(new Error("my mount error"));
+
+      const originalEntries = AssetPathRegistry.entries;
+      AssetPathRegistry.entries = Type.map();
+
+      try {
+        await Navigation.loadNewPage("/target", payloadFor("raising-9"));
+        assert.throws(runFrames, "my mount error");
+      } finally {
+        queueStub.restore();
+        isRegisteredStub.restore();
+        AssetPathRegistry.entries = originalEntries;
+        ComponentRegistry.clear();
+      }
+
+      sinon.assert.calledOnce(pushStateStub);
+      sinon.assert.called(showNoticeStub);
+      assert.isTrue(PageEpochs.isSettled());
+      assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+    });
+
+    it("lets go of the page's claim", async () => {
+      const claim = App.subscriptionReceiptRegistry.claim();
+
+      await Navigation.loadNewPage("/target", {
+        ...raisingPayload("raising-7"),
+        claimedSubReceipts: claim,
+      });
+
+      assert.throws(runFrames);
+
+      assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
+    });
+
+    // The registry still holds the page left, which would be saved under the new page's entry.
+    it("counts as on its way when it raises before its markup is on screen", async () => {
+      await Navigation.loadNewPage("/target", payloadFor("raising-8"));
+
+      sinon.stub(Client, "abortBinding").throws(new Error("my binding error"));
+
+      try {
+        assert.throws(runFrames, "my binding error");
+      } finally {
+        Client.abortBinding.restore();
+      }
+
+      assert.isTrue(PageTransition.isPageOnItsWay);
     });
   });
 

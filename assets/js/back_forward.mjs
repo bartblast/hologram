@@ -22,6 +22,7 @@ import MountedPage from "./mounted_page.mjs";
 import Navigation from "./navigation.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
@@ -188,14 +189,18 @@ export default class BackForward {
         ? await BootState.whenSettled()
         : BootState.state;
 
-    //
     // The document is still there until the reload goes through, and a script of its own fetched
     // again meanwhile would mount its page under this entry. So the page is given up: a mount that
     // waits is forgotten, and the epoch recorded dead keeps the start from mounting it after this
     // (see PageMount.mountDocument) and its scripts from being fetched again. Not when
     // the page is mounting already, a later fetch having got the script, and only its first render
     // is to come: the page is then left like any running one, and keeps its actions.
+    //
+    // The browser has gone back or forward, which takes over from a page still on its way, like the
+    // one of a link clicked before (see Navigation.count).
     if (bootState === "failed") {
+      Navigation.begin();
+
       if (!PageMount.isMounting) {
         MountGate.cancel();
         PageEpochs.markDead(PageEpochs.latest());
@@ -485,7 +490,20 @@ export default class BackForward {
           ActionScheduler.dropPendingJsInterop();
           globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
-          $.#restore(pageSnapshot);
+          // The page left is still on screen, and is given up, so the browser loads the entry. The
+          // mount does the same when it raises (see PageMount.mountWhenReady).
+          try {
+            $.#restore(pageSnapshot);
+          } catch (error) {
+            // The registry can hold parts of both pages now, which mustn't be saved under the entry
+            // (see savePageSnapshot).
+            PageTransition.isPageOnItsWay = true;
+
+            PageFailureNotice.show();
+            Navigation.recoverEntry(navigation);
+
+            throw error;
+          }
 
           PageMount.mountWhenReady(isPageModuleRegistered);
         });
@@ -1417,11 +1435,13 @@ export default class BackForward {
 
   // Whether a navigation has begun whose page is not mounted yet: a popstate is deciding what to
   // show, or the page it shows is on screen ahead of the registry, or the registry answers for it
-  // ahead of the screen, or it is mounting.
+  // ahead of the screen, or it is mounting. Or whether the page is dead, like a restored one whose
+  // first render raised: it runs no actions any more, so it isn't a page to stay on.
   static #isNavigationUnderWay() {
     return (
       $.#popstatesDeciding > 0 ||
       !PageEpochs.isSettled() ||
+      PageEpochs.isLeft(PageEpochs.latest()) ||
       PageMount.isMounting
     );
   }
