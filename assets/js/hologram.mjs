@@ -207,8 +207,13 @@ export default class Hologram {
     });
 
     // The code that builds error messages is fetched after a mount (see PageMount), which fails while
-    // the browser is offline.
-    window.addEventListener("online", () => ErrorCode.preload());
+    // the browser is offline. Before the first render there is nothing to retry, and the fetch would
+    // compete with the scripts that render needs.
+    window.addEventListener("online", () => {
+      if (BootState.state === "rendered") {
+        ErrorCode.preload();
+      }
+    });
   }
 
   static #listenForPageEvents() {

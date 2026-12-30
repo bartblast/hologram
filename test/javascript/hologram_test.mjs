@@ -492,9 +492,20 @@ describe("Hologram", () => {
       // Checked here, since the document listens only when it starts, which this test does.
       const preload = sandbox.stub(ErrorCode, "preload");
 
-      window.addEventListener.args
-        .filter(([type]) => type === "online")
-        .forEach(([_type, listener]) => listener());
+      const goOnline = () =>
+        window.addEventListener.args
+          .filter(([type]) => type === "online")
+          .forEach(([_type, listener]) => listener());
+
+      for (const state of ["pending", "failed"]) {
+        BootState.state = state;
+        goOnline();
+      }
+
+      sinon.assert.notCalled(preload);
+
+      BootState.state = "rendered";
+      goOnline();
 
       sinon.assert.calledOnce(preload);
     });
