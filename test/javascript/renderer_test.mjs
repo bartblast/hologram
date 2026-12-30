@@ -9,6 +9,7 @@ import {
   componentRegistryEntryFixture,
   contextFixture,
   defineRuntimeGlobals,
+  hideFormProperties,
   initComponentRegistryEntry,
   sinon,
   vnode,
@@ -9729,6 +9730,30 @@ describe("Renderer", () => {
       UiEvents.handle.restore();
     });
 
+    it("tells a click inside a form with a field named contains", () => {
+      const vdom = Renderer.renderDom(
+        clickOutsideElement(actionSpecDom),
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+      );
+
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="contains">';
+      hideFormProperties(form);
+      vdom.elm = form;
+
+      const stub = sinon.stub(UiEvents, "handle").returns(null);
+      const handler = Renderer.listenerBindings[0].handler;
+
+      handler({target: form.firstChild});
+      sinon.assert.notCalled(stub);
+
+      handler({target: document.body});
+      sinon.assert.calledOnce(stub);
+    });
+
     it("nested bindings each gate on their own subtree", () => {
       // <div $click_outside="outer_action"><div $click_outside="inner_action"></div></div>
       const outerSpecDom = Type.list([
@@ -12973,6 +12998,59 @@ describe("Renderer", () => {
         assert.isFalse(FocusEvent.isRuntimeFocusChange);
       });
 
+      describe("a form whose fields hide its properties", () => {
+        let form;
+
+        beforeEach(() => {
+          form = document.createElement("form");
+          form.tabIndex = -1;
+
+          form.innerHTML = [
+            "blur",
+            "compareDocumentPosition",
+            "focus",
+            "isConnected",
+          ]
+            .map((name) => `<input name="${name}">`)
+            .join("");
+
+          document.body.insertBefore(form, elements[0]);
+        });
+
+        afterEach(() => {
+          form.remove();
+        });
+
+        it("is focused", () => {
+          hideFormProperties(form);
+          Renderer.focusCandidates = [elements[0], form];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, form);
+        });
+
+        it("is blurred", () => {
+          form.focus();
+          hideFormProperties(form);
+          Renderer.blurCandidates = [form];
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        });
+
+        it("is blurred on a page arrival", () => {
+          form.focus();
+          hideFormProperties(form);
+          Renderer.isPageArrival = true;
+
+          Renderer.settleFocus(false);
+
+          assert.strictEqual(document.activeElement, document.body);
+        });
+      });
+
       it("does nothing on the boot render", () => {
         elements[0].focus();
         Renderer.blurCandidates = [elements[0]];
@@ -16165,6 +16243,34 @@ describe("Renderer", () => {
         "Hologram.MisuseError",
         "<div> in trusted HTML rendered by a template can't be inside the <p> rendered by a template, since the browser's HTML parser closes the <p> before it",
       );
+    });
+
+    it("an element in a form in trusted HTML, whose fields hide the form's properties", () => {
+      const form = document.createElement("form");
+
+      form.innerHTML =
+        '<input name="attributes"><input name="childNodes"><input name="localName"><input name="nodeType"><a>b</a>';
+
+      hideFormProperties(form);
+
+      const stub = sinon
+        .stub(Vdom, "parsedTrustedHtmlForAncestor")
+        .returns([form]);
+
+      try {
+        // <a>{trust_html(form.outerHTML)}</a>
+        const node = element("a", [
+          expressionNode(trustedHtml(form.outerHTML)),
+        ]);
+
+        assertBoxedError(
+          () => render(node),
+          "Hologram.MisuseError",
+          "<a> in trusted HTML rendered by a template can't be inside the <a> rendered by a template, since the browser's HTML parser closes the <a> before it",
+        );
+      } finally {
+        stub.restore();
+      }
     });
 
     it("a form in trusted HTML placed directly into a form", () => {
