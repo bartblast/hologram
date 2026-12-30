@@ -131,9 +131,6 @@ export default class ErlangTermPrinter {
   // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each
   // with the length it takes on one line. The tree is as deep as the term, so the code that reads it
   // can't recurse over it, except over a node known to fit on one line.
-  //
-  // It isn't a # method, as the es2021 bundle turns a call to a private static method into a checked
-  // one, and this one runs for every nested term.
   static _measureStep(term, depth, results) {
     switch (Type.typeOf(term)) {
       case "bitstring":

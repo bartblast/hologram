@@ -1581,6 +1581,63 @@ describe("Type", () => {
     assert.strictEqual(Type.existingAtom(name), atom);
   });
 
+  describe("flattenedListToArray()", () => {
+    const [one, two, three, four] = [1, 2, 3, 4].map((value) =>
+      Type.integer(value),
+    );
+
+    it("empty list", () => {
+      assert.deepStrictEqual(Type.flattenedListToArray(Type.list()), []);
+    });
+
+    it("flat list", () => {
+      const list = Type.list([one, two, three]);
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [
+        one,
+        two,
+        three,
+      ]);
+    });
+
+    it("nested lists", () => {
+      const list = Type.list([one, Type.list([two, Type.list([three])]), four]);
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [
+        one,
+        two,
+        three,
+        four,
+      ]);
+    });
+
+    it("empty nested lists", () => {
+      const list = Type.list([
+        Type.list(),
+        one,
+        Type.list([Type.list(), Type.list()]),
+      ]);
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [one]);
+    });
+
+    it("improper list", () => {
+      assert.isNull(Type.flattenedListToArray(Type.improperList([one, two])));
+    });
+
+    it("improper nested list", () => {
+      const list = Type.list([one, Type.improperList([two, three]), four]);
+
+      assert.isNull(Type.flattenedListToArray(list));
+    });
+
+    it("list nested deeper than the JS stack", () => {
+      const list = deepTermFixture("list");
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [one]);
+    });
+  });
+
   describe("float()", () => {
     it("returns a float term", () => {
       const result = Type.float(1.23);

@@ -43,9 +43,6 @@ export default class Deserializer {
 
   // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
   // is built from them, as a reviver would read them.
-  //
-  // Not a # method, as it runs for every nested value and the es2021 bundle turns a call to a
-  // private static method into a checked one.
   static _deserializeValue(value, version, state, depth, results) {
     if (typeof value === "string") {
       return $.#maybeDeserializeFromString(value, version);

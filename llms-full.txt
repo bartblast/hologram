@@ -10168,7 +10168,7 @@ Outside `dev` and `test`, the compiler also leaves the code of live reload and t
 
 #### Struct Types
 
-Client code that works with a struct needs the struct's code: its protocol implementations, like `String.Chars` to interpolate it in a template, and its `__struct__` functions, which build it. Neither the runtime bundle nor a page bundle holds them. The compiler writes them to chunks, which are separate files, and the browser loads a type's chunks when a struct of that type reaches it: in the state `init/3` sets, in an action a command returns, or in an action the server broadcasts. An exception type's chunks also hold its `message/1`, so `Exception.message/1` works on an exception the server sent.
+Client code that works with a struct needs the struct's code: its protocol implementations, like `String.Chars` to interpolate it in a template or `Inspect` to print it, and its `__struct__` functions, which build it. Neither the runtime bundle nor a page bundle holds them. The compiler writes them to chunks, which are separate files, and the browser loads a type's chunks when a struct of that type reaches it: in the state `init/3` sets, in an action a command returns, or in an action the server broadcasts. An exception type's chunks also hold its `message/1`, so `Exception.message/1` works on an exception the server sent.
 
 ```elixir
 state :every, :string
@@ -10197,13 +10197,13 @@ An exception that client code names brings its `exception/1` and `blame/2` with 
 
 A struct that client code builds never passes through the server. A page therefore preloads the chunks of the struct types its own client code names, in its template or in its actions. Every page also preloads the chunks of the few struct types the runtime bundle's own code builds, like `Range` and `MapSet`.
 
-In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. Every entity has `DateTime` fields, so client code that calls a protocol like `String.Chars` loads `DateTime`'s implementation. The three date and time types add about 31 KB, 4.5 KB gzipped.
+In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. The `Inspect` implementations always load. Those of another protocol, like `String.Chars`, load only when client code calls it. In production, the three date and time types add about 22 KB, 5 KB gzipped, when client code calls `String.Chars`.
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
-The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 82 KB, 26 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they don't need the compiler. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 88 KB, 30 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they don't need the compiler. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
 
-Regexes with a Unicode property, like `~r/\p{L}/u`, also need data in the browser, because browsers differ in which characters have a property. With the data, such a regex matches the same characters as on the server. The data comes in two chunks. A page that loads the regex compiler, or gets a regex from the server, loads the data of all the properties, about 18 KB, 9 KB gzipped. Other pages with the engine load only the data of the properties that the regexes in the app's code use, usually about 9 KB, 4 KB gzipped. If those regexes use no property, that chunk doesn't exist.
+Some regexes also need Unicode data in the browser. They are the ones with a Unicode property, like `~r/\p{L}/u`, and the ones with the `u` modifier, or with `(*UCP)` at the start, that use `\w`, `\d`, `\s`, `\b`, their uppercase forms or a POSIX class like `[[:alpha:]]`. Browsers differ in which characters have a property. With the data, such a regex matches the same characters as on the server. The data comes in two chunks. A page that loads the regex compiler, or gets a regex from the server, loads the data of all the properties, about 17 KB, 9 KB gzipped. Other pages with the engine load only the data that the regexes in the app's code need, usually about 8 KB, 4 KB gzipped. If those regexes need no data, that chunk doesn't exist.
 
 Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
@@ -10361,6 +10361,35 @@ A match spec with a guard or body nested too deep gives an error in the browser,
 
 In the browser, `:crypto` hashes with SHA-224, SHA-256, SHA-384 and SHA-512, and encrypts and decrypts with AES in CTR and ECB mode, with keys of 128, 192 or 256 bits. ECB mode can't pad data there yet, so give it whole blocks of 16 bytes, and leave out the `:padding` option or set it to `:none`. Other hashes and ciphers, like `:sha` or `:aes_256_gcm`, raise an error that says they aren't ported yet. JavaScript can't guarantee that encryption takes the same time for every key, and that time can give away parts of a key. For real secrets, the browser's own Web Crypto API is the safer choice.
 
+#### Functions That Run Only on the Server
+
+Some functions can do their work only on the server, because they need a network socket or a database connection. Hologram leaves them, and the code that only they need, out of the browser's bundles:
+
+- The functions of `:gen_tcp`, `:gen_udp`, `:gen_sctp`, `:socket` and `:ssl`
+- The database functions of an Ecto repo, like `MyApp.Repo.all/2` and `MyApp.Repo.insert/2`
+- The functions of `DBConnection`, `Postgrex`, `Postgrex.Notifications`, `Postgrex.ReplicationConnection` and `Postgrex.SimpleConnection`
+- The functions of the HTTP server modules `Bandit`, `ThousandIsland`, `:cowboy` and `:ranch`
+
+Code that runs in the browser can still contain a call to one of them, and the app builds. The call raises an `UndefinedFunctionError` when the browser gets to it, with a message that names the caller and the function, like `MyApp.HomePage.action/3 calls MyApp.Repo.all/1, which runs only on the server`. A call through a capture or `apply/3` raises too, but its message doesn't name the caller.
+
+Call these functions from a command instead, and send the browser what it needs with `put_action`. See Commands.
+
+A few helpers in these modules work in the browser, because they only return a fixed value or turn one value into another, like `:ssl.format_error/1`. In a repo module, only the database functions raise. Hologram compiles the functions you add there like any other code.
+
+`DB.sql` is stricter. A page whose browser code reaches it fails the build. See Reading Data.
+
+#### Evaluating Code
+
+Your browser code can run Elixir code that arrives as a string, like code the user types. `Code.eval_string/3`, `Code.eval_quoted/3` and `Code.eval_quoted_with_env/4` work in the browser, with or without their optional arguments. `Code.eval_string("n * 2", n: 5)` returns `{10, [n: 5]}`, as on the server.
+
+The evaluated code can use `Kernel`'s macros, like `if`, `|>` and `dbg`. It can't define modules yet, so `defmodule` raises an error.
+
+It can call only the functions the browser has loaded. Any other function raises an `UndefinedFunctionError`, even when the server has it. To let evaluated code call a function, call or capture it in the page's client code, like `&String.jaro_distance/2`. Macros of other modules, like the ones `require Logger` brings in, usually aren't there either.
+
+Syntax and compile errors raise the same exceptions as on the server, and the text the compiler prints goes to the browser console.
+
+The code that evaluates Elixir is large. A small page that calls one of these functions loads about 920 KB more, gzipped, with client stacktraces off, as they are by default in production. Other pages don't load it, so call these functions only on the pages that need them, not in a shared layout.
+
 #### Existing Atoms
 
 These functions accept only the name of an atom that already exists, and raise an `ArgumentError` for any other name:
@@ -10393,7 +10422,29 @@ Under its message, `IO.warn` shows the location or stacktrace you give it, or wi
 
 Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
 
-There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `inspect`, `IO.inspect` and `dbg` take the same options there as on the server, except `syntax_colors`, `inspect_fun` and `safe`, which do nothing in the browser. Structs other than ranges and queries print as plain maps.
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`.
+
+`inspect`, `IO.inspect` and `dbg` print structs with their `Inspect` implementations, as on the server. They also take the same options, except `syntax_colors`, which does nothing in the browser. To set a default `inspect_fun` for the browser, call `Inspect.Opts.default_inspect_fun/1` in client code.
+
+Two cases differ from the server, and both can show fields that `@derive` hides:
+
+- When structs are nested too deeply for the browser's call stack, every struct in the value prints as a plain map. With a custom `inspect_fun`, the call raises the browser's own stack error instead.
+- When an implementation calls a function the browser doesn't have, the struct prints as `#Inspect.Error<...>`, with the function's name and the struct's fields as a map.
+
+#### Regexes That Backtrack Too Much
+
+Some regexes can match the same text in many ways. In `~r/^(\w+\s?)+$/`, the group can take the word `hello` in one round, or as `hel` and `lo` in two. When a text doesn't match, like a long sentence that ends with `!`, the regex goes back and tries all of those ways, and each letter adds more of them.
+
+The server gives up on such a match after 10,000,000 steps, and so does the browser. On Elixir 1.20 and later, functions like `Regex.match?/2` and `Regex.replace/3` then raise a `SystemLimitError`. On Elixir 1.19 they act as if the regex didn't match. `:re.run/3` returns `:nomatch`, or `{:error, :match_limit}` with the `:report_errors` option.
+
+The page freezes until the browser gives up. That takes about a second in Chrome on a laptop with an M1 Pro, and longer on slower devices. On long texts, these regexes are also slower than others when they do match.
+
+To avoid this, write the regex so that it can match a text in only one way:
+
+- Make the separator between the rounds required: `~r/^\w+(\s\w+)*\s?$/`
+- Or add a `+` after the inner quantifier, so that it never gives back what it took: `~r/^(\w++\s?)+$/`
+
+Both match the same texts as the regex above, and reject the long sentence at once. Only the group's capture differs in the first one: in `hello world` it holds the last word with the space before it, and in `hello` it holds nothing.
 
 #### Time Zones
 

@@ -6,6 +6,7 @@ import {
   buildFunctionClauseErrorMsg,
   buildUndefinedFunctionErrorMsg,
   contextFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   sinon,
@@ -42,7 +43,11 @@ function message(protocol, value, description = Type.bitstring("")) {
 }
 
 describe("Elixir_Protocol_UndefinedError", () => {
+  let undefineInspectFixture;
+
   before(() => {
+    undefineInspectFixture = defineInspectFixture();
+
     defineProtocol("MyProtocol1", Type.atom("not_consolidated"));
 
     defineProtocol(
@@ -66,6 +71,8 @@ describe("Elixir_Protocol_UndefinedError", () => {
   });
 
   after(() => {
+    undefineInspectFixture();
+
     delete globalThis.Elixir_MyProtocol1;
     delete globalThis.Elixir_MyProtocol2;
     delete globalThis.Elixir_MyProtocol3;

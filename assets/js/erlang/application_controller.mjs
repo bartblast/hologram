@@ -111,7 +111,7 @@ const Erlang_Application_Controller = {
         Type.keywordList([[Type.atom("encoding"), Type.atom("unicode")]]),
       );
 
-      return Type.listToArray(Erlang_Lists["flatten/1"](chars))
+      return Type.flattenedListToArray(chars)
         .map((char) => String.fromCodePoint(Type.integerToNumber(char)))
         .join("");
     };
@@ -228,7 +228,7 @@ const Erlang_Application_Controller = {
     return Type.atom("ok");
   },
   // End check_conf_data/1
-  // Deps: [:io_lib.write/2, :lists.flatten/1, :lists.keymember/3]
+  // Deps: [:io_lib.write/2, :lists.keymember/3]
 
   // The BEAM takes an app named :_ or like :"$1" as a match pattern. Here it's a plain name.
   // Start get_all_env/1

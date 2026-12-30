@@ -31,7 +31,8 @@ import Vdom, {
   TRUSTED_HTML_SEL,
 } from "./vdom.mjs";
 
-import {h as vnode} from "./vendor/snabbdom/build/index.js";
+// Not from build/index.js, which reads window when it loads (see vdom.mjs).
+import {h as vnode} from "./vendor/snabbdom/build/h.js";
 
 // The drop effects a $data_transfer drop_effect takes.
 //
@@ -2693,15 +2694,14 @@ export default class Renderer {
   }
 
   // Based on expand_slots/3 (list case)
-  // Deps: [:lists.flatten/1]
   static #expandSlotsInNodes(nodes, slots, supplier) {
-    return Erlang_Lists["flatten/1"](
-      Type.list(
-        Array.from(Type.listItems(nodes), (node) =>
-          Renderer.#expandSlots(node, slots, supplier),
-        ),
+    const expandedNodes = Type.list(
+      Array.from(Type.listItems(nodes), (node) =>
+        Renderer.#expandSlots(node, slots, supplier),
       ),
     );
+
+    return Type.list(Type.flattenedListToArray(expandedNodes));
   }
 
   // Based on expand_spread_attribute/2

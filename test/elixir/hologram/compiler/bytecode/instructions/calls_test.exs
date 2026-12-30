@@ -58,6 +58,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     )
   end
 
+  # f/1 with the given body, located in m.erl, and g/1, which returns its arg, with :aaa.bbb/1 as the
+  # only server-only function unless opts give other ones.
+  defp compile_server_only(body, opts \\ []) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, {~c"m.erl", 9}), function(:g, 1, 4, [:return])])
+    |> Bytecode.compile(
+      @families,
+      Keyword.merge([server_only_mfas: MapSet.new([{:aaa, :bbb, 1}])], opts)
+    )
+  end
+
   defp guard_bif?({:bif, name, {:f, label}, _args, _dst}, name), do: label > 0
 
   defp guard_bif?({:gc_bif, name, {:f, label}, _live, _args, _dst}, name), do: label > 0
@@ -413,6 +424,43 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert context.calls == MapSet.new([{DB, :sql, 1}])
       end
+    end
+
+    test "a call to a function of the given server-only set raises an error naming the caller" do
+      for {instruction, result_js} <- [
+            {{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, "x0 ="},
+            {{:call_ext_last, 1, {:extfunc, :aaa, :bbb, 1}, 2}, "return"},
+            {{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}, "return"}
+          ] do
+        assert compile_server_only([instruction, :return]) =~
+                 ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   ~s/#{result_js} Interpreter.raiseServerOnlyCallError(c0, "bbb", [x0], ":m.f\/1");\n/
+      end
+    end
+
+    test "a call to a function of the module that is skipped and in the given server-only set raises" do
+      for {instruction, result_js} <- [
+            {{:call, 1, {:m, :g, 1}}, "x0 ="},
+            {{:call_last, 1, {:m, :g, 1}, 2}, "return"},
+            {{:call_only, 1, {:m, :g, 1}}, "return"}
+          ] do
+        js =
+          compile_server_only([instruction, :return],
+            server_only_mfas: MapSet.new([{:m, :g, 1}]),
+            skip: MapSet.new([{:g, 1}])
+          )
+
+        assert js =~
+                 ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   ~s/#{result_js} Interpreter.raiseServerOnlyCallError(c0, "g", [x0], ":m.f\/1");\n/
+      end
+    end
+
+    test "the given server-only set replaces the default one" do
+      js = compile_server_only([{:call_ext, 1, {:extfunc, DB, :sql, 1}}, :return])
+
+      refute js =~ "raiseServerOnlyCallError"
+      assert js =~ ~s/["sql\/1"](x0)/
     end
 
     test "an external call to erlang:apply/3 raises for a promise" do
@@ -1089,6 +1137,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/\nreturn Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1");\n/
     end
 
+    test "a call to a function of the given server-only set raises in place" do
+      raise_js = ~s/return Interpreter.raiseServerOnlyCallError(c0, "bbb", [x0], ":m.f\/1");\n/
+      opts = [server_only_mfas: MapSet.new([{:aaa, :bbb, 1}])]
+
+      for instruction <- [
+            {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
+            {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}
+          ],
+          async_mfas <- [[], [{:aaa, :bbb, 1}]] do
+        assert compile_waiting([instruction, :return], async_mfas, opts) =~
+                 "async (x0) => {\n" <> raise_js
+      end
+    end
+
     test "calls an :erlang function the plain way" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
                ~s/\nreturn Erlang["atom_to_list\/1"](x0);\n/
@@ -1389,6 +1451,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert compile_pausable([{:call_ext_only, 1, {:extfunc, DB, :sql, 1}}], pausable_mfas) =~
                  "\nX[0] = #{raise_js}; return S.pop();\n"
+      end
+    end
+
+    test "a call to a function of the given server-only set raises in place, even when it's in both sets" do
+      raise_js = ~s/Interpreter.raiseServerOnlyCallError(c0, "bbb", [x0], ":m.f\/1")/
+
+      for pausable_mfas <- [[], [{:aaa, :bbb, 1}]] do
+        opts = [pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas])]
+
+        call_js =
+          compile_server_only(
+            [{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, {:call, 1, {:m, :g, 1}}, :return],
+            opts
+          )
+
+        assert call_js =~ ~s/Interpreter.setFrameLocation("m.erl", 9);\nx0 = #{raise_js};\n/
+
+        tail_call_js =
+          compile_server_only([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], opts)
+
+        assert tail_call_js =~
+                 ~s/Interpreter.setFrameLocation("m.erl", 9);\nX[0] = #{raise_js}; return S.pop();\n/
       end
     end
 
@@ -1716,6 +1800,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "a tail call to a hand port with a scheduler's block drops the frame" do
+      for {mfa, block} <- [
+            {{:file, :format_error, 1}, "formatFileError"},
+            {{String, :replace, 3}, "replaceString"}
+          ],
+          {module, name, arity} = mfa,
+          args_js = Enum.map_join(0..(arity - 1), &"X[#{&1}] = x#{&1}; "),
+          instruction <- [
+            {:call_ext_only, arity, {:extfunc, module, name, arity}},
+            {:call_ext_last, arity, {:extfunc, module, name, arity}, 1}
+          ] do
+        js = compile_pausable([instruction], [], {~c"m.erl", 5})
+
+        assert js =~ "#{args_js}$.dropFrame(); return $.#{block};\n"
+        refute js =~ "setFrameLocation"
+        refute js =~ "S.push"
+      end
+    end
+
     test "plain functions of the module stay plain" do
       assert compile_pausable([:return]) =~
                ~s/const f1 = Interpreter.defineErlangFunction(m, "g", 1, (x0) => {\nreturn x0;\n/
@@ -1740,6 +1843,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext, 3, {:extfunc, String, :replace, 3}},
+            {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
+            {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
+            {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}},
             {:apply, 1},
             {:apply_last, 1, 0},
             {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},

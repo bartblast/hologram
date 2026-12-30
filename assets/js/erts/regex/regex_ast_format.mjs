@@ -25,6 +25,8 @@ const LOOKAROUND_DIRECTIONS = ["ahead", "behind"];
 
 const VERBS = ["accept", "commit", "fail", "mark", "prune", "skip", "then"];
 
+const CLASS_OPERATORS = ["and", "or", "subtract", "xor", "not"];
+
 // A node's tag is its index here. Nodes have a type, conditions a kind.
 const NODE_SPECS = [
   ["type", "concatenation", [["items", LIST]]],
@@ -202,6 +204,14 @@ const NODE_SPECS = [
       ["gte", BOOL],
       ["major", VALUE],
       ["minor", VALUE],
+    ],
+  ],
+  [
+    "type",
+    "classOperation",
+    [
+      ["operator", CLASS_OPERATORS],
+      ["operands", LIST],
     ],
   ],
 ];

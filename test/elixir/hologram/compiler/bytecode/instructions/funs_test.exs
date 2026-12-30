@@ -742,7 +742,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert Enum.any?(bodies.s, &match?({:call_fun2, {:atom, :safe}, 1, _fun}, &1))
       assert {:move, {:literal, &:lists.flatten/1}, {:x, 0}} in bodies.s
 
-      assert_runs_like_beam(source, [{:s, [1, [1, [2]]]}, {:s, [2, [1, [2]]]}], tmp_dir)
+      {:lists, lists_binary, _file} = :code.get_object_code(:lists)
+
+      assert_runs_like_beam(source, [{:s, [1, [1, [2]]]}, {:s, [2, [1, [2]]]}], tmp_dir,
+        other_modules: [lists_binary]
+      )
     end
 
     test "call_fun2 with a label tag", %{tmp_dir: tmp_dir} do

@@ -2,6 +2,17 @@ defmodule Hologram.Test.StdlibCase do
   @moduledoc false
 
   # The case template of the tests that run a test suite of OTP or Elixir on the client runtime.
+  #
+  # CI deals the suites out by file name across several jobs. A suite that takes too long for that
+  # goes to another job with the :ci_job option, which sets the value of the :stdlib tag that
+  # the jobs in ci.yml select by:
+  #
+  #     use Hologram.Test.StdlibCase, async: false, ci_job: :slow
+  #
+  # - :slow - the job that all the slow suites share
+  # - :bs_utf - the job that runs bs_utf_SUITE alone
+  #
+  # `mix test --only stdlib` selects the suites of all the jobs.
 
   use ExUnit.CaseTemplate
 
@@ -18,7 +29,12 @@ defmodule Hologram.Test.StdlibCase do
   # its stdlib.
   @type suite_kind :: :elixir | :erts | :otp
 
-  using do
+  # Each one needs a job in ci.yml that selects it.
+  @ci_jobs [:bs_utf, :slow]
+
+  using opts do
+    stdlib_tag = stdlib_tag!(opts)
+
     quote do
       import Hologram.Test.StdlibCase,
         only: [
@@ -29,7 +45,7 @@ defmodule Hologram.Test.StdlibCase do
           from_otp: 2
         ]
 
-      @moduletag :stdlib
+      @moduletag stdlib: unquote(stdlib_tag)
       # Covers the download, Chrome's slow first start on a fresh machine and the cases.
       @moduletag timeout: 600_000
       @moduletag :tmp_dir
@@ -56,17 +72,34 @@ defmodule Hologram.Test.StdlibCase do
       shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
       group whose init callback can't run on the client (default: none)
+    * `:own_process` - whether each case runs in a process of its own, so that it can wait for a
+      message. The callbacks stay in the root process, `init_per_testcase` and `end_per_testcase`
+      too, so they don't share the process dictionary, the mailbox or `self()` with the case. Only
+      for Common Test suites, since an ExUnit test shares its process with its setup callbacks. To
+      be removed once #2996 makes it the default (default: false)
   """
   @spec assert_suite_passes({suite_kind, String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
-    opts = Keyword.validate!(opts, [:case_timeout, called: [], failing: [], not_run: []])
+    opts =
+      Keyword.validate!(opts, [
+        :case_timeout,
+        called: [],
+        failing: [],
+        not_run: [],
+        own_process: false
+      ])
+
+    if opts[:own_process] and kind == :elixir do
+      raise ArgumentError,
+            ":own_process is only for Common Test suites, and #{name} is an ExUnit one"
+    end
 
     compiled = compile!(kind, name, Path.join(tmp_dir, "beams"))
     suite = %{compiled | called: opts[:called]}
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
-    page = StdlibPage.build!(suite, static_dir)
+    page = StdlibPage.build!(suite, static_dir, Keyword.take(opts, [:own_process]))
 
     runner_opts = [not_run: entries(opts[:not_run])] ++ Keyword.take(opts, [:case_timeout])
     results = StdlibRunner.run(suite, page, static_dir, runner_opts)
@@ -123,6 +156,26 @@ defmodule Hologram.Test.StdlibCase do
   def from_otp(version, case_list) do
     running_version = StdlibSources.version(:otp)
     if version_parts(running_version) >= version_parts(version), do: case_list, else: []
+  end
+
+  @doc """
+  Returns the value of the `:stdlib` tag for the options given to `use Hologram.Test.StdlibCase`:
+  the `:ci_job` option, or `true` without it. Raises for a job CI doesn't have, since no job would
+  run the suite then, and nothing would fail.
+  """
+  @spec stdlib_tag!(keyword) :: atom
+  def stdlib_tag!(opts) do
+    case Keyword.fetch(opts, :ci_job) do
+      :error ->
+        true
+
+      {:ok, ci_job} when ci_job in @ci_jobs ->
+        ci_job
+
+      {:ok, ci_job} ->
+        raise ArgumentError,
+              "unknown :ci_job #{Macro.to_string(ci_job)}, expected one of: #{inspect(@ci_jobs)}"
+    end
   end
 
   @doc """

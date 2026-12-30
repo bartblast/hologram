@@ -27,6 +27,18 @@ defmodule Hologram.Regex.AutoPossessifierTest do
     |> quantifier_modes()
   end
 
+  # The trees of extended classes are built by hand from the ones of the classes in them
+  defp operation(operator, operands),
+    do: {:class_operation, operator, Enum.map(operands, &parse/1)}
+
+  defp parse(source) when is_binary(source) do
+    {:ok, ast} = Parser.parse(source, [:unicode])
+
+    ast
+  end
+
+  defp parse(node), do: node
+
   defp quantifier_modes({:quantifier, _min, _max, mode, item}) do
     [mode | quantifier_modes(item)]
   end
@@ -40,6 +52,27 @@ defmodule Hologram.Regex.AutoPossessifierTest do
   defp quantifier_modes(nodes) when is_list(nodes), do: Enum.flat_map(nodes, &quantifier_modes/1)
 
   defp quantifier_modes(_value), do: []
+
+  # Returns the mode of the first item, repeated unless it's a repeat already, in front of the next one.
+  # The call makes the check mark each repeat that PCRE2 makes possessive.
+  defp repeat_mode(base, next, opts \\ []) do
+    repeat =
+      case parse(base) do
+        {:quantifier, _min, _max, _mode, _item} = node -> node
+        node -> {:quantifier, 0, nil, "greedy", node}
+      end
+
+    settings = %{
+      newline: :lf,
+      ucp: Keyword.get(opts, :ucp, false),
+      unicode: Keyword.get(opts, :unicode, true)
+    }
+
+    {:concatenation, [_call, {:quantifier, _min, _max, mode, _item}, _next]} =
+      run({:concatenation, [parse("(?R)"), repeat, parse(next)]}, [], settings)
+
+    mode
+  end
 
   defp with_opts({source, modes}), do: {source, modes, []}
 
@@ -399,6 +432,143 @@ defmodule Hologram.Regex.AutoPossessifierTest do
         modes = modes_of("x#{group}c|\\C[^é]*é|(y)", [])
 
         assert {group, List.last(modes)} == {group, last_mode}
+      end
+    end
+
+    test "compares a class with a high case variant outside Unicode mode" do
+      opts = [:caseless, ucp: true, unicode: false]
+
+      assert_modes([
+        {"c(?R)k|k*[[:^ascii:]]?", ["greedy", "possessive"], opts},
+        {"c(?R)k|k*[^\\p{L}]?", ["possessive", "possessive"], opts},
+        {"c(?R)k|k*[\\p{N}[:^ascii:]]?", ["possessive", "possessive"], opts}
+      ])
+    end
+
+    test "checks a repeated extended class against a character" do
+      either = operation("or", ["[a]", "[b]"])
+
+      assert repeat_mode(either, "c") == "possessive"
+      assert repeat_mode(either, "b") == "greedy"
+    end
+
+    test "describes a folded extended class by the characters past the low ones" do
+      none = operation("or", ["[ab]", "[kl]"])
+      any = operation("not", ["[ab]"])
+      listed = operation("or", ["[\\x{100}\\x{200}]", "[k]"])
+      compound = operation("or", ["[\\p{L}]", "[\\p{N}]"])
+
+      for {base, next, mode} <- [
+            {none, "[0-9]", "possessive"},
+            {none, "[k0-9]", "greedy"},
+            {"[0-9]", none, "possessive"},
+            {"[k0-9]", none, "greedy"},
+            {any, "[ab]", "possessive"},
+            {any, "[bc]", "greedy"},
+            {operation("or", ["[^a]", "[a]"]), "\\z", "possessive"},
+            {operation("or", ["[^a]", "[b]"]), "\\z", "greedy"},
+            {listed, "[ab]", "possessive"},
+            {listed, "[kl]", "greedy"},
+            {compound, "-", "possessive"},
+            {compound, "[-+]", "greedy"}
+          ] do
+        assert {base, next, repeat_mode(base, next)} == {base, next, mode}
+      end
+    end
+
+    test "combines the low characters of an operand that PCRE2 drops" do
+      all = "[\\x{0}-\\x{10ffff}]"
+
+      for {operation, next, mode} <- [
+            {operation("and", ["[\\x{100}\\x{200}kb]", "[^b]"]), "[ab]", "possessive"},
+            {operation("subtract", ["[\\x{100}\\x{200}kb]", "[b]"]), "[ab]", "possessive"},
+            {operation("xor", ["[^\\x{100}\\x{200}ab]", all]), "[kl]", "possessive"},
+            {operation("xor", ["[^\\x{100}\\x{200}ab]", all]), "[ac]", "greedy"},
+            {operation("not", [operation("xor", ["[ab]", "[^bc]"])]), "[bd]", "possessive"},
+            {operation("not", [operation("xor", ["[ab]", "[^bc]"])]), "[ad]", "greedy"}
+          ] do
+        assert {operation, next, repeat_mode(operation, next)} == {operation, next, mode}
+      end
+    end
+
+    test "has no rule for a single character in an extended class" do
+      assert repeat_mode("k", "\\p{N}") == "possessive"
+      assert repeat_mode(operation("or", ["[k]"]), "\\p{N}") == "greedy"
+      assert repeat_mode("[bB]", "\\p{N}") == "possessive"
+      assert repeat_mode(operation("or", ["[bB]"]), "\\p{N}") == "greedy"
+    end
+
+    test "checks an extended class with a property only against a character" do
+      property = operation("or", ["[\\p{L}]"])
+
+      assert repeat_mode(property, "5") == "possessive"
+      assert repeat_mode(property, "[0-9]") == "greedy"
+    end
+
+    # PCRE2 keeps no low characters when none of the operands need them
+    test "takes an extended class that lists only high characters for one without low ones" do
+      none = "[^\\x{0}-\\x{10ffff}]"
+      high = "[^\\x{100}\\x{200}]"
+
+      for {operation, mode} <- [
+            {operation("or", [high]), "possessive"},
+            {operation("xor", ["[\\x{100}\\x{200}]", "[\\x{0}-\\x{10ffff}]"]), "possessive"},
+            {operation("or", [high, operation("and", ["[\\p{L}]", none])]), "possessive"},
+            {operation("or", [high, operation("and", ["[\\p{L}k]", none])]), "greedy"},
+            {operation("or", [high, "[k]"]), "greedy"},
+            {operation("and", [high, "[^k]"]), "greedy"}
+          ] do
+        optional = {:quantifier, 0, 1, "greedy", operation}
+
+        assert {operation, repeat_mode("[ab]", optional)} == {operation, mode}
+        assert {operation, repeat_mode("[ab]", operation)} == {operation, "greedy"}
+      end
+    end
+
+    test "changes a repeat next to an extended class that lists only high characters without a call" do
+      settings = %{newline: :lf, ucp: false, unicode: true}
+      high = operation("or", ["[^\\x{100}\\x{200}]"])
+      with_low = operation("and", ["[^\\x{100}\\x{200}]", "[^k]"])
+
+      for {base, next, last, mode} <- [
+            {"[ab]", high, "c", "possessive"},
+            {high, "[ab]", "\\x{100}", "possessive"},
+            {"[ab]", with_low, "c", "greedy"}
+          ] do
+        items = [
+          {:quantifier, 0, nil, "greedy", parse(base)},
+          {:quantifier, 0, 1, "possessive", parse(next)},
+          parse(last)
+        ]
+
+        assert quantifier_modes(run({:concatenation, items}, [], settings)) == [
+                 mode,
+                 "possessive"
+               ]
+      end
+    end
+
+    test "describes an extended class outside Unicode mode" do
+      not_digits = operation("not", ["[\\d]"])
+      word = operation("or", ["[\\w]"])
+
+      assert repeat_mode(not_digits, "\\d") == "greedy"
+      assert repeat_mode(not_digits, "\\d", unicode: false) == "possessive"
+      assert repeat_mode(word, "[-+]", unicode: false) == "possessive"
+      assert repeat_mode(word, "[-+]", unicode: false, ucp: true) == "greedy"
+
+      # One byte per character
+      either = operation("or", ["[\\xe9]", "[\\xeb]"])
+
+      assert repeat_mode(either, "[\\xe8\\xea]", unicode: false) == "possessive"
+      assert repeat_mode(either, "[\\xe9\\xea]", unicode: false) == "greedy"
+    end
+
+    test "checks an extended class with a fixed count too" do
+      either = operation("or", ["[ab]", "[kl]"])
+
+      for {next, mode} <- [{"[0-9]", "possessive"}, {"[k0-9]", "greedy"}] do
+        assert repeat_mode({:quantifier, 2, 2, "greedy", either}, next) == mode
       end
     end
   end

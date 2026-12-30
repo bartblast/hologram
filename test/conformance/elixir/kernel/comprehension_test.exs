@@ -11,8 +11,8 @@ defmodule Hologram.Conformance.Elixir.Kernel.ComprehensionTest do
            :"test for comprehensions where value is not used",
            :"test list for comprehensions where value is not used"
          ]},
-        {"call ExUnit's capture server, which the page doesn't start, and past that evaluate " <>
-           "code, which the client can't do yet (#2330)",
+        {"call ExUnit's capture server, which the page doesn't start, and past that read " <>
+           "the group leader with process_info/2, which the client can't do yet (#2312)",
          [
            :"test for comprehensions with unique option where value is assigned to _",
            :"test for comprehensions with unique option where value is not used"

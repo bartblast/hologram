@@ -10,7 +10,9 @@ Erlang's time system is built on this core relationship:
 Erlang System Time = Erlang Monotonic Time + Time Offset
 ```
 
-In Erlang, this formula is fundamental because Erlang System Time and OS System Time can differ due to Erlang's time correction mechanisms. However, in our JavaScript implementation, we don't have time correction - both `:erlang.system_time/0` and `:os.system_time/0` map directly to `Date.now()`. Since OS system time and Erlang system time are identical in our environment, all functions that need system time (`:erlang.system_time/0`, `:erlang.system_time/1`, `:erlang.time_offset/0`) use `:os.system_time` directly rather than going through `:erlang.system_time`. The formula still holds implicitly: `time_offset` is derived as `os.system_time - monotonic_time`, so the relationship remains mathematically consistent.
+In Erlang, this formula is fundamental because Erlang System Time and OS System Time can differ due to Erlang's time correction mechanisms. However, in our JavaScript implementation, we don't have time correction - both `:erlang.system_time/0` and `:os.system_time/0` map directly to `Date.now()`. Since OS system time and Erlang system time are identical in our environment, all functions that need system time (`:erlang.system_time/0`, `:erlang.system_time/1`, `:erlang.time_offset/0`) use `:os.system_time` directly rather than going through `:erlang.system_time`. The formula still holds, within a small limit: `time_offset` is derived as `os.system_time - monotonic_time`.
+
+On the BEAM the offset stays the same from call to call. In the `no_time_warp` mode it never changes, and in `multi_time_warp`, the default since OTP 26, it changes only now and then, when the BEAM brings it back in line with the OS clock. The difference between the two JavaScript clocks changes on nearly every call: they are read one after the other, and `Date.now()` moves in whole milliseconds. So `:erlang.time_offset/0` keeps the offset it gave in `ERTS.keptTimeOffset` and gives it again, until the difference is more than 10 ms away from it, like after sleep or when the OS clock was set. Then it keeps and gives the new difference. The system time still comes straight from the OS clock, so it can differ from `monotonic_time + time_offset` by up to those 10 ms.
 
 ## Architecture
 
@@ -21,9 +23,11 @@ These are the **only** functions that should read the JavaScript clocks:
 | Function | JS API | Notes |
 |----------|--------|-------|
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
-| `:erlang.monotonic_time/0` | `performance.now()` | Convert to nanoseconds |
+| `:erlang.monotonic_time/0` | `performance.now()` | Add `ERTS.clockOffset`, convert to nanoseconds |
 
-All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock.
+`performance.now()` counts from the start of its own page or worker, so in a worker it's behind the page's. `ERTS.clockOffset` is the difference in milliseconds, which makes both give the same monotonic time. In a page it's 0.
+
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock. An absolute time given to a timer function is Erlang monotonic time, so `ERTS.clockOffset` is subtracted from it to get the deadline.
 
 ### Layer 2: Utility
 
@@ -44,10 +48,11 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 
 | Function | Implementation |
 |----------|----------------|
-| `:erlang.time_offset/0` | `os.system_time() - erlang.monotonic_time()` (uses OS time directly, see Background) |
+| `:erlang.time_offset/0` | `os.system_time() - erlang.monotonic_time()`, kept in `ERTS.keptTimeOffset` until the difference moves by more than 10 ms (uses OS time directly, see Background) |
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
 | `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
 | `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
+| `:erlang.now/0` | Split like in `timestamp()`, with `us` = the last value + 1 when `os.system_time() div 1000` isn't above the last value, which `ERTS.lastNowMicroseconds` keeps for the whole page load |
 | `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |
@@ -71,7 +76,7 @@ Most `/1` variants delegate to their `/0` counterpart + `:erlang._convert_native
 ```
 Layer 1 (Base functions):
     Date.now()  ─────────────►  :os.system_time/0
-    performance.now()  ──────►  :erlang.monotonic_time/0
+    performance.now() + ERTS.clockOffset  ──►  :erlang.monotonic_time/0
 
 Layer 2 (Utility):
     :erlang.convert_time_unit/3  (compiled, not ported, pure math)
@@ -95,6 +100,7 @@ Layer 3 (Derived):
     :erlang.posixtime_to_universaltime/1
 
     :os.system_time/0  ──────►  :erlang.timestamp/0
+    :os.system_time/0  ──────►  :erlang.now/0
 
     :erlang.universaltime/0
             +                          ──►  :erlang.localtime/0
@@ -124,17 +130,18 @@ If you're implementing multiple functions, this order respects dependencies:
 8. `:erlang.posixtime_to_universaltime/1`
 9. `:erlang.universaltime/0`
 10. `:erlang.timestamp/0`
-11. `:erlang.universaltime_to_localtime/1`
-12. `:erlang.localtime/0`
-13. `:erlang.date/0`
-14. `:erlang.time/0`
-15. `:erlang.localtime_to_universaltime/2`
+11. `:erlang.now/0`
+12. `:erlang.universaltime_to_localtime/1`
+13. `:erlang.localtime/0`
+14. `:erlang.date/0`
+15. `:erlang.time/0`
+16. `:erlang.localtime_to_universaltime/2`
 
 `:erlang.convert_time_unit/3` and `:erlang.localtime_to_universaltime/1` aren't on the list, since they are compiled from their Erlang source.
 
 ## Why This Strategy?
 
-1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock. The timers, in the ports and in the scheduler, read `performance.now()` themselves, so a change to the monotonic clock has to cover them too.
+1. **Single abstraction point**: Only the two base functions read the JS clocks, so any future change to how the clocks are read only requires updating these two functions. The time zone conversions `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2` use `Date` too, but without reading the clock. The timers, in the ports and in the scheduler, read `performance.now()` themselves, so a change to the monotonic clock has to cover them too, like `ERTS.clockOffset` does for absolute times.
 2. **Mirrors Erlang's design**: Base functions provide raw values, derived functions build on top.
 3. **Consistency**: All `/1` variants work the same way (delegate to `/0` + convert).
 4. **Testability**: Derived functions can be tested by verifying they correctly delegate to the base functions.

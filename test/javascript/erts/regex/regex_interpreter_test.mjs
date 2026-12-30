@@ -2,9 +2,10 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
-import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
 
 import ERTS from "../../../../assets/js/erts.mjs";
+import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -467,6 +468,293 @@ describe("RegexInterpreter", () => {
       });
     });
 
+    // The trees are built by hand from the ones of the classes in them
+    describe("extended classes", () => {
+      const cls = (source) => RegexParser.parse(source, {unicode: true});
+
+      const concat = (...items) => ({type: "concatenation", items});
+
+      const operation = (operator, ...sources) => ({
+        type: "classOperation",
+        operator,
+        operands: sources.map((source) =>
+          typeof source === "string" ? cls(source) : source,
+        ),
+      });
+
+      const repeat = (item, min, max, mode = "greedy") => ({
+        type: "quantifier",
+        min,
+        max,
+        mode,
+        item,
+      });
+
+      const matchTree = (ast, subject, opts = {}) => {
+        const result = RegexInterpreter.match(ast, subject, opts);
+
+        return result === null ? null : {start: result.start, end: result.end};
+      };
+
+      const letterExceptM = operation("subtract", "[a-z]", "[m]");
+
+      it("matches what both operands of an and match", () => {
+        const ast = operation("and", "[a-z]", "[x-z0]");
+
+        assert.deepEqual(matchTree(ast, "a0x"), {start: 2, end: 3});
+      });
+
+      it("matches what any operand of an or matches", () => {
+        const ast = operation("or", "[a]", "[b]");
+
+        assert.deepEqual(matchTree(ast, "ca"), {start: 1, end: 2});
+        assert.deepEqual(matchTree(ast, "cb"), {start: 1, end: 2});
+        assert.isNull(matchTree(ast, "c"));
+      });
+
+      it("matches an or with a single operand", () => {
+        const ast = operation("or", "[a]");
+
+        assert.deepEqual(matchTree(ast, "ba"), {start: 1, end: 2});
+      });
+
+      it("matches what only the first operand of a subtract matches", () => {
+        assert.deepEqual(matchTree(letterExceptM, "ma"), {start: 1, end: 2});
+        assert.isNull(matchTree(letterExceptM, "m"));
+        assert.isNull(matchTree(letterExceptM, "1"));
+      });
+
+      it("matches what exactly one operand of a xor matches", () => {
+        const ast = operation("xor", "[a-m]", "[g-z]");
+
+        assert.deepEqual(matchTree(ast, "ga"), {start: 1, end: 2});
+        assert.deepEqual(matchTree(ast, "gz"), {start: 1, end: 2});
+        assert.isNull(matchTree(ast, "gm"));
+      });
+
+      it("matches what the operand of a not doesn't match", () => {
+        const ast = operation("not", "[a]");
+
+        assert.deepEqual(matchTree(ast, "ab"), {start: 1, end: 2});
+        assert.isNull(matchTree(ast, "a"));
+      });
+
+      it("matches negated operands", () => {
+        const ast = operation("and", "[^a]", "[^b]");
+
+        assert.deepEqual(matchTree(ast, "abc"), {start: 2, end: 3});
+      });
+
+      it("matches nested operations", () => {
+        const ast = operation(
+          "and",
+          letterExceptM,
+          operation("not", operation("or", "[a-c]", "[x]")),
+        );
+
+        assert.deepEqual(matchTree(ast, "maxd"), {start: 3, end: 4});
+      });
+
+      it("folds the case of each operand on its own under caseless", () => {
+        const opts = {caseless: true};
+
+        assert.deepEqual(matchTree(letterExceptM, "MA", opts), {
+          start: 1,
+          end: 2,
+        });
+
+        assert.deepEqual(
+          matchTree(operation("subtract", "[a-z]", "[^m]"), "aM", opts),
+          {start: 1, end: 2},
+        );
+      });
+
+      it("folds the case of the operands after an inline caseless setting", () => {
+        const ast = concat(RegexParser.parse("(?i)"), letterExceptM);
+
+        assert.deepEqual(matchTree(ast, "MA"), {start: 1, end: 2});
+      });
+
+      it("matches caseless operands across a multi-member folding class", () => {
+        const ast = operation("and", "[f-m]", "[k]");
+
+        // The subject is the Kelvin sign, which folds together with K and k
+        assert.deepEqual(
+          matchTree(ast, "\u212a", {caseless: true, unicode: true}),
+          {start: 0, end: 1},
+        );
+      });
+
+      it("keeps a shorthand operand fold-free under caseless", () => {
+        const ast = operation("and", "[\\w]", "[s]");
+        const opts = {caseless: true, unicode: true};
+
+        // The first subject is long s, which folds together with S and s
+        assert.isNull(matchTree(ast, "\u017f", opts));
+        assert.deepEqual(matchTree(ast, "S", opts), {start: 0, end: 1});
+      });
+
+      it("matches properties", () => {
+        assert.deepEqual(
+          matchTree(operation("subtract", "[\\p{L}]", "[\\p{Lu}]"), "1Aé", {
+            unicode: true,
+          }),
+          {start: 2, end: 3},
+        );
+
+        assert.deepEqual(
+          matchTree(operation("and", "[\\p{L}]", "[^a]"), "1ab"),
+          {start: 2, end: 3},
+        );
+      });
+
+      it("matches whole characters in unicode mode", () => {
+        const opts = {unicode: true};
+
+        const ast = operation(
+          "subtract",
+          "[\\x{100}-\\x{1f600}]",
+          "[\\x{20ac}]",
+        );
+
+        assert.deepEqual(matchTree(ast, "a€😀", opts), {start: 2, end: 4});
+
+        assert.deepEqual(matchTree(operation("not", "[a]"), "😀", opts), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("matches bytes in byte mode", () => {
+        const ast = operation("subtract", "[\\x80-\\xff]", "[\\xe9]");
+
+        assert.deepEqual(matchTree(ast, "a\xe9\xe8"), {start: 2, end: 3});
+
+        assert.deepEqual(matchTree(operation("not", "[a]"), "\xff"), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("repeats", () => {
+        const c = RegexParser.parse("c");
+
+        assert.deepEqual(matchTree(repeat(letterExceptM, 1, null), "abmc"), {
+          start: 0,
+          end: 2,
+        });
+
+        assert.deepEqual(matchTree(repeat(letterExceptM, 2, 2), "amab"), {
+          start: 2,
+          end: 4,
+        });
+
+        for (const [mode, expected] of [
+          ["greedy", {start: 0, end: 3}],
+          ["lazy", {start: 0, end: 3}],
+          ["possessive", null],
+        ]) {
+          const ast = concat(repeat(letterExceptM, 1, null, mode), c);
+
+          assert.deepEqual(matchTree(ast, "abcd"), expected, mode);
+        }
+      });
+
+      it("matches by the byte's value inside a character", () => {
+        const matchInside = (item) =>
+          matchTree(concat(RegexParser.parse("\\C"), item), "€", {
+            unicode: true,
+          });
+
+        // The second byte of the character is 0x82
+        const byte = {start: 0, end: 0.5};
+
+        assert.deepEqual(matchInside(operation("or", "[\\x82]", "[b]")), byte);
+        assert.deepEqual(matchInside(operation("or", "[\\x82]")), byte);
+        assert.deepEqual(
+          matchInside(operation("subtract", "[^a]", "[b]")),
+          byte,
+        );
+        assert.isNull(matchInside(operation("subtract", "[^a]", "[\\x82]")));
+      });
+
+      it("repeats inside a character", () => {
+        const euro = RegexParser.parse("€", {unicode: true});
+        const singleByte = RegexParser.parse("\\C");
+        const opts = {unicode: true};
+
+        assert.deepEqual(
+          matchTree(
+            concat(singleByte, repeat(operation("or", "[\\x82]"), 1, null)),
+            "€",
+            opts,
+          ),
+          {start: 0, end: 0.5},
+        );
+
+        const others = operation("and", "[^x]", "[^y]");
+
+        assert.deepEqual(
+          matchTree(
+            concat(singleByte, repeat(others, 0, null), euro),
+            "€",
+            opts,
+          ),
+          {start: 0, end: 1},
+        );
+
+        assert.isNull(
+          matchTree(
+            concat(singleByte, repeat(others, 0, null, "possessive"), euro),
+            "€",
+            opts,
+          ),
+        );
+      });
+
+      it("needs the same limits as PCRE2", () => {
+        const aOrB = operation("or", "[a]", "[b]");
+
+        // The lowest limits that PCRE2 matches with, when it doesn't make the repeat
+        // possessive
+        for (const [
+          item,
+          min,
+          mode,
+          next,
+          subject,
+          matchLimit,
+          matchLimitRecursion,
+        ] of [
+          [aOrB, 0, "greedy", "b", "aaab", 4, 3],
+          [aOrB, 1, "lazy", "b", "aaab", 5, 3],
+          [aOrB, 0, "greedy", "c", "c", 3, 3],
+          [operation("or", "[a]"), 0, "greedy", "b", "b", 3, 3],
+        ]) {
+          const ast = concat(
+            repeat(item, min, null, mode),
+            RegexParser.parse(next),
+          );
+
+          const limitError = (opts) =>
+            RegexInterpreter.match(ast, subject, {...opts, reportErrors: true})
+              ?.limitError;
+
+          assert.deepEqual(
+            matchTree(ast, subject, {matchLimit, matchLimitRecursion}),
+            {start: 0, end: subject.length},
+          );
+
+          assert.equal(limitError({matchLimit: matchLimit - 1}), "match_limit");
+
+          assert.equal(
+            limitError({matchLimitRecursion: matchLimitRecursion - 1}),
+            "match_limit_recursion",
+          );
+        }
+      });
+    });
+
     describe("conditionals", () => {
       it("takes the yes branch when the group participated", () => {
         assert.deepEqual(match("(a)?(?(1)b|c)", "ab"), {start: 0, end: 2});
@@ -748,6 +1036,153 @@ describe("RegexInterpreter", () => {
           start: 0,
           end: 1,
         });
+      });
+    });
+
+    describe("escape sets and POSIX classes with ucp", () => {
+      const opts = {ucp: true, unicode: true};
+
+      const assertMatches = (cases) => {
+        for (const [source, subject, expected] of cases) {
+          assert.deepEqual(
+            match(source, subject, opts),
+            expected,
+            `${source} on ${subject}`,
+          );
+        }
+      };
+
+      const withData = (data, fun) => {
+        const defaultData = ERTS.regexUnicode;
+
+        try {
+          ERTS.regexUnicode = data;
+          fun();
+        } finally {
+          ERTS.regexUnicode = defaultData;
+        }
+      };
+
+      it("reads them by Unicode, in a class too", () => {
+        assertMatches([
+          ["\\w+", "—éa", {start: 1, end: 3}],
+          ["\\W", "é—", {start: 1, end: 2}],
+          ["[\\d]", "é٣", {start: 1, end: 2}],
+          ["[[:alpha:]]", "٣é", {start: 1, end: 2}],
+          ["[[:^alpha:]]", "é٣", {start: 1, end: 2}],
+          ["[[:blank:]]", "é\u2003", {start: 1, end: 2}],
+        ]);
+      });
+
+      it("reads the characters around \\b and \\B by Unicode", () => {
+        assertMatches([
+          ["\\bé", "aé é", {start: 3, end: 4}],
+          ["a\\B", "a—aé", {start: 2, end: 3}],
+          ["[[:<:]]é", "aé é", {start: 3, end: 4}],
+          ["\\Ba", "a𝒜a", {start: 3, end: 4}],
+          ["a\\B𝒜", "a𝒜", {start: 0, end: 3}],
+          ["𝒜\\b", "𝒜a𝒜😀", {start: 3, end: 5}],
+        ]);
+      });
+
+      it("takes the whole character before \\b and the byte after it inside a character", () => {
+        assertMatches([
+          // The bytes of é are 0xC3 and 0xA9, and U+00A9 is no letter
+          ["\\C\\b", "é", {start: 0, end: 0.25}],
+          // The bytes of ê are 0xC3 and 0xAA, and U+00AA is a letter
+          ["\\C\\B", "ê", {start: 0, end: 0.25}],
+          ["\\C\\b", "😀", null],
+        ]);
+      });
+
+      it("reads bytes as Latin-1 characters without unicode", () => {
+        assert.deepEqual(match("\\w", "×é", {ucp: true}), {start: 1, end: 2});
+        assert.isNull(match("\\bé", "aé", {ucp: true}));
+      });
+
+      it("reads them by Unicode with the UCP start verb", () => {
+        assert.deepEqual(match("(*UCP)\\w", "é", {unicode: true}), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("goes by the server's data, also when it loads after a match", () => {
+        const cases = (expected) => [
+          ["\\w", "\u088f", expected],
+          ["[[:alpha:]]", "\u088f", expected],
+          ["\\b\u088f", "\u088f", expected],
+        ];
+
+        const isLetter = {start: 0, end: 1};
+
+        // The browser can know the letter already, so here the data says that it's none
+        withData(buildRegexUnicode([[0x88f, 0x88f, []]]), () =>
+          assertMatches(cases(null)),
+        );
+
+        withData(buildRegexUnicode([NEW_LETTER]), () =>
+          assertMatches(cases(isLetter)),
+        );
+      });
+
+      it("needs the data only for non-ASCII text", () => {
+        // The parser needs the data too, so it runs before the data is gone
+        const wordAst = RegexParser.parse("\\w", opts);
+        const classAst = RegexParser.parse("[\\s[:punct:]]", opts);
+        const boundaryAst = RegexParser.parse("\\ba", opts);
+
+        withData(null, () => {
+          assert.equal(RegexInterpreter.match(wordAst, "-a", opts).start, 1);
+          assert.equal(RegexInterpreter.match(classAst, "a!", opts).start, 1);
+          assert.equal(
+            RegexInterpreter.match(boundaryAst, "-a", opts).start,
+            1,
+          );
+
+          assert.throws(
+            () => RegexInterpreter.match(wordAst, "é", opts),
+            "is not loaded",
+          );
+        });
+      });
+
+      it("keeps the ones that an ASCII option letter names ASCII", () => {
+        assertMatches([
+          ["(?a)\\w", "é", null],
+          ["(?aD)\\d", "٣", null],
+          ["(?aD)\\w", "٣", {start: 0, end: 1}],
+          ["(?aP)[[:alpha:]\\d]", "é٣", {start: 1, end: 2}],
+          ["(?a)(?-aW)\\w", "é", {start: 0, end: 1}],
+          ["(?aW)a\\b", "aé", {start: 0, end: 1}],
+          ["(?aD)a\\b", "aé", null],
+          // Only the \\b of [[:<:]] stays ASCII, not its lookaround
+          ["(?aW)a[[:<:]]é", "aé", {start: 0, end: 2}],
+        ]);
+
+        // As without ucp, a caseless upper class is alpha then
+        assert.deepEqual(
+          match("(?aP)[[:upper:]]", "a", {...opts, caseless: true}),
+          {start: 0, end: 1},
+        );
+      });
+
+      it("scopes the ASCII option letters like the other options", () => {
+        assertMatches([
+          ["(?a:\\w)\\w", "aé", {start: 0, end: 2}],
+          ["(?a:a\\b)é\\b", "aéé", null],
+          ["(?:(?a)x|\\w)", "é", null],
+          ["(?:(?a)x)?\\w", "é", {start: 0, end: 1}],
+        ]);
+      });
+
+      it("calls a group with the ASCII option letters at the group", () => {
+        assertMatches([
+          ["(?1)(?a)|(\\w)", "é", null],
+          ["(?a)(\\w)(?-a)(?1)", "aé", null],
+          ["(\\w)(?a)(?1)", "aé", {start: 0, end: 2}],
+          ["(?a)(a\\b)(?-a)é(?1)", "aéaé", {start: 0, end: 3}],
+        ]);
       });
     });
 
@@ -1221,6 +1656,8 @@ describe("RegexInterpreter", () => {
           ["\\bfoo", "xfoo foo", {}, 5, 8],
           ["\\Gb", "ab", {startPosition: 1}, 1, 2],
           ["(?m)^b", "a\nb", {}, 2, 3],
+          ["[ß\\D]a", "1-a", {}, 1, 3],
+          ["(?=a|(?i)a)[aA]b", "eab", {}, 1, 3],
         ]) {
           assert.deepEqual(
             match(source, subject, {...opts, matchLimit: 100}),
@@ -1263,6 +1700,71 @@ describe("RegexInterpreter", () => {
             source,
           );
         }
+      });
+
+      it("counts no steps at the starts where no extended class can match", () => {
+        for (const [source, subject, isTried, opts] of [
+          ["(?[ [a-f] - [b] ])", "b", false, {}],
+          ["(?[ [a-f] - [b] ])", "b", false, {unicode: true}],
+          ["(?[ [a-f] - [b] ])", "a", true, {}],
+          ["(?[ [a-f] - [b] ])", "", false, {}],
+          ["(?[ [\\d] ])", "x", false, {}],
+          ["(?[ [\\d] ])", "x", true, {ucp: true}],
+        ]) {
+          assert.deepEqual(
+            matchFull(source, subject, {
+              matchLimit: 0,
+              reportErrors: true,
+              ...opts,
+            }),
+            isTried ? {limitError: "match_limit"} : null,
+            `${source} on "${subject}"`,
+          );
+        }
+      });
+
+      // It takes several seconds when each lookahead searches the rest of the row
+      it("checks each start quickly when many lookaheads are in a row", () => {
+        const source = "(?=)".repeat(800) + "[ab]";
+
+        assert.isNull(match(source, "c".repeat(1_000), {matchLimit: 2_000}));
+      });
+
+      it("counts steps with ucp only at the starts that PCRE2 tries", () => {
+        const isTried = (source, subject, opts) =>
+          matchFull(source, subject, {
+            matchLimit: 0,
+            reportErrors: true,
+            ucp: true,
+            ...opts,
+          }) !== null;
+
+        for (const unicode of [false, true]) {
+          for (const [source, expected] of [
+            ["[ab]", false],
+            ["(?i)[ks]", false],
+            ["[[:blank:]]", false],
+            ["[[:ascii:]]", true],
+            ["[\\h\\v]", false],
+            ["(?a)\\w", false],
+            ["(?a)[\\w]", false],
+            ["(?aP)[[:alpha:]]", false],
+            ["(?aT)[[:digit:]]", false],
+            ["\\w", true],
+            ["[\\w]", true],
+            ["[[:alpha:]]", true],
+            ["[^!]", true],
+          ]) {
+            assert.equal(isTried(source, "!", {unicode}), expected, source);
+          }
+        }
+
+        // The Kelvin sign is a case variant of k
+        for (const source of ["(?i)k", "(?i)[k]"]) {
+          assert.isTrue(isTried(source, "\xff"), source);
+        }
+
+        assert.isFalse(isTried("(?i)[ks]", "\xff"));
       });
 
       // The lowest limits that PCRE2 matches with, and the matched text when it isn't the
@@ -1340,6 +1842,78 @@ describe("RegexInterpreter", () => {
           assert.equal(
             limitError({matchLimitRecursion: matchLimitRecursion - 1}),
             "match_limit_recursion",
+          );
+        });
+      }
+
+      // A repeat passes over the positions without the character that has to follow it,
+      // and still counts the steps that PCRE2 takes there. Each row has the lowest limits
+      // that PCRE2 ends without an error with, then the match.
+      for (const [
+        description,
+        source,
+        subject,
+        opts,
+        matchLimit,
+        matchLimitRecursion,
+        end,
+        captures = [null],
+      ] of [
+        ["a greedy repeat", "\\w*b", "abaa", {}, 6, 3, 2],
+        ["a lazy repeat", "\\w*?b", "aaab", {}, 6, 3, 4],
+        ["an ungreedy repeat", "\\w*b", "aaab", {ungreedy: true}, 6, 3, 4],
+        ["a limited greedy repeat", "\\w{1,3}b|aa", "aaaab", {}, 5, 3, 2],
+        ["a limited lazy repeat", "\\w{1,3}?b|aa", "aaaab", {}, 6, 3, 2],
+        ["a greedy repeat to the end", "\\w*b|a", "aaa", {}, 6, 3, 1],
+        ["a lazy repeat to the end", "\\w*?b|a", "aaa", {}, 7, 3, 1],
+        ["surrogate pairs", ".*b", "a😀ba", {unicode: true}, 5, 3, 4],
+        ["lazy surrogate pairs", ".*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a greedy \\C", "\\C*b", "é😀ba", {unicode: true}, 5, 3, 4],
+        ["a lazy \\C", "\\C*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a \\C in a character", "\\C\\C*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["a dot in a character", "\\C.*?b", "é😀b", {unicode: true}, 5, 3, 4],
+        ["firstline", "\\w*b|a", "aa\nb", {firstline: true}, 5, 3, 1],
+        [
+          "a capture before a repeat that fails",
+          "(a)\\w*?b|(a)",
+          "aaa",
+          {},
+          8,
+          4,
+          1,
+          [null, null, {start: 0, end: 1}],
+        ],
+        [
+          "a capture of an earlier round",
+          "(?:(a)\\w*b)+",
+          "abaaba",
+          {},
+          8,
+          6,
+          5,
+          [null, {start: 0, end: 1}],
+        ],
+      ]) {
+        it(`counts the steps of passed over positions for ${description}`, () => {
+          const run = (limits) =>
+            matchFull(source, subject, {
+              ...opts,
+              ...limits,
+              reportErrors: true,
+            });
+
+          const expected = {start: 0, end, captures};
+
+          assert.deepEqual(run({}), expected);
+          assert.deepEqual(run({matchLimit, matchLimitRecursion}), expected);
+
+          assert.deepEqual(run({matchLimit: matchLimit - 1}), {
+            limitError: "match_limit",
+          });
+
+          assert.deepEqual(
+            run({matchLimitRecursion: matchLimitRecursion - 1}),
+            {limitError: "match_limit_recursion"},
           );
         });
       }
@@ -1540,7 +2114,8 @@ describe("RegexInterpreter", () => {
 
       assert.throws(
         () => RegexInterpreter.match(ast, ""),
-        "unsupported AST node for interpretation: scriptRun",
+        HologramInterpreterError,
+        "Function :re.run/3 is not yet ported for the scriptRun part of a pattern.",
       );
     });
 
@@ -2330,6 +2905,7 @@ describe("RegexInterpreter", () => {
         // looked in the text
         for (const [source, subject, opts] of [
           ["(|.|(?1)\\na)(?1)$", "\na"],
+          ["([ab]*b|(?1)a)$", "baaa"],
           ["^((?=.*)|(?1)a)b", "aab"],
           ["((?<=b?a?)|(?1)b)$", "bb"],
           ["^(|b\\1|(?1)(b)?\\1?)$", "bb"],

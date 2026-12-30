@@ -145,6 +145,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.DataModelInputs
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
@@ -494,8 +495,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       Tracer.forget(compiled_records)
 
       # Everything a bundle depends on besides its modules. Kept bundles built with other inputs
-      # (another Hologram build, another esbuild, another PCRE2, a setting changed) are forgotten
-      # before anything reads them, so every page and the runtime are built again (see
+      # (another Hologram build, another esbuild, another PCRE2, a setting changed, an Erlang package
+      # whose functions only the server can run added or removed) are forgotten before anything reads
+      # them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
       cache = keep_bundle_inputs(cache, bundle_inputs)
@@ -517,11 +519,13 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.fingerprint_js_inputs(nil)
 
       # The graph answers module questions from the module info PLT of the compile at hand. Its Erlang
-      # info PLT is the cache's, kept and dumped with it.
+      # info PLT is the cache's, kept and dumped with it. The server-only functions come from the module
+      # info PLT, since a module can become or stop being an Ecto repo.
       call_graph = %{
         cache.call_graph
         | module_info_plt: new_module_info_plt,
-          erlang_js_dir: Path.join(opts[:js_dir], "erlang")
+          erlang_js_dir: Path.join(opts[:js_dir], "erlang"),
+          server_only_functions: ServerOnlyFunctions.list(new_module_info_plt)
       }
 
       changed_modules =
@@ -562,8 +566,17 @@ defmodule Mix.Tasks.Compile.Hologram do
       # hold are patched. On a build into an empty build dir those are the pages and the broadcast
       # callers, from which the walk grows the graph, and the struct types. Narrowed before the patch,
       # since it reads the vertices that code calling an added module already has, and before the walk
-      # below, since it reads what the last compile's walk reached.
-      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
+      # below, since it reads what the last compile's walk reached. A module that lost a server-only
+      # function can be one the graph doesn't hold though client code calls it.
+      unlisted_modules =
+        list_unlisted_modules(
+          module_digests_diff.edited_modules,
+          new_module_info_plt,
+          old_module_info_plt,
+          previous_infos
+        )
+
+      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff, unlisted_modules)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
@@ -721,7 +734,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       mfa_sets = %{
         async_mfas: async_mfas,
         copy_mfas: async_copy_mfas,
-        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas)
+        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas),
+        server_only_mfas: CallGraph.server_only_mfas(call_graph)
       }
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
@@ -2588,7 +2602,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # What every page's walk of the implementations starts with (see
-  # Hologram.Compiler.CallGraph.page_impl_seeds/2). A walk of the graph, so a compile that left the
+  # Hologram.Compiler.CallGraph.page_impl_seeds/1). A walk of the graph, so a compile that left the
   # graph as it was finds the ones the kept data layer was derived with.
   defp impl_seeds(%{impl_seeds: impl_seeds}, _call_graph, true), do: impl_seeds
 
@@ -2673,6 +2687,30 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp info_protocol({:ok, %{implemented_protocol: protocol}}), do: protocol
 
   defp info_protocol(_module_info), do: nil
+
+  # The edited modules that had a server-only function (see Hologram.Compiler.ServerOnlyFunctions) before
+  # this compile and lack it now, like one that stopped being an Ecto repo.
+  defp list_unlisted_modules(
+         edited_modules,
+         module_info_plt,
+         old_module_info_plt,
+         previous_infos
+       ) do
+    Enum.filter(edited_modules, fn module ->
+      functions = info_server_only_functions(PLT.get(module_info_plt, module))
+
+      previous_functions =
+        module
+        |> previous_info(old_module_info_plt, previous_infos)
+        |> info_server_only_functions()
+
+      previous_functions -- functions != []
+    end)
+  end
+
+  defp info_server_only_functions({:ok, %{server_only_functions: functions}}), do: functions
+
+  defp info_server_only_functions(_module_info), do: []
 
   # What a changed module was before this compile: the entry a warm compile replaced, or the one in
   # the dump a cold compile diffed against.
@@ -3338,7 +3376,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.read_graph,
         context.analyses,
         context.module_info_plt,
-        gate: context.gate
+        gate: context.gate,
+        server_only_functions: context.call_graph.server_only_functions
       )
       |> Enum.concat(listed_reach_by_page)
 

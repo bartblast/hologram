@@ -14,12 +14,14 @@ defmodule Hologram.Regex.Parser do
 
   alias Hologram.Compiler.RegexUnicode
   alias Hologram.Regex.AutoPossessifier
+  alias Hologram.Regex.ClassFolding
   alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.LaterCharacter
   alias Hologram.Regex.LookbehindCaptures
   alias Hologram.Regex.LookbehindLengths
   alias Hologram.Regex.MinimumLength
   alias Hologram.Regex.NeededCharacter
+  alias Hologram.Regex.RiskyLength
   alias Hologram.Regex.TornStarts
 
   defmodule State do
@@ -96,6 +98,10 @@ defmodule Hologram.Regex.Parser do
 
   # Escape letters of shorthand classes, both in and outside character classes.
   @shorthand_letters ~c"DHSVWdhsvw"
+
+  # The binary operators of extended character classes, without & (intersection), which binds
+  # tighter than these.
+  @extended_class_operators %{?+ => "or", ?- => "subtract", ?^ => "xor", ?| => "or"}
 
   # Whitespace chars ignored in extended mode outside character classes, which are the ones with
   # the Unicode Pattern_White_Space property.
@@ -190,9 +196,10 @@ defmodule Hologram.Regex.Parser do
   `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
   making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, in a pattern with a
   lookbehind also `:multiline` and `:ungreedy`, in a pattern with a lookahead also `:anchored` and
-  `:multiline`, and when the newline can be CR LF, or in a Unicode pattern with a `\\C` or a UTF verb,
-  also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns `:error` when
-  the pattern uses a construct the parser doesn't handle.
+  `:multiline`, in one that can reach the match limit also `:anchored`, `:dotall`, `:dupnames`,
+  `:multiline` and `:ungreedy`, and when the newline can be CR LF, or in a Unicode pattern with a `\\C`
+  or a UTF verb, also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns
+  `:error` when the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -235,12 +242,15 @@ defmodule Hologram.Regex.Parser do
           do: TornStarts.put(measured_ast, opts, settings),
           else: measured_ast
 
+      # Comes after CrlfStarts, which reads the newlines in an extended class
+      folded_ast = fold_class_operations(torn_ast, source, opts, settings)
+
       possessified_ast =
         if "NO_AUTO_POSSESS" not in start_option_names and auto_possessified?(source, end_state),
-          do: AutoPossessifier.run(torn_ast, opts, settings),
-          else: torn_ast
+          do: AutoPossessifier.run(folded_ast, opts, settings),
+          else: folded_ast
 
-      # Comes after AutoPossessifier, since a possessive repeat counts here
+      # This one and RiskyLength come after AutoPossessifier, since a possessive repeat counts there
       marked_ast =
         if end_state.lookbehind_count > 0,
           do: LookbehindCaptures.put(possessified_ast, opts),
@@ -248,7 +258,9 @@ defmodule Hologram.Regex.Parser do
 
       final_ast =
         marked_ast
-        |> NeededCharacter.put(opts)
+        |> RiskyLength.put(opts, settings)
+        |> put_risky_minimum_length(opts, end_state)
+        |> NeededCharacter.put(opts, settings)
         |> LaterCharacter.put(opts, settings)
 
       {:ok, final_ast}
@@ -262,9 +274,19 @@ defmodule Hologram.Regex.Parser do
       :re.run(source, @auto_possessified_source_pattern, [{:capture, :none}]) == :match
   end
 
+  # Only an extended class needs the folding
+  defp fold_class_operations(ast, source, opts, settings) do
+    if String.contains?(source, "(?["), do: ClassFolding.run(ast, opts, settings), else: ast
+  end
+
   defp put_minimum_length(ast, opts, torn_starts?, state) do
     if torn_starts? or state.has_reference,
-      do: MinimumLength.put(ast, opts, %{torn_starts?: torn_starts?, unicode: state.unicode}),
+      do:
+        MinimumLength.put(ast, opts, %{
+          risky?: false,
+          torn_starts?: torn_starts?,
+          unicode: state.unicode
+        }),
       else: ast
   end
 
@@ -273,6 +295,21 @@ defmodule Hologram.Regex.Parser do
       do: resolve_recursion_words(ast, state.recursion_names),
       else: ast
   end
+
+  # AutoPossessifier changes only the modes of repeats that the minimum length doesn't depend on, so it
+  # can be worked out after it too
+  defp put_risky_minimum_length(
+         {:concatenation, [{:start_option, "riskyLength", _length} | items]} = ast,
+         opts,
+         state
+       ) do
+    if Enum.any?(items, &match?({:start_option, "minLength", _length}, &1)),
+      do: ast,
+      else:
+        MinimumLength.put(ast, opts, %{risky?: true, torn_starts?: false, unicode: state.unicode})
+  end
+
+  defp put_risky_minimum_length(ast, _opts, _state), do: ast
 
   defp start_option_names(source) do
     {start_options, _rest} =
@@ -780,6 +817,95 @@ defmodule Hologram.Regex.Parser do
     end)
   end
 
+  # Parses an extended character class (?[...]), with the chars past the [. It's an ordinary class
+  # when it's a single operand without brackets, like (?[ \d ]), and otherwise a class_operation
+  # node, also for (?[ [a] ]), which PCRE2 never compiles as the character itself.
+  defp parse_extended_class(chars, state) do
+    # The bracketed classes in it ignore spaces and tabs whatever the options are.
+    # parse_in_option_scope/2 restores the option.
+    state = %{state | extended_more: true}
+
+    case parse_extended_class_expression(chars, state) do
+      {{:class, _negated?, _items} = class, [?], ?) | rest]} ->
+        if starts_with_extended_class_bracket?(chars),
+          do: {{:class_operation, "or", [class]}, rest, state},
+          else: {class, rest, state}
+
+      {operation, [?], ?) | rest]} ->
+        {operation, rest, state}
+
+      _invalid ->
+        unsupported()
+    end
+  end
+
+  # Parses what's in the brackets of an extended class or in the parentheses in it, and returns it
+  # with the chars at the closing one, like the functions for its parts return the chars at the next
+  # one that isn't ignored.
+  defp parse_extended_class_expression(chars, state) do
+    {left, rest} = parse_extended_class_intersection(chars, state)
+    parse_extended_class_expression(rest, state, left)
+  end
+
+  defp parse_extended_class_expression([char | rest], state, left)
+       when is_map_key(@extended_class_operators, char) do
+    {right, rest} = parse_extended_class_intersection(rest, state)
+    operation = {:class_operation, @extended_class_operators[char], [left, right]}
+
+    parse_extended_class_expression(rest, state, operation)
+  end
+
+  defp parse_extended_class_expression(chars, _state, node), do: {node, chars}
+
+  defp parse_extended_class_intersection(chars, state) do
+    {left, rest} = parse_extended_class_negatable(chars, state, 0)
+    parse_extended_class_intersection(rest, state, left)
+  end
+
+  defp parse_extended_class_intersection([?& | rest], state, left) do
+    {right, rest} = parse_extended_class_negatable(rest, state, 0)
+    parse_extended_class_intersection(rest, state, {:class_operation, "and", [left, right]})
+  end
+
+  defp parse_extended_class_intersection(chars, _state, node), do: {node, chars}
+
+  # Parses an operand with the ! operators before it
+  defp parse_extended_class_negatable(chars, state, not_count) do
+    case skip_extended_class_ignored(chars) do
+      [?! | rest] ->
+        parse_extended_class_negatable(rest, state, not_count + 1)
+
+      chars ->
+        {operand, rest} = parse_extended_class_operand(chars, state)
+        {negate_extended_class_operand(operand, not_count), skip_extended_class_ignored(rest)}
+    end
+  end
+
+  defp parse_extended_class_operand([?( | rest], state) do
+    case parse_extended_class_expression(rest, state) do
+      {node, [?) | rest]} -> {node, rest}
+      _invalid -> unsupported()
+    end
+  end
+
+  defp parse_extended_class_operand([?[ | rest] = chars, state) do
+    case try_parse_posix_class(chars) do
+      nil ->
+        {class, rest, _state} = parse_character_class(rest, state)
+        {class, rest}
+
+      {posix_class, rest} ->
+        {{:class, false, [posix_class]}, rest}
+    end
+  end
+
+  defp parse_extended_class_operand([?\\ | _rest] = chars, state) do
+    {member, rest} = parse_class_member(chars, state)
+    {{:class, false, [member]}, rest}
+  end
+
+  defp parse_extended_class_operand(_chars, _state), do: unsupported()
+
   # Parses a \g reference (\gn, \g{n} or \g{name}, or a \g<...> or \g'...' subroutine call), with
   # the chars past the g. A number can have a + or - sign, which makes it relative.
   defp parse_g_reference([?{ | rest], state) do
@@ -884,6 +1010,8 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
+
+  defp parse_group_extension([?[ | rest], state), do: parse_extended_class(rest, state)
 
   # (?) is an option setting without letters
   defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-)" do
@@ -1270,6 +1398,20 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
+  # Skips what PCRE2 ignores between the parts of an extended class: spaces and tabs, \E without a
+  # preceding \Q and empty \Q\E quotes.
+  defp skip_extended_class_ignored([char | rest]) when char in [?\s, ?\t] do
+    skip_extended_class_ignored(rest)
+  end
+
+  defp skip_extended_class_ignored([?\\, ?E | rest]), do: skip_extended_class_ignored(rest)
+
+  defp skip_extended_class_ignored([?\\, ?Q, ?\\, ?E | rest]) do
+    skip_extended_class_ignored(rest)
+  end
+
+  defp skip_extended_class_ignored(chars), do: chars
+
   # Skips whitespace and # comments in extended mode, outside character classes. A comment ends
   # after the pattern's newline.
   defp skip_extended_whitespace([char | rest], newline) when char in @extended_whitespace do
@@ -1400,6 +1542,8 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
+  defp try_parse_posix_class(_chars), do: nil
+
   defp try_parse_quantifier(chars, state) do
     case quantifier_bounds(chars) do
       nil ->
@@ -1504,6 +1648,18 @@ defmodule Hologram.Regex.Parser do
 
   defp hex_digit?(char), do: digit?(char) or char in ?a..?f or char in ?A..?F
 
+  # Pairs of ! cancel out, so one or two are enough. The client can't take more, since a long run would
+  # nest too deep.
+  defp negate_extended_class_operand(operand, 0), do: operand
+
+  defp negate_extended_class_operand(operand, not_count) when rem(not_count, 2) == 1 do
+    {:class_operation, "not", [operand]}
+  end
+
+  defp negate_extended_class_operand(operand, _not_count) do
+    {:class_operation, "not", [{:class_operation, "not", [operand]}]}
+  end
+
   defp octal_digit?(char), do: char in ?0..?7
 
   defp recursion_word?(word), do: word =~ ~r/\AR[0-9]*\z/
@@ -1541,6 +1697,16 @@ defmodule Hologram.Regex.Parser do
   defp skip_spaces_and_tabs([char | rest]) when char in [?\s, ?\t], do: skip_spaces_and_tabs(rest)
 
   defp skip_spaces_and_tabs(chars), do: chars
+
+  # Tells whether the first operand of an extended class is in brackets or parentheses, with the chars
+  # past the class's own [. PCRE2 reads a POSIX class like an escape.
+  defp starts_with_extended_class_bracket?(chars) do
+    case skip_extended_class_ignored(chars) do
+      [?( | _rest] -> true
+      [?[ | _rest] = chars -> try_parse_posix_class(chars) == nil
+      _no_bracket -> false
+    end
+  end
 
   # Takes up to max_count leading chars that pass the digit check.
   defp take_digits(chars, digit?, max_count) do

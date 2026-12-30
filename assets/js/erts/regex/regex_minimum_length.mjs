@@ -30,15 +30,22 @@ const MAX_VISITED_GROUPS = 1001;
 // group: (?2)(x|(bbbb|c(?1))) has 5 characters at least and doesn't match "cxx", since the first
 // call ignores the branch with the c. Copied on purpose to match the server.
 //
+// A risky pattern, see putRiskyLength(), gets the number in any case. On a text that is too short
+// PCRE2 gives no match at once, where the engine could reach the match limit first.
+//
 // WARNING: must give the same tree as Hologram.Regex.MinimumLength.put/3.
-export function putMinimumLength(ast, opts, {hasTornStarts, unicode}) {
+export function putMinimumLength(ast, opts, {hasTornStarts, isRisky, unicode}) {
   const items = listItems(ast);
   if (!isStartOptimized(items, opts)) return ast;
 
   const {canBeTooLong, length} = measureMinimumLength(ast, unicode);
 
   // Any start but the one at the end has a byte left
-  return length > 1 && (canBeTooLong || hasTornStarts)
+  const isNeeded = isRisky
+    ? length > 0
+    : length > 1 && (canBeTooLong || hasTornStarts);
+
+  return isNeeded
     ? {
         type: "concatenation",
         items: [

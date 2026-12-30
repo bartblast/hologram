@@ -703,7 +703,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # How many times a page's code is walked while the given function runs, whatever the walk lists. The
-  # walks of what a page holds through rows are left out (see CallGraph.list_page_impl_mfas/5).
+  # walks of what a page holds through rows are left out (see CallGraph.list_page_impl_mfas/6).
   defp count_page_walks(fun) do
     count_calls(
       [
@@ -1520,6 +1520,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     })
 
     old_bundle_info
+  end
+
+  # The JS of the given kept bundle, a page's or a chunk's, whose signature is sorted.
+  defp bundle_js({:page, page_module}), do: page_bundle_js(page_module)
+
+  defp bundle_js({:chunk, sorted_signature}) do
+    {_signature, bundle_info} =
+      Enum.find(cache_state().chunks.bundle_infos, fn {signature, _bundle_info} ->
+        Enum.sort(signature) == sorted_signature
+      end)
+
+    File.read!(bundle_info.static_bundle_path)
   end
 
   # The JS of the given page's kept bundle.
@@ -2873,6 +2885,72 @@ defmodule Mix.Tasks.Compile.HologramTest do
       IncrementalBuild.WaitingPage,
       waiting_page_source("WaitingPage", "waiting", page_text_code)
     )
+  end
+
+  # A module that is an Ecto repo, or one with a function a repo has too.
+  defp repo_source(true) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.Repo do
+      use Ecto.Repo, otp_app: :hologram, adapter: Ecto.Adapters.Postgres
+    end
+    """
+  end
+
+  defp repo_source(false) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.Repo do
+      def all(_queryable), do: "plain rows"
+    end
+    """
+  end
+
+  # Builds the fake app with a module that is an Ecto repo or not, as given, and that only the client
+  # code of the given bundle calls, a page's or the chunk's of Struct1. Then turns the module into the
+  # other one, and checks that this rebuilds the bundle and no other, and that each build has the call
+  # raise the server-only error when the module is a repo, and the module's function when it isn't.
+  defp test_repo_change(bundle, repo?, opts) do
+    on_exit(fn -> Enum.each([IncrementalBuild.RepoPage, IncrementalBuild.Repo], &unload/1) end)
+
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(repo?))
+
+    call = "Hologram.Test.IncrementalBuild.Repo.all(:items)"
+
+    case bundle do
+      {:page, IncrementalBuild.RepoPage} ->
+        edit_incremental_source(
+          IncrementalBuild.RepoPage,
+          page_source("RepoPage", "{#{call}}")
+        )
+
+      {:chunk, _signature} ->
+        edit_struct_impl(call)
+    end
+
+    opts = put_incremental_pages(opts)
+
+    initial_record = build_from_scratch(opts)
+    assert_repo_call(bundle, repo?, initial_record)
+
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(not repo?))
+
+    record = build_incrementally(opts)
+    assert_repo_call(bundle, not repo?, record)
+    assert record.built == expected_built([bundle])
+
+    assert_equals_scratch(record, opts)
+  end
+
+  # The graph holds the module only when client code can run its function.
+  defp assert_repo_call(bundle, repo?, record) do
+    js = bundle_js(bundle)
+
+    assert js =~ ~r/"all",\[[^\]]*\],"[^"]+"\)/ == repo?
+
+    assert defined_in_minified?(js, "defineErlangFunction", IncrementalBuild.Repo, "all", 1) ==
+             not repo?
+
+    assert {IncrementalBuild.Repo, :all, 1} in record.mfas_by_bundle[bundle] == not repo?
+    assert IncrementalBuild.Repo in record.graph.modules == not repo?
   end
 
   # The reflection functions of the Ecto schema fixture in the chunks of the given build.
@@ -4558,7 +4636,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
       fake_edit(Module1)
 
-      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :list_page_impl_mfas, 6}, fn -> run(opts) end) == 0
     end
 
     test "an edit of a component lists the reach of the pages holding it", %{opts: opts} do
@@ -4651,7 +4729,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "walks no page again when nothing changed", %{opts: opts} do
       run(opts)
 
-      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :list_page_impl_mfas, 6}, fn -> run(opts) end) == 0
     end
 
     test "every page preloads the one chunk of the held types", %{opts: opts} do
@@ -4857,7 +4935,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Cache.reset()
       fake_recompile()
 
-      assert count_calls({CallGraph, :list_page_impl_mfas, 5}, fn -> run(opts) end) == 0
+      assert count_calls({CallGraph, :list_page_impl_mfas, 6}, fn -> run(opts) end) == 0
     end
 
     test "an edit of a held type's implementation no page's own reach names derives again", %{
@@ -7341,7 +7419,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {9, compile_state} = load_compile_state_dump(opts)
+      {10, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7364,7 +7442,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {9, compile_state} = load_compile_state_dump(opts)
+      {10, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7583,7 +7661,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 2 + num_chunk_bundles()
 
-      assert {9, _compile_state} = load_compile_state_dump(opts)
+      assert {10, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7691,7 +7769,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {9, compile_state} = load_compile_state_dump(opts)
+      {10, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -11535,24 +11613,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
           {step, build_from_scratch(opts)}
         end)
 
-      # The runtime has this function only for its error code, so the types that need it share a chunk
-      # of it, which is named by them. A new exception is one more of them. An exception callback can have
-      # a chunk of only this function too, which is named by a tuple.
-      find_shared_chunk = fn record ->
-        Enum.find_value(record.mfas_by_bundle, fn {bundle, mfas} ->
-          if match?({:chunk, [type | _types]} when is_atom(type), bundle) and
-               Enum.to_list(mfas) == [{:elixir_erl_pass, :no_parens_remote, 2}],
-             do: bundle
-        end)
-      end
-
-      scratch_records_by_step = Map.new(scratch_records)
-
-      replaced_shared_chunk =
-        find_shared_chunk.(scratch_records_by_step.call_init_code_from_template)
-
-      new_shared_chunk = find_shared_chunk.(scratch_records_by_step.add_struct_types)
-
       # Each edit changes the bundles it is there to change, and no others.
       {changed_bundles, _last_record} =
         Enum.map_reduce(scratch_records, initial_record, fn {step, record}, previous_record ->
@@ -11572,14 +11632,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
                remove_called_module: [{:page, IncrementalBuild.Page2}],
                restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
                call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
-               add_struct_types:
-                 Enum.sort([
-                   replaced_shared_chunk,
-                   new_shared_chunk,
-                   {:chunk, [IncrementalBuild.Plain]},
-                   {:chunk, [IncrementalBuild.QuotaError]},
-                   {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
-                 ]),
+               add_struct_types: [
+                 {:chunk, [IncrementalBuild.Plain]},
+                 {:chunk, [IncrementalBuild.QuotaError]},
+                 {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
+               ],
                drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
              ]
 
@@ -11609,13 +11666,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # all would have the bundles of a build from scratch too.
       bundles_to_build = fn
         {:restarted_vm, _step} -> []
-        {_vm, step} -> List.delete(changed_bundles[step], replaced_shared_chunk)
+        {_vm, step} -> changed_bundles[step]
       end
 
       assert Enum.map(incremental_records, fn {build, record} -> {build, record.built} end) ==
                Enum.map(incremental_records, fn {build, _record} ->
                  {build, expected_built(bundles_to_build.(build))}
                end)
+
+      scratch_records_by_step = Map.new(scratch_records)
 
       differences =
         for {{vm, step}, record} <- incremental_records,
@@ -11971,6 +12030,32 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert record.built == expected_built(built_bundles)
 
       assert_equals_scratch_record(record, initial_record)
+    end
+
+    @tag timeout: 600_000
+    test "rebuild the page whose client code calls a module that becomes an Ecto repo", %{
+      opts: opts
+    } do
+      test_repo_change({:page, IncrementalBuild.RepoPage}, false, opts)
+    end
+
+    @tag timeout: 600_000
+    test "rebuild the page whose client code calls a module that stops being an Ecto repo", %{
+      opts: opts
+    } do
+      test_repo_change({:page, IncrementalBuild.RepoPage}, true, opts)
+    end
+
+    @tag timeout: 600_000
+    test "rebuild the chunk whose code calls a module that becomes an Ecto repo", %{opts: opts} do
+      test_repo_change({:chunk, [IncrementalBuild.Struct1]}, false, opts)
+    end
+
+    @tag timeout: 600_000
+    test "rebuild the chunk whose code calls a module that stops being an Ecto repo", %{
+      opts: opts
+    } do
+      test_repo_change({:chunk, [IncrementalBuild.Struct1]}, true, opts)
     end
 
     # The functions its waiting callback is passed to are in the runtime and in chunks too, which get

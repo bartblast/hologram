@@ -3,11 +3,13 @@ defmodule Hologram.Test.StdlibCaseTest do
 
   import Hologram.Test.StdlibCase,
     only: [
+      assert_suite_passes: 3,
       before_elixir: 2,
       before_otp: 2,
       from_elixir: 2,
       from_otp: 2,
       problems: 3,
+      stdlib_tag!: 1,
       summary: 2
     ]
 
@@ -34,6 +36,14 @@ defmodule Hologram.Test.StdlibCaseTest do
     %{module: MyModule2, name: :a, groups: []},
     %{module: MyModule2, name: :c, groups: []}
   ]
+
+  test "assert_suite_passes/3 raises for an ExUnit suite with a process per case" do
+    expected_msg = ":own_process is only for Common Test suites, and my_test is an ExUnit one"
+
+    assert_raise ArgumentError, expected_msg, fn ->
+      assert_suite_passes({:elixir, "my_test"}, "my_dir", own_process: true)
+    end
+  end
 
   test "before_elixir/2" do
     case_list = [{"my reason", [:a]}]
@@ -314,6 +324,25 @@ defmodule Hologram.Test.StdlibCaseTest do
                ":a in MyModule2 is listed more than once",
                ":b is listed more than once"
              ]
+    end
+  end
+
+  describe "stdlib_tag!/1" do
+    test "is true without a CI job" do
+      assert stdlib_tag!(async: false) == true
+    end
+
+    test "is the CI job" do
+      assert stdlib_tag!(async: false, ci_job: :bs_utf) == :bs_utf
+      assert stdlib_tag!(async: false, ci_job: :slow) == :slow
+    end
+
+    test "raises for an unknown CI job" do
+      expected_msg = "unknown :ci_job :slwo, expected one of: [:bs_utf, :slow]"
+
+      assert_raise ArgumentError, expected_msg, fn ->
+        stdlib_tag!(async: false, ci_job: :slwo)
+      end
     end
   end
 

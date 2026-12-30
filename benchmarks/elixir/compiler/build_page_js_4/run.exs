@@ -20,7 +20,8 @@ Benchee.run(
     mfa_sets = %{
       async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      pausable_mfas: MapSet.new()
+      pausable_mfas: MapSet.new(),
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
     CallGraph.remove_manually_ported_mfas(call_graph)
@@ -32,7 +33,11 @@ Benchee.run(
 
     graph = CallGraph.get_graph(call_graph_for_pages)
     module_info_plt = CallGraph.module_info_plt(call_graph)
-    mfas = CallGraph.list_page_mfas(graph, Page1, PLT.start(), module_info_plt)
+
+    mfas =
+      CallGraph.list_page_mfas(graph, Page1, PLT.start(), module_info_plt,
+        server_only_functions: call_graph.server_only_functions
+      )
 
     runtime_js_binding_modules =
       runtime_analysis.eager_mfas

@@ -15,7 +15,6 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
-import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -205,7 +204,7 @@ describe("Erlang_File", () => {
       it(`deeply nested term, ${shape}`, () => {
         const result = writeTerm(deepTermFixture(shape));
 
-        const text = Type.listToArray(Erlang_Lists["flatten/1"](result))
+        const text = Type.flattenedListToArray(result)
           .map((char) => String.fromCodePoint(Type.integerToNumber(char)))
           .join("");
 

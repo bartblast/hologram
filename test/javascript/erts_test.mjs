@@ -270,6 +270,30 @@ describe("ERTS", () => {
     });
   });
 
+  describe("isRegexLoaded()", () => {
+    let originalEngine;
+
+    beforeEach(() => {
+      originalEngine = ERTS.regex;
+    });
+
+    afterEach(() => {
+      ERTS.regex = originalEngine;
+    });
+
+    it("is true when an engine was set", () => {
+      ERTS.regex = {};
+
+      assert.isTrue(ERTS.isRegexLoaded());
+    });
+
+    it("is false when no engine was set", () => {
+      ERTS.regex = null;
+
+      assert.isFalse(ERTS.isRegexLoaded());
+    });
+  });
+
   describe("regex", () => {
     let originalEngine;
 

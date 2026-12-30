@@ -401,7 +401,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert dump_compile_state(path, false) == :written
 
       assert read_compile_state_dump(path) ==
-               {9,
+               {10,
                 %{
                   app_versions: [hologram: "1.0.0"],
                   bundle_inputs: %{client_stacktraces?: true},
@@ -461,7 +461,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       dump_compile_state(path, false)
 
-      {9, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
       refute Map.has_key?(compile_state, :page_mfas)
     end
 
@@ -489,7 +489,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert dump_compile_state(path, false) == :written
 
-      {9, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
       assert compile_state.pending_pages == MapSet.new([Module3])
     end
 
@@ -499,7 +499,7 @@ defmodule Hologram.Compiler.CacheTest do
       File.write!(path, "stale")
 
       assert dump_compile_state(path, true) == :written
-      assert {9, _compile_state} = read_compile_state_dump(path)
+      assert {10, _compile_state} = read_compile_state_dump(path)
     end
 
     test "creates the path's directory", %{path: path} do
@@ -519,7 +519,7 @@ defmodule Hologram.Compiler.CacheTest do
              |> Path.dirname()
              |> File.ls!() == ["compile_state.bin"]
 
-      assert {9, _compile_state} = read_compile_state_dump(path)
+      assert {10, _compile_state} = read_compile_state_dump(path)
     end
   end
 
@@ -897,11 +897,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {9, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({9, Map.delete(compile_state, :chunks)})
+        SerializationUtils.serialize({10, Map.delete(compile_state, :chunks)})
       )
 
       stop_cache()
@@ -917,11 +917,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {9, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({9, Map.delete(compile_state, :data_layer)})
+        SerializationUtils.serialize({10, Map.delete(compile_state, :data_layer)})
       )
 
       stop_cache()
@@ -937,11 +937,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {9, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({9, Map.delete(compile_state, :template_refs)})
+        SerializationUtils.serialize({10, Map.delete(compile_state, :template_refs)})
       )
 
       stop_cache()

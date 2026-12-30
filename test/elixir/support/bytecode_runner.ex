@@ -72,12 +72,14 @@ defmodule Hologram.Test.BytecodeRunner do
 
   # Compiled other modules: each one's JS with short names for what it uses from the runtime, those
   # names, the atoms that only its function bodies name, the functions the modules import or call
-  # without defining them, and the JS that registers the field names of their struct types.
+  # without defining them, the ported functions left out of their JS, which are left out of the main
+  # module's too, and the JS that registers the field names of their struct types.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(SharedNames.name()),
+          ported: [mfa],
           struct_fields_js: String.t()
         }
 
@@ -237,12 +239,14 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
-    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
-      run's `:families`, in place of `:other_modules`. Raises together with `:copy_mfas`,
-      `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
+    * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
+      run's `:families`, in place of `:other_modules`. The ported functions it was given count as
+      given in `:ported`. Raises together with `:copy_mfas`, `:other_modules`, `:pausable`,
+      `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
       leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
-      ones of the main module count as given in `:skip` too (default: none)
+      ones of the main module count as given in `:skip` too. With `:prepared_other_modules`, give
+      them to `prepare_other_modules/3` instead (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -351,7 +355,8 @@ defmodule Hologram.Test.BytecodeRunner do
         do: Enum.slice(results, index * call_count, call_count)
   end
 
-  # The prepared JS is compiled with none of these options, so it would quietly ignore them.
+  # The prepared JS is compiled without these options, or with the ported functions it was prepared
+  # with, so it would quietly ignore them.
   defp validate_prepared_other_modules!(opts, pausables) do
     if opts[:prepared_other_modules] do
       given =
@@ -376,7 +381,12 @@ defmodule Hologram.Test.BytecodeRunner do
   # It's in braces with the modules, since a run can hold the code of more than one pass.
   defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
     families = Keyword.get(opts, :families, @families)
-    ported = Keyword.get(opts, :ported, [])
+
+    ported =
+      case opts[:prepared_other_modules] do
+        nil -> Keyword.get(opts, :ported, [])
+        prepared -> prepared.ported
+      end
 
     skip = MapSet.union(opts[:skip] || MapSet.new(), ported_functions(ported, beam_file))
     opts = Keyword.put(opts, :skip, skip)
@@ -410,12 +420,12 @@ defmodule Hologram.Test.BytecodeRunner do
     {other_js, other_names, other_body_atoms, other_struct_fields_js} =
       case opts[:prepared_other_modules] do
         nil ->
-          {js, names} =
+          {js, names, body_atoms} =
             other_beam_files
-            |> compile_other_modules(families, ported, other_opts)
-            |> extract_shared_names()
+            |> Enum.map(&other_module_js(&1, families, ported, other_opts))
+            |> join_other_modules()
 
-          {js, names, body_atoms(js, names), struct_fields_js(other_beam_files)}
+          {js, names, body_atoms, struct_fields_js(other_beam_files)}
 
         prepared ->
           {prepared.js, prepared.names, prepared.body_atoms, prepared.struct_fields_js}
@@ -466,22 +476,112 @@ defmodule Hologram.Test.BytecodeRunner do
     end)
   end
 
+  # The JS of one of the other modules with short names for what it uses from the runtime, those names,
+  # and the atoms that only its function bodies name. Most runs have the same OTP modules, so it's
+  # kept for the later runs of the VM. An entry is never replaced with another value, since that
+  # starts a garbage collection of every process: what's kept depends only on the key, so processes
+  # that compile a module at the same time put equal values.
+  defp other_module_js(%BeamFile{md5: nil} = beam_file, families, ported, opts),
+    do: compile_other_module(beam_file, families, ported, opts)
+
+  defp other_module_js(beam_file, families, ported, opts) do
+    module_opts = Keyword.update!(opts, :pausable_mfas, &named_pausable_mfas(&1, beam_file))
+    key = other_module_key(beam_file, families, ported_functions(ported, beam_file), module_opts)
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        result = compile_other_module(beam_file, families, ported, module_opts)
+        :persistent_term.put(key, result)
+        result
+
+      result ->
+        result
+    end
+  end
+
+  defp compile_other_module(beam_file, families, ported, opts) do
+    {js, names} =
+      [beam_file]
+      |> compile_other_modules(families, ported, opts)
+      |> extract_shared_names()
+
+    {js, names, body_atoms(js, names)}
+  end
+
+  # The BEAM file is hashed as given, since one whose functions were cut out, as OtpModules does, has
+  # the MD5 of the whole module. Only tells BEAM files apart, it isn't used for security.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp other_module_key(beam_file, families, skip, opts) do
+    beam_file_hash =
+      beam_file
+      |> :erlang.term_to_binary([:deterministic])
+      |> :erlang.md5()
+
+    {__MODULE__, :other_module_js, beam_file.module, beam_file.md5, beam_file_hash, families,
+     skip, Enum.sort(opts), Hologram.pausable_execution?()}
+  end
+
+  # The functions of the pausable set that the module defines or refers to, the only ones its JS
+  # depends on. The whole set differs from run to run.
+  defp named_pausable_mfas(pausable_mfas, beam_file) do
+    if MapSet.size(pausable_mfas) == 0 do
+      pausable_mfas
+    else
+      own_mfas = Enum.map(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
+
+      beam_file.functions
+      |> Enum.reduce(own_mfas ++ beam_file.imports, &named_mfas(&1.body, &2))
+      |> Enum.filter(&MapSet.member?(pausable_mfas, &1))
+      |> MapSet.new()
+    end
+  end
+
+  # Every {module, name, arity} in the instructions, also in a literal, where it may be only data: one
+  # too many only makes a run compile the module again.
+  defp named_mfas({:extfunc, module, name, arity}, acc), do: [{module, name, arity} | acc]
+
+  defp named_mfas({module, name, arity} = mfa, acc)
+       when is_atom(module) and is_atom(name) and is_integer(arity),
+       do: [mfa | acc]
+
+  defp named_mfas(term, acc) when is_tuple(term), do: named_mfas(Tuple.to_list(term), acc)
+
+  defp named_mfas([head | tail], acc), do: named_mfas(tail, named_mfas(head, acc))
+
+  defp named_mfas(_term, acc), do: acc
+
+  defp join_other_modules(results) do
+    names =
+      Enum.reduce(results, MapSet.new(), fn {_js, names, _atoms}, acc ->
+        MapSet.union(acc, names)
+      end)
+
+    body_atoms =
+      results
+      |> Enum.flat_map(fn {_js, _names, body_atoms} -> body_atoms end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    {Enum.flat_map(results, fn {js, _names, _body_atoms} -> js end), names, body_atoms}
+  end
+
   defp ported_functions(ported, %BeamFile{module: module}) do
     for {^module, name, arity} <- ported, into: MapSet.new(), do: {name, arity}
   end
 
   @doc """
   Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
-  `:copy_mfas`, `:pausable`, `:ported` or `:stacktraces?` option, for the `:prepared_other_modules`
-  option of several runs with the same modules.
+  `:copy_mfas`, `:pausable` or `:stacktraces?` option, for the `:prepared_other_modules` option of
+  several runs with the same modules. Takes the ported functions of the runs, as in the `:ported`
+  option, the ones of their main modules included.
   """
-  @spec prepare_other_modules([BeamFile.t()], [module]) :: prepared_other_modules
-  def prepare_other_modules(beam_files, families) do
+  @spec prepare_other_modules([BeamFile.t()], [module], [mfa]) :: prepared_other_modules
+  def prepare_other_modules(beam_files, families, ported \\ []) do
     own_beam_files = Enum.map(beam_files, &without_module_info/1)
 
     {js, names} =
       own_beam_files
-      |> compile_other_modules(families, [], pausable_mfas: MapSet.new())
+      |> compile_other_modules(families, ported, pausable_mfas: MapSet.new())
       |> extract_shared_names()
 
     %{
@@ -489,6 +589,7 @@ defmodule Hologram.Test.BytecodeRunner do
       imports: imports(own_beam_files),
       js: js,
       names: names,
+      ported: ported,
       struct_fields_js: struct_fields_js(own_beam_files)
     }
   end
@@ -1077,8 +1178,6 @@ defmodule Hologram.Test.BytecodeRunner do
     if is_atom(name) and name != nil, do: {opcode, name}, else: opcode
   end
 
-  # The minimal window comes first, since imports run in order and the runtime reads window when it
-  # loads.
   defp script_js(
          module,
          [first_modules_js | later_modules_js],
@@ -1107,7 +1206,6 @@ defmodule Hologram.Test.BytecodeRunner do
     # process with the first and a spawn on another node warns with the second, and a write to stderr
     # can land inside a long result line that's still being written.
     """
-    import "#{import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
     import ERTS from "#{import_url("assets/js/erts.mjs")}";
     import HologramBoxedError from "#{import_url("assets/js/errors/boxed_error.mjs")}";

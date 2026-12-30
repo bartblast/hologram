@@ -62,7 +62,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_session_SUITE",
        "tracer_SUITE"
      ]},
-    {"#2819, time and timers", ["after_SUITE", "time_SUITE", "timer_bif_SUITE"]},
     {"#2820, processes and messages",
      [
        "erl_link_SUITE",

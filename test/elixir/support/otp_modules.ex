@@ -14,7 +14,7 @@ defmodule Hologram.Test.OtpModules do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
-  @type opts :: [elixir_modules: [module]]
+  @type opts :: [elixir_modules: [module], gated_calls: :all | :needed]
 
   @doc """
   Returns the modules the call graph reaches from the given functions, each with only its
@@ -36,6 +36,9 @@ defmodule Hologram.Test.OtpModules do
   raises like a call of a function that was cut out. An edge to it doesn't show whether the code past
   it is reached.
 
+  Every gated call is followed (see `Hologram.Compiler.CallGraph.gated_call_vertex/3`). With
+  `gated_calls: :needed`, only the ones a build would follow are.
+
   Needs pausable execution on (see `Hologram.pausable_execution?/0`), since a function with a
   receive isn't compiled without it.
   """
@@ -51,8 +54,8 @@ defmodule Hologram.Test.OtpModules do
 
   @doc """
   Returns the functions the call graph reaches from the given functions, hand-ported ones included.
-  They are the ones of Erlang modules and of the Elixir modules in the `:elixir_modules` option. Needs
-  pausable execution on, like `reached_modules/2`.
+  They are the ones of Erlang modules and of the Elixir modules in the `:elixir_modules` option. Takes
+  the options of `reached_modules/2`, and needs pausable execution on like it does.
   """
   @spec reached_mfas([mfa], opts) :: [mfa]
   def reached_mfas(mfas, opts \\ []) do
@@ -60,13 +63,21 @@ defmodule Hologram.Test.OtpModules do
     reached_mfas
   end
 
+  defp beam_file(beam_path) do
+    cached(:beam_file, beam_path, fn ->
+      beam_path
+      |> File.read!()
+      |> CompiledErlang.beam_file()
+    end)
+  end
+
   # Adds the modules the walk reaches, by a function or by name, to the graph until it reaches no new
   # one. Returns the reached functions of the modules it follows and the info of each of those modules.
-  defp build_reached(call_graph, mfas, elixir_modules, infos) do
+  defp build_reached(call_graph, mfas, elixir_modules, gated_calls, infos) do
     reached_vertices =
       call_graph
       |> CallGraph.get_graph()
-      |> Digraph.reachable(mfas)
+      |> reached_vertices(mfas, gated_calls)
 
     reached_mfas = Enum.filter(reached_vertices, &followed_mfa?(&1, elixir_modules))
     named_modules = Enum.filter(reached_vertices, &(&1 in elixir_modules))
@@ -86,7 +97,40 @@ defmodule Hologram.Test.OtpModules do
       for {module, info} <- new_infos,
           do: CallGraph.build_beam_module(call_graph, module, info, nil)
 
-      build_reached(call_graph, mfas, elixir_modules, Map.merge(infos, new_infos))
+      build_reached(
+        call_graph,
+        mfas,
+        elixir_modules,
+        gated_calls,
+        Map.merge(infos, new_infos)
+      )
+    end
+  end
+
+  # Keeps what the function makes of the BEAM file for the later calls of the VM, since most walks reach
+  # the same modules. An entry is never replaced with another value, since that starts a garbage
+  # collection of every process, so processes that work out one key at the same time have to get equal
+  # values. The key has the MD5 of the file, since its times and size can stay the same when it changes,
+  # on Windows above all (see trusted_stamp/2 in Hologram.Compiler.CompiledErlang). It only tells files
+  # apart, it isn't used for security.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp cached(name, beam_path, fun) do
+    case File.read(beam_path) do
+      {:ok, binary} ->
+        key = {__MODULE__, name, beam_path, :erlang.md5(binary)}
+
+        case :persistent_term.get(key, nil) do
+          nil ->
+            value = fun.()
+            :persistent_term.put(key, value)
+            value
+
+          value ->
+            value
+        end
+
+      {:error, _reason} ->
+        fun.()
     end
   end
 
@@ -98,10 +142,7 @@ defmodule Hologram.Test.OtpModules do
       |> MapSet.new()
 
     if MapSet.size(kept) > 0 do
-      beam_file =
-        info.beam_path
-        |> File.read!()
-        |> CompiledErlang.beam_file()
+      beam_file = beam_file(info.beam_path)
 
       %{
         beam_file
@@ -117,11 +158,51 @@ defmodule Hologram.Test.OtpModules do
 
   defp followed_mfa?(_vertex, _elixir_modules), do: false
 
-  # The info of an Elixir module lists its hand-ported functions as compiled too. Without them, the
-  # walk doesn't follow the calls of their Elixir code, which the client doesn't run.
   defp info(module) do
+    case CompiledErlang.beam_path(module) do
+      nil ->
+        read_info(module)
+
+      beam_path ->
+        # The info's digest depends on both settings.
+        name =
+          {:info, module, Hologram.pausable_execution?(), Hologram.client_stacktraces?()}
+
+        cached(name, beam_path, fn -> read_info(module) end)
+    end
+  end
+
+  # The info of an Elixir module lists its hand-ported functions as compiled too. Without them, the
+  # walk doesn't follow the calls of their Elixir code, which the client doesn't run. The stamp is
+  # dropped, since it depends on when the file is read.
+  defp read_info(module) do
     info = CompiledErlang.info(module, @erlang_js_dir)
-    %{info | compiled: Map.drop(info.compiled, MapSet.to_list(info.skipped))}
+    %{info | beam_stamp: nil, compiled: Map.drop(info.compiled, MapSet.to_list(info.skipped))}
+  end
+
+  defp reached_vertices(graph, vertices, :all), do: Digraph.reachable(graph, vertices)
+
+  # Stops at the gated calls, then goes on from the functions called by the ones whose option vertex is
+  # reached, until there are none left.
+  defp reached_vertices(graph, vertices, :needed) do
+    reached_vertices =
+      Digraph.reachable(graph, vertices,
+        opaque_vertex?: &match?({:gated_call, _from, _option_vertex, _to}, &1)
+      )
+
+    reached_set = MapSet.new(reached_vertices)
+
+    called_vertices =
+      for {:gated_call, _from, option_vertex, to} <- reached_vertices,
+          option_vertex in reached_set,
+          to not in reached_set,
+          do: to
+
+    if called_vertices == [] do
+      reached_vertices
+    else
+      reached_vertices(graph, vertices ++ called_vertices, :needed)
+    end
   end
 
   # The reached functions of the modules the walk follows, and the info of each of those modules.
@@ -148,7 +229,8 @@ defmodule Hologram.Test.OtpModules do
     CallGraph.add_non_discoverable_edges(call_graph)
     Enum.each(mfas, &CallGraph.add_vertex(call_graph, &1))
 
-    result = build_reached(call_graph, mfas, elixir_modules, %{})
+    gated_calls = opts[:gated_calls] || :all
+    result = build_reached(call_graph, mfas, elixir_modules, gated_calls, %{})
     CallGraph.stop(call_graph)
     PLT.stop(module_info_plt)
 

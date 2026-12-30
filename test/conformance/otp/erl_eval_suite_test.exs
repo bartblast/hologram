@@ -7,9 +7,8 @@ defmodule Hologram.Conformance.OTP.ErlEvalSuiteTest do
       called: [:erl_eval_SUITE],
       failing: [
         {"evaluates the send operator by calling :erlang.!/2, which the client doesn't have, and " <>
-           "past that evaluates a receive, which uses up reductions with bump_reductions/1, which " <>
-           "the client doesn't have yet (#2311), and waits for a message, which a case can't do " <>
-           "until it runs in its own process (#2996)", [:simple_cases]}
+           "past that waits for a message, which a case can't do until it runs in its own process " <>
+           "(#2996)", [:simple_cases]}
       ]
     )
   end

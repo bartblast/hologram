@@ -7,6 +7,13 @@ import {
   Type,
 } from "./error_deps.mjs";
 
+// The frame that stays under the one of a private function's or another module's failed clause.
+const NORMALIZE_CALLER = {
+  module: "ErlangError",
+  function: "normalize",
+  arityOrArgs: 2,
+};
+
 // The exceptions of the {tag, term} reasons whose only field is the term.
 const TERM_ERRORS = {
   badfun: "BadFunctionError",
@@ -67,7 +74,7 @@ const badApplyMessage = (frame) => {
 // Based on: ErlangError.error_info/3. Asks the formatter that the top frame's error_info names what
 // was wrong with the call. Returns the details as a binary and the formatter's own reason (undefined
 // when it gives none), or null when there are no details.
-// Deps: [:erlang.error/1, :erlang.length/1, :lists.keydelete/3, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
 const errorDetails = (reason, stacktrace, frame) => {
   if (frame === null) return null;
 
@@ -93,22 +100,7 @@ const errorDetails = (reason, stacktrace, frame) => {
     ),
   );
 
-  let otherOptions = location;
-
-  do {
-    otherOptions = Erlang_Lists["keydelete/3"](
-      errorInfoKey,
-      Type.integer(1),
-      otherOptions,
-    );
-  } while (
-    Interpreter.accessKeywordListElement(otherOptions, errorInfoKey) !== null
-  );
-
-  const fullLocation = Type.cons(
-    Type.tuple([errorInfoKey, fullErrorInfo]),
-    otherOptions,
-  );
+  const fullLocation = putErrorInfo(location, fullErrorInfo);
 
   const fullStacktrace = Type.cons(
     Type.tuple([module, functionName, arityOrArgs, fullLocation]),
@@ -231,6 +223,44 @@ const messageWithDetails = (details, defaultReason, plainMessage) => {
 // The server's rule, which gives 21th, not 21st.
 const ordinal = (number) =>
   `${number}${["st", "nd", "rd"][number - 1] ?? "th"}`;
+
+// Based on: Keyword.put/3, which puts the error_info in the frame's options on the server.
+const putErrorInfo = (options, errorInfo) => {
+  const key = Type.atom("error_info");
+
+  if (!Type.isList(options)) {
+    Interpreter.raiseFunctionClauseError(
+      "Keyword",
+      "put",
+      3,
+      [options, key, errorInfo],
+      NORMALIZE_CALLER,
+    );
+  }
+
+  const result = [Type.tuple([key, errorInfo])];
+  let rest = options;
+
+  while (!Type.isEmptyList(rest)) {
+    const option = Type.isList(rest) ? Type.listHead(rest) : null;
+
+    if (option === null || !Type.isTupleOfSize(option, 2)) {
+      Interpreter.raiseFunctionClauseError(
+        "Keyword",
+        "delete_key",
+        2,
+        [rest, key],
+        NORMALIZE_CALLER,
+      );
+    }
+
+    if (Type.tupleGet(option, 0) !== key) result.push(option);
+
+    rest = Type.listTail(rest);
+  }
+
+  return Type.list(result);
+};
 
 const topFrame = (stacktrace) => {
   if (!Type.isNonemptyList(stacktrace)) return null;
@@ -387,7 +417,7 @@ const Elixir_ErlangError = {
   // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
   // let a formatter named by an error_info await a task. Until then its details are left out, as
   // applySync() raises for it and an error of a formatter is ignored.
-  // Deps: [:erlang.error/1, :erlang.length/1, :lists.keydelete/3, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+  // Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
   "normalize/2": (reason, stacktrace) => {
     const frame = topFrame(stacktrace);
     const known = normalizeKnown(reason, stacktrace, frame);
