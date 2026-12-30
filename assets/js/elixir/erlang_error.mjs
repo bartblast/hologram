@@ -7,14 +7,6 @@ import {
   Type,
 } from "./error_deps.mjs";
 
-// The functions whose failed call has the map a key is missing from among its args, with the
-// position of the map.
-const KEY_ERROR_MAP_INDEXES = {
-  "Elixir.Map": {"get_and_update!/3": 0, "update!/3": 0},
-  erlang: {"map_get/2": 1},
-  maps: {"get/2": 1, "update/3": 2},
-};
-
 // The exceptions of the {tag, term} reasons whose only field is the term.
 const TERM_ERRORS = {
   badfun: "BadFunctionError",
@@ -220,20 +212,6 @@ const inspectWhole = (term) =>
     ]),
   );
 
-// The map a key is missing from, when the frame's args have it, or nil.
-const keyErrorTerm = (frame) => {
-  if (frame === null || !Type.isProperList(frame.arityOrArgs))
-    return Type.nil();
-
-  const args = Type.listToArray(frame.arityOrArgs);
-  const module = Type.atomText(frame.module);
-  const functionName = Type.atomText(frame.functionName);
-  const index =
-    KEY_ERROR_MAP_INDEXES[module]?.[`${functionName}/${args.length}`];
-
-  return index === undefined ? Type.nil() : args[index];
-};
-
 // The message of the exception for a reason with details, or the given plain one without them.
 const messageWithDetails = (details, defaultReason, plainMessage) => {
   if (details === null) return Type.bitstring(plainMessage);
@@ -324,7 +302,7 @@ const normalizeAtom = (reason, stacktrace, frame) => {
 };
 
 // The exception of a {tag, term} reason, or null when no clause matches it.
-const normalizePair = (tag, term, frame) => {
+const normalizePair = (tag, term, stacktrace) => {
   if (Object.hasOwn(TERM_ERRORS, tag)) {
     return exception(TERM_ERRORS[tag], {term});
   }
@@ -348,7 +326,7 @@ const normalizePair = (tag, term, frame) => {
       return exception("KeyError", {
         key: term,
         message: Type.nil(),
-        term: keyErrorTerm(frame),
+        term: HologramBoxedError.keyErrorTerm(stacktrace),
       });
 
     default:
@@ -393,7 +371,7 @@ const normalizeKnown = (reason, stacktrace, frame) => {
 
   switch (terms.length) {
     case 1:
-      return normalizePair(tagText, terms[0], frame);
+      return normalizePair(tagText, terms[0], stacktrace);
 
     case 2:
       return normalizeTriple(tagText, terms[0], terms[1]);

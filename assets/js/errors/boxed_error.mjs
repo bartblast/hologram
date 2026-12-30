@@ -6,6 +6,14 @@ import Interpreter from "../interpreter.mjs";
 import ProcessExit from "./process_exit.mjs";
 import Type from "../type.mjs";
 
+// The functions whose failed call has the map a key is missing from among its args, with the
+// position of the map.
+const KEY_ERROR_MAP_INDEXES = {
+  "Elixir.Map": {"get_and_update!/3": 0, "update!/3": 0},
+  erlang: {"map_get/2": 1},
+  maps: {"get/2": 1, "update/3": 2},
+};
+
 // The parts worked out for an error of kind error, in the order they're worked out in. The type comes
 // after the text, because a text that can't be derived changes the type to its raw form.
 const PARTS = ["struct", "blamedStruct", "text", "type"];
@@ -69,6 +77,24 @@ export default class HologramBoxedError extends Error {
   // The boxed stacktrace the parts derive from, once one of them needed it.
   #trace = null;
 
+  // The map a key is missing from, when the raising frame's args have it, or nil. A KeyError has it
+  // whether or not the code that builds error messages is there.
+  static keyErrorTerm(boxedStacktrace) {
+    const frame = CallStack.unboxTopFrame(boxedStacktrace);
+
+    if (frame === null || !Type.isProperList(frame.arityOrArgs)) {
+      return Type.nil();
+    }
+
+    const args = Type.listToArray(frame.arityOrArgs);
+    const module = Type.atomText(frame.module);
+    const functionName = Type.atomText(frame.function);
+    const index =
+      KEY_ERROR_MAP_INDEXES[module]?.[`${functionName}/${args.length}`];
+
+    return index === undefined ? Type.nil() : args[index];
+  }
+
   // The text of an exception struct without the code that builds its message: the message field when
   // it's a binary, else the inspected struct. Returns a JS string.
   static rawMessage(struct) {
@@ -81,8 +107,8 @@ export default class HologramBoxedError extends Error {
 
   // The exception struct Exception.normalize/3 gives the reason, built without that function, so
   // rescue still catches the error when it can't be used. To stay small, it leaves out what the
-  // function adds: the details of why a call failed, the map from the raising frame that a key is
-  // missing from, and the message about a key read from a term that isn't a map.
+  // function adds: the details of why a call failed, and the message about a key read from a term
+  // that isn't a map.
   static rawStruct(reason, boxedStacktrace) {
     if (Type.isException(reason)) return reason;
 
@@ -93,7 +119,11 @@ export default class HologramBoxedError extends Error {
     } else if (Type.isTuple(reason) && Type.tupleSize(reason) > 0) {
       const [tag, ...terms] = Type.tupleToArray(reason);
 
-      struct = $.#rawStructOfTaggedTuple(Type.atomText(tag), terms);
+      struct = $.#rawStructOfTaggedTuple(
+        Type.atomText(tag),
+        terms,
+        boxedStacktrace,
+      );
     }
 
     return (
@@ -484,7 +514,7 @@ export default class HologramBoxedError extends Error {
   }
 
   // Returns null for a tuple that has no exception of its own.
-  static #rawStructOfTaggedTuple(tag, terms) {
+  static #rawStructOfTaggedTuple(tag, terms, boxedStacktrace) {
     const [term1, term2] = terms;
 
     switch (`${tag}/${terms.length}`) {
@@ -513,7 +543,7 @@ export default class HologramBoxedError extends Error {
         return $.#exceptionStruct("KeyError", [
           ["key", term1],
           ["message", Type.nil()],
-          ["term", term2 ?? Type.nil()],
+          ["term", term2 ?? $.keyErrorTerm(boxedStacktrace)],
         ]);
 
       // Elixir 1.20 has neither the exception nor the clause.

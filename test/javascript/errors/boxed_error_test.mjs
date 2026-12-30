@@ -847,23 +847,34 @@ describe("HologramBoxedError", () => {
       );
     });
 
-    it("leaves out the map from the raising frame that a key is missing from", () => {
-      const mapGetFrame = Type.tuple([
-        Type.atom("erlang"),
-        Type.atom("map_get"),
-        Type.list([one, Type.map()]),
-        Type.list(),
-      ]);
+    it("takes the map a key is missing from out of the raising frame", () => {
+      const map = Type.map([[two, one]]);
 
-      const result = HologramBoxedError.rawStruct(
-        tagged("badkey", one),
-        Type.list([mapGetFrame]),
-      );
+      const buildFrame = (module, functionName, args) =>
+        Type.tuple([
+          module,
+          Type.atom(functionName),
+          Type.list(args),
+          Type.list(),
+        ]);
 
-      assert.deepStrictEqual(
-        result,
-        exception("KeyError", {key: one, message: nil, term: nil}),
-      );
+      const frames = [
+        buildFrame(Type.atom("erlang"), "map_get", [one, map]),
+        buildFrame(Type.atom("maps"), "get", [one, map]),
+        buildFrame(Type.atom("maps"), "update", [one, two, map]),
+        buildFrame(Type.alias("Map"), "update!", [map, one, two]),
+        buildFrame(Type.alias("Map"), "get_and_update!", [map, one, two]),
+      ];
+
+      for (const mapFrame of frames) {
+        assert.deepStrictEqual(
+          HologramBoxedError.rawStruct(
+            tagged("badkey", one),
+            Type.list([mapFrame]),
+          ),
+          exception("KeyError", {key: one, message: nil, term: map}),
+        );
+      }
     });
 
     it("gives back an exception struct", () => {
