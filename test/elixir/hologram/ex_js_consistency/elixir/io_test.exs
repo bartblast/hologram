@@ -245,6 +245,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
+    test "prints a struct with its implementation" do
+      assert inspect_output(10..20, base: :hex) == "0xA..0x14\n"
+    end
+
     test "width: defaults to 80" do
       text_36 = String.duplicate("a", 36)
       text_37 = String.duplicate("a", 37)

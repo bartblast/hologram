@@ -1025,8 +1025,9 @@ function isMisjudged(base, next, newlineType) {
   return MISJUDGED_TYPES[base.type]?.includes(next.type) === true;
 }
 
-// True also when PCRE2 can't tell
-function itemMatches(item, codePoint) {
+// Returns true when an item, as describeItem() describes it, matches the given code point. Also
+// true when PCRE2 can't tell.
+export function itemMatches(item, codePoint) {
   const {chars, matches, negated, type} = item;
 
   if (chars !== undefined) return chars.includes(codePoint) !== negated;

@@ -112,7 +112,8 @@ defmodule Hologram.Compiler do
   ]
 
   # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs.
+  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs, without Inspector,
+  # which only the regex engine's script takes (see build_regex_engine_js/1).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -217,10 +218,12 @@ defmodule Hologram.Compiler do
     Hologram.MisuseError,
     Hologram.PropError,
     Hologram.StateError,
+    Inspect.Opts,
     KeyError,
     MatchError,
     Range,
     Regex,
+    RuntimeError,
     Task,
     UndefinedFunctionError
   ]
@@ -1524,7 +1527,7 @@ defmodule Hologram.Compiler do
   def build_regex_engine_js(js_dir) do
     defs =
       render_block("""
-      RegexEngine.provideDeps({Bitstring, ERTS, Type});
+      RegexEngine.provideDeps({Bitstring, ERTS, Inspector: deps.Inspector, Interpreter, Type});
       ERTS.regex = RegexEngine;
       """)
 
@@ -5097,7 +5100,7 @@ defmodule Hologram.Compiler do
         "--outdir=#{output_dir}",
         "--sourcemap",
         "--sources-content=true",
-        "--target=es2021"
+        "--target=es2022"
       ]
   end
 

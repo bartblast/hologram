@@ -14,9 +14,7 @@ defmodule Hologram.Conformance.Elixir.StreamTest do
         {"waits for a message, which a case can't do until it runs in its own process (#2996)",
          [:"test drop/2 with negative count stream entries"]},
         {"opens a StringIO, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996)", [:"doctest Stream.resource/3 (63)"]},
-        {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [:"test inspect/1"]}
+           "in its own process (#2996)", [:"doctest Stream.resource/3 (63)"]}
       ]
     )
   end

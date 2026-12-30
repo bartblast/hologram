@@ -141,6 +141,20 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect([nil, nil, [{2, 1}], [{1, 1}]]))
   end
 
+  feature "match limit", %{session: session} do
+    # Before 1.20 Elixir takes a match that reaches the limit as no match.
+    match_result =
+      if Version.match?(System.version(), ">= 1.20.0"), do: :limit_error, else: false
+
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='match limit']"))
+    |> assert_text(
+      css("#result"),
+      inspect([match_result, match_result, {:error, :match_limit}])
+    )
+  end
+
   feature "match operator", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
