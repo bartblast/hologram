@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.MisuseError
+  alias HologramFeatureTests.Components.JavaScriptInterop.AsyncInitComponent
   alias HologramFeatureTests.JavaScriptInterop.AsyncPage
   alias HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
@@ -146,6 +147,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   end
 
   describe "Task.await/1 in callbacks" do
+    feature "Enum.map/2 far into a long list", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.map long list"))
+      |> assert_text(css("#call_result"), "[9999, 10005, 10001]")
+    end
+
     feature "Enum.map/2 with an anonymous function", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -301,15 +309,64 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> click(button("Call stored fun"))
       |> assert_text(css("#stored_fun_result"), "42")
     end
+  end
 
-    feature "template that awaits", %{session: session} do
+  describe "Task.await/1 in calls resolved at run time" do
+    feature "apply/3", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Await apply"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+
+    feature "module held in a variable", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Await module in variable"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+  end
+
+  describe "Task.await/1 in code that renders" do
+    feature "derived field", %{session: session} do
+      expected_msg =
+        can_not_wait_message("derived field :derived_sum in #{inspect(AsyncTemplatePage)}")
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
+        session
+        |> visit(AsyncTemplatePage)
+        |> click(button("Await in derived field"))
+      end
+    end
+
+    feature "init/2", %{session: session} do
+      expected_msg = can_not_wait_message("#{inspect(AsyncInitComponent)}.init/2")
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
+        session
+        |> visit(AsyncTemplatePage)
+        |> click(button("Await in init"))
+      end
+    end
+
+    feature "template", %{session: session} do
       expected_msg = can_not_wait_message("the template of #{inspect(AsyncTemplatePage)}")
 
       assert_client_error session, MisuseError, expected_msg, fn ->
         session
         |> visit(AsyncTemplatePage)
-        |> click(button("Show sum"))
+        |> click(button("Await in template"))
       end
+    end
+
+    # The component shows only after a client render, which runs the code of all three places.
+    feature "branches that never run", %{session: session} do
+      session
+      |> visit(AsyncTemplatePage)
+      |> click(button("Await nowhere"))
+      |> assert_text(css("#init_sum"), "0")
+      |> assert_text(css("#derived_sum"), "0")
+      |> assert_text(css("#template_sum"), "0")
     end
   end
 
