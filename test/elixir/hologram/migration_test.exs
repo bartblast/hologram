@@ -2581,6 +2581,109 @@ defmodule Hologram.MigrationTest do
       end
     end
 
+    control_flows = [
+      {"an if",
+       """
+       if true do
+         delete_attribute :title
+       end
+       """, 6},
+      {"a for",
+       """
+       for field <- [:title, :status] do
+         delete_attribute field
+       end
+       """, 6},
+      {"a case",
+       """
+       case 1 do
+         _value -> delete_attribute :title
+       end
+       """, 6},
+      {"a fn",
+       """
+       Enum.each([:title, :status], fn field ->
+         delete_attribute field
+       end)
+       """, 6},
+      {"the right side of &&",
+       """
+       true &&
+         delete_attribute(:title)
+       """, 6}
+    ]
+
+    for {name, code, line} <- control_flows do
+      test "rejects an op in #{name} inside the block" do
+        body = """
+        update_entity_type MyApp.Task do
+        #{unquote(code)}
+        end
+        """
+
+        assert_error Hologram.CompileError, control_flow_msg([unquote(line)]), fn ->
+          compile_migration("20260813091522000", body)
+        end
+      end
+    end
+
+    test "lists every op in control flow inside the block in line order" do
+      body = """
+      update_entity_type MyApp.Task do
+        add_attribute :body, :string
+
+        if true do
+          delete_attribute :title
+          delete_role MyApp.Admin
+        else
+          update_entity_type MyApp.Project do
+            delete_attribute :name
+          end
+
+          delete_role_grants()
+        end
+      end
+      """
+
+      assert_error Hologram.CompileError, control_flow_msg([8, 9, 11, 15]), fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects an if holding no op as an unknown op" do
+      body = """
+      update_entity_type MyApp.Task do
+        if true do
+          :ok
+        end
+      end
+      """
+
+      expected_msg =
+        "unknown migration op if/2 at line 5 - see Hologram.Migration for the vocabulary"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
+    test "rejects a top-level op holding a member op as an unknown op" do
+      body = """
+      update_entity_type MyApp.Task do
+        update_entity_type MyApp.Project do
+          delete_attribute :name
+        end
+      end
+      """
+
+      expected_msg =
+        "unknown migration op update_entity_type/2 at line 5 - see Hologram.Migration for the vocabulary"
+
+      assert_error Hologram.CompileError, expected_msg, fn ->
+        compile_migration("20260813091522000", body)
+      end
+    end
+
     test "rejects a bare name naming an attribute op" do
       body = """
       update_entity_type MyApp.Task do

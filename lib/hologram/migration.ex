@@ -465,6 +465,13 @@ defmodule Hologram.Migration do
     update_role: 2
   ]
 
+  # Every op by name, the ones of an entity type block and the top-level ones. Two are written with
+  # parentheses or a block, so the formatter's list lacks them.
+  @op_names @locals_without_parens
+            |> Keyword.keys()
+            |> Enum.concat([:delete_role_grants, :update_entity_type])
+            |> Enum.uniq()
+
   @doc """
   Returns the vocabulary's parens-free calls, as the formatter's locals_without_parens
   option takes them - the generator's default formatting uses it, and the framework
@@ -1484,14 +1491,19 @@ defmodule Hologram.Migration do
     end
   end
 
-  defp member_op({name, meta, args}, _entity_type, caller) when is_atom(name) and is_list(args) do
+  defp member_op({name, meta, args} = statement, _entity_type, caller)
+       when is_atom(name) and is_list(args) do
+    refuse_ops_inside!(statement, caller)
+
     raise Hologram.CompileError,
       message:
         "unknown migration op #{name}/#{length(args)} at line #{statement_line(meta, caller)} - " <>
           "see Hologram.Migration for the vocabulary"
   end
 
-  defp member_op(_statement, _entity_type, caller) do
+  defp member_op(statement, _entity_type, caller) do
+    refuse_ops_inside!(statement, caller)
+
     raise Hologram.CompileError,
       message:
         "invalid statement in a migration entity type block starting at line #{caller.line} - " <>
@@ -1518,6 +1530,24 @@ defmodule Hologram.Migration do
   end
 
   defp refuse_old_clients_get!(statement, _caller), do: statement
+
+  # A statement of an entity type block that is no op may hold ops, as an if or a comprehension
+  # does. One named as an op but not taken in the block is left to its own error. An op found isn't
+  # searched for more, so one with a block is listed by its own line only.
+  defp refuse_ops_inside!({name, _meta, _args}, _caller) when name in @op_names, do: :ok
+
+  defp refuse_ops_inside!(statement, caller) do
+    {_statement, lines} =
+      Macro.prewalk(statement, [], fn
+        {name, meta, args}, lines when name in @op_names and is_list(args) ->
+          {nil, [statement_line(meta, caller) | lines]}
+
+        node, lines ->
+          {node, lines}
+      end)
+
+    if lines != [], do: raise_control_flow!(lines, caller.file)
+  end
 
   defp special_form_name?(name) do
     name_string = Atom.to_string(name)
