@@ -607,12 +607,29 @@ describe("SubscriptionReceiptRegistry", () => {
         assert.equal(claim.size, 0);
       });
 
-      // The refresh was sent before the command's delete, so the receipt is a dead one, which the
-      // server refuses.
-      it("puts into the claim a key that the stream and then a command's reply dropped", () => {
+      // The refresh can be from before the command's delete, and its receipt a dead one.
+      it("leaves the claim without a key that the stream and then a command's reply dropped", () => {
         const claim = claimHoldingA();
         streamDrop();
         SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA);
+        refresh();
+
+        assert.equal(claim.size, 0);
+      });
+
+      it("puts into the claim a key that a command's reply and then the stream dropped", () => {
+        const claim = claimHoldingA();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA);
+        streamDrop();
+        refresh();
+
+        assert.deepStrictEqual(Array.from(claim), [[encodedKeyA(), freshA]]);
+      });
+
+      it("puts into the claim a key whose drop by a command's reply the server refused", () => {
+        const claim = claimHoldingA();
+        streamDrop();
+        SubscriptionReceiptRegistry.mergeReply(Type.list(), dropsA, true);
         refresh();
 
         assert.deepStrictEqual(Array.from(claim), [[encodedKeyA(), freshA]]);

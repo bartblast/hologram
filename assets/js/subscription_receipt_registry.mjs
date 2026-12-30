@@ -21,10 +21,12 @@ export default class SubscriptionReceiptRegistry {
   // - claimedKeys: the keys it held when it was taken, which the page request's adds and drops were
   //   worked out from (see `mergeReply/3`)
   // - droppedKeys: the keys the live connection dropped since, whose receipts in the page's answer
-  //   can be dead (see `mount/3`), and which it can renew (see `refreshStreamed/1`)
+  //   can be dead (see `mount/3`)
   // - grantedKeys: the keys the live connection granted since, which the page's switch leaves bound
   //   on the server (see `mount/3`)
   // - lastGrant: the last grant the tab had heard of when it was taken (see `lastGrant/0`)
+  // - renewableKeys: the claimed keys the live connection dropped since, and no command's reply
+  //   dropped after that, whose receipts it can renew (see `refreshStreamed/1`)
   static #claimStates = new WeakMap();
 
   // A copy of the entries, which a page request claims and the page's mount starts the registry
@@ -55,6 +57,7 @@ export default class SubscriptionReceiptRegistry {
       droppedKeys: new Set(continues ? previous.droppedKeys : []),
       grantedKeys: new Set(grantedKeys),
       lastGrant: continues ? previous.lastGrant : $.lastGrant(),
+      renewableKeys: new Set(),
     });
 
     for (const key of grantedKeys) {
@@ -108,7 +111,7 @@ export default class SubscriptionReceiptRegistry {
     const claimDrops = dropsRefused ? Type.list() : drops;
 
     for (const claim of $.claims) {
-      const {claimedKeys} = $.#claimStates.get(claim);
+      const {claimedKeys, renewableKeys} = $.#claimStates.get(claim);
 
       const claimedAdds = adds.data.filter((triple) => {
         const [channel, cid] = triple.data;
@@ -117,6 +120,10 @@ export default class SubscriptionReceiptRegistry {
 
       $.#mergeInto(claim, Type.list(claimedAdds), claimDrops);
       $.#forgetGrants(claim, claimDrops);
+
+      for (const drop of claimDrops.data) {
+        renewableKeys.delete(Type.encodeMapKey(drop));
+      }
     }
   }
 
@@ -155,10 +162,16 @@ export default class SubscriptionReceiptRegistry {
       mergeInto(claim);
       $.#forgetGrants(claim, drops);
 
-      const {droppedKeys, grantedKeys} = $.#claimStates.get(claim);
+      const {claimedKeys, droppedKeys, grantedKeys, renewableKeys} =
+        $.#claimStates.get(claim);
 
       for (const drop of drops.data) {
-        droppedKeys.add(Type.encodeMapKey(drop));
+        const encodedKey = Type.encodeMapKey(drop);
+        droppedKeys.add(encodedKey);
+
+        if (claimedKeys.has(encodedKey)) {
+          renewableKeys.add(encodedKey);
+        }
       }
 
       // Only the current stream's grants are ones the server still knows.
@@ -212,20 +225,18 @@ export default class SubscriptionReceiptRegistry {
   // receipt too: the connection renews a key it dropped once the tab subscribed again, and the page's
   // answer adds no receipt for a key the claim held. When the page doesn't have the subscription, its
   // answer drops the key. The key still counts as dropped, since a receipt in the page's answer can
-  // be dead all the same.
+  // be dead all the same. Once a command's reply dropped the key too, the receipt is left out: it can
+  // be from before the command, and a command that subscribes again brings a receipt in its reply.
   static refreshStreamed(refreshed) {
     $.merge(refreshed, Type.list());
 
     for (const claim of $.claims) {
-      const {claimedKeys, droppedKeys} = $.#claimStates.get(claim);
+      const {renewableKeys} = $.#claimStates.get(claim);
 
       for (const triple of refreshed.data) {
         const encodedKey = $.#encodeKey(triple);
 
-        const isDroppedSinceClaimed =
-          claimedKeys.has(encodedKey) && droppedKeys.has(encodedKey);
-
-        if (claim.has(encodedKey) || isDroppedSinceClaimed) {
+        if (claim.has(encodedKey) || renewableKeys.has(encodedKey)) {
           claim.set(encodedKey, triple);
         }
       }
