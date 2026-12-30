@@ -7,7 +7,7 @@ defmodule Hologram.Conformance.OTP.StringSuiteTest do
       failing:
         [
           {"waits for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that reads a file, which the client can't do yet (#1532)",
+             "(#2996), and past that reads a file of the suite, which the page doesn't have",
            [:meas]}
         ] ++
           from_otp(29, [

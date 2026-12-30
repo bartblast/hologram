@@ -12,7 +12,7 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
       ],
       failing: [
         {"ask the code server, which the client doesn't have (#2318), for the folder of a " <>
-           "library, and past that read the files in it, which the client can't do yet (#1532)",
+           "library, and past that read the files in it, which the browser doesn't have",
          [
            :"doctest Protocol.extract_impls/2 (2)",
            :"doctest Protocol.extract_protocols/1 (1)"
@@ -32,7 +32,7 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
          ]},
         {"defines modules, which waits for a message, and a case can't do that until it runs " <>
            "in its own process (#2996), and past that loads the modules' code (#2318), " <>
-           "writes it to files (#1532) and asks the code server for the modules' docs " <>
+           "writes it to files (#3180) and asks the code server for the modules' docs " <>
            "(#2318), which the client can't do yet either",
          [:"test protocol documentation and deprecated"]},
         {"evaluates code, which the client can't do yet (#2330)",

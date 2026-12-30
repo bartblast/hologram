@@ -331,7 +331,7 @@ async function seedRandomNumbers(module, name) {
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
 // test_pid is the same for every test until each has a process of its own (#2996). Two things ExUnit
 // does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
+// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
 // - capture_log has no effect.
 async function testContext(module, name, context) {
   const testModule = await callOrThrow(module, "__ex_unit__", []);

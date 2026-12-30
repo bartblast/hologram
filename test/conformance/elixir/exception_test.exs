@@ -24,10 +24,13 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
         :erlang
       ],
       failing: [
-        {"read, copy, rename and link files, and the client has no files yet (#1532)",
+        {"read files, which a case can't do until it runs in its own process (#2996)",
          [
            :"doctest module File.CopyError (1)",
-           :"doctest module File.Error (1)",
+           :"doctest module File.Error (1)"
+         ]},
+        {"rename and link files, which the client can't do yet (#3180)",
+         [
            :"doctest module File.LinkError (1)",
            :"doctest module File.RenameError (1)"
          ]},
@@ -47,7 +50,7 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
          ]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
            "in its own process (#2996), and past that load the module's code (#2318), write " <>
-           "it to a file (#1532) and look it up through the code server (#2318), which the " <>
+           "it to a file (#3180) and look it up through the code server (#2318), which the " <>
            "client can't do yet either",
          [
            :"test blaming annotates function clause errors",
@@ -58,7 +61,7 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
          ]},
         {"defines a module, which waits for a message, and a case can't do that until it " <>
            "runs in its own process (#2996), and past that loads the module's code (#2318), " <>
-           "writes it to a file (#1532) and looks it up through the code server (#2318), which " <>
+           "writes it to a file (#3180) and looks it up through the code server (#2318), which " <>
            "the client can't do yet either",
          [:"test blaming reverts is_struct macro on guards for blaming"]},
         {"evaluates code, which the client can't do yet (#2330), and the code defines a " <>

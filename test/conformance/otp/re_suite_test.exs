@@ -8,7 +8,9 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
       # re_infinite_loop reaches the match limit four times, which takes longer than the default limit.
       case_timeout: 50_000,
       failing: [
-        {"reads files of the suite, which the client can't do yet (#1532)", [:old_pcre1, :pcre2]},
+        {"read files of the suite, which a case can't do until it runs in its own process " <>
+           "(#2996), and past that need the files, which the page doesn't have",
+         [:old_pcre1, :pcre2]},
         {"runs the regexes of PCRE2's own tests, and the client gets some of them wrong: ones " <>
            "with backtracking verbs (#2761)", [:replace_autogen, :split_autogen]},
         {"expects a match that depends on PCRE2's start optimizations, which the client doesn't " <>

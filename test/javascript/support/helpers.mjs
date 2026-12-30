@@ -1,6 +1,5 @@
 "use strict";
 
-import {File as NodeFile} from "node:buffer";
 import {setTimeout as delay} from "node:timers/promises";
 import v8 from "node:v8";
 import vm from "node:vm";
@@ -46,6 +45,8 @@ export {
   defineRuntimeGlobals,
   inspectEx,
 } from "./runtime_globals.mjs";
+
+export {installOpfs} from "./opfs.mjs";
 
 export {assert} from "../../../assets/node_modules/chai/index.js";
 
@@ -1081,95 +1082,6 @@ export function droppedFolder(name, content) {
     isFile: false,
     name: name,
   };
-}
-
-// jsdom has no OPFS. The root directory held in memory: a read finds the files the test put in it,
-// and a write commits when it closes, or, with commits held, when the test settles it. A file is a
-// string, a byte array or a File, by its name, and a directory is a Map of its own entries.
-export function installOpfs({holdCommits = false} = {}) {
-  const opfs = {
-    commits: [],
-    files: new Map(),
-    heldCommits: [],
-    writables: [],
-  };
-
-  const directoryHandle = (entries) => ({
-    getDirectoryHandle: async (name) => {
-      if (!entries.has(name)) {
-        throw new DOMException("Directory not found", "NotFoundError");
-      }
-
-      if (!(entries.get(name) instanceof Map)) {
-        throw new DOMException("Not a directory", "TypeMismatchError");
-      }
-
-      return directoryHandle(entries.get(name));
-    },
-    getFileHandle: async (name, {create = false} = {}) => {
-      if (!create && !entries.has(name)) {
-        throw new DOMException("File not found", "NotFoundError");
-      }
-
-      if (entries.get(name) instanceof Map) {
-        throw new DOMException("Not a file", "TypeMismatchError");
-      }
-
-      return {
-        createWritable: async () => {
-          let content;
-
-          const writable = {
-            close: () => {
-              const commit = () => {
-                entries.set(name, content);
-                opfs.commits.push(writable);
-              };
-
-              if (!holdCommits) {
-                commit();
-                return Promise.resolve();
-              }
-
-              return new Promise((resolve, reject) => {
-                opfs.heldCommits.push({
-                  fail: () => reject(new Error("OPFS write failed")),
-                  name: name,
-                  succeed: () => {
-                    commit();
-                    resolve();
-                  },
-                  writable: writable,
-                });
-              });
-            },
-            write: async (data) => {
-              content = data;
-            },
-          };
-
-          opfs.writables.push(writable);
-
-          return writable;
-        },
-        getFile: async () => {
-          const file = entries.get(name);
-
-          return file instanceof NodeFile ? file : new NodeFile([file], name);
-        },
-      };
-    },
-    keys: async function* () {
-      yield* entries.keys();
-    },
-  });
-
-  Object.defineProperty(navigator, "storage", {
-    configurable: true,
-    value: {getDirectory: async () => directoryHandle(opfs.files)},
-  });
-
-  return opfs;
 }
 
 // Returns the first of the given clauses whose params and guards match the args, with the context

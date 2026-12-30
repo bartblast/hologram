@@ -116,6 +116,17 @@ export class MissingFunction extends Error {
   }
 }
 
+// Defines the given [module, function, arity] ports of Erlang modules, which defineRuntimeGlobals()
+// puts there as plain functions, as ports that wait for a promise, like a bundle does.
+export function defineWaitingPorts(ports) {
+  for (const [module, functionName, arity] of ports) {
+    const port =
+      globalThis[Interpreter.moduleJsName(module)][`${functionName}/${arity}`];
+
+    Interpreter.defineWaitingPort(module, functionName, arity, port);
+  }
+}
+
 // Puts a stub throwing MissingFunction in place of each [module, function, arity] import the client
 // lacks, making a module proxy when the client lacks the whole module. Checked with `in`, since a
 // missing function read from a module proxy is a function raising undef. A stub is exported, so
@@ -248,13 +259,19 @@ export function encodeOutcome(outcome) {
 
 // Runs a pausable function as a process, started at its entry block, because only a process can wait,
 // and a call from JS can't. Returns the process's result or throws its error, or a ProcessExit when an
-// exit signal ended it. While a timer is pending, like the one of a receive with a timeout, the
-// process can still be woken, so it's waited for.
+// exit signal ended it. While the process waits for a promise, like the one of a file read, or a timer is
+// pending, like the one of a receive with a timeout, the process can still be woken, so it's waited for.
+// A promise that never settles is up to the time limit of the node run. A promise that only another
+// process waits for isn't seen.
 async function processResult(entry, args) {
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
 
-  while (process.status === "waiting" && hasPendingTimeout()) {
+  // A process that was woken can wait again, so each turn looks at what it waits for now.
+  while (
+    process.status === "waiting" &&
+    (process.awaiting !== null || hasPendingTimeout())
+  ) {
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
 

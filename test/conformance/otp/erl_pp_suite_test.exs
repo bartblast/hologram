@@ -7,7 +7,7 @@ defmodule Hologram.Conformance.OTP.ErlPpSuiteTest do
       called: [:erl_pp_SUITE],
       failing:
         [
-          {"writes a file, which the client can't do yet (#1532), and past that compiles it, and " <>
+          {"writes a file, which the client can't do yet (#3180), and past that compiles it, and " <>
              "the client doesn't have the compiler",
            [
              :bits,
@@ -33,11 +33,10 @@ defmodule Hologram.Conformance.OTP.ErlPpSuiteTest do
              :recs,
              :try_catch
            ]},
-          {"asks for the current directory, which the client doesn't have yet (#1532), and past that " <>
-             "starts another node, which the client can't do", [:otp_10820]}
+          {"starts another node, which the client can't do", [:otp_10820]}
         ] ++
           from_otp(29, [
-            {"writes a file, which the client can't do yet (#1532), and past that compiles it, and " <>
+            {"writes a file, which the client can't do yet (#3180), and past that compiles it, and " <>
                "the client doesn't have the compiler", [:native_records]}
           ])
     )

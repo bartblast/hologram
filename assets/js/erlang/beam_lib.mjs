@@ -10,7 +10,7 @@ const Erlang_Beam_Lib = {
   // It gives the result for no .erlang.crypt file to take the key from.
   // Hand-ported, not compiled: OTP's version evaluates the file, which would add the Erlang compiler,
   // about 1 MB, to every page that can reach it.
-  // TODO: look for the file in the client's file system (#1532).
+  // TODO: look for the file in the client's file system (#3184).
   // Start crypto_key_fun_from_file/0
   "crypto_key_fun_from_file/0": () => Type.atom("error"),
   // End crypto_key_fun_from_file/0

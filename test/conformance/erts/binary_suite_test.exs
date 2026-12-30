@@ -12,7 +12,9 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
         [
           {"asks for all the processes, which the client can't do yet (#2312)", [:term_to_iovec]},
           {"needs a port, and the client has none", [:bad_terms, :ordering, :terms]},
-          {"reads files, which the client can't do yet (#1532)", [:more_bad_terms, :otp_8180]},
+          {"look for files of the suite, which a case can't do until it runs in its own process " <>
+             "(#2996), and past that need the files, which the page doesn't have",
+           [:more_bad_terms, :otp_8180]},
           {"wait for a message, which a case can't do until it runs in its own process (#2996)",
            [:error_after_yield, :gc_test, :sub_bin_copy]},
           {"waits for a message, which a case can't do until it runs in its own process " <>

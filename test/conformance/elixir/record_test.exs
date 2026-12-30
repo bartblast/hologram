@@ -7,7 +7,7 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
       called: [RecordTest],
       failing: [
         {"ask the code server, which the client doesn't have (#2318), for the folder of a " <>
-           "library, and past that read a file in it, which the client can't do yet (#1532)",
+           "library, and past that read a file in it, which the browser doesn't have",
          [
            :"doctest Record.extract/2 (2)",
            :"test extract/2 extracts information from an Erlang file",
@@ -16,9 +16,9 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
          ]},
         {"defines a module, which waits for a message, and a case can't do that until it " <>
            "runs in its own process (#2996), and past that asks the code server for the " <>
-           "folder of a library (#2318), reads a file in it (#1532) and loads the module's " <>
-           "code (#2318), which the client can't do yet either",
-         [:"test extract/2 with defstruct"]},
+           "folder of a library (#2318), which the client doesn't have, reads a file in it, " <>
+           "which the browser doesn't have, and loads the module's code, which the client " <>
+           "can't do yet either (#2318)", [:"test extract/2 with defstruct"]},
         {"reads how long assert_receive waits from ExUnit's application env, which the page " <>
            "doesn't have", [:"test nested records preserve side-effects order"]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
@@ -30,7 +30,7 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
          ]},
         {"defines a module, which waits for a message, and a case can't do that until it " <>
            "runs in its own process (#2996), and past that loads the module's code (#2318), " <>
-           "writes it to a file (#1532) and asks the code server for its docs (#2318), " <>
+           "writes it to a file (#3180) and asks the code server for its docs (#2318), " <>
            "which the client can't do yet either", [:"test docs metadata"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that defines " <>
            "a module, which the client can't do yet (#2318)",

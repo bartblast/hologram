@@ -5,7 +5,8 @@ defmodule Hologram.Conformance.OTP.UriStringSuiteTest do
     assert_suite_passes({:otp, "uri_string_SUITE"}, tmp_dir,
       failing:
         from_otp(29, [
-          {"reads a file of the suite, which the client can't do yet (#1532), and past that asks the " <>
+          {"reads a file of the suite, which a case can't do until it runs in its own process " <>
+             "(#2996), and past that needs the file, which the page doesn't have, and asks the " <>
              "code server, which the client doesn't have (#2318), for the module's docs",
            [:doctests]}
         ])

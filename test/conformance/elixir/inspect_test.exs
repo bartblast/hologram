@@ -28,7 +28,7 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
 
   # The test file of Elixir 1.19 doesn't have this test, and it skips itself before OTP 29.
   @failing_since_1_20_on_otp_29 [
-    {"needs a temporary directory, and the client has no files yet (#1532), and past that runs a " <>
+    {"writes a file, which the client can't do yet (#3180), and past that runs a " <>
        "command, which needs a port, and the client has none, and loads a module's code, which " <>
        "it can't do yet either (#2318)", [{Inspect.NativeRecordTest, :"test basic"}]}
   ]

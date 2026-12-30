@@ -263,8 +263,8 @@ defmodule Hologram.Test.BytecodeRunner do
       and table lookups, or `:listed` for the ones of `:all` that can pause (see
       `Hologram.Compiler.PausableFunctions`), worked out from the run's modules alone, so hand
       ports of a build count as compiled (default: none). A call to a pausable function runs as a
-      process, which starts at the function's entry. A call whose process is left waiting, with no
-      timer pending, crashes
+      process, which starts at the function's entry. A call whose process is left waiting, for no
+      promise and with no timer pending, crashes
     * `:module_info?` - whether to compile the main module's module_info/0,1 too, with the info they
       answer from (default: `false`)
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
@@ -672,6 +672,20 @@ defmodule Hologram.Test.BytecodeRunner do
       end
 
     [other_modules: other_modules, ported: ported]
+  end
+
+  @doc """
+  Returns the `:setup_js` that puts the files of the directory at the given absolute path into the
+  client's file system, at the same path, for calls that read them on both sides. The client's
+  directories above it have nothing else in them. They're the files the directory has when the run
+  starts.
+  """
+  @spec files_js(Path.t()) :: String.t()
+  def files_js(dir) do
+    """
+    const {installOpfsWithDirectory} = await import("#{import_url("test/javascript/support/opfs.mjs")}");
+    installOpfsWithDirectory(#{Jason.encode!(dir)});
+    """
   end
 
   @doc """
@@ -1225,7 +1239,7 @@ defmodule Hologram.Test.BytecodeRunner do
     import Scheduler from "#{import_url("assets/js/erts/scheduler.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
-    import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
+    import {defineWaitingPorts, installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     console.error = console.log;
     console.warn = console.log;
@@ -1233,6 +1247,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     ERTS.scheduler = Scheduler;
+    defineWaitingPorts(#{Jason.encode!(Enum.map(CallGraph.waiting_ported_mfas(), &mfa_json/1))});
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
