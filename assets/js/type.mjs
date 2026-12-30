@@ -420,6 +420,35 @@ export default class Type {
     return ATOMS.get(name) ?? null;
   }
 
+  // Returns the items of a deep list in order, or null when any list in it is improper. Walks
+  // nested lists with an explicit stack, so deep nesting can't overflow the call stack.
+  static flattenedListToArray(list) {
+    if (!Type.isProperList(list)) {
+      return null;
+    }
+
+    const items = [];
+    const stack = [Type.listItems(list)];
+
+    while (stack.length > 0) {
+      const {value: item, done} = stack[stack.length - 1].next();
+
+      if (done) {
+        stack.pop();
+      } else if (Type.isList(item)) {
+        if (!Type.isProperList(item)) {
+          return null;
+        }
+
+        stack.push(Type.listItems(item));
+      } else {
+        items.push(item);
+      }
+    }
+
+    return items;
+  }
+
   static float(value) {
     return new Float(value);
   }

@@ -620,7 +620,6 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     error in ErlangError -> error
   end
 
-  # The browser prints structs as maps, so the error is given as its module and message.
   defp rescued_error(fun) do
     fun.()
   rescue

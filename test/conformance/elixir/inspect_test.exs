@@ -2,30 +2,7 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-     [
-       :"test Exception.message/1 with bad implementation",
-       :"test custom_options",
-       :"test exception",
-       :"test exported regex",
-       :"test map set",
-       :"test public struct",
-       :"test raise when trying to inspect with a bad implementation from inside another exception that is being raised",
-       :"test regex",
-       :"test safely inspect bad implementation",
-       :"test safely inspect bad implementation disables colors",
-       :"test struct with :except option",
-       :"test struct with :except, :order, and :optional options",
-       :"test struct with :only option",
-       :"test struct with :optional set to :all",
-       :"test struct with all fields in the :only option",
-       :"test struct with both :only and :except options",
-       :"test struct with both :order and :optional options",
-       :"test struct with empty :only option",
-       :"test struct without options",
-       :"test unsafely inspect bad implementation"
-     ]},
-    {"the client's inspect ignores the syntax_colors option (#2972)",
+    {"the client's inspect ignores the syntax_colors option (#3058)",
      [
        {Inspect.AtomTest, :"test colors"},
        {Inspect.ListTest, :"test colors"},
@@ -35,13 +12,8 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
        :"test float colors",
        :"test integer colors",
        :"test keyword with colors",
-       :"test limit with colors"
-     ]},
-    {"the client's inspect ignores inspect functions (#2972)",
-     [
-       :"test inspect_fun",
-       :"test safely inspect missing implementation",
-       :"test unsafely inspect missing implementation"
+       :"test limit with colors",
+       :"test regex"
      ]},
     {"define a module, which waits for a message, and a case can't do that until it runs in " <>
        "its own process (#2996), and past that load the module's code, which the client " <>

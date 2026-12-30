@@ -15,6 +15,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -8174,6 +8175,31 @@ describe("Erlang_Re", () => {
 
         assert.deepEqual(prefix, Bitstring.fromBytes([97, 98]));
         assert.deepEqual(suffix, Bitstring.fromBytes([98, 99]));
+      });
+
+      // The server runs these patterns
+      it("raises the error of a missing case for a pattern part the engine lacks", () => {
+        for (const [pattern, part] of [
+          ["(*sr:ab)", "scriptRun"],
+          ["(*asr:ab)", "scriptRun"],
+        ]) {
+          let thrown;
+
+          try {
+            run(Type.bitstring("ab"), Type.bitstring(pattern), [
+              Type.atom("unicode"),
+            ]);
+          } catch (error) {
+            thrown = error;
+          }
+
+          assert.isTrue(HologramInterpreterError.isUnported(thrown), pattern);
+
+          assert.include(
+            thrown.message,
+            `Function :re.run/3 is not yet ported for the ${part} part of a pattern.`,
+          );
+        }
       });
     });
   });

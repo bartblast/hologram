@@ -189,16 +189,11 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
-  # The page sets the config when it loads, so the test changes it after the visit. The browser
-  # prints structs as maps, so the server's result is printed the same way.
+  # The page sets the config when it loads, so the test changes it after the visit.
   feature "errors raised without args keep their reason with client stacktraces off", %{
     session: session
   } do
-    expected =
-      inspect(CompiledErlangPage.errors_without_args_result(),
-        custom_options: [sort_maps: true],
-        structs: false
-      )
+    expected = KernelUtils.inspect(CompiledErlangPage.errors_without_args_result())
 
     session
     |> visit(CompiledErlangPage)

@@ -452,6 +452,7 @@ export default class Bitstring {
       default:
         throw new HologramInterpreterError(
           `${segment.type} segment type modifier is not yet implemented in Hologram`,
+          {isUnported: true},
         );
     }
   }

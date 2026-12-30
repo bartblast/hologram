@@ -68,6 +68,17 @@ defmodule HologramFeatureTests.CompiledElixirTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "List functions give the server's results on 50,000 items in an action that waits", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledElixirPage.long_lists_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run List functions after waiting"))
+    |> assert_text(css("#result"), expected)
+  end
+
   describe "dot without parentheses" do
     feature "reads a map's field", %{session: session} do
       session
