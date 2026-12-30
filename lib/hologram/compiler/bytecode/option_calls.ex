@@ -6,9 +6,10 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   # makes, and the modules of the rules it names.
   #
   # The scan goes through the instructions in order, keeping which registers are known to hold a term
-  # written in the code. An instruction it doesn't know makes it forget everything, and so does a
-  # label, which other code can jump to. Forgetting an arg is safe, since a call with an unknown arg
-  # counts as one that needs all the code.
+  # written in the code, or a list or a tuple built at run time, whose elements can be unknown. An
+  # instruction it doesn't know makes it forget everything, and so does a label, which other code can
+  # jump to. Forgetting an arg is safe, since a call with an unknown arg counts as one that needs all
+  # the code.
   #
   # Forgetting the name of a function called by its name isn't safe that way, and erlc leaves out the
   # move of a name a register was just matched with. So a call whose function name isn't known is
@@ -156,6 +157,19 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
         do: {{function.name, function.arity}, signs}
   end
 
+  # A list with the given head and tail, unknown when the tail isn't known to be a proper list.
+  defp list_value(head, {:list, items}), do: {:list, [head | items]}
+
+  defp list_value(head, {:fixed, tail}) when is_list(tail) do
+    case {List.improper?(tail), head} do
+      {true, _head} -> :unknown
+      {false, {:fixed, term}} -> {:fixed, [term | tail]}
+      {false, _head} -> {:list, [head | Enum.map(tail, &{:fixed, &1})]}
+    end
+  end
+
+  defp list_value(_head, _tail), do: :unknown
+
   defp put(known, dst, :unknown), do: Map.delete(known, dst)
 
   defp put(known, dst, value), do: Map.put(known, dst, value)
@@ -225,9 +239,13 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   # The other tests that write a register have more elements.
   defp track({:test, name, _fail, _args}, known) when name not in @writing_tests, do: known
 
-  defp track({:put_list, _head, _tail, dst}, known), do: Map.delete(known, dst)
+  defp track({:put_list, head, tail, dst}, known),
+    do: put(known, dst, list_value(value(head, known), value(tail, known)))
 
-  defp track({:put_tuple2, dst, _elements}, known), do: Map.delete(known, dst)
+  defp track({:put_tuple2, dst, {:list, elements}}, known) do
+    values = Enum.map(elements, &value(&1, known))
+    put(known, dst, tuple_value(values))
+  end
 
   defp track({:get_tuple_element, _src, _index, dst}, known), do: Map.delete(known, dst)
 
@@ -256,7 +274,16 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
   defp track(_instruction, _known), do: %{}
 
-  # A term an operand is known to hold.
+  defp tuple_value(values) do
+    if Enum.all?(values, &match?({:fixed, _term}, &1)) do
+      terms = Enum.map(values, fn {:fixed, term} -> term end)
+      {:fixed, List.to_tuple(terms)}
+    else
+      {:tuple, values}
+    end
+  end
+
+  # What an operand is known to hold.
   defp value({kind, term}, _known) when kind in [:atom, :integer, :literal], do: {:fixed, term}
 
   defp value(nil, _known), do: {:fixed, []}
