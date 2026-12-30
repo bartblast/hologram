@@ -4274,10 +4274,12 @@ describe("Erlang_Erts_Internal", () => {
 
     beforeEach(() => {
       CodeLoader.compileModule = () => ({define: () => null, onLoad: null});
+      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       CodeLoader.compileModule = compileModule;
+      ERTS.scheduler = null;
     });
 
     it("returns a reference to the prepared code", () => {

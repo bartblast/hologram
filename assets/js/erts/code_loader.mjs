@@ -19,6 +19,7 @@
 
 let ERTS = null;
 let HologramBoxedError = null;
+let HologramInterpreterError = null;
 let Interpreter = null;
 let Type = null;
 
@@ -543,7 +544,8 @@ export default class CodeLoader {
       return;
     }
 
-    ({ERTS, HologramBoxedError, Interpreter, Type} = deps);
+    ({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type} =
+      deps);
 
     const nativeRecordEntry = Interpreter.nativeRecordEntry;
 
@@ -601,7 +603,14 @@ export default class CodeLoader {
   }
 
   // Compiles the given BEAM file of the given module, and returns a reference to the prepared code.
+  // Each step of the loading after this one needs the scheduler, so a build without it stops here.
   static prepare(name, beam) {
+    if (ERTS.scheduler === null) {
+      throw new HologramInterpreterError(
+        "loading a module on the client needs pausable execution, which is off",
+      );
+    }
+
     const code = {name, ...CodeLoader.compileModule(beam)};
     preparedCodes.add(code);
 

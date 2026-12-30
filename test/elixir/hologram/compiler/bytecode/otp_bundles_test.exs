@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
   import Hologram.Test.OtpModules
 
+  alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
 
   @moduletag :tmp_dir
@@ -218,6 +219,30 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     assert Enum.filter(reached_mfas, &(elem(&1, 0) in [:beam_lib | checker_modules])) ==
              [{Module.ParallelChecker, :verify, 1}]
+  end
+
+  # The compiled versions of code:all_available/0 and code:which/1 would bring the code table's script and
+  # code_server:call/1. The error formatter of elixir_module calls the latter, and the hint of
+  # UndefinedFunctionError for a missing module the former.
+  describe "code scripts" do
+    test "aren't needed for elixir_module:format_error/1" do
+      reached_mfas = reached_mfas([{:elixir_module, :format_error, 1}])
+
+      assert {:code, :which, 1} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
+
+    test "aren't needed for UndefinedFunctionError.blame/2" do
+      reached_mfas =
+        reached_mfas([{UndefinedFunctionError, :blame, 2}],
+          elixir_modules: [UndefinedFunctionError]
+        )
+
+      assert {:code, :all_available, 0} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
   end
 
   # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals

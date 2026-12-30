@@ -733,7 +733,7 @@ export default class Interpreter {
   // returns undefined. The record shares the entry's definition.
   // Deps: [:erlang.error/1]
   static createNativeRecord(module, name, external, fieldNames, values, raise) {
-    // The code table reads external, to find the entry of the version that a local create is in.
+    // The code loader reads external, to find the entry of the version that a local create is in.
     const entry = Interpreter.nativeRecordEntry(module, name, external);
 
     if (

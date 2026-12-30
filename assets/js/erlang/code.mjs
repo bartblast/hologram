@@ -1,5 +1,6 @@
 "use strict";
 
+import Erlang_Code_Server from "./code_server.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -53,6 +54,34 @@ const Erlang_Code = {
   },
   // End _raise_badarg/2
   // Deps: []
+
+  // Hand-ported, not compiled, for the bundle size: OTP's version looks for files in the code path, which
+  // the client doesn't have, and asks the code server for the loaded modules. Without the code table no
+  // module is loaded at run time, so the page's modules are all there is. That keeps the table's script
+  // out of the pages that only reach this function, like the ones that evaluate code: the hint of
+  // UndefinedFunctionError for a missing module calls it.
+  // Start all_available/0
+  "all_available/0": () => {
+    const loadedModules = () =>
+      Object.keys(globalThis)
+        // Reading some of the browser's own globals logs a warning.
+        .filter((jsName) => /^(Elixir|Erlang)([_$]|$)/.test(jsName))
+        .map((jsName) => globalThis[jsName]?.__exModule__)
+        .filter((module) => module !== undefined)
+        .map((module) => [
+          Type.atomToString(module),
+          Erlang_Code["which/1"](module),
+        ]);
+
+    const items = (ERTS.codeTable?.serverFiles() ?? loadedModules()).map(
+      ([name, file]) =>
+        Type.tuple([Type.charlist(name), file, Type.boolean(true)]),
+    );
+
+    return Type.list(items.sort(Interpreter.compareTerms));
+  },
+  // End all_available/0
+  // Deps: [:code.which/1]
 
   // Start coverage_support/0
   "coverage_support/0": () => Type.boolean(false),
@@ -149,6 +178,33 @@ const Erlang_Code = {
     Erlang_Code["_raise_badarg/2"]("set_coverage_mode", [mode]),
   // End set_coverage_mode/1
   // Deps: [:code._raise_badarg/2]
+
+  // Hand-ported, not compiled, for the bundle size: OTP's version looks in the code path for a module that
+  // isn't loaded, which goes through code_server:call/1. The client has no code path. Without the code
+  // table, code_server:is_loaded/1 gives an empty file for the modules that are preloaded on the server,
+  // so they're told by name here. That keeps the table's script out of the pages that only reach this
+  // function, like the ones that evaluate code, whose error formatter calls it.
+  // Start which/1
+  "which/1": (module) => {
+    if (!Type.isAtom(module)) {
+      Interpreter.raiseFunctionClauseError("code", "which", 1, [module]);
+    }
+
+    const loaded = Erlang_Code_Server["is_loaded/1"](module);
+
+    if (!Type.isTuple(loaded)) {
+      return Type.atom("non_existing");
+    }
+
+    return !ERTS.codeTable &&
+      /^(atomics|counters|erl_(init|prim_loader|tracer)|erlang|erts_(code_purger|dirty_process_signal_handler|internal|literal_area_collector|trace_cleaner)|init|persistent_term|prim_(buffer|eval|file|inet|net|socket|zip)|socket_registry|zlib)$/.test(
+        Type.atomToString(module),
+      )
+      ? Type.atom("preloaded")
+      : Type.tupleToArray(loaded)[1];
+  },
+  // End which/1
+  // Deps: [:code_server.is_loaded/1]
 };
 
 export default Erlang_Code;

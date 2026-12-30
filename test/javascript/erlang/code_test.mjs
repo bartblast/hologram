@@ -11,6 +11,9 @@ import {
 
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -20,6 +23,66 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Code", () => {
+  describe("all_available/0", () => {
+    const codeTable = ERTS.codeTable;
+
+    // The client has no files, so it gives the empty one, while the server gives the path.
+    const testAnswer = () => {
+      it("gives the loaded modules, sorted by name", () => {
+        const items = Type.listToArray(Erlang_Code["all_available/0"]()).map(
+          (item) => Type.tupleToArray(item),
+        );
+
+        const names = items.map(([name]) => name);
+        const find = (name) =>
+          items.find(([itemName]) =>
+            Interpreter.isStrictlyEqual(itemName, Type.charlist(name)),
+          );
+
+        assert.deepStrictEqual(find("erlang"), [
+          Type.charlist("erlang"),
+          Type.atom("preloaded"),
+          Type.boolean(true),
+        ]);
+
+        assert.deepStrictEqual(find("lists"), [
+          Type.charlist("lists"),
+          Type.list(),
+          Type.boolean(true),
+        ]);
+
+        assert.deepStrictEqual(
+          names,
+          [...names].sort(Interpreter.compareTerms),
+        );
+      });
+    };
+
+    describe("on a page with the code table", () => {
+      beforeEach(() => {
+        CodeTable.preLoadedNames = ["erlang"];
+      });
+
+      afterEach(() => {
+        CodeTable.preLoadedNames = [];
+      });
+
+      testAnswer();
+    });
+
+    describe("on a page without the code table", () => {
+      beforeEach(() => {
+        ERTS.codeTable = undefined;
+      });
+
+      afterEach(() => {
+        ERTS.codeTable = codeTable;
+      });
+
+      testAnswer();
+    });
+  });
+
   // Client-only test: the server's answer depends on how its BEAM was built.
   it("coverage_support/0", () => {
     assertBoxedFalse(Erlang_Code["coverage_support/0"]());
@@ -238,6 +301,74 @@ describe("Erlang_Code", () => {
           Type.map(),
         );
       });
+    });
+  });
+
+  describe("which/1", () => {
+    const which = Erlang_Code["which/1"];
+
+    const testAnswers = () => {
+      // The client has no files, so it gives the empty one, while the server gives the path.
+      it("loaded module", () => {
+        assert.deepStrictEqual(which(Type.alias("String.Chars")), Type.list());
+      });
+
+      it("preloaded module", () => {
+        assert.deepStrictEqual(
+          which(Type.atom("erlang")),
+          Type.atom("preloaded"),
+        );
+      });
+
+      it("not loaded, non-existing module", () => {
+        assert.deepStrictEqual(
+          which(Type.alias("MyModule")),
+          Type.atom("non_existing"),
+        );
+      });
+
+      it("raises FunctionClauseError if the argument is not an atom", () => {
+        assertBoxedError(
+          () => which(Type.integer(1)),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":code.which/1", [Type.integer(1)]),
+        );
+      });
+    };
+
+    describe("on a page with the code table", () => {
+      beforeEach(() => {
+        CodeTable.preLoadedNames = ["erlang"];
+      });
+
+      afterEach(() => {
+        CodeTable.reset();
+        CodeTable.preLoadedNames = [];
+      });
+
+      testAnswers();
+
+      it("module loaded with a file", () => {
+        const file = Type.charlist("/my_dir/lists.beam");
+        CodeTable.files.set("lists", file);
+        CodeTable.takeModule("lists");
+
+        assert.deepStrictEqual(which(Type.atom("lists")), file);
+      });
+    });
+
+    describe("on a page without the code table", () => {
+      const codeTable = ERTS.codeTable;
+
+      beforeEach(() => {
+        ERTS.codeTable = undefined;
+      });
+
+      afterEach(() => {
+        ERTS.codeTable = codeTable;
+      });
+
+      testAnswers();
     });
   });
 });

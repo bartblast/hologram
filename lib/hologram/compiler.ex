@@ -89,10 +89,8 @@ defmodule Hologram.Compiler do
   ]
 
   # The functions that need the code table (see build_code_table_js/1), besides the ones above: the
-  # hand-ported ones that read it, and code:which/1, which needs it for the file code_server:is_loaded/1
-  # gives.
+  # hand-ported ones that read it and can't do without it, unlike code_server:is_loaded/1.
   @code_table_mfas [
-    {:code, :which, 1},
     {:code_server, :call, 1},
     {:code_server, :is_sticky, 1},
     {:erlang, :check_old_code, 1},
@@ -966,7 +964,8 @@ defmodule Hologram.Compiler do
   """
   @spec build_code_loader_js(T.file_path()) :: String.t()
   def build_code_loader_js(js_dir) do
-    defs = "CodeLoader.install({ERTS, HologramBoxedError, Interpreter, Type});"
+    defs =
+      "CodeLoader.install({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type});"
 
     """
     "use strict";
@@ -3068,7 +3067,8 @@ defmodule Hologram.Compiler do
 
   `:erlang.module_loaded/1` needs none: only the module itself says whether it's loaded. Neither does
   `:code.is_loaded/1` on its own, which a page with a GenServer has for its crash reports. A caller that
-  can use the file it gives reaches `:erlang.pre_loaded/0` too (see `Hologram.Compiler.CallGraph`).
+  can use the file it gives reaches `:erlang.pre_loaded/0` too (see `Hologram.Compiler.CallGraph`),
+  except the hand-ported `:code.which/1`, which tells the preloaded modules by itself.
   """
   @spec list_code_scripts([mfa]) :: [atom]
   def list_code_scripts(mfas) do

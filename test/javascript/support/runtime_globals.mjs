@@ -570,7 +570,13 @@ export function defineRuntimeGlobals() {
   ERTS.regexUnicode = REGEX_UNICODE;
 
   CodeTable.install({ERTS, Interpreter, Type});
-  CodeLoader.install({ERTS, HologramBoxedError, Interpreter, Type});
+  CodeLoader.install({
+    ERTS,
+    HologramBoxedError,
+    HologramInterpreterError,
+    Interpreter,
+    Type,
+  });
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);

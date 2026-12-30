@@ -434,13 +434,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The exceptions whose blame/2 gets no chunk. Once loaded, the one of UndefinedFunctionError would run
   # for every such error on the page, and hide the hints the client's interpreter adds to the message.
-  # For a missing module, it also calls :code.all_available/0, which needs the code table's script.
   @exceptions_without_blame_chunk [UndefinedFunctionError]
 
   # The modules whose calls of is_loaded/1 don't need the code table. OTP's behaviours and GenEvent call
   # it when they report a crash with undef, which every page with a GenServer reaches, and Ecto when it
   # raises for a module that isn't a schema. They only check whether it gives false. The callers of the
-  # functions of code get their own edge or need the table anyway.
+  # functions of code get their own edge or need the table anyway, except code:all_available/0 and
+  # code:which/1, whose ports do without it.
   @modules_without_loaded_file_edge [
     :code,
     Ecto.Queryable.Atom,
@@ -492,11 +492,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :split, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :match, 3}},
+    {{:code, :all_available, 0}, {:code, :which, 1}},
     {{:code, :get_coverage, 2}, {:code, :_raise_badarg, 2}},
     {{:code, :get_coverage_mode, 1}, {:code, :_raise_badarg, 2}},
     {{:code, :get_debug_info, 1}, {:code, :_raise_badarg, 2}},
     {{:code, :reset_coverage, 1}, {:code, :_raise_badarg, 2}},
     {{:code, :set_coverage_mode, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :which, 1}, {:code_server, :is_loaded, 1}},
     {{:code_server, :call, 1}, {:code_server, :_folder_name, 1}},
     {{:code_server, :call, 1}, {:code_server, :_path_chars, 1}},
     {{:code_server, :call, 1}, {:erlang, :self, 0}},

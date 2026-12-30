@@ -92,7 +92,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module84
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module85
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module86
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module87
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module88
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -2797,10 +2797,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       info = erlang_info(%{{:my_fun, 1} => []})
 
-      build_beam_module(call_graph, Module87, info, IR.for_module(Module87))
+      build_beam_module(call_graph, Module88, info, IR.for_module(Module88))
 
-      assert has_edge?(call_graph, {Module87, :my_fun, 1}, {:code, :is_loaded, 1})
-      assert has_edge?(call_graph, {Module87, :my_fun, 1}, {:erlang, :pre_loaded, 0})
+      assert has_edge?(call_graph, {Module88, :my_fun, 1}, {:code, :is_loaded, 1})
+      assert has_edge?(call_graph, {Module88, :my_fun, 1}, {:erlang, :pre_loaded, 0})
     end
 
     test "adds no edge to erlang:pre_loaded/0 for the callers that ignore the file", %{

@@ -12,7 +12,7 @@ import Type from "../type.mjs";
 // The client doesn't run the code_server process, which would add about 120 KB gzipped to a page, and
 // keeps what the process knows in the code table (see erts/code_table.mjs). So these functions are
 // hand-ported, not compiled: OTP's versions send the process a request or read its ETS table. The
-// functions of code that call them are compiled.
+// functions of code that call them are compiled, except code:which/1.
 const Erlang_Code_Server = {
   // Mirrors OTP's private get_name/1, the application a code path folder is named after, for a folder
   // given as an array of characters. Returns an array of characters too.
@@ -240,8 +240,9 @@ const Erlang_Code_Server = {
   // End get_mode/0
   // Deps: []
 
-  // A page with a GenServer has this function for its crash reports, which only check for false. When
-  // nothing else on the page needs the code table, it isn't there, and no module is loaded at run time.
+  // A page with a GenServer has this function for its crash reports, which only check for false, and
+  // so has a page with code:which/1. When nothing else on the page needs the code table, it isn't there,
+  // and no module is loaded at run time.
   // Start is_loaded/1
   "is_loaded/1": (module) => {
     let file = null;

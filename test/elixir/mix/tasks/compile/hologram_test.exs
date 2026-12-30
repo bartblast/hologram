@@ -81,7 +81,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module22
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module23
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module24
-  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module25
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module28
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module5
@@ -525,7 +525,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @linking_page Hologram.Test.Fixtures.Page.Module5
 
   # The page that needs the code table: it deletes a module.
-  @page_deleting_module Module25
+  @page_deleting_module Module28
 
   # The page that looks up atoms: it starts a GenServer.
   @page_looking_up_atoms Module23

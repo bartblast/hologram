@@ -1,8 +1,8 @@
 # A page whose action deletes a module.
-defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module25 do
+defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module28 do
   use Hologram.Page
 
-  route "/hologram-test-fixtures-mix-tasks-compile-hologram-module25"
+  route "/hologram-test-fixtures-mix-tasks-compile-hologram-module28"
 
   layout Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
 

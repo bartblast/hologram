@@ -418,6 +418,18 @@ describe("CodeLoader", () => {
     });
   });
 
+  describe("prepare()", () => {
+    it("raises a clear error in a build with pausable execution off", () => {
+      ERTS.scheduler = null;
+
+      assert.throws(
+        () => prepare(NAME, "v1"),
+        HologramInterpreterError,
+        "loading a module on the client needs pausable execution, which is off",
+      );
+    });
+  });
+
   describe("preparedCode()", () => {
     it("returns null for terms that aren't prepared code", () => {
       const reference = ERTS.registerNativeObject({});
@@ -1166,7 +1178,13 @@ describe("CodeLoader", () => {
       const Copy = await importCopy("second");
       const nativeRecordEntry = Interpreter.nativeRecordEntry;
 
-      Copy.install({ERTS, HologramBoxedError, Interpreter, Type});
+      Copy.install({
+        ERTS,
+        HologramBoxedError,
+        HologramInterpreterError,
+        Interpreter,
+        Type,
+      });
 
       assert.equal(ERTS.codeLoader, CodeLoader);
       assert.equal(Interpreter.nativeRecordEntry, nativeRecordEntry);
@@ -1200,8 +1218,20 @@ describe("CodeLoader", () => {
         };
 
         const scripts = {
-          loader: ({ERTS, HologramBoxedError, Interpreter, Type}) =>
-            LoaderCopy.install({ERTS, HologramBoxedError, Interpreter, Type}),
+          loader: ({
+            ERTS,
+            HologramBoxedError,
+            HologramInterpreterError,
+            Interpreter,
+            Type,
+          }) =>
+            LoaderCopy.install({
+              ERTS,
+              HologramBoxedError,
+              HologramInterpreterError,
+              Interpreter,
+              Type,
+            }),
           table: ({ERTS, Interpreter, Type}) =>
             TableCopy.install({ERTS, Interpreter, Type}),
         };

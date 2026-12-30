@@ -15,6 +15,17 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
     :erl_kernel_errors.format_error(:badarg, [frame])
   end
 
+  describe "all_available/0" do
+    test "gives the loaded modules, sorted by name" do
+      modules = :code.all_available()
+      names = Enum.map(modules, &elem(&1, 0))
+
+      assert {~c"erlang", :preloaded, true} in modules
+      assert {~c"lists", [_char | _rest], true} = List.keyfind(modules, ~c"lists", 0)
+      assert names == Enum.sort(names)
+    end
+  end
+
   describe "ensure_loaded/1" do
     test "loaded module" do
       assert :code.ensure_loaded(String.Chars) == {:module, String.Chars}
@@ -119,6 +130,26 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
 
     test "the error's text for a stacktrace built by hand, improper list of args" do
       assert format_debug_info_error([:lists | :x]) == %{}
+    end
+  end
+
+  describe "which/1" do
+    test "loaded module" do
+      assert [_char | _rest] = :code.which(String.Chars)
+    end
+
+    test "preloaded module" do
+      assert :code.which(:erlang) == :preloaded
+    end
+
+    test "not loaded, non-existing module" do
+      assert :code.which(MyModule) == :non_existing
+    end
+
+    test "raises FunctionClauseError if the argument is not an atom" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":code.which/1", [1]),
+                   {:code, :which, [1]}
     end
   end
 end

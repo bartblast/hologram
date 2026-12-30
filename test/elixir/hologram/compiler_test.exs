@@ -7646,7 +7646,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "CodeLoader.install({ERTS, HologramBoxedError, Interpreter, Type});"
+               "CodeLoader.install({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type});"
              )
     end
 
@@ -14881,7 +14881,6 @@ defmodule Hologram.CompilerTest do
 
     test "gives the table alone when one of the MFAs reads it and none loads modules" do
       for mfa <- [
-            {:code, :which, 1},
             {:code_server, :call, 1},
             {:code_server, :is_sticky, 1},
             {:erlang, :check_old_code, 1},
@@ -14900,10 +14899,75 @@ defmodule Hologram.CompilerTest do
     test "gives none when no MFA needs one" do
       assert list_code_scripts([
                {Module22, :my_fun, 0},
+               {:code, :all_available, 0},
                {:code, :is_loaded, 1},
+               {:code, :which, 1},
                {:code_server, :is_loaded, 1},
                {:erlang, :module_loaded, 1}
              ]) == []
+    end
+
+    test "gives the scripts that each hand-ported function reads" do
+      # The functions that also work without the script they read.
+      guarded_reads = [
+        {{:code, :all_available, 0}, :code_table},
+        {{:code, :which, 1}, :code_table},
+        {{:code_server, :call, 1}, :code_loader},
+        {{:code_server, :is_loaded, 1}, :code_table}
+      ]
+
+      reads =
+        for path <- Path.wildcard("#{@erlang_js_dir}/*.mjs"),
+            [_match, function, arity, body] <-
+              Regex.scan(~r"// Start (\S+)/(\d+)\n(.*?)// End \1/\2\n"s, File.read!(path)),
+            {name, script} <- [{"codeLoader", :code_loader}, {"codeTable", :code_table}],
+            body =~ ~r/\b#{name}\b/ do
+          module_name = Path.basename(path, ".mjs")
+
+          mfa =
+            {String.to_existing_atom(module_name), String.to_existing_atom(function),
+             String.to_integer(arity)}
+
+          {mfa, script}
+        end
+
+      assert {{:erlang, :loaded, 0}, :code_table} in reads
+      assert {{:erts_internal, :prepare_loading, 2}, :code_loader} in reads
+      assert guarded_reads -- reads == []
+
+      missing =
+        Enum.reject(reads -- guarded_reads, fn {mfa, script} ->
+          script in list_code_scripts([mfa])
+        end)
+
+      assert missing == []
+
+      # The hand-ported functions of Elixir modules have no entries in the lists.
+      elixir_port_paths = Path.wildcard("#{@js_dir}/elixir/**/*.mjs")
+      assert elixir_port_paths != []
+
+      for path <- elixir_port_paths do
+        refute File.read!(path) =~ ~r/\bcode(Loader|Table)\b/
+      end
+    end
+
+    test "code:which/1 names the server's preloaded modules when there's no script to tell them" do
+      code_js = File.read!("#{@erlang_js_dir}/code.mjs")
+      assert [_match, source] = Regex.run(~r"/(\^\(atomics\|.*\)\$)/\.test\(", code_js)
+
+      regex = Regex.compile!(source)
+
+      available =
+        Enum.map(:code.all_available(), fn {name, _file, _loaded?} -> to_string(name) end)
+
+      preloaded = Enum.map(:erlang.pre_loaded(), &to_string/1)
+
+      matching =
+        (available ++ preloaded)
+        |> Enum.uniq()
+        |> Enum.filter(&Regex.match?(regex, &1))
+
+      assert Enum.sort(matching) == Enum.sort(preloaded)
     end
   end
 
