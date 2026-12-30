@@ -2741,6 +2741,21 @@ describe("RegexEngine", () => {
       ]);
     });
 
+    it("(*NOTEMPTY) applies to every attempt", () => {
+      assert.deepEqual(matchGlobal("(*NOTEMPTY)a??", "aa"), [
+        {start: 0, end: 1, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+      ]);
+    });
+
+    it("(*NOTEMPTY_ATSTART) looks at the start position of each attempt", () => {
+      assert.deepEqual(matchGlobal("(*NOTEMPTY_ATSTART)a??", "aab"), [
+        {start: 0, end: 1, captures: [null]},
+        {start: 1, end: 2, captures: [null]},
+        {start: 3, end: 3, captures: [null]},
+      ]);
+    });
+
     it("notemptyAtStart searches on from the start of an empty match", () => {
       assert.deepEqual(matchGlobal("", "aa", {}, {notemptyAtStart: true}), [
         {start: 1, end: 1, captures: [null]},

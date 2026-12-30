@@ -304,6 +304,11 @@ export default class RegexInterpreter {
     let matchEnd = null;
     let start = startPosition;
 
+    const notempty = opts.notempty === true || settings.notempty === true;
+
+    const notemptyAtStart =
+      opts.notemptyAtStart === true || settings.notemptyAtStart === true;
+
     // An empty match is one whose reported region has zero length. The start
     // that notemptyAtStart looks at is the reported one too, so with \K an
     // attempt from the start position can still match empty further on.
@@ -312,8 +317,7 @@ export default class RegexInterpreter {
 
       return (
         position === reportedStart &&
-        (opts.notempty === true ||
-          (opts.notemptyAtStart === true && reportedStart === startPosition))
+        (notempty || (notemptyAtStart && reportedStart === startPosition))
       );
     };
 
@@ -342,11 +346,7 @@ export default class RegexInterpreter {
 
     const state = {
       // Runs at an (*ACCEPT), set by the innermost open call or assertion
-      accept: (position) => {
-        if (!isRejected(position)) matchEnd = position;
-
-        return null;
-      },
+      accept: finish,
       // What the ASCII option letters keep from ucp, see applyOptionSetting()
       ascii: [],
       // The innermost open assertion

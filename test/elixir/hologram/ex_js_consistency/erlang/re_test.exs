@@ -1895,6 +1895,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert :re.run("aa", "a\\K", [:notempty_atstart]) == {:match, [{1, 0}]}
     end
 
+    test "(*NOTEMPTY) scans past rejected empty matches" do
+      assert :re.run("ba", "(*NOTEMPTY)a*") == {:match, [{1, 1}]}
+    end
+
+    test "(*NOTEMPTY_ATSTART) rejects an empty match at the start position" do
+      assert :re.run("ba", "(*NOTEMPTY_ATSTART)a*") == {:match, [{1, 1}]}
+    end
+
+    test "notempty backtracks from an empty match that (*ACCEPT) ends" do
+      assert :re.run("b", "(*ACCEPT)a|b", [:anchored, :notempty]) == {:match, [{0, 1}]}
+    end
+
     test "firstline rejects a match past the first newline" do
       assert :re.run("a\nb", "b", [:firstline]) == :nomatch
     end

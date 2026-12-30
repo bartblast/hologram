@@ -172,6 +172,10 @@ export function startOptionSettings(ast) {
       settings.neededCharacter = characterRegexp(item.value, false);
     } else if (item.name === "NO_START_OPT") {
       settings.noStartOptimize = true;
+    } else if (item.name === "NOTEMPTY") {
+      settings.notempty = true;
+    } else if (item.name === "NOTEMPTY_ATSTART") {
+      settings.notemptyAtStart = true;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
     } else if (item.name === "skipsTornStart") {

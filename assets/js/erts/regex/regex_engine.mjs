@@ -507,7 +507,8 @@ export default class RegexEngine {
     };
 
     // Without \K, \G and notemptyAtStart a search from the start of an empty
-    // match finds the same match again. A native pattern has no \K or \G.
+    // match finds the same match again. A native pattern has no \K, \G or
+    // (*NOTEMPTY_ATSTART).
     const findsSameMatchAgain =
       compiled.strategy === "native" && runOpts.notemptyAtStart !== true;
 

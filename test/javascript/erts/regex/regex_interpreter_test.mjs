@@ -1952,6 +1952,68 @@ describe("RegexInterpreter", () => {
       }).timeout(10_000);
     });
 
+    describe("rejected empty matches", () => {
+      it("rejects an empty match everywhere with (*NOTEMPTY)", () => {
+        assert.isNull(match("(*NOTEMPTY)a*", "b"));
+        assert.deepEqual(match("(*NOTEMPTY)a*", "ba"), {start: 1, end: 2});
+      });
+
+      it("goes on to a longer match at the same position with (*NOTEMPTY)", () => {
+        assert.deepEqual(match("(*NOTEMPTY)|a", "a"), {start: 0, end: 1});
+      });
+
+      it("rejects an empty match only at the start position with (*NOTEMPTY_ATSTART)", () => {
+        const source = "(*NOTEMPTY_ATSTART)b*";
+
+        assert.deepEqual(match(source, "aa"), {start: 1, end: 1});
+
+        assert.deepEqual(match(source, "aaa", {startPosition: 1}), {
+          start: 2,
+          end: 2,
+        });
+      });
+
+      it("allows an empty match that \\K moves off the start position with (*NOTEMPTY_ATSTART)", () => {
+        assert.deepEqual(match("(*NOTEMPTY_ATSTART)a\\K", "aa"), {
+          start: 1,
+          end: 1,
+        });
+      });
+
+      it("backtracks from a rejected (*ACCEPT)", () => {
+        const opts = {anchored: true};
+
+        assert.deepEqual(
+          match("(*ACCEPT)a|b", "b", {...opts, notempty: true}),
+          {start: 0, end: 1},
+        );
+
+        assert.deepEqual(
+          match("(*ACCEPT)a|b", "b", {...opts, notemptyAtStart: true}),
+          {start: 0, end: 1},
+        );
+
+        assert.deepEqual(match("(*NOTEMPTY)(*ACCEPT)a|b", "b", opts), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("drops the captures of a rejected (*ACCEPT)", () => {
+        assert.deepEqual(
+          matchFull("((*ACCEPT))|a(b)", "ab", {anchored: true, notempty: true}),
+          {start: 0, end: 2, captures: [null, null, {start: 1, end: 2}]},
+        );
+      });
+
+      it("drops the \\K start of a rejected (*ACCEPT)", () => {
+        assert.deepEqual(
+          match("a\\K(*ACCEPT)|ab", "ab", {anchored: true, notempty: true}),
+          {start: 0, end: 2},
+        );
+      });
+    });
+
     describe("captures with verbs", () => {
       it("captures only the groups open at an (*ACCEPT)", () => {
         assert.deepEqual(matchFull("(?1)(*ACCEPT)(a)", "aa"), {
