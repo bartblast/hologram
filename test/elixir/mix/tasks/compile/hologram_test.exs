@@ -11536,10 +11536,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
         end)
 
       # The runtime has this function only for its error code, so the types that need it share a chunk
-      # of it, which is named by them. A new exception is one more of them.
+      # of it, which is named by them. A new exception is one more of them. An exception callback can have
+      # a chunk of only this function too, which is named by a tuple.
       find_shared_chunk = fn record ->
         Enum.find_value(record.mfas_by_bundle, fn {bundle, mfas} ->
-          if match?({:chunk, _types}, bundle) and
+          if match?({:chunk, [type | _types]} when is_atom(type), bundle) and
                Enum.to_list(mfas) == [{:elixir_erl_pass, :no_parens_remote, 2}],
              do: bundle
         end)
