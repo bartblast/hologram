@@ -227,6 +227,20 @@ describe("SubmitEvent", () => {
       );
     });
 
+    it("handles a checkbox named elements in a form made in another window", () => {
+      const dom = new JSDOM(
+        '<form><input type="checkbox" name="elements" checked></form>',
+      );
+
+      const form = dom.window.document.querySelector("form");
+      hideFormProperties(form);
+
+      assert.deepStrictEqual(
+        SubmitEvent.buildEventParam({target: form}),
+        Type.map([[Type.bitstring("elements"), Type.boolean(true)]]),
+      );
+    });
+
     it("handles a checkbox that shares its name with a dirname as a value", () => {
       const dom = new JSDOM(`
         <html>

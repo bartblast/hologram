@@ -1488,13 +1488,10 @@ export function freeze(obj) {
 // name and id becomes a property of the form that holds the field. Fields added later need another
 // call.
 export function hideFormProperties(form) {
-  // Read through the prototype's getter, since a field can already hide form.elements.
-  const {get} = Object.getOwnPropertyDescriptor(
-    HTMLFormElement.prototype,
-    "elements",
-  );
+  // Read from the form's prototype, since a field can already hide form.elements.
+  const fields = Reflect.get(Object.getPrototypeOf(form), "elements", form);
 
-  for (const field of get.call(form)) {
+  for (const field of fields) {
     for (const name of [field.id, field.getAttribute("name")]) {
       if (name) {
         // A Proxy can't return another value for a property that isn't configurable.
@@ -1662,7 +1659,6 @@ export function registerWebApis() {
 
   globalThis.FormData = window.FormData;
   globalThis.history = window.history;
-  globalThis.HTMLFormElement = window.HTMLFormElement;
   globalThis.sessionStorage = window.sessionStorage;
   globalThis.WebSocket = window.WebSocket;
 }

@@ -3,6 +3,7 @@
 import {
   assert,
   hideFormProperties,
+  JSDOM,
   registerWebApis,
 } from "./support/helpers.mjs";
 
@@ -100,6 +101,24 @@ describe("Dom", () => {
       assert.equal(calls.length, 1);
       assert.strictEqual(calls[0][0], form);
       assert.deepStrictEqual(calls[0].slice(1), ["class", "a"]);
+    });
+
+    it("reads a hidden property of a form made in another window", () => {
+      const {window: otherWindow} = new JSDOM(
+        '<form><input name="tagName"></form>',
+        {url: "http://localhost"},
+      );
+
+      const form = otherWindow.document.querySelector("form");
+      hideFormProperties(form);
+      document.body.appendChild(form);
+
+      try {
+        assert.equal(form.tagName, form.firstChild);
+        assert.equal(Dom.wrap(form).tagName, "FORM");
+      } finally {
+        Dom.wrap(form).remove();
+      }
     });
 
     it("returns anything but a form as it is", () => {

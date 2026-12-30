@@ -22,9 +22,13 @@ export default class Dom {
   //
   // The view isn't the form: the DOM refuses it as an argument, and it doesn't equal the form. Use
   // it only inside the function that asked for it, and pass, store, compare and return the node
-  // itself. The view doesn't show properties set on the form object either.
+  // itself. Closures of that function may keep the view, since it reads the live form each time. The
+  // view doesn't show properties set on the form object either.
+  //
+  // The check goes through the object's string tag, since a form made in an iframe's document isn't
+  // an instance of this window's HTMLFormElement.
   static wrap(node) {
-    return node instanceof HTMLFormElement
+    return Object.prototype.toString.call(node) === "[object HTMLFormElement]"
       ? new Proxy(node, FORM_VIEW_HANDLER)
       : node;
   }

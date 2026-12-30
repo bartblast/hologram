@@ -13030,6 +13030,22 @@ describe("Renderer", () => {
           assert.strictEqual(document.activeElement, form);
         });
 
+        it("isn't focused when it's no longer in the document", () => {
+          const focusSpy = sinon.spy(window.HTMLElement.prototype, "focus");
+
+          try {
+            hideFormProperties(form);
+            form.remove();
+            Renderer.focusCandidates = [form];
+
+            Renderer.settleFocus(false);
+
+            sinon.assert.notCalled(focusSpy);
+          } finally {
+            focusSpy.restore();
+          }
+        });
+
         it("is blurred", () => {
           form.focus();
           hideFormProperties(form);

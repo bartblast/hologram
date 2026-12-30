@@ -3140,6 +3140,27 @@ describe("Vdom", () => {
         assert.equal(doc.body.childNodes.length, 1);
         assert.strictEqual(doc.body.firstChild, form);
       });
+
+      it("leaves a form another tool put directly in the body", () => {
+        const doc = document.implementation.createHTMLDocument();
+        doc.body.innerHTML = `<p></p><form>${fieldsHtml(["nodeType"])}</form>`;
+
+        const form = doc.body.lastChild;
+        hideFormProperties(form);
+
+        const rendered = vnode("html", {attrs: {}}, [
+          vnode("head", {attrs: {}}, []),
+          vnode("body", {attrs: {}}, [vnode("p", {attrs: {}}, [])]),
+        ]);
+
+        Vdom.patchVirtualDocument(
+          Vdom.mirror(rendered, doc.documentElement),
+          rendered,
+        );
+
+        assert.equal(doc.body.childNodes.length, 2);
+        assert.strictEqual(doc.body.lastChild, form);
+      });
     });
 
     describe("later patches", () => {
@@ -3394,6 +3415,18 @@ describe("Vdom", () => {
         assert.equal(container.innerHTML, formHtml(""));
       });
 
+      // The parser drops a form tag inside a form, but keeps it inside a div.
+      it("is parsed as a form's content", () => {
+        const formNode = mount(formHtml("")).firstChild;
+
+        const nodes = Vdom.parseTrustedHtml("<form><b>a</b></form>", formNode);
+
+        assert.deepStrictEqual(
+          nodes.map((node) => node.outerHTML),
+          ["<b>a</b>"],
+        );
+      });
+
       it("is appended", () => {
         const formNode = mount(formHtml("")).firstChild;
         const range = Vdom.domApi.createElement(TRUSTED_HTML_SEL);
@@ -3424,7 +3457,7 @@ describe("Vdom", () => {
 
             this.querySelectorAll("form").forEach(hideFormProperties);
 
-            if (this instanceof HTMLFormElement) {
+            if (this instanceof window.HTMLFormElement) {
               hideFormProperties(this);
             }
           },
