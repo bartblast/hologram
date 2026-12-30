@@ -850,8 +850,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> MapSet.union(row_types)
         |> Compiler.list_types_with_impl(new_module_info_plt)
 
-      # The types the app's own code can pass to a function that broadcasts whatever it is given. Only
-      # the chunks' reflection functions are listed for them: the pages would grow with them.
+      # The types the app's own code can pass to a function that broadcasts whatever it is given. The
+      # chunks' reflection functions are listed for them too. They are a set of their own because they
+      # come from something else: the gate_held_types are found in the call graph and the synced rows,
+      # whichever app defines them, and these are all the ones the app itself defines, whether or not
+      # the graph or a row leads to them.
       own_types = list_own_types(editable_beams, editable_modules, new_module_info_plt, opts)
 
       # The types whose implementations every page preloads, in one chunk. They can move on an
