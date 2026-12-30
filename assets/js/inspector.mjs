@@ -296,10 +296,7 @@ export default class Inspector {
   // Raises the error of the server for two items of a container when one of them isn't a document.
   static #assertJoinable(left, right, isFlex, separator) {
     if (!InspectAlgebra.isDoc(left)) {
-      Inspector.#raiseInvalidDoc(INLINED_CONCAT, [
-        left,
-        Type.bitstring(separator),
-      ]);
+      Inspector.#raiseInvalidDoc(INLINED_CONCAT, [left, separator]);
     }
 
     if (!InspectAlgebra.isDoc(right)) {
@@ -320,8 +317,9 @@ export default class Inspector {
     }
   }
 
+  // The separator is the document between the key and the value.
   // Based on Inspect.Map.to_assoc/3
-  static *#assocItemDoc([key, value], limit, options) {
+  static *#assocItemDoc([key, value], separator, limit, options) {
     const keyResult = yield {term: key, limit, options};
 
     const valueResult = yield {
@@ -329,8 +327,6 @@ export default class Inspector {
       limit: keyResult.limit,
       options: keyResult.options,
     };
-
-    const separator = Type.bitstring(" => ");
 
     if (Inspector.#isInvalidDoc(keyResult)) {
       Inspector.#raiseInvalidDoc("concat", [keyResult.doc, separator]);
@@ -358,11 +354,17 @@ export default class Inspector {
         doc: Type.bitstring(Inspector.#stringText(term, options)),
         limit,
         options,
+        isDocOnly: true,
       };
     }
 
     if (Bitstring.isEmpty(term)) {
-      return {doc: Type.bitstring("<<>>"), limit, options};
+      return {
+        doc: Type.bitstring("<<>>"),
+        limit,
+        options,
+        isDocOnly: true,
+      };
     }
 
     const bytes = Bitstring.toBytes(term);
@@ -392,7 +394,7 @@ export default class Inspector {
       );
     }
 
-    const itemsDoc = Inspector.#joinDocs(itemDocs, true);
+    const itemsDoc = Inspector.#joinDocs(itemDocs, Type.bitstring(","), true);
 
     const doc = InspectAlgebra.group(
       InspectAlgebra.concat(
@@ -408,10 +410,10 @@ export default class Inspector {
   }
 
   // Boxes what the implementation of a built-in type gives. In Elixir only the ones that count
-  // something against the limit give the options too, and theirs are the documents that aren't a
-  // plain text.
-  static #boxImplResult({doc, limit, options}) {
-    return Type.isBinary(doc)
+  // something against the limit give the options too. The results of the others are marked with
+  // isDocOnly.
+  static #boxImplResult({doc, limit, options, isDocOnly = false}) {
+    return isDocOnly
       ? doc
       : Type.tuple([doc, Inspector.#putLimit(limit, options)]);
   }
@@ -470,7 +472,12 @@ export default class Inspector {
       } else if (Type.typeOf(term) === "bitstring") {
         result = Inspector.#bitstringDoc(term, limit, options);
       } else {
-        result = {doc: Inspector.#leafDoc(term, options), limit, options};
+        result = {
+          doc: Inspector.#leafDoc(term, options),
+          limit,
+          options,
+          isDocOnly: true,
+        };
       }
     }
 
@@ -564,18 +571,21 @@ export default class Inspector {
 
   // Prints the items until the limit runs out, each with what the ones before it left of the limit and
   // with the options they gave back, which only a struct's implementation or a custom inspect_fun
-  // changes. breakMode is the :break option of Elixir's function. The last item of an improper list is
-  // its tail.
+  // changes. The left and right delimiters and the separator are documents. breakMode is the :break
+  // option of Elixir's function. The last item of an improper list is its tail.
   // Based on Inspect.Algebra.container_doc_with_opts/6
   static *#containerDoc(items, limit, options, config) {
-    const {left, right, breakMode, itemDoc, isImproper = false} = config;
+    const {
+      left,
+      right,
+      separator,
+      breakMode,
+      itemDoc,
+      isImproper = false,
+    } = config;
 
     if (items.length === 0) {
-      return {
-        doc: InspectAlgebra.concat(Type.bitstring(left), Type.bitstring(right)),
-        limit,
-        options,
-      };
+      return {doc: InspectAlgebra.concat(left, right), limit, options};
     }
 
     const docs = [];
@@ -613,17 +623,19 @@ export default class Inspector {
         isSimple = isSimple && InspectAlgebra.isSimple(tailResult.doc);
         isIrregular ||= tailResult.isIrregular === true;
 
-        doc = Inspector.#joinDocs([doc, tailResult.doc], isSimple, {
+        doc = Inspector.#joinDocs(
+          [doc, tailResult.doc],
+          Type.bitstring(" |"),
+          isSimple,
           isIrregular,
-          separator: " |",
-        });
+        );
       }
 
       docs.push(doc);
     }
 
     const isFlex = isSimple || breakMode === "flex";
-    const itemsDoc = Inspector.#joinDocs(docs, isFlex, {isIrregular});
+    const itemsDoc = Inspector.#joinDocs(docs, separator, isFlex, isIrregular);
 
     if (Inspector.#isInvalidDoc({doc: itemsDoc, isIrregular})) {
       if (isFlex) {
@@ -640,18 +652,15 @@ export default class Inspector {
       ]);
     }
 
-    const leftDoc = Type.bitstring(left);
-    const rightDoc = Type.bitstring(right);
-
     const doc = isFlex
       ? InspectAlgebra.concat(
-          InspectAlgebra.concat(leftDoc, InspectAlgebra.nest(itemsDoc, 1)),
-          rightDoc,
+          InspectAlgebra.concat(left, InspectAlgebra.nest(itemsDoc, 1)),
+          right,
         )
       : InspectAlgebra.glue(
-          InspectAlgebra.nest(InspectAlgebra.glue(leftDoc, "", itemsDoc), 2),
+          InspectAlgebra.nest(InspectAlgebra.glue(left, "", itemsDoc), 2),
           "",
-          rightDoc,
+          right,
         );
 
     return {doc: InspectAlgebra.group(doc), limit, options};
@@ -1115,7 +1124,7 @@ export default class Inspector {
   // The documents are irregular when one may be empty, which gets no separator, or not a document (see
   // #inspectFunDoc()).
   // Based on join/4
-  static #joinDocs(docs, isFlex, {isIrregular = false, separator = ","} = {}) {
+  static #joinDocs(docs, separator, isFlex, isIrregular = false) {
     let result = docs.at(-1);
 
     for (let i = docs.length - 2; i >= 0; --i) {
@@ -1130,7 +1139,7 @@ export default class Inspector {
         Inspector.#assertJoinable(docs[i], result, isFlex, separator);
       }
 
-      const left = InspectAlgebra.concat(docs[i], Type.bitstring(separator));
+      const left = InspectAlgebra.concat(docs[i], separator);
 
       result = isFlex
         ? InspectAlgebra.flexGlue(left, " ", result)
@@ -1203,23 +1212,33 @@ export default class Inspector {
     const charlistText = Inspector.#charlistText(term, options);
 
     if (charlistText !== null) {
-      return {doc: Type.bitstring(charlistText), limit, options};
+      return {
+        doc: Type.bitstring(charlistText),
+        limit,
+        options,
+        isDocOnly: true,
+      };
     }
 
     const items = Type.listToArray(term);
+    const left = Type.bitstring("[");
+    const right = Type.bitstring("]");
+    const separator = Type.bitstring(",");
 
     if (Inspector.#isPrintedAsKeywordList(term)) {
       return yield* Inspector.#containerDoc(items, limit, options, {
-        left: "[",
-        right: "]",
+        left,
+        right,
+        separator,
         breakMode: "strict",
         itemDoc: Inspector.#keywordItemDoc,
       });
     }
 
     return yield* Inspector.#containerDoc(items, limit, options, {
-      left: "[",
-      right: "]",
+      left,
+      right,
+      separator,
       breakMode: "maybe",
       itemDoc: Inspector.#termItemDoc,
       isImproper: !Type.isProperList(term),
@@ -1273,9 +1292,9 @@ export default class Inspector {
   // Returns the generator that builds the document of a term with other terms in it, or null for a
   // term printed as a whole. The generator yields each nested term with the limit and the options to
   // print it with, and gets back its document with what is left of the limit and the options for what
-  // comes next. It returns the same for its term. A charlist and a struct printed by its
-  // implementation have generators too, which yield nothing, unless the struct is printed as a map after
-  // an error.
+  // comes next. It returns the same for its term, with the isDocOnly mark for a charlist (see
+  // #boxImplResult()). A charlist and a struct printed by its implementation have generators too, which
+  // yield nothing, unless the struct is printed as a map after an error.
   static #nestedDoc(term, limit, options) {
     switch (Type.typeOf(term)) {
       case "list":
@@ -1292,8 +1311,9 @@ export default class Inspector {
           limit,
           options,
           {
-            left: "{",
-            right: "}",
+            left: Type.bitstring("{"),
+            right: Type.bitstring("}"),
+            separator: Type.bitstring(","),
             breakMode: "flex",
             itemDoc: Inspector.#termItemDoc,
           },
@@ -1368,14 +1388,21 @@ export default class Inspector {
   // Based on Inspect.Map.inspect_as_map/2
   static #plainMapDoc(term, limit, options) {
     const pairs = Inspector.#mapPairs(term, options);
+    let itemDoc = Inspector.#keywordItemDoc;
+
+    if (!Inspector.#isAtomKeyMapPairs(pairs)) {
+      const assocSeparator = Type.bitstring(" => ");
+
+      itemDoc = (pair, itemLimit, itemOptions) =>
+        Inspector.#assocItemDoc(pair, assocSeparator, itemLimit, itemOptions);
+    }
 
     return Inspector.#containerDoc(pairs, limit, options, {
-      left: "%{",
-      right: "}",
+      left: Type.bitstring("%{"),
+      right: Type.bitstring("}"),
+      separator: Type.bitstring(","),
       breakMode: "strict",
-      itemDoc: Inspector.#isAtomKeyMapPairs(pairs)
-        ? Inspector.#keywordItemDoc
-        : Inspector.#assocItemDoc,
+      itemDoc,
     });
   }
 
@@ -1446,8 +1473,9 @@ export default class Inspector {
       );
 
     const {doc} = yield* Inspector.#containerDoc(shownFields, limit, options, {
-      left: "%Hologram.Query{",
-      right: "}",
+      left: Type.bitstring("%Hologram.Query{"),
+      right: Type.bitstring("}"),
+      separator: Type.bitstring(","),
       breakMode: "maybe",
       itemDoc: Inspector.#queryFieldItemDoc,
     });
