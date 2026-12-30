@@ -1,9 +1,11 @@
 "use strict";
 
-import Bitstring from "../bitstring.mjs";
-import HologramBoxedError from "../errors/boxed_error.mjs";
-import Interpreter from "../interpreter.mjs";
-import Type from "../type.mjs";
+import {
+  Bitstring,
+  HologramBoxedError,
+  Interpreter,
+  Type,
+} from "./error_deps.mjs";
 
 // The functions whose failed call has the map a key is missing from among its args, with the
 // position of the map.

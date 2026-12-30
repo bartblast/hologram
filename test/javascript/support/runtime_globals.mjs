@@ -6,6 +6,7 @@
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
+import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
@@ -46,6 +47,7 @@ import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
@@ -556,6 +558,9 @@ export function defineRuntimeGlobals() {
 
   // The script with the Unicode data comes with the compiler's.
   ERTS.regexUnicode = REGEX_UNICODE;
+
+  // PortedFunctions.define() does this in a browser.
+  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
