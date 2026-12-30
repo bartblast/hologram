@@ -55,7 +55,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            [:garbage_collect, :spawn_huge_arglist]},
           {"calls the logger process, which the client doesn't have",
            [:spawn_opt_max_heap_size, :trap_exit_badarg]},
-          {"uses up reductions with bump_reductions/1, which the client doesn't have yet (#2311)",
+          {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
            [:bump_reductions]},
           {"blocks all but one of the BEAM's schedulers with system_flag/2, which the " <>
              "client doesn't have yet (#3199)", [:low_prio]},
