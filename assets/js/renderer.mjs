@@ -3489,13 +3489,11 @@ export default class Renderer {
   }
 
   // Tells apart the KeyError a template raises for a var it doesn't have, see #evaluateTemplate.
-  // A struct is null when its derivation was skipped or faulted.
   // Deps: [:maps.get/2]
   static #isUndefinedVarError(error) {
     if (
       !(error instanceof HologramBoxedError) ||
-      Type.atomToString(error.kind) !== "error" ||
-      error.struct === null
+      Type.atomToString(error.kind) !== "error"
     ) {
       return false;
     }

@@ -17662,13 +17662,40 @@ describe("Interpreter", () => {
     });
   });
 
-  it("normalizeError()", () => {
-    const result = Interpreter.normalizeError(Type.atom("badarg"));
+  describe("normalizeError()", () => {
+    it("normalizes a bare reason", () => {
+      const result = Interpreter.normalizeError(Type.atom("badarg"));
 
-    assert.deepStrictEqual(
-      result,
-      Type.errorStruct("ArgumentError", "argument error"),
-    );
+      assert.deepStrictEqual(
+        result,
+        Type.errorStruct("ArgumentError", "argument error"),
+      );
+    });
+
+    it("normalizes a struct that isn't an exception", () => {
+      const reason = Type.struct("MyStruct", []);
+      const result = Interpreter.normalizeError(reason);
+
+      assert.isTrue(Type.isStruct(result, "ErlangError"));
+
+      assert.deepStrictEqual(
+        Type.mapGet(result, Type.atom("original")),
+        reason,
+      );
+    });
+
+    it("gives back an exception struct without Exception.normalize/3", () => {
+      const normalize = sinon.spy(globalThis.Elixir_Exception, "normalize/3");
+
+      try {
+        const struct = Type.errorStruct("MyError", "my message");
+
+        assert.strictEqual(Interpreter.normalizeError(struct), struct);
+        sinon.assert.notCalled(normalize);
+      } finally {
+        normalize.restore();
+      }
+    });
   });
 
   it("raiseArgumentError()", () => {

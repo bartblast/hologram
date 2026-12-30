@@ -1593,9 +1593,12 @@ export default class Interpreter {
   // Exception.normalize/3: a struct passes through unchanged, while a bare
   // term (e.g. :badarg) becomes an ArgumentError/ErlangError/... struct. The
   // boxed stacktrace feeds error_info-based message derivation, which reads
-  // the raising frame's args and error_info.
+  // the raising frame's args and error_info. An exception struct is given back
+  // without a call to Exception.normalize/3, which may not be there.
   // Deps: [Exception.normalize/3]
   static normalizeError(reason, stacktrace = Type.list()) {
+    if (Type.isException(reason)) return reason;
+
     const struct = Elixir_Exception["normalize/3"](
       Type.atom("error"),
       reason,

@@ -196,9 +196,12 @@ defmodule Hologram.Compiler do
     ArgumentError,
     ArithmeticError,
     BadArityError,
+    BadBooleanError,
     BadFunctionError,
     BadMapError,
     CaseClauseError,
+    CondClauseError,
+    ErlangError,
     FunctionClauseError,
     Hologram.AssetNotFoundError,
     Hologram.Component,
@@ -215,8 +218,11 @@ defmodule Hologram.Compiler do
     MatchError,
     Range,
     Regex,
+    SystemLimitError,
     Task,
-    UndefinedFunctionError
+    TryClauseError,
+    UndefinedFunctionError,
+    WithClauseError
   ]
 
   @typedoc """

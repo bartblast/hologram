@@ -758,6 +758,19 @@ export default class Type {
     return Type.isList(term) && term.itemCount === 0;
   }
 
+  // Whether the term is a struct that Exception.normalize/3 gives back as it is.
+  static isException(term) {
+    if (!Type.isMap(term)) return false;
+
+    const module = Type.mapGet(term, Type.atom("__struct__"));
+
+    return (
+      module !== undefined &&
+      Type.isAtom(module) &&
+      Type.mapHas(term, Type.atom("__exception__"))
+    );
+  }
+
   static isFalse(term) {
     return term === FALSE_ATOM;
   }
