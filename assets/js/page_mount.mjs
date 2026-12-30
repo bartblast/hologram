@@ -190,18 +190,32 @@ export default class PageMount {
   // the person. A page restored in a document that has rendered before is also handed over to the
   // browser, since the page left is still on screen then, under the entry of the restored one (see
   // Navigation.recoverEntry). The document that loads mounts the server's state, not the snapshot,
-  // so this can't repeat. Not once a later navigation took over, which brings a page of its own.
+  // so this can't repeat once the reload goes through.
+  //
+  // Once a later navigation took over, which brings a page of its own, nothing is reloaded. The
+  // restored page is still given up, since a click on the markup of the page left would otherwise
+  // run as an action of the restored one until the later page arrives, or for good if it never does.
   //
   // What it goes by is read here, before the mount: the mount moves MountData.isExpected on, and
-  // a document's first render sets the virtual document before it's done.
+  // a document's first render sets the virtual document before it's done. The latest epoch is the
+  // one the mount is about to take (see PageEpochs.mount).
   static #failureHandler(navigation) {
+    const epoch = PageEpochs.latest();
+
     const isLeftPageOnScreen =
       !MountData.isExpected && PageRender.virtualDocument !== null;
 
     return () => {
       PageFailureNotice.show();
 
-      if (isLeftPageOnScreen && !Navigation.isTakenOver(navigation)) {
+      if (!isLeftPageOnScreen) {
+        return;
+      }
+
+      if (Navigation.isTakenOver(navigation)) {
+        PageEpochs.markDead(epoch);
+        ActionScheduler.giveUpPendingJsInterop();
+      } else {
         Navigation.recoverEntry(navigation);
       }
     };

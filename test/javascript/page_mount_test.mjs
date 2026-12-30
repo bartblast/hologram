@@ -2132,7 +2132,27 @@ describe("PageMount", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
-    it("reloads nothing when a later navigation began before a restored page's first render raised", async () => {
+    it("gives the page up and reloads nothing when a later navigation began before a restored page's mount raised", async () => {
+      const historyId = await visitTwoPages();
+
+      sandbox.stub(ActionScheduler, "queuePendingActions").callsFake(() => {
+        Navigation.begin();
+        throw new Error("my mount error");
+      });
+
+      const error = await errorOf(
+        BackForward.handlePopstateEvent({state: historyId}),
+      );
+
+      await waitForEventLoop();
+
+      assert.equal(error?.message, "my mount error");
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      sinon.assert.called(showNoticeStub);
+      sinon.assert.notCalled(reloadStub);
+    });
+
+    it("gives the page up and reloads nothing when a later navigation began before a restored page's first render raised", async () => {
       const historyId = await visitTwoPages();
 
       PageRender.render.throws(new Error("my render error"));
@@ -2142,9 +2162,32 @@ describe("PageMount", () => {
       assert.throws(() => runFrame(), "my render error");
       await waitForEventLoop();
 
-      assert.isFalse(PageEpochs.deadEpochs.has(PageEpochs.latest()));
+      assert.isTrue(PageEpochs.deadEpochs.has(PageEpochs.latest()));
       sinon.assert.called(showNoticeStub);
       sinon.assert.notCalled(reloadStub);
+    });
+
+    // The markup of the page left is still up then, and a click on it carries the restored page's
+    // epoch.
+    it("drops an action of a restored page whose first render raised after a later navigation began", async () => {
+      const historyId = await visitTwoPages();
+      const executeStub = sandbox.stub(ActionRunner, "execute");
+      const warnStub = sandbox.stub(console, "warn");
+
+      PageRender.render.throws(new Error("my render error"));
+
+      await BackForward.handlePopstateEvent({state: historyId});
+      Navigation.begin();
+      assert.throws(() => runFrame(), "my render error");
+
+      ActionScheduler.dispatch("my_action", "page", {});
+      await waitForEventLoop();
+
+      sinon.assert.notCalled(executeStub);
+      sinon.assert.calledOnceWithMatch(
+        warnStub,
+        "dropped an action dispatched on a page that has been left",
+      );
     });
 
     // A document the browser loaded for Back or Forward would otherwise load over and over.
