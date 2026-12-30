@@ -448,7 +448,7 @@ describe("Batches", () => {
         await flushing;
 
         assert.isTrue(
-          sendStub.calledOnceWithExactly(second, undefined, undefined),
+          sendStub.calledOnceWithExactly(second, undefined, {mayRecover: true}),
         );
       });
 
@@ -3472,6 +3472,166 @@ describe("Batches", () => {
 
         assert.equal(Replica.id, "r-next");
         assert.deepStrictEqual(Batches.pending, []);
+      });
+    });
+
+    // The browser moved to another session, as when two tabs that load at once each start one.
+    describe("a 403 of the CSRF check", () => {
+      const refused = (refusal) => ({
+        httpStatus: 403,
+        refusal,
+        status: "failed",
+      });
+
+      const mayRecover = () =>
+        sendStub.getCalls().map((call) => call.args[2].mayRecover);
+
+      let persisting, reconnecting, timers;
+
+      beforeEach(() => {
+        timers = sinon.useFakeTimers();
+
+        persisting = sinon.stub(Durability, "persistReplica");
+        reconnecting = sinon.stub(Sse, "reconnect");
+
+        sinon.stub(Sse, "computeReconnectDelay").returns(60_000);
+
+        Replica.adopt({id: "r-stored", token: "statement-stored"});
+        Replica.offer({id: "r-fresh", token: "statement-fresh"});
+      });
+
+      afterEach(() => {
+        timers.restore();
+      });
+
+      it("sends the batch again under the same pair once the tab has recovered", async () => {
+        sendStub.onFirstCall().resolves(refused("resend"));
+        sendStub.onSecondCall().resolves(confirmed());
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(
+          sendStub.getCalls().map((call) => call.args[0]),
+          [batch, batch],
+        );
+
+        assert.deepStrictEqual(mayRecover(), [true, false]);
+        assert.equal(Replica.id, "r-stored");
+        sinon.assert.notCalled(persisting);
+        sinon.assert.notCalled(reconnecting);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("switches the pair when the batch sent again is refused over it", async () => {
+        const pairs = [];
+
+        const answers = [refused("resend"), refused("failed"), confirmed()];
+
+        sendStub.callsFake(async () => {
+          pairs.push(Replica.id);
+
+          return answers.shift();
+        });
+
+        sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(pairs, ["r-stored", "r-stored", "r-fresh"]);
+        assert.deepStrictEqual(mayRecover(), [true, false, false]);
+        sinon.assert.calledOnce(reconnecting);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      it("recovers once, then waits out the backoff before it may again", async () => {
+        sendStub.callsFake(async (_batch, _origin, opts) =>
+          refused(opts.mayRecover ? "resend" : "failed"),
+        );
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(mayRecover(), [true, false, false]);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+
+        await timers.tickAsync(59_999);
+
+        sinon.assert.calledThrice(sendStub);
+
+        await timers.tickAsync(1);
+
+        assert.isTrue(sendStub.getCall(3).args[2].mayRecover);
+      });
+
+      it("lets the batch behind it recover too", async () => {
+        sendStub.onCall(0).resolves(refused("resend"));
+        sendStub.onCall(1).resolves(confirmed());
+        sendStub.onCall(2).resolves(refused("resend"));
+        sendStub.onCall(3).resolves(confirmed());
+
+        sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+
+        assert.deepStrictEqual(mayRecover(), [true, false, true, false]);
+        assert.deepStrictEqual(Batches.pending, []);
+      });
+
+      // The batch would be written in the new user's name.
+      it("keeps the batch back when the user changed during the recovery", async () => {
+        LocalDatabase.actorKey = "u1";
+
+        sendStub.onFirstCall().callsFake(async () => {
+          LocalDatabase.actorKey = "u2";
+
+          return refused("resend");
+        });
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(sendStub);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, []);
+        assert.isFalse(Overlay.names(TODO, "t1"));
+      });
+
+      it("keeps the batch back when the tab stopped sending during the recovery", async () => {
+        sendStub.onFirstCall().callsFake(async () => {
+          Tabs.leader = false;
+
+          return refused("resend");
+        });
+
+        const batch = sealed(creating("t1", "first"));
+
+        await Batches.flush();
+
+        sinon.assert.calledOnce(sendStub);
+        assert.equal(batch.state, "pending");
+        assert.deepStrictEqual(Batches.pending, [batch]);
+      });
+
+      it("stops with the batch pending and no retry when the page reloads", async () => {
+        sendStub.resolves(refused("reloading"));
+
+        const batch = sealed(creating("t1", "first"));
+        sealed(creating("t2", "second"));
+
+        await Batches.flush();
+        await timers.tickAsync(60_000);
+
+        sinon.assert.calledOnce(sendStub);
+        sinon.assert.notCalled(reconnecting);
+        assert.equal(batch.state, "pending");
+        assert.equal(Batches.pending.length, 2);
+        assert.equal(Replica.id, "r-stored");
       });
     });
 

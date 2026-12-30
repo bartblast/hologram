@@ -470,6 +470,10 @@ export default class Batches {
     // How many reads of the queue have failed in a row.
     let failedReads = 0;
 
+    // The batches this run has recovered from a refused CSRF token for. Once each, so that a batch
+    // refused every time waits out the backoff rather than recovering with no pause.
+    const recovered = new Set();
+
     try {
       while (true) {
         // The queue as the STORE holds it, before every send rather than once: any tab can file a
@@ -712,7 +716,28 @@ export default class Batches {
           ReplicaCookie.set(sentUnder.replicaId);
         }
 
-        const answer = await Batches.#answerForOwn(batch);
+        const answer = await Batches.#answerForOwn(batch, {
+          mayRecover: !recovered.has(batch),
+        });
+
+        // The CSRF check refused the batch, and the tab has moved onto the session the browser holds
+        // now, or its page holds another seal (see Writes.send). That says nothing about the pair, so
+        // none is switched. The recovery can take long enough for the user, the lead or the queue to
+        // change, so the batch goes again only once everything above is asked again.
+        if (answer.refusal === "resend") {
+          recovered.add(batch);
+          batch.mark("pending");
+
+          continue;
+        }
+
+        // The browser moved to another user, and the page is about to go. The store keeps the batch
+        // for its owner.
+        if (answer.refusal === "reloading") {
+          batch.mark("pending");
+
+          return;
+        }
 
         // The server has another batch recorded under this one's number, and none under its id, so
         // this one was never applied. That's about the pair, not the writes: two loads of one page
@@ -754,12 +779,13 @@ export default class Batches {
             continue;
           }
 
-          // A 403 says the IDENTITY was refused, before the writes were read - a stored statement
-          // stops verifying when the session it was bound to is gone, and after the server's
-          // signing key is rotated every stored one does. A taken number says the pair can't carry
-          // the batch either. Presenting it again would be refused again forever, and the recovery
-          // is a pair this page is already holding: the fresh one the server minted for this render
-          // or handed over in the last handshake.
+          // A 403 that gets here is taken as the IDENTITY refused, before the writes were read (a
+          // refused CSRF token is recovered from above, where it can be) - a stored statement stops
+          // verifying when the session it was bound to is gone, and after the server's signing key is
+          // rotated every stored one does. A taken number says the pair can't carry the batch either.
+          // Presenting it again would be refused again forever, and the recovery is a pair this page
+          // is already holding: the fresh one the server minted for this render or handed over in the
+          // last handshake.
           //
           // The stream is restarted so the server serves the NEW replica - the one this stream was
           // opened for is the refused one, and its frames would name no watermark, which is what
@@ -771,8 +797,8 @@ export default class Batches {
           //
           // Once per backoff: a batch refused again under the pair it switched to waits for the
           // retry timer, which lets it switch again (see #scheduleRetry). Every handshake hands the
-          // tab a new pair (see DataLayer.takeHandshake), so a refusal that no pair cures, a failed
-          // CSRF check after the session was reset, would otherwise switch, reconnect and resend
+          // tab a new pair (see DataLayer.takeHandshake), so a refusal that no pair cures, like a
+          // failed CSRF check the tab can't recover from, would otherwise switch, reconnect and resend
           // for as long as it lasts - the new stream's flush included. `refresh` answers false
           // when the fresh pair is already the one in use, which nothing here can help.
           //
@@ -1689,11 +1715,11 @@ export default class Batches {
     await Batches.#readQueue();
   }
 
-  static async #answerForOwn(batch) {
+  static async #answerForOwn(batch, opts) {
     Batches.#isRequestOut = true;
 
     try {
-      return await Batches.answerFor(batch);
+      return await Batches.answerFor(batch, undefined, opts);
     } finally {
       Batches.#isRequestOut = false;
     }
