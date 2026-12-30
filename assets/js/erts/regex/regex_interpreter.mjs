@@ -62,6 +62,7 @@ const GROUP_TYPES = new Set([
 // in the same way. PCRE2 repeats them without a group.
 const SINGLE_CHARACTER_TYPES = new Set([
   "class",
+  "classOperation",
   "dot",
   "graphemeCluster",
   "literal",
@@ -658,6 +659,10 @@ export default class RegexInterpreter {
             !$.#isOneCharacterClass(node));
         break;
 
+      case "classOperation":
+        matches = $.#classOperationMatches(node, codePoint, state);
+        break;
+
       case "dot":
         matches = state.dotall || !$.#isAtNewline(state, position);
         break;
@@ -848,6 +853,40 @@ export default class RegexInterpreter {
     }
 
     return true;
+  }
+
+  // Returns whether an operand of an extended class, a class or another operation, matches
+  // the code point. Each class applies its own negation and case folding, then the
+  // operators combine the results.
+  static #classOperandMatches(node, codePoint, state) {
+    return node.type === "class"
+      ? $.#classMatches(node, codePoint, state) !== node.negated
+      : $.#classOperationMatches(node, codePoint, state);
+  }
+
+  static #classOperationMatches({operands, operator}, codePoint, state) {
+    const matches = (operand) =>
+      $.#classOperandMatches(operand, codePoint, state);
+
+    const [first, second] = operands;
+
+    switch (operator) {
+      case "and":
+        return operands.every(matches);
+
+      case "not":
+        return !matches(first);
+
+      // An "or" can have a single operand
+      case "or":
+        return operands.some(matches);
+
+      case "subtract":
+        return matches(first) && !matches(second);
+
+      case "xor":
+        return matches(first) !== matches(second);
+    }
   }
 
   // Returns the end of the extended grapheme cluster that starts at the position,
@@ -1384,7 +1423,8 @@ export default class RegexInterpreter {
 
       // At its first position a greedy repeat goes on in the same frame, unless it
       // repeats a class
-      return item.type === "class" && !$.#hasOneCharacter(item)
+      return item.type === "classOperation" ||
+        (item.type === "class" && !$.#hasOneCharacter(item))
         ? $.#continueInFrame(state, end, continuation)
         : $.#continueAt(state, end, continuation);
     };

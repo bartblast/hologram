@@ -30,6 +30,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="empty matches inside a character" $click="empty matches inside a character"> empty matches inside a character </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
+      <button id="extended character classes" $click="extended character classes"> extended character classes </button>
       <button id="import of another version" $click="import of another version"> import of another version </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
@@ -183,6 +184,25 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.scan(~r/\C/u, "éa"),
       Regex.scan(~r/a\K/, "aaaa", return: :index),
       Regex.replace(~r/^/m, "a\nb\n", "> ")
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  # The page's compiler parses the literal, the client parses the pattern made at runtime.
+  def action(:"extended character classes", _params, component) do
+    literal_regex = ~r/(?[ [a-z] - [m] ])/
+
+    runtime_regex =
+      "(?[ [a-z] - [m] ])"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      Regex.run(literal_regex, "a"),
+      Regex.run(literal_regex, "m"),
+      Regex.run(runtime_regex, "a"),
+      Regex.run(runtime_regex, "m")
     ]
 
     put_state(component, :result, result)

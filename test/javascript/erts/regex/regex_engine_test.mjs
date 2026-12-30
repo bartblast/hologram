@@ -1350,6 +1350,33 @@ describe("RegexEngine", () => {
       );
     });
 
+    it("matches an extended character class", () => {
+      const source = "(?[ [a-z] - [m] ])+";
+
+      assert.deepEqual(match(source, "mabmc"), {
+        start: 1,
+        end: 3,
+        captures: [null],
+      });
+
+      assert.isNull(match(source, "m1"));
+    });
+
+    // One that PCRE2 compiles as a class of all characters takes the rest of the
+    // character after \C, and any other one a single byte of it
+    it("matches an extended character class after \\C in a 3-byte character", () => {
+      const end = (source, opts = {}) =>
+        match(source, "€", {unicode: true, ...opts}).end;
+
+      assert.equal(end("\\C(?[ [^a] + [a] ])"), 1);
+      assert.equal(end("\\C(?[ [\\w] + [\\W] ])"), 1);
+      assert.equal(end("(?i)\\C(?[ [^a] + [a] ])"), 1);
+
+      assert.equal(end("\\C(?[ [^a] + [b] ])"), 0.5);
+      assert.equal(end("\\C(?[ [\\w] + [\\W] ])", {ucp: true}), 0.5);
+      assert.equal(end("(?i)\\C(?[ [^k] + [k] ])"), 0.5);
+    });
+
     describe("with characters the browser gets wrong", () => {
       const defaultData = ERTS.regexUnicode;
 

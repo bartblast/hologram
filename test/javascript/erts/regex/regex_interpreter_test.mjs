@@ -467,6 +467,293 @@ describe("RegexInterpreter", () => {
       });
     });
 
+    // The trees are built by hand from the ones of the classes in them
+    describe("extended classes", () => {
+      const cls = (source) => RegexParser.parse(source, {unicode: true});
+
+      const concat = (...items) => ({type: "concatenation", items});
+
+      const operation = (operator, ...sources) => ({
+        type: "classOperation",
+        operator,
+        operands: sources.map((source) =>
+          typeof source === "string" ? cls(source) : source,
+        ),
+      });
+
+      const repeat = (item, min, max, mode = "greedy") => ({
+        type: "quantifier",
+        min,
+        max,
+        mode,
+        item,
+      });
+
+      const matchTree = (ast, subject, opts = {}) => {
+        const result = RegexInterpreter.match(ast, subject, opts);
+
+        return result === null ? null : {start: result.start, end: result.end};
+      };
+
+      const letterExceptM = operation("subtract", "[a-z]", "[m]");
+
+      it("matches what both operands of an and match", () => {
+        const ast = operation("and", "[a-z]", "[x-z0]");
+
+        assert.deepEqual(matchTree(ast, "a0x"), {start: 2, end: 3});
+      });
+
+      it("matches what any operand of an or matches", () => {
+        const ast = operation("or", "[a]", "[b]");
+
+        assert.deepEqual(matchTree(ast, "ca"), {start: 1, end: 2});
+        assert.deepEqual(matchTree(ast, "cb"), {start: 1, end: 2});
+        assert.isNull(matchTree(ast, "c"));
+      });
+
+      it("matches an or with a single operand", () => {
+        const ast = operation("or", "[a]");
+
+        assert.deepEqual(matchTree(ast, "ba"), {start: 1, end: 2});
+      });
+
+      it("matches what only the first operand of a subtract matches", () => {
+        assert.deepEqual(matchTree(letterExceptM, "ma"), {start: 1, end: 2});
+        assert.isNull(matchTree(letterExceptM, "m"));
+        assert.isNull(matchTree(letterExceptM, "1"));
+      });
+
+      it("matches what exactly one operand of a xor matches", () => {
+        const ast = operation("xor", "[a-m]", "[g-z]");
+
+        assert.deepEqual(matchTree(ast, "ga"), {start: 1, end: 2});
+        assert.deepEqual(matchTree(ast, "gz"), {start: 1, end: 2});
+        assert.isNull(matchTree(ast, "gm"));
+      });
+
+      it("matches what the operand of a not doesn't match", () => {
+        const ast = operation("not", "[a]");
+
+        assert.deepEqual(matchTree(ast, "ab"), {start: 1, end: 2});
+        assert.isNull(matchTree(ast, "a"));
+      });
+
+      it("matches negated operands", () => {
+        const ast = operation("and", "[^a]", "[^b]");
+
+        assert.deepEqual(matchTree(ast, "abc"), {start: 2, end: 3});
+      });
+
+      it("matches nested operations", () => {
+        const ast = operation(
+          "and",
+          letterExceptM,
+          operation("not", operation("or", "[a-c]", "[x]")),
+        );
+
+        assert.deepEqual(matchTree(ast, "maxd"), {start: 3, end: 4});
+      });
+
+      it("folds the case of each operand on its own under caseless", () => {
+        const opts = {caseless: true};
+
+        assert.deepEqual(matchTree(letterExceptM, "MA", opts), {
+          start: 1,
+          end: 2,
+        });
+
+        assert.deepEqual(
+          matchTree(operation("subtract", "[a-z]", "[^m]"), "aM", opts),
+          {start: 1, end: 2},
+        );
+      });
+
+      it("folds the case of the operands after an inline caseless setting", () => {
+        const ast = concat(RegexParser.parse("(?i)"), letterExceptM);
+
+        assert.deepEqual(matchTree(ast, "MA"), {start: 1, end: 2});
+      });
+
+      it("matches caseless operands across a multi-member folding class", () => {
+        const ast = operation("and", "[f-m]", "[k]");
+
+        // The subject is the Kelvin sign, which folds together with K and k
+        assert.deepEqual(
+          matchTree(ast, "\u212a", {caseless: true, unicode: true}),
+          {start: 0, end: 1},
+        );
+      });
+
+      it("keeps a shorthand operand fold-free under caseless", () => {
+        const ast = operation("and", "[\\w]", "[s]");
+        const opts = {caseless: true, unicode: true};
+
+        // The first subject is long s, which folds together with S and s
+        assert.isNull(matchTree(ast, "\u017f", opts));
+        assert.deepEqual(matchTree(ast, "S", opts), {start: 0, end: 1});
+      });
+
+      it("matches properties", () => {
+        assert.deepEqual(
+          matchTree(operation("subtract", "[\\p{L}]", "[\\p{Lu}]"), "1Aé", {
+            unicode: true,
+          }),
+          {start: 2, end: 3},
+        );
+
+        assert.deepEqual(
+          matchTree(operation("and", "[\\p{L}]", "[^a]"), "1ab"),
+          {start: 2, end: 3},
+        );
+      });
+
+      it("matches whole characters in unicode mode", () => {
+        const opts = {unicode: true};
+
+        const ast = operation(
+          "subtract",
+          "[\\x{100}-\\x{1f600}]",
+          "[\\x{20ac}]",
+        );
+
+        assert.deepEqual(matchTree(ast, "a€😀", opts), {start: 2, end: 4});
+
+        assert.deepEqual(matchTree(operation("not", "[a]"), "😀", opts), {
+          start: 0,
+          end: 2,
+        });
+      });
+
+      it("matches bytes in byte mode", () => {
+        const ast = operation("subtract", "[\\x80-\\xff]", "[\\xe9]");
+
+        assert.deepEqual(matchTree(ast, "a\xe9\xe8"), {start: 2, end: 3});
+
+        assert.deepEqual(matchTree(operation("not", "[a]"), "\xff"), {
+          start: 0,
+          end: 1,
+        });
+      });
+
+      it("repeats", () => {
+        const c = RegexParser.parse("c");
+
+        assert.deepEqual(matchTree(repeat(letterExceptM, 1, null), "abmc"), {
+          start: 0,
+          end: 2,
+        });
+
+        assert.deepEqual(matchTree(repeat(letterExceptM, 2, 2), "amab"), {
+          start: 2,
+          end: 4,
+        });
+
+        for (const [mode, expected] of [
+          ["greedy", {start: 0, end: 3}],
+          ["lazy", {start: 0, end: 3}],
+          ["possessive", null],
+        ]) {
+          const ast = concat(repeat(letterExceptM, 1, null, mode), c);
+
+          assert.deepEqual(matchTree(ast, "abcd"), expected, mode);
+        }
+      });
+
+      it("matches by the byte's value inside a character", () => {
+        const matchInside = (item) =>
+          matchTree(concat(RegexParser.parse("\\C"), item), "€", {
+            unicode: true,
+          });
+
+        // The second byte of the character is 0x82
+        const byte = {start: 0, end: 0.5};
+
+        assert.deepEqual(matchInside(operation("or", "[\\x82]", "[b]")), byte);
+        assert.deepEqual(matchInside(operation("or", "[\\x82]")), byte);
+        assert.deepEqual(
+          matchInside(operation("subtract", "[^a]", "[b]")),
+          byte,
+        );
+        assert.isNull(matchInside(operation("subtract", "[^a]", "[\\x82]")));
+      });
+
+      it("repeats inside a character", () => {
+        const euro = RegexParser.parse("€", {unicode: true});
+        const singleByte = RegexParser.parse("\\C");
+        const opts = {unicode: true};
+
+        assert.deepEqual(
+          matchTree(
+            concat(singleByte, repeat(operation("or", "[\\x82]"), 1, null)),
+            "€",
+            opts,
+          ),
+          {start: 0, end: 0.5},
+        );
+
+        const others = operation("and", "[^x]", "[^y]");
+
+        assert.deepEqual(
+          matchTree(
+            concat(singleByte, repeat(others, 0, null), euro),
+            "€",
+            opts,
+          ),
+          {start: 0, end: 1},
+        );
+
+        assert.isNull(
+          matchTree(
+            concat(singleByte, repeat(others, 0, null, "possessive"), euro),
+            "€",
+            opts,
+          ),
+        );
+      });
+
+      it("needs the same limits as PCRE2", () => {
+        const aOrB = operation("or", "[a]", "[b]");
+
+        // The lowest limits that PCRE2 matches with, when it doesn't make the repeat
+        // possessive
+        for (const [
+          item,
+          min,
+          mode,
+          next,
+          subject,
+          matchLimit,
+          matchLimitRecursion,
+        ] of [
+          [aOrB, 0, "greedy", "b", "aaab", 4, 3],
+          [aOrB, 1, "lazy", "b", "aaab", 5, 3],
+          [aOrB, 0, "greedy", "c", "c", 3, 3],
+          [operation("or", "[a]"), 0, "greedy", "b", "b", 3, 3],
+        ]) {
+          const ast = concat(
+            repeat(item, min, null, mode),
+            RegexParser.parse(next),
+          );
+
+          const limitError = (opts) =>
+            RegexInterpreter.match(ast, subject, {...opts, reportErrors: true})
+              ?.limitError;
+
+          assert.deepEqual(
+            matchTree(ast, subject, {matchLimit, matchLimitRecursion}),
+            {start: 0, end: subject.length},
+          );
+
+          assert.equal(limitError({matchLimit: matchLimit - 1}), "match_limit");
+
+          assert.equal(
+            limitError({matchLimitRecursion: matchLimitRecursion - 1}),
+            "match_limit_recursion",
+          );
+        }
+      });
+    });
+
     describe("conditionals", () => {
       it("takes the yes branch when the group participated", () => {
         assert.deepEqual(match("(a)?(?(1)b|c)", "ab"), {start: 0, end: 2});
