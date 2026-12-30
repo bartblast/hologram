@@ -916,7 +916,12 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
 
     assert_inspects_like_beam(terms, opts_list, context)
     assert_inspects_like_beam(terms, [[charlists: :as_lists, syntax_colors: @colors]], context)
-    assert_inspects_like_beam(big_terms(), [[syntax_colors: @colors]], context)
+
+    assert_inspects_like_beam(
+      big_terms(),
+      [[syntax_colors: @colors] ++ @more_than_100_items],
+      context
+    )
   end
 
   test "syntax_colors, structs", context do
