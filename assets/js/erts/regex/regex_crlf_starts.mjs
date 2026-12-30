@@ -13,21 +13,6 @@ import {ERTS} from "./regex_deps.mjs";
 // copy of a repeated group counts. The limit also keeps nested repeats fast here.
 const MAX_VISITED_GROUPS = 1000;
 
-// The options that an option letter stands for, when it's not only the one with its name.
-const OPTIONS_OF_LETTERS = {
-  a: ["aD", "aP", "aS", "aT", "aW"],
-  aP: ["aP", "aT"],
-  xx: ["x", "xx"],
-};
-
-// Returns a copy of the flags updated by an option setting, see startFlags().
-export function applyAllOptions(flags, node) {
-  return {
-    ...ERTS.regex.applyOptionSetting(flags, node),
-    letters: applyOptionLetters(flags.letters, node),
-  };
-}
-
 // Returns the item that PCRE2 compiles the given one to, where it matters for what a match
 // can start with, or null for a character repeated zero times, which it leaves out.
 //
@@ -166,10 +151,41 @@ export function firstCodeUnit(node, flags) {
   }
 }
 
+// Returns whether the pattern has a verb like (*COMMIT) anywhere, start options not included.
+export function hasVerb(ast) {
+  return scanPattern(ast).hasVerb;
+}
+
 // Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
 // opcode of its own for ++.
 export function isAtomicRepeat({max, min, mode}) {
   return mode === "possessive" && !(min === 1 && max === null);
+}
+
+// Returns true for (?!), also with option settings inside. PCRE2 leaves out a setting that
+// changes no option, so (?!(?-i)) is empty where i is off, but (?!(?i)) isn't. Copied on
+// purpose to match the server.
+export function isEmptyNegativeLookahead(
+  {content, direction, negated, type},
+  flags,
+) {
+  const {letters} = flags;
+
+  return (
+    type === "lookaround" &&
+    direction === "ahead" &&
+    negated &&
+    listItems(content).every((item) => {
+      if (item.type !== "optionSetting") return false;
+
+      const next = ERTS.regex.applyOptionSetting(flags, item);
+
+      return (
+        next.letters.length === letters.length &&
+        next.letters.every((letter) => letters.includes(letter))
+      );
+    })
+  );
 }
 
 // Returns true for an item that PCRE2 repeats as a group.
@@ -267,7 +283,7 @@ export function knownStarts(ast, startFlags) {
       // An option setting in a branch also applies to the branches after it
       for (const item of listItems(branch)) {
         if (item.type === "optionSetting") {
-          flags = applyAllOptions(flags, item);
+          flags = ERTS.regex.applyOptionSetting(flags, item);
         } else if (item.type !== "startOption") {
           const node = compiledItem(item, flags);
           if (node !== null) steps.push({node, flags});
@@ -313,7 +329,7 @@ export function knownStarts(ast, startFlags) {
           : false;
 
       case "optionGroup":
-        return visit(node.content, applyAllOptions(flags, node));
+        return visit(node.content, ERTS.regex.applyOptionSetting(flags, node));
 
       case "quantifier":
         if (node.max === 0) return false;
@@ -468,40 +484,35 @@ export function startFlags(opts, {ucp, unicode}) {
   return {
     ascii: [],
     caseless: opts.caseless === true,
-    letters: Object.entries({
-      i: opts.caseless,
-      J: opts.dupnames,
-      m: opts.multiline,
-      n: opts.no_auto_capture,
-      s: opts.dotall,
-      U: opts.ungreedy,
-      x: opts.extended,
-    }).flatMap(([letter, isSet]) => (isSet === true ? letter : [])),
+    letters: startLetters(opts),
     multiline: opts.multiline === true,
     ucp,
     unicode,
   };
 }
 
-// Returns the letters of the options in effect after an option setting. Setting or unsetting
-// x also unsets xx.
-function applyOptionLetters(letters, {reset, set, unset}) {
-  const [added, removed] = [set, unset].map((part) =>
-    (part.match(/a[DPSTW]?|xx|./g) ?? []).flatMap(
-      (letter) => OPTIONS_OF_LETTERS[letter] ?? letter,
-    ),
-  );
+// Returns the letters of the options that are set at the start of a pattern.
+export function startLetters(opts) {
+  return Object.entries({
+    i: opts.caseless,
+    J: opts.dupnames,
+    m: opts.multiline,
+    n: opts.no_auto_capture,
+    s: opts.dotall,
+    U: opts.ungreedy,
+    x: opts.extended,
+  }).flatMap(([letter, isSet]) => (isSet === true ? letter : []));
+}
 
-  if (added.includes("x") !== added.includes("xx") || removed.includes("x")) {
-    removed.push("xx");
-  }
+// Returns true when every branch of the pattern starts with ^ or .* the way PCRE2 sees it, so
+// that a match can start only at the start of the run or of a line.
+export function startsLines(ast, opts) {
+  const {dotStarCounts, referencedBits} = dotStarRules(ast);
 
-  const kept = reset
-    ? letters.filter((letter) => !"imnsxx".includes(letter))
-    : letters;
-
-  return [...new Set([...kept, ...added])].filter(
-    (letter) => !removed.includes(letter),
+  return startsAtLineStart(
+    ast,
+    {dotall: opts.dotall === true, dotStarCounts},
+    referencedBits,
   );
 }
 
@@ -525,8 +536,7 @@ function atomicGreedyRepeat(node) {
 // LF, or when it tries the LF again after a named one without its mark, PCRE2 moves the
 // start past it anyway. Such a pattern has the skipsLfAfterSkip option.
 function crlfStartOption(ast, opts, settings) {
-  const scan = scanPattern(ast);
-  const {hasNewline, names} = scan;
+  const {hasNewline, names} = scanPattern(ast);
 
   const isOptimized =
     opts.no_start_optimize !== true && !names.has("NO_START_OPT");
@@ -547,15 +557,7 @@ function crlfStartOption(ast, opts, settings) {
     }
   }
 
-  const {dotStarCounts, referencedBits} = listDotStarRules(scan);
-
-  const isLineStart = startsAtLineStart(
-    ast,
-    {dotall: opts.dotall === true, dotStarCounts},
-    referencedBits,
-  );
-
-  if (isLineStart) return "skipsStartInsideCrlf";
+  if (startsLines(ast, opts)) return "skipsStartInsideCrlf";
 
   return !hasNewline && names.has("skip") ? "skipsLfAfterSkip" : null;
 }
@@ -631,30 +633,6 @@ function isConditional(node) {
   );
 }
 
-// Returns true for (?!), also with option settings inside. PCRE2 leaves out a setting that
-// changes no option, so (?!(?-i)) is empty where i is off, but (?!(?i)) isn't. Copied on
-// purpose to match the server.
-function isEmptyNegativeLookahead(
-  {content, direction, negated, type},
-  {letters},
-) {
-  return (
-    type === "lookaround" &&
-    direction === "ahead" &&
-    negated &&
-    listItems(content).every((item) => {
-      if (item.type !== "optionSetting") return false;
-
-      const newLetters = applyOptionLetters(letters, item);
-
-      return (
-        newLetters.length === letters.length &&
-        newLetters.every((letter) => letters.includes(letter))
-      );
-    })
-  );
-}
-
 function isNewlineCodePoint(codePoint) {
   return codePoint === 0x0a || codePoint === 0x0d;
 }
@@ -702,13 +680,14 @@ function nextBranchFlags(branch, flags) {
     .reduce(ERTS.regex.applyOptionSetting, flags);
 }
 
-// Returns what crlfStartOption() and dotStarRules() have to know about the items of the
-// pattern, wherever they are in it.
+// Returns what crlfStartOption(), dotStarRules() and hasVerb() have to know about the items
+// of the pattern, wherever they are in it.
 function scanPattern(ast) {
   const groupNumbers = new Map();
   const names = new Set();
   const references = [];
   let hasNewline = false;
+  let hasVerb = false;
 
   const visit = (node) => {
     if (node === null || typeof node !== "object") return;
@@ -744,6 +723,7 @@ function scanPattern(ast) {
         return;
 
       case "verb":
+        hasVerb = true;
         names.add(node.verb);
         return;
     }
@@ -753,7 +733,7 @@ function scanPattern(ast) {
 
   visit(ast);
 
-  return {groupNumbers, hasNewline, names, references};
+  return {groupNumbers, hasNewline, hasVerb, names, references};
 }
 
 // Returns true when every branch starts with ^ or .*, looking into groups,

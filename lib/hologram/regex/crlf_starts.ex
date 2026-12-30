@@ -373,6 +373,24 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   @doc """
+  Returns true when every branch of the pattern starts with `^` or `.*` the way PCRE2 sees it, so that a
+  match can start only at the start of the run or of a line.
+  """
+  @spec starts_lines?(tuple, list) :: boolean
+  def starts_lines?(ast, opts) do
+    {dot_star_counts?, bits} = dot_star_rules(ast)
+    flags = %{dot_star_counts?: dot_star_counts?, dotall?: :dotall in opts}
+
+    starts_at_line_start?(ast, flags, bits)
+  end
+
+  @doc """
+  Returns whether the pattern has a verb like `(*COMMIT)` anywhere, start options not included.
+  """
+  @spec verb?(tuple) :: boolean
+  def verb?(ast), do: scan_pattern(ast).verb?
+
+  @doc """
   Returns true for `\\b` and `\\B`.
   """
   @spec word_boundary?(tuple) :: boolean
@@ -451,8 +469,12 @@ defmodule Hologram.Regex.CrlfStarts do
     %{state | newline?: true}
   end
 
-  defp collect({type, name, _value}, state) when type in [:start_option, :verb] do
+  defp collect({:start_option, name, _value}, state) do
     %{state | names: MapSet.put(state.names, name)}
+  end
+
+  defp collect({:verb, verb, _name}, state) do
+    %{state | names: MapSet.put(state.names, verb), verb?: true}
   end
 
   defp collect(node, state) when is_tuple(node) do
@@ -670,7 +692,13 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   defp scan_pattern(ast) do
-    collect(ast, %{group_numbers: %{}, names: MapSet.new(), newline?: false, references: []})
+    collect(ast, %{
+      group_numbers: %{},
+      names: MapSet.new(),
+      newline?: false,
+      references: [],
+      verb?: false
+    })
   end
 
   defp skips_start_inside_crlf?(ast, opts, settings, state) do
@@ -689,10 +717,7 @@ defmodule Hologram.Regex.CrlfStarts do
         true
 
       true ->
-        {dot_star_counts?, bits} = list_dot_star_rules(state)
-        flags = %{dot_star_counts?: dot_star_counts?, dotall?: :dotall in opts}
-
-        starts_at_line_start?(ast, flags, bits)
+        starts_lines?(ast, opts)
     end
   end
 

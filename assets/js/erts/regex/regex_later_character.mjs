@@ -2,10 +2,9 @@
 
 "use strict";
 
-import {describeItem, mustConsume} from "./regex_auto_possessifier.mjs";
+import {describeItem, isMarkedEmptyRepeat} from "./regex_auto_possessifier.mjs";
 
 import {
-  applyAllOptions,
   compiledItem,
   isLookaround,
   isPassedOver,
@@ -30,14 +29,25 @@ export const AFTER_REPEAT = 2;
 // one, required, that it knows every match to have after it. Each is null when PCRE2 knows of none.
 // They can be the first and the last byte of a character that takes more than one. The settings are
 // the ones in effect, after the pattern's start options.
+//
+// requiredByte is the byte that PCRE2 compares with the one that a lookahead at the start asks for:
+// it keeps the value of the last one it required, also when it finds that a match can go without it.
+// It's 0 when there was none, or when the pattern has no positive lookahead.
 export function knownCodeUnits(ast, opts, settings) {
   if (!isStartOptimized(listItems(ast), opts)) {
-    return {first: null, required: null};
+    return {first: null, required: null, requiredByte: 0};
   }
 
-  const {first, required} = patternCodeUnits(ast, startFlags(opts, settings));
+  const {first, hasLookahead, required, requiredByte} = patternCodeUnits(
+    ast,
+    startFlags(opts, settings),
+  );
 
-  return {first: first ?? null, required};
+  return {
+    first: first ?? null,
+    required,
+    requiredByte: hasLookahead ? requiredByte : 0,
+  };
 }
 
 // Returns the given tree, with a start option in front when PCRE2 misses the matches with no
@@ -129,7 +139,7 @@ function assertedItemLetter(node, flags, isInLookahead) {
     case "optionGroup":
       return assertedLetter(
         node.content,
-        applyAllOptions(flags, node),
+        ERTS.regex.applyOptionSetting(flags, node),
         isInLookahead,
       );
 
@@ -154,7 +164,7 @@ function assertedLetter(node, flags, isInLookahead) {
     // An option setting in a branch also applies to the branches after it
     for (const item of listItems(branch)) {
       if (item.type === "optionSetting") {
-        flags = applyAllOptions(flags, item);
+        flags = ERTS.regex.applyOptionSetting(flags, item);
       } else if (branchLetter === undefined) {
         const compiled = compiledItem(item, flags);
 
@@ -184,11 +194,17 @@ function branchCodeUnits(branch, flags, context) {
     first: undefined,
     flags,
     required: null,
+    // The value of the last required code unit, also when it's no longer required
+    requiredByte: 0,
     savedFirst: undefined,
     savedRequired: null,
+    savedRequiredByte: 0,
   };
 
-  listItems(branch).forEach((item) => readItem(state, item));
+  for (const item of listItems(branch)) {
+    readItem(state, item);
+    if (isKnown(state.required)) state.requiredByte = state.required >> 2;
+  }
 
   return state;
 }
@@ -219,20 +235,26 @@ function describeCharacter(node, flags) {
 // the last that every match has. A port of compile_regex(). The context has the names that
 // scanPattern() finds and the flag for code units that come after the items read so far.
 function groupCodeUnits(node, flags, context) {
-  const [{first, required}, ...rest] = listAlternatives(node).map((branch) => {
-    const state = branchCodeUnits(branch, flags, context);
+  const [{first, required, requiredByte}, ...rest] = listAlternatives(node).map(
+    (branch) => {
+      const state = branchCodeUnits(branch, flags, context);
 
-    // An option setting in a branch also applies to the branches after it
-    flags = state.flags;
+      // An option setting in a branch also applies to the branches after it
+      flags = state.flags;
 
-    return state;
-  });
+      return state;
+    },
+  );
 
   return rest.reduce(
     (group, branch) => {
       if (group.first !== branch.first) {
         // The first code unit of a branch is one that the branch requires too
-        if (isKnown(group.first)) group.required ??= group.first;
+        if (isKnown(group.first) && !isKnown(group.required)) {
+          group.required = group.first;
+          group.requiredByte = group.first >> 2;
+        }
+
         group.first = null;
       }
 
@@ -251,7 +273,7 @@ function groupCodeUnits(node, flags, context) {
 
       return group;
     },
-    {first, required},
+    {first, required, requiredByte},
   );
 }
 
@@ -261,21 +283,6 @@ function isAsciiLetter(byte) {
 
 function isKnown(codeUnit) {
   return codeUnit !== null && codeUnit !== undefined;
-}
-
-// Returns true for a group repeated with + that can match nothing. PCRE2 marks it with
-// an opcode of its own, which find_firstassertedcu() doesn't look into. It turns an atomic
-// group repeated with ++ into a plain group first.
-function isMarkedEmptyRepeat({item, max, min, mode}) {
-  return (
-    min === 1 &&
-    max === null &&
-    (["branchResetGroup", "nonCapturingGroup", "optionGroup"].includes(
-      item.type,
-    ) ||
-      (item.type === "atomicGroup" && mode === "possessive")) &&
-    !mustConsume(item)
-  );
 }
 
 // Returns true when the bytes are the two cases of the same ASCII letter. The first one has to
@@ -300,14 +307,26 @@ function listAlternatives(node) {
   return node.type === "alternation" ? node.branches : [node];
 }
 
-// Returns the first and the required code unit of a pattern. After an (*ACCEPT) PCRE2 requires
-// none.
+// Returns the first and the required code unit of a pattern. With an (*ACCEPT) PCRE2 requires
+// none, but it keeps the first one.
 function patternCodeUnits(ast, flags) {
-  const {hasAccept, sharedNames} = scanPattern(ast);
+  const {hasAccept, hasLookahead, sharedNames} = scanPattern(ast);
 
-  return hasAccept
-    ? {first: null, required: null}
-    : groupCodeUnits(ast, flags, {repeatFlag: 0, sharedNames});
+  // A pattern's branches are an item of their own after a start option
+  const lastItem = listItems(ast).at(-1);
+  const pattern = lastItem?.type === "alternation" ? lastItem : ast;
+
+  const {first, required, requiredByte} = groupCodeUnits(pattern, flags, {
+    repeatFlag: 0,
+    sharedNames,
+  });
+
+  return {
+    first,
+    hasLookahead,
+    required: hasAccept ? null : required,
+    requiredByte: hasAccept ? 0 : requiredByte,
+  };
 }
 
 function readCharacter(state, node) {
@@ -328,6 +347,7 @@ function readCharacter(state, node) {
   if (state.first === undefined) {
     state.savedFirst = null;
     state.savedRequired = state.required;
+    state.savedRequiredByte = state.requiredByte;
     state.first = character?.first ?? null;
 
     if (character === null) {
@@ -440,10 +460,14 @@ function readItem(state, node) {
       return false;
 
     case "optionGroup":
-      return readGroup(state, node.content, applyAllOptions(flags, node));
+      return readGroup(
+        state,
+        node.content,
+        ERTS.regex.applyOptionSetting(flags, node),
+      );
 
     case "optionSetting":
-      state.flags = applyAllOptions(flags, node);
+      state.flags = ERTS.regex.applyOptionSetting(flags, node);
       return false;
 
     case "quantifier":
@@ -451,17 +475,20 @@ function readItem(state, node) {
       return false;
 
     case "startOption":
+      return false;
+
+    // No first code unit can come after an (*ACCEPT)
     case "verb":
+      if (node.verb === "accept" && state.first === undefined) {
+        state.first = null;
+      }
+
       return false;
 
     case "subroutine":
       state.first ??= null;
       state.savedFirst = state.first;
       return false;
-
-    // A pattern's branches are an item of their own after a start option
-    case "alternation":
-      return readGroup(state, node);
 
     default:
       if (node.content === undefined) {
@@ -480,6 +507,7 @@ function readRepeat(state, {item, max, min}) {
   if (min === 0) {
     state.first = state.savedFirst;
     state.required = state.savedRequired;
+    state.requiredByte = state.savedRequiredByte;
   } else if (min > 1) {
     // The second copy comes after the first one
     if (isFirst) state.required ??= state.first;
@@ -504,20 +532,24 @@ function readUnknown(state) {
 function save(state) {
   state.savedFirst = state.first;
   state.savedRequired = state.required;
+  state.savedRequiredByte = state.requiredByte;
 }
 
-// Returns whether the pattern has an (*ACCEPT), after which PCRE2 requires no code unit, and
-// the names that groups with different numbers share.
+// Returns whether the pattern has an (*ACCEPT), after which PCRE2 requires no code unit, whether it
+// has a positive lookahead, and the names that groups with different numbers share.
 function scanPattern(ast) {
   const numbers = new Map();
   const sharedNames = new Set();
   let hasAccept = false;
+  let hasLookahead = false;
 
   const visit = (node) => {
     if (node === null || typeof node !== "object") return;
 
     if (node.type === "verb") {
       hasAccept ||= node.verb === "accept";
+    } else if (node.type === "lookaround") {
+      hasLookahead ||= node.direction === "ahead" && !node.negated;
     } else if (node.type === "group" && node.name !== null) {
       const number = numbers.get(node.name) ?? node.number;
       if (number !== node.number) sharedNames.add(node.name);
@@ -529,5 +561,5 @@ function scanPattern(ast) {
 
   visit(ast);
 
-  return {hasAccept, sharedNames};
+  return {hasAccept, hasLookahead, sharedNames};
 }

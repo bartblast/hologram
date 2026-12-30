@@ -1052,6 +1052,21 @@ function lowCodePoints() {
   return Array.from({length: 256}, (_item, codePoint) => codePoint);
 }
 
+// Returns true for a group repeated with + that can match nothing. PCRE2 marks it with
+// an opcode of its own, which find_firstassertedcu() doesn't look into. It turns an atomic
+// group repeated with ++ into a plain group first.
+export function isMarkedEmptyRepeat({item, max, min, mode}) {
+  return (
+    min === 1 &&
+    max === null &&
+    (["branchResetGroup", "nonCapturingGroup", "optionGroup"].includes(
+      item.type,
+    ) ||
+      (item.type === "atomicGroup" && mode === "possessive")) &&
+    !mustConsume(item)
+  );
+}
+
 // Returns true when PCRE2 finds that the node can't match the empty string. False
 // doesn't mean that it can, since PCRE2 doesn't look into calls and references.
 export function mustConsume(node) {

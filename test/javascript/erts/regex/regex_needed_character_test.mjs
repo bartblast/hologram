@@ -316,7 +316,110 @@ describe("RegexNeededCharacter", () => {
       }
     });
 
-    it("doesn't mark a pattern that isn't risky or has no needed character", () => {
+    it("doesn't need a repeat before the character in a pattern with a verb", () => {
+      const cases = [
+        ["(*COMMIT)ab", {}, ["b"]],
+        ["a(?:b(*PRUNE)|c)d", {}, ["d"]],
+        ["(*COMMIT)(?=a)\\w", {}, []],
+        ["(*:x)a+(b|c)", {}, []],
+        ["^(*COMMIT)ab", {}, []],
+        ["^a+(*COMMIT)b", {}, ["b"]],
+        ["(*COMMIT)ab", {anchored: true}, []],
+        ["(*COMMIT)ab", {no_start_optimize: true}, []],
+        ["ab", {}, []],
+        ["(*UTF)ab", {}, []],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.deepEqual(allNeeded(source, opts), expected, source);
+      }
+    });
+
+    it("marks a pattern with a verb that can match only at the start of the text", () => {
+      const cases = [
+        ["^a?(*SKIP:x)a", {}, true],
+        ["^(*COMMIT)[ab]", {}, true],
+        [".*?(*THEN)b", {dotall: true}, true],
+        [".*?(*THEN)b", {dotall: true, no_start_optimize: true}, true],
+        [".*?(*THEN)b", {}, false],
+        [".*?(*PRUNE)b", {dotall: true}, false],
+        ["^a(*COMMIT)b", {multiline: true}, false],
+        ["(*COMMIT)a", {}, false],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.equal(hasOption(source, opts, "anchored"), expected, source);
+      }
+    });
+
+    it("marks a pattern with a verb that can match only at the start of a line", () => {
+      const cases = [
+        [".*?(*THEN)b", {}, true],
+        ["^a(*COMMIT)b", {multiline: true}, true],
+        [".*?(*THEN)b|^c", {}, true],
+        ["(?:x|^y){0}.(*COMMIT)", {multiline: true}, true],
+        [".*?(*THEN)b|c", {}, false],
+        [".*?(*THEN)b", {dotall: true}, false],
+        [".*?(*PRUNE)b", {}, false],
+        ["(*NO_DOTSTAR_ANCHOR).*?(*THEN)b", {}, false],
+        ["(?>.*?)(*THEN)b", {}, false],
+        ["(.*?)(*THEN)b\\1", {}, false],
+        ["(?=^)b(*COMMIT)", {multiline: true}, false],
+        [".*?b", {}, false],
+        ["(?=^)(*COMMIT)b(*ACCEPT)", {multiline: true}, false],
+        ["^(*COMMIT)b(*ACCEPT)", {multiline: true}, true],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        assert.equal(
+          hasOption(source, opts, "skipsStartInsideLine"),
+          expected,
+          source,
+        );
+      }
+    });
+
+    it("gives the byte that PCRE2 compares with the one a lookahead asks for in a pattern with a verb", () => {
+      const cases = [
+        ["(*COMMIT:x)(?=a)a|(?=a)b", {}, 97],
+        ["(*UTF)(*COMMIT:x)(?=a)a|(?=a)b", {}, 97],
+        ["(*COMMIT:x)(?=ab)\\w|(?=a)\\w", {}, 98],
+        ["(*COMMIT:x)(?=a)\\wb", {}, 98],
+        ["(*COMMIT:x)(?=a)\\wé", {unicode: true}, 169],
+        ["(*COMMIT:x)(?=a)\\wb?", {}, null],
+        ["(*COMMIT:x)(?=a)(?i)é", {unicode: true}, null],
+        ["(*COMMIT:x)(?=a)a", {}, null],
+        ["(*COMMIT:x)(?=a)a|(?=a)b(*ACCEPT)", {}, null],
+        // PCRE2 goes back to before the lookahead
+        ["(*COMMIT:x)(?=aa)s?\\w", {caseless: true, unicode: true}, null],
+        ["(*COMMIT:x)(?!a)a|b", {}, null],
+        ["(*COMMIT:x)(?=a)a|(?=a)b", {no_start_optimize: true}, null],
+        ["(?=a)a|(?=a)b", {}, null],
+      ];
+
+      for (const [source, opts, expected] of cases) {
+        const option = RegexParser.parse(source, opts).items?.find(
+          ({name, type}) => type === "startOption" && name === "requiredByte",
+        );
+
+        assert.equal(option?.value ?? null, expected, source);
+      }
+    });
+
+    it("puts the start options in the same order as the server's parser", () => {
+      const {items} = RegexParser.parse("(*:x)^.(?=a)b", {});
+
+      const options = items
+        .filter(({type}) => type === "startOption")
+        .map(({name, value}) => [name, value]);
+
+      assert.deepEqual(options, [
+        ["requiredByte", 98],
+        ["anchored", null],
+      ]);
+    });
+
+    it("doesn't mark any other pattern that isn't risky or has no needed character", () => {
       for (const source of ["^a+b", "^(?:a|a)+[bc]"]) {
         assert.isFalse(hasOption(source, {}, "anchored"), source);
         assert.isFalse(hasOption(source, {}, "neededAfterStart"), source);

@@ -928,7 +928,8 @@ export default class RegexEngine {
 
   // A pattern that is anchored by itself can match only at the first start too, but the
   // native engine doesn't know it for one like (?:x|^){0}a(?:a|a)*b. Only a risky
-  // pattern with a needed character has the mark, see putNeededCharacter().
+  // pattern with a needed character and one with a verb have the mark, see
+  // putNeededCharacter().
   static #isAnchored(compiled, runOpts) {
     return (
       runOpts.anchored === true ||
