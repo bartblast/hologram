@@ -28,6 +28,7 @@ import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
@@ -3013,6 +3014,7 @@ describe("ActionRunner", () => {
         const originalActorKey = LocalDatabase.actorKey;
         const originalActorKeyChanges = LocalDatabase.actorKeyChanges;
         const originalIsActorKeySet = LocalDatabase.isActorKeySet;
+        const pageModuleStub = sinon.stub(MountedPage, "module").returns(null);
 
         LocalDatabase.isActorKeySet = false;
         LocalDatabase.actorKeyChanges = 0;
@@ -3023,10 +3025,11 @@ describe("ActionRunner", () => {
         try {
           ActionScheduler.dispatch("booting_action", "page");
 
-          // What the first mount's ingestMountData does.
+          // What the first mount does: its ingestMountData, the queueing of what was dispatched
+          // before it, and the run after its render.
           LocalDatabase.actorKey = "user-1";
-
-          clock.tick(0);
+          ActionScheduler.queuePendingJsInterop();
+          ActionRunner.run();
 
           sinon.assert.calledOnce(executeActionStub);
           sinon.assert.notCalled(warnStub);
@@ -3034,6 +3037,7 @@ describe("ActionRunner", () => {
           LocalDatabase.actorKey = originalActorKey;
           LocalDatabase.actorKeyChanges = originalActorKeyChanges;
           LocalDatabase.isActorKeySet = originalIsActorKeySet;
+          pageModuleStub.restore();
         }
       });
     });

@@ -7,6 +7,7 @@ import BackForward from "./back_forward.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
+import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageUser from "./page_user.mjs";
@@ -19,14 +20,27 @@ import Type from "./type.mjs";
 // many times the logged-in user had changed, which is what decides later whether it still may run.
 export default class ActionScheduler {
   // Made public to make tests easier
-  // What JavaScript code dispatched before the runtime could answer for it, in order, each as the
+  // What JavaScript code dispatched before the document's first mount, in order, each as the
   // arguments of dispatch (see queuePendingJsInterop).
   static pendingJsInteropActions = [];
 
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
   // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
+  //
+  // Before the document's first mount no page can answer for the action, so it waits in the buffer
+  // for that mount. Not on the queue under an epoch: a snapshot the start restores moves the epoch
+  // on, and the action would be dropped. When the mount is never going to come, the action goes on,
+  // and the queue drops it with a warning.
   static dispatch(actionName, target, params = {}) {
+    if (
+      MountedPage.module() === null &&
+      !PageEpochs.isLeft(PageEpochs.latest())
+    ) {
+      $.pendingJsInteropActions.push([actionName, target, params]);
+      return;
+    }
+
     const action = Type.actionStruct({
       name: Type.atom(actionName),
       params: JsInterop.boxActionParam(params),
@@ -135,10 +149,12 @@ export default class ActionScheduler {
   }
 
   // A document load leaves a shim that buffers whatever the page's script dispatches before the
-  // runtime exists, since there is nothing yet to dispatch it to. The mount is the first moment
-  // any of it can be answered, so that is where it enters the queue, stamped with the mount's
-  // page. A dispatch made once the runtime is up needs no buffer - it carries the epoch of the
-  // page that made it and waits on that instead.
+  // runtime exists, since there is nothing yet to dispatch it to. The runtime goes on filling that
+  // buffer until the document's first mount (see dispatch), which can be long after it started when
+  // the page's code is slow or has to be fetched again. The mount is the first moment any of it can
+  // be answered, so that is where it enters the queue, stamped with the mount's page. A dispatch
+  // made once a page has been mounted needs no buffer - it carries the epoch of the page that made
+  // it and waits on that instead.
   static queuePendingJsInterop() {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];

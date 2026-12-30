@@ -715,6 +715,10 @@ describe("PageTransition", () => {
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
+      const pageModuleStub = sinon
+        .stub(MountedPage, "module")
+        .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
+
       const warnStub = sinon.stub(console, "warn");
 
       try {
@@ -733,6 +737,7 @@ describe("PageTransition", () => {
       } finally {
         clock.restore();
         executeActionStub.restore();
+        pageModuleStub.restore();
         warnStub.restore();
       }
     });

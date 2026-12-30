@@ -14,6 +14,7 @@ import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -29,7 +30,7 @@ const cid1 = Type.bitstring("my_component_1");
 
 describe("ActionScheduler", () => {
   describe("dispatch()", () => {
-    let clock, executeActionStub;
+    let clock, executeActionStub, pageModuleStub;
 
     beforeEach(() => {
       clock = sinon.useFakeTimers();
@@ -37,11 +38,19 @@ describe("ActionScheduler", () => {
       executeActionStub = sinon
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
+
+      pageModuleStub = sinon
+        .stub(MountedPage, "module")
+        .returns(Type.atom("Elixir.Hologram.Test.Fixtures.MountedPage"));
     });
 
     afterEach(() => {
       clock.restore();
       executeActionStub.restore();
+      pageModuleStub.restore();
+
+      ActionScheduler.pendingJsInteropActions = [];
+      PageEpochs.deadEpochs.clear();
     });
 
     // The counterpart of "holds an action the destination's script dispatches before the mount" in
@@ -70,6 +79,44 @@ describe("ActionScheduler", () => {
         Erlang_Maps["get/2"](Type.atom("params"), action),
         Type.map([[Type.atom("a"), Type.integer(1)]]),
       );
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("buffers an action behind the ones buffered already before the first mount", () => {
+      pageModuleStub.returns(null);
+      ActionScheduler.pendingJsInteropActions = [["shim_action", "page", {}]];
+
+      ActionScheduler.dispatch("my_action", "my_component_1", {a: 1});
+      ActionScheduler.dispatch("my_other_action", "page");
+
+      clock.tick(5000);
+
+      sinon.assert.notCalled(executeActionStub);
+
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, [
+        ["shim_action", "page", {}],
+        ["my_action", "my_component_1", {a: 1}],
+        ["my_other_action", "page", {}],
+      ]);
+    });
+
+    it("drops an action with a warning when the first mount is never going to come", () => {
+      const warnStub = sinon.stub(console, "warn");
+
+      pageModuleStub.returns(null);
+      PageEpochs.markDead(PageEpochs.latest());
+
+      try {
+        ActionScheduler.dispatch("my_action", "page");
+
+        clock.tick(0);
+
+        sinon.assert.notCalled(executeActionStub);
+        sinon.assert.calledOnce(warnStub);
+        assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+      } finally {
+        warnStub.restore();
+      }
     });
   });
 

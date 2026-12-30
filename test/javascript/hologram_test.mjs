@@ -31,6 +31,7 @@ import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
@@ -300,6 +301,23 @@ describe("Hologram", () => {
       userSeal: "seal-1",
     };
 
+    const pageSnapshot = () => ({
+      chunkDigests: [],
+      componentRegistryEntries: Type.map(),
+      identityPeriod: "ended-period",
+      identityTag: "1.tag-1",
+      instanceId: "restored-instance",
+      instanceToken: "restored-instance-token",
+      pageDigest: "document-error-page",
+      pageModule: errorPageModule,
+      pageParams: errorPageParams,
+      requestedPage: requestedPage,
+      runtimeDigest: null,
+      scrollPosition: [0, 0],
+      subscriptionReceipts: [],
+      url: ownUrl(),
+    });
+
     const globalFieldNames = [
       "assetManifest",
       "csrfToken",
@@ -460,25 +478,7 @@ describe("Hologram", () => {
 
       sessionStorage.setItem(
         snapshotKeyOf("history-document-error-page"),
-        Serializer.serialize(
-          {
-            chunkDigests: [],
-            componentRegistryEntries: Type.map(),
-            identityPeriod: "ended-period",
-            identityTag: "1.tag-1",
-            instanceId: "restored-instance",
-            instanceToken: "restored-instance-token",
-            pageDigest: "document-error-page",
-            pageModule: errorPageModule,
-            pageParams: errorPageParams,
-            requestedPage: requestedPage,
-            runtimeDigest: null,
-            scrollPosition: [0, 0],
-            subscriptionReceipts: [],
-            url: ownUrl(),
-          },
-          "client",
-        ),
+        Serializer.serialize(pageSnapshot(), "client"),
       );
 
       PageMount.isServedStateMounted = true;
@@ -596,6 +596,89 @@ describe("Hologram", () => {
       PageCode.defineLoadedScripts();
 
       assert.isTrue(PageMount.isServedStateMounted);
+    });
+
+    // Before the first mount no page can answer for an action.
+    describe("with actions the page's scripts dispatch before the first mount", () => {
+      let executeActionStub;
+
+      const executedActions = () =>
+        executeActionStub
+          .getCalls()
+          .map(({args: [action]}) =>
+            Interpreter.inspect(
+              Erlang_Maps["get/2"](Type.atom("name"), action),
+            ),
+          );
+
+      beforeEach(() => {
+        executeActionStub = sandbox.stub(ActionRunner, "execute");
+
+        // The tests before have mounted a page in this document.
+        MountedPage.set({
+          pageModule: null,
+          pageParams: null,
+          requestedPage: null,
+        });
+
+        // The runtime takes the shim's buffer over when the document starts, which happens once per
+        // file.
+        const buffer = [["shim_action", "page", {}]];
+        globalThis.Hologram._pendingJsInteropActions = buffer;
+        ActionScheduler.pendingJsInteropActions = buffer;
+      });
+
+      afterEach(() => {
+        ActionQueue.entries = [];
+        ActionScheduler.pendingJsInteropActions = [];
+      });
+
+      it("runs them once the page mounts, after the ones the shim buffered", async () => {
+        globalThis.Hologram.pendingScripts = [];
+
+        // What the start does when the document starts, which happens once per file.
+        MountGate.require(["document-error-page"]);
+
+        await runDocument();
+
+        ActionScheduler.dispatch("runtime_action_1", "page");
+        ActionScheduler.dispatch("runtime_action_2", "page");
+        await waitForEventLoop();
+
+        sinon.assert.notCalled(executeActionStub);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "document-error-page"},
+        ];
+
+        PageCode.defineLoadedScripts();
+
+        assert.deepStrictEqual(executedActions(), [
+          ":shim_action",
+          ":runtime_action_1",
+          ":runtime_action_2",
+        ]);
+      });
+
+      // The restore moves the epoch on from the one the actions were dispatched under.
+      it("runs them on the page the start restores from its snapshot", async () => {
+        sandbox
+          .stub(BackForward, "restoreStartSnapshot")
+          .callsFake(async () => {
+            ActionScheduler.dispatch("runtime_action", "page");
+            await waitForEventLoop();
+
+            BackForward.restoreDocumentSnapshot(pageSnapshot());
+          });
+
+        await runDocument();
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(executedActions(), [
+          ":shim_action",
+          ":runtime_action",
+        ]);
+      });
     });
 
     // The document is still there until the reload a Back or Forward asks for goes through.
