@@ -1125,6 +1125,159 @@ defmodule Hologram.Migration.GeneratorTest do
          both_ways_current.(attributes, relationships), draft_lines, both_ways}
       end
 
+    # Trip gives Zone's :city a value of the type it only gets in this file.
+    gives_new_type =
+      "    # The create(...) suggested below gives :city a value of its new type, so the type changes\n" <>
+        "    # above it.\n"
+
+    lifted_type_cases =
+      for {label, dir, trip_city, zone_city, city, draft_lines} <- [
+            {"changing the type of an attribute", "type", ":string", ":integer",
+             {:city, :string, []},
+             [
+               "\n  update_entity_type MyApp.Zone do\n",
+               "    update_attribute :city, type: :string\n  end\n\n  update_entity_type MyApp.Trip do\n"
+             ]},
+            {"changing the type of an attribute with a new value rule", "type_rule", ":string",
+             ":integer", {:city, :string, [max_length: 9]},
+             [
+               gives_new_type,
+               "    update_attribute :city, type: :string\n  end\n\n  update_entity_type MyApp.Trip do\n",
+               "    update_attribute :city, max_length: 9\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"changing the type of an attribute with a value rule", "type_old_rule", ":integer",
+             ":string, max_length: 5", {:city, :integer, []},
+             [
+               "    update_attribute :city, max_length: nil, type: :integer\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n"
+             ]},
+            {"changing the type and the value rule of an attribute", "type_changed_rule",
+             ":float", ":integer, min: 1", {:city, :float, [min: 1.5]},
+             [
+               gives_new_type,
+               "    update_attribute :city, min: nil, type: :float\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n",
+               "    update_attribute :city, min: 1.5\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"turning an attribute into a string that can be empty", "type_empty", ":string",
+             ":integer", {:city, :string, [default: "", max_length: 9, min_length: 0]},
+             [
+               gives_new_type,
+               "    update_attribute :city, default: \"\", min_length: 0, type: :string\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n",
+               "    update_attribute :city, max_length: 9\n    delete_attribute :m\n  end\nend\n"
+             ]},
+            {"turning an attribute into a string that is always empty", "type_always_empty",
+             ":string", ":integer", {:city, :string, [default: "", length: 0]},
+             [
+               "    update_attribute :city, default: \"\", length: 0, type: :string\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n"
+             ]},
+            {"turning an enum into a string", "type_from_enum", ":string", ":enum, values: [:a]",
+             {:city, :string, []},
+             [
+               "    update_attribute :city, type: :string\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n"
+             ]}
+          ] do
+        {"an extract into a target #{label} it gives, with one the other way",
+         "extract_lifted_#{dir}",
+         [
+           String.replace(create_city_trip, ":string", trip_city),
+           ""
+           |> both_ways_zone.()
+           |> String.replace("add_attribute :city, :string", "add_attribute :city, #{zone_city}")
+         ], both_ways_current.([city], []), draft_lines, both_ways}
+      end
+
+    # Trip gives Zone's :city a value its enum only gains in this file.
+    gives_new_values =
+      "    # The create(...) suggested below gives :city values it doesn't have yet, so they're added\n" <>
+        "    # above it.\n"
+
+    lifted_value_cases =
+      for {label, dir, values, draft_lines} <- [
+            {"a value", "value", [:a, :b],
+             [
+               gives_new_values,
+               "    add_enum_value :city, :b, after: :a\n  end\n\n  update_entity_type MyApp.Trip do\n"
+             ]},
+            {"values around the one it has", "values", [:c, :d, :a, :b],
+             [
+               gives_new_values,
+               "    add_enum_value :city, :c, before: :a\n    add_enum_value :city, :d, after: :c\n" <>
+                 "    add_enum_value :city, :b, after: :a\n  end\n\n" <>
+                 "  update_entity_type MyApp.Trip do\n"
+             ]}
+          ] do
+        {"an extract into a target whose enum gains #{label}, with one the other way",
+         "extract_lifted_enum_#{dir}",
+         [
+           String.replace(create_city_trip, ":string", ":enum, values: [:a, :b]"),
+           ""
+           |> both_ways_zone.()
+           |> String.replace(
+             "add_attribute :city, :string",
+             "add_attribute :city, :enum, values: [:a]"
+           )
+         ], both_ways_current.([{:city, :enum, [values: values]}], []), draft_lines, both_ways}
+      end
+
+    # Carrier and Trip both make rows of Zone, and Zone rows of both, so Zone's block stands below
+    # both creates. Only Trip gives :city.
+    lifted_two_creates_case =
+      {"an extract into a target changing the type of an attribute another create leaves out",
+       "extract_lifted_type_left_out",
+       [
+         create_city_trip,
+         """
+         create_entity_type MyApp.Carrier do
+           add_attribute :code, :string
+         end
+
+         create_entity_type MyApp.Zone do
+           add_attribute :city, :integer
+           add_attribute :code, :string, optional: true
+           add_attribute :m, :string, optional: true
+           add_attribute :n, :string, optional: true
+         end
+         """
+       ],
+       %{
+         MyApp.Carrier => %{
+           attributes: [{:n, :string, [optional: true]}],
+           relationships: [{:zone, MyApp.Zone, [optional: true]}]
+         },
+         MyApp.Trip => zone_trip,
+         MyApp.Zone => %{
+           attributes: [
+             {:city, :string, [max_length: 9, optional: true]},
+             {:code, :string, [optional: true]}
+           ],
+           relationships: [
+             {:carrier, MyApp.Carrier, [optional: true]},
+             {:trip, MyApp.Trip, [optional: true]}
+           ]
+         }
+       },
+       [
+         gives_new_type,
+         "    update_attribute :city, optional: true, type: :string\n  end\n\n" <>
+           "  update_entity_type MyApp.Carrier do\n",
+         "    update_attribute :city, max_length: 9\n"
+       ],
+       [
+         {"resolve! :attributes, deleted: [:code], added: [:n]",
+          "add_attribute :n, :string, optional: true"},
+         {"resolve! :move, attributes: [:code], to: MyApp.Zone\n", ""},
+         {"    add_relationship :zone, MyApp.Zone, optional: true\n  end\n\n" <>
+            "  update_entity_type MyApp.Trip do\n",
+          "    add_relationship :zone, MyApp.Zone, optional: true, backfill: create(code: code)\n" <>
+            "    delete_attribute :code\n  end\n\n  update_entity_type MyApp.Trip do\n"},
+         {"resolve! :move, attributes: [:n], to: MyApp.Carrier\n", ""}
+         | both_ways
+       ]}
+
     # Trip gives Zone's members values that can be nil, beside one that makes the row anyway.
     lifted_nil_cases = [
       {"an extract giving nils to attributes its target turns optional, with one the other way",
@@ -1787,7 +1940,10 @@ defmodule Hologram.Migration.GeneratorTest do
                 "    delete_attribute :n"}
              | Enum.take(linked_ring_edits, 2)
            ]}
-          | lifted_cases ++ lifted_nil_cases ++ lifted_ring_cases
+          | lifted_cases ++
+              lifted_type_cases ++
+              lifted_value_cases ++
+              [lifted_two_creates_case] ++ lifted_nil_cases ++ lifted_ring_cases
         ] do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
@@ -2225,7 +2381,7 @@ defmodule Hologram.Migration.GeneratorTest do
       refute draft =~ "nil in is refused"
     end
 
-    test "leaves an attribute changing its type below a create giving it a nil" do
+    test "writes an attribute changing its type above a create giving it a nil" do
       opts = opts!("lifted_nil_type")
 
       {_migrations, current} = both_ways_case("", [{:code, :string, [optional: true]}], [])
@@ -2256,8 +2412,197 @@ defmodule Hologram.Migration.GeneratorTest do
         |> File.read!()
         |> String.split("update_entity_type MyApp.Trip do", parts: 2)
 
-      refute above =~ "update_entity_type"
-      assert below =~ "    update_attribute :code, optional: true, type: :string\n"
+      assert above =~ "    update_attribute :code, optional: true, type: :string\n"
+      refute below =~ "update_attribute :code"
+    end
+
+    # A migration can't cast a column to an enum yet, so no answer to this draft would stand.
+    test "writes an attribute turning into an enum above a create giving it a value" do
+      opts = opts!("lifted_enum_type")
+
+      {_migrations, current} =
+        both_ways_case("", [{:kind, :enum, [default: :b, values: [:a, :b]]}], [])
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+             add_attribute :kind, :enum, values: [:a]
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :kind, :string
+             add_attribute :m, :string, optional: true
+           end
+           """}
+        ])
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      [above, below] =
+        path
+        |> File.read!()
+        |> String.split("update_entity_type MyApp.Trip do", parts: 2)
+
+      assert above =~ "    update_attribute :kind, default: :b, type: :enum, values: [:a, :b]\n"
+      refute below =~ "update_attribute :kind"
+    end
+
+    test "writes what old tabs miss above the type change going above a create" do
+      opts = opts!("lifted_type_notes")
+
+      {_migrations, current} = both_ways_case("", [{:rating, :float, [min: 0.5]}], [])
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.User
+
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string
+             add_attribute :rating, :float
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :m, :string, optional: true
+             add_attribute :rating, :integer
+           end
+           """}
+        ])
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      [above, below] =
+        path
+        |> File.read!()
+        |> String.split("update_entity_type MyApp.Trip do", parts: 2)
+
+      assert above =~
+               normalize_newlines("""
+                   # The create(...) suggested below gives :rating a value of its new type, so the type changes
+                   # above it.
+                   # Tabs opened before the deploy read :rating as :integer, so rows with a value that doesn't
+                   # fit it are missing there.
+                   # To show another value there, in the rows whose value fits too, give the type change of
+                   # :rating old_clients_get: <value or expression> before the migration is applied. Rows it has
+                   # no value for are missing there then.
+                   update_attribute :rating, type: :float
+               """)
+
+      assert below =~ "    update_attribute :rating, min: 0.5\n"
+      refute below =~ "read :rating as"
+    end
+
+    # Carrier creates rows of Zone giving :code, and Trip reads Zone's old :code through its :place.
+    for {label, dir, carrier_code, zone_code, code, line} <- [
+          {"an attribute changing its type", "type", ":string", ":integer", {:code, :string, []},
+           "update_attribute :code, type: :string"},
+          {"the values an enum gains", "values", ":enum, values: [:a, :b]", ":enum, values: [:a]",
+           {:code, :enum, [values: [:a, :b]]}, "add_enum_value :code, :b, after: :a"}
+        ] do
+      test "leaves #{label} below a create giving it when a suggested path reads the attribute" do
+        opts = opts!("lifted_path_#{unquote(dir)}")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Carrier do
+               add_attribute :code, #{unquote(carrier_code)}
+               add_attribute :n, :string
+             end
+
+             create_entity_type MyApp.Zone do
+               add_attribute :code, #{unquote(zone_code)}
+             end
+
+             create_entity_type MyApp.Trip do
+               add_attribute :n, :string
+               add_relationship :place, MyApp.Zone
+             end
+             """}
+          ])
+
+        {:code, old_type, old_opts} =
+          migrations
+          |> Enum.reduce(Model.empty(), &Model.fold(&2, &1.ops))
+          |> then(&List.keyfind!(&1.entity_types[MyApp.Zone].attributes, :code, 0))
+
+        current =
+          model(%{
+            MyApp.Carrier => %{
+              attributes: [{:n, :string, []}],
+              relationships: [{:zone, MyApp.Zone, [optional: true]}]
+            },
+            MyApp.Trip => %{
+              attributes: [{:code, old_type, Keyword.put(old_opts, :optional, true)}],
+              relationships: [{:carrier, MyApp.Carrier, [optional: true]}]
+            },
+            MyApp.Zone => %{attributes: [unquote(Macro.escape(code))]}
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        draft = File.read!(path)
+
+        [_above, below] = String.split(draft, "backfill: create(code: code)", parts: 2)
+
+        assert below =~ ~r/backfill:\s+(# )?place\.code/
+        assert [_before, after_path] = String.split(draft, "resolve! :attributes, deleted: [:n]")
+        assert after_path =~ "    #{unquote(line)}\n"
+        assert [_before, _after] = String.split(draft, unquote(line))
+      end
+    end
+
+    # The create's values fit the enum before the file or only with the question answered.
+    for {label, dir, trip_values, old_values, values, line} <- [
+          {"the values an enum gains below a create giving none of them", "none", "[:a]", "[:a]",
+           [:a, :b], "add_enum_value :kind, :b, after: :a"},
+          {"the question about an enum's values below a create giving one", "asked", "[:a, :b]",
+           "[:a, :c]", [:a, :b], "resolve! :enum_values, attribute: :kind"}
+        ] do
+      test "leaves #{label}" do
+        opts = opts!("lifted_enum_#{unquote(dir)}")
+
+        {_migrations, current} =
+          both_ways_case("", [{:kind, :enum, [values: unquote(values)]}], [])
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.User
+
+             create_entity_type MyApp.Trip do
+               add_attribute :city, :string
+               add_attribute :kind, :enum, values: #{unquote(trip_values)}
+             end
+
+             create_entity_type MyApp.Zone do
+               add_attribute :city, :string
+               add_attribute :kind, :enum, values: #{unquote(old_values)}
+               add_attribute :m, :string, optional: true
+             end
+             """}
+          ])
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        [above, below] =
+          path
+          |> File.read!()
+          |> String.split("backfill: create(city: city, kind:", parts: 2)
+
+        refute above =~ "update_entity_type MyApp.Zone do"
+        assert below =~ unquote(line)
+      end
     end
 
     test "writes an attribute optional above a create giving a to-one that takes over its name" do

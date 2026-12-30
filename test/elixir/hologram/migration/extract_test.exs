@@ -2748,6 +2748,41 @@ defmodule Hologram.Migration.ExtractTest do
     end)
   end
 
+  # The line a draft writes when the create gives a value of the type its attribute only gets in the
+  # same file.
+  test "run/3, gives the rows made values of the type their attribute gets above the create",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :integer
+    end
+    """
+
+    extract = """
+    update_entity_type MyApp.Zone do
+      update_attribute :city, type: :string
+    end
+
+    update_entity_type MyApp.Trip do
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+      delete_attribute :street
+    end
+    """
+
+    route(scratch, fn ->
+      {standing_files, standing_model} = compiled(context, [zone])
+      {files, model} = compiled(context, [zone, extract])
+
+      assert run(standing_files, standing_model, @context) == :ok
+
+      insert_trip("a", street: "Main")
+      insert_row("my_app_zone", city: 7)
+
+      assert run(files, model, @context) == :ok
+      assert rows("my_app_zone", ["city"], "city") == [["7"], ["Main"]]
+    end)
+  end
+
   # The line a draft writes when the create links each row back through a to-one that gets its
   # target in the same file.
   test "run/3, links the rows made through a to-one retargeted to the source above the create",

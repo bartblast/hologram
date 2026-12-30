@@ -1167,9 +1167,11 @@ defmodule Hologram.Migration.Generator do
   # or an added optional: true, with the rest of the change staying in place, so any backfill
   # still reads the old values. A to-one the create gives needs its new target above it, so there a
   # retarget making it optional goes whole. So does the delete of a key, as the rows the create makes
-  # can repeat it, and a nil they hold counts as a value there. The ops to go above are put in the
-  # plan's :lifted_ops. Lifting can empty a block, which can change the order of the others, and it
-  # can make a create below give a nil, so it repeats until there's nothing more to lift.
+  # can repeat it, and a nil they hold counts as a value there. An attribute the create gives a value
+  # of its new type needs the type above it, and an enum the values it gains. The ops to go above are
+  # put in the plan's :lifted_ops. Lifting can empty a block, which can change the order of the
+  # others, and it can make a create below give a nil, so it repeats until there's nothing more to
+  # lift.
   defp lift_requirements(plan, replayed, current_model) do
     models = {replayed, current_model}
 
@@ -1177,12 +1179,15 @@ defmodule Hologram.Migration.Generator do
       for %{name: name} = op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, name}
 
     nil_members = lifted_optional_members(plan)
+    path_reads = path_reads(plan)
 
     lifts =
       for {ops, creates, asks_fill?} <- blocks_below_creates(plan),
           op <- ops,
-          {op.entity_type, op[:name]} not in lifted_members,
-          lift = find_lift(op, creates, asks_fill?, nil_members, models),
+          lift =
+            find_value_lift(op, creates, path_reads, replayed) ||
+              ({op.entity_type, op[:name]} not in lifted_members &&
+                 find_lift(op, creates, asks_fill?, nil_members, models)),
           do: lift
 
     if lifts == [] do
@@ -1219,6 +1224,30 @@ defmodule Hologram.Migration.Generator do
 
       reason && {op, lift(op, models), reason}
     end
+  end
+
+  # The lift of what an attribute needs above a create to take the value it's given: its new type, or
+  # the values its enum gains. A suggested path reading the attribute takes its old type and values,
+  # and goes above the target's block where it can, so the op stays there then.
+  defp find_value_lift(%{op: :update_attribute} = op, creates, path_reads, replayed) do
+    if Keyword.has_key?(op.changes, :type) and {op.entity_type, op.name} not in path_reads and
+         Enum.any?(creates, &gives?(&1, op)),
+       do: {op, lift_type(op, replayed), :new_type}
+  end
+
+  defp find_value_lift(%{op: :add_enum_value} = op, creates, path_reads, replayed) do
+    if {op.entity_type, op.attribute} not in path_reads and
+         Enum.any?(creates, &gives_new_value?(&1, op, replayed)),
+       do: {op, {op, []}, :new_values}
+  end
+
+  defp find_value_lift(_op, _creates, _path_reads, _replayed), do: nil
+
+  # The attributes the suggested paths read, each with the type it's on.
+  defp path_reads(plan) do
+    for question <- plan.questions,
+        %{value: {:path, [_link, name]}, target: target} <- Map.get(question, :moves, []),
+        do: {target, name}
   end
 
   defp retargets_to_optional?(%{op: :update_relationship, changes: changes}) do
@@ -1286,6 +1315,15 @@ defmodule Hologram.Migration.Generator do
       else: pairs[name] == :id
   end
 
+  # Whether the create can give the op's enum a value it doesn't have before the file.
+  defp gives_new_value?({source, %{value: {:create, pairs}}}, op, replayed) do
+    name = op.attribute
+
+    pairs[name] == name and
+      attribute_opts(replayed, source, name)[:values] --
+        attribute_opts(replayed, op.entity_type, name)[:values] != []
+  end
+
   # Whether the create can give the attribute a nil. One that passes over the row then doesn't count.
   defp gives_nil?({source, %{value: {:create, pairs}} = move}, name, nil_members, replayed) do
     pairs[name] == name and not passes_over_nil?(move) and
@@ -1302,8 +1340,8 @@ defmodule Hologram.Migration.Generator do
     do: not required?(member(current_model, op, op.name))
 
   # Whether the op makes its attribute take a nil. A declared default doesn't step in for a given
-  # nil, so one with a default refuses it too. With a new type the create is refused above the op
-  # whether the attribute takes a nil or not, as it gives a value of the new type.
+  # nil, so one with a default refuses it too. An op with a new type stays only where a suggested path
+  # reads the attribute, and the create is refused above it whether the attribute takes a nil or not.
   defp turns_nilable?(%{op: :update_attribute, changes: changes} = op, {replayed, current_model}) do
     {_name, _old_type, old_opts} = member(replayed, op, op.name)
     {_name, _new_type, new_opts} = member(current_model, op, op.name)
@@ -1343,6 +1381,33 @@ defmodule Hologram.Migration.Generator do
       }
 
       {relaxation, lift_rest(op, models)}
+    end
+  end
+
+  # The type change going above the create, and the value rules staying in its place, since the values
+  # the create gives would be checked against them. An old rule or default may not suit the new type,
+  # so what takes one away goes with the type, as does the new default. So does a length or
+  # min_length of 0, which lets a string be empty, while one with neither option can't be. A rule
+  # that changes is taken away above and set below.
+  defp lift_type(%{changes: changes} = op, replayed) do
+    {rules, type_changes} =
+      Enum.split_with(changes, fn {key, value} ->
+        key not in [:default, :optional, :type, :values] and
+          {key, value} not in [length: 0, min_length: 0] and
+          value != Model.neutral_value(key)
+      end)
+
+    old_opts = attribute_opts(replayed, op.entity_type, op.name)
+
+    dropped_rules =
+      for {key, _value} <- rules,
+          Keyword.has_key?(old_opts, key),
+          do: {key, Model.neutral_value(key)}
+
+    if rules == [] do
+      {op, []}
+    else
+      {%{op | changes: Enum.sort(type_changes ++ dropped_rules)}, [%{op | changes: rules}]}
     end
   end
 
@@ -1399,26 +1464,35 @@ defmodule Hologram.Migration.Generator do
       end)
 
     noted = Map.get(plan, :old_tab_lines, %{})
+    lifted_ops = Map.get(plan, :lifted_ops, [])
 
     old_tab_lines =
-      if rest == [] do
-        noted
-      else
-        noted
-        |> move_old_tab_lines(op, lifted_op, rest, replayed)
-        |> Map.update!(lifted_op, &[lift_line(lifted_op, reason) | &1])
+      cond do
+        # One line covers all the values the enum gains, which go up in their order.
+        reason == :new_values ->
+          if Enum.any?(lifted_ops, &(noted_change(&1) == noted_change(op))),
+            do: noted,
+            else: Map.update(noted, op, [lift_line(op, reason)], &[lift_line(op, reason) | &1])
+
+        rest == [] ->
+          noted
+
+        true ->
+          noted
+          |> move_old_tab_lines(op, lifted_op, rest, reason, replayed)
+          |> Map.update!(lifted_op, &[lift_line(lifted_op, reason) | &1])
       end
 
     Map.merge(plan, %{
       ops: ops,
       questions: questions,
-      lifted_ops: [lifted_op | Map.get(plan, :lifted_ops, [])],
+      lifted_ops: [lifted_op | lifted_ops],
       old_tab_lines: old_tab_lines
     })
   end
 
-  # Why the added optional: true is there. The create can have a pair under the same name for a new
-  # member of the other kind, so what it leaves out is named with its kind.
+  # Why the lifted line is there. The create can have a pair under the same name for a new member of
+  # the other kind, so what it leaves out is named with its kind.
   defp lift_line(%{op: op, name: name}, :left_out) do
     kind = if op == :update_attribute, do: "attribute", else: "to-one"
 
@@ -1429,6 +1503,16 @@ defmodule Hologram.Migration.Generator do
   defp lift_line(%{name: name}, :given_nil) do
     "The create(...) suggested below can give #{inspect(name)} a nil, so #{inspect(name)} can't " <>
       "be required above it."
+  end
+
+  defp lift_line(%{name: name}, :new_type) do
+    "The create(...) suggested below gives #{inspect(name)} a value of its new type, so the type " <>
+      "changes above it."
+  end
+
+  defp lift_line(%{attribute: attribute}, :new_values) do
+    "The create(...) suggested below gives #{inspect(attribute)} values it doesn't have yet, so " <>
+      "they're added above it."
   end
 
   # The rows a create makes without a member lifted to optional hold nil in it. A backfill of their
@@ -1513,13 +1597,15 @@ defmodule Hologram.Migration.Generator do
       not Keyword.has_key?(notes, :gives)
   end
 
-  # What the notes say of an op written as an added optional: true and the rest. Advice about nil
-  # alone goes with the added line, and any other stays with the change it's about.
-  defp move_old_tab_lines(noted, op, lifted_op, [rest_op | _rest_ops], replayed) do
+  # What the notes say of an op written as a lifted line and the rest. Advice about a new type goes
+  # with the type. Beside an added optional: true, advice about nil alone goes with the added line, and
+  # any other stays with the change it's about.
+  defp move_old_tab_lines(noted, op, lifted_op, [rest_op | _rest_ops], reason, replayed) do
     {lines, other_noted} = Map.pop(noted, op, [])
 
     {lifted_lines, rest_lines} =
       cond do
+        reason == :new_type -> {lines, []}
         lines == [] or not nil_advice?(op, replayed) -> {[], lines}
         op.op == :update_attribute -> {turned_optional_lines(lifted_op), []}
         true -> {lines, []}
