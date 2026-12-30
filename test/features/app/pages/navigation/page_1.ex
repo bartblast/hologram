@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.Navigation.Page1 do
   alias HologramFeatureTests.Navigation.Page1
   alias HologramFeatureTests.Navigation.Page2
   alias HologramFeatureTests.Navigation.Page3
+  alias HologramFeatureTests.Navigation.RaisingRenderPage
 
   route "/navigation/1"
 
@@ -29,6 +30,7 @@ defmodule HologramFeatureTests.Navigation.Page1 do
     <Link to={Page1}>Page 1 link</Link>
     <Link to={Page2}>Page 2 link</Link>
     <Link to={Page3, s: "abc", i: 123}>Page 3 link</Link>
+    <Link to={RaisingRenderPage}>Raising render link</Link>
     <a href="/external">External link</a>
     <a href="/navigation/1">Page 1 plain link</a>
     <p>
