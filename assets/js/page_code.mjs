@@ -78,20 +78,8 @@ export default class PageCode {
         document.removeEventListener("hologram:dataModelLoaded", settle);
         window.removeEventListener("load", settle);
 
-        const define = globalThis.Hologram.pendingDataModel;
-
-        if (define === undefined) {
-          reject(
-            new HologramRuntimeError("Failed to load the data model bundle"),
-          );
-
-          return;
-        }
-
-        delete globalThis.Hologram.pendingDataModel;
-
         try {
-          define($.#deps);
+          $.definePendingDataModel();
           resolve();
         } catch (error) {
           reject(error);
@@ -116,7 +104,7 @@ export default class PageCode {
     let defineError = null;
 
     try {
-      ScriptRegistry.defineLoaded($.#deps);
+      $.definePendingScripts();
     } catch (error) {
       defineError = error;
     }
@@ -138,6 +126,26 @@ export default class PageCode {
     }
 
     throw defineError;
+  }
+
+  // Sets globalThis.Hologram.sync by calling the function the data model bundle left behind (see
+  // defineDataModel). Raises when there's none, as the bundle never ran then.
+  static definePendingDataModel() {
+    const define = globalThis.Hologram.pendingDataModel;
+
+    if (define === undefined) {
+      throw new HologramRuntimeError("Failed to load the data model bundle");
+    }
+
+    delete globalThis.Hologram.pendingDataModel;
+
+    define($.#deps);
+  }
+
+  // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and nothing
+  // else: a worker, which has no page to mount, calls it directly.
+  static definePendingScripts() {
+    ScriptRegistry.defineLoaded($.#deps);
   }
 
   // A page bundle or a chunk failed, one the document carried from the start or one requested
