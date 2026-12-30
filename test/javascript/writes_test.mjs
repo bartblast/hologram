@@ -3,6 +3,7 @@
 import {assert, sinon} from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import Config from "../../assets/js/config.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -10,6 +11,7 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
+import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
 import Writes from "../../assets/js/writes.mjs";
 
@@ -99,6 +101,18 @@ describe("Writes", () => {
 
       assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
         "X-Csrf-Token": "test-csrf-token-123",
+      });
+    });
+
+    it("sends the seal of the user the page acts for", async () => {
+      globalThis.Hologram.pageUserSeal = "seal-1";
+      responding({overridden_values: {}, status: "confirmed"});
+
+      await Writes.send(batch);
+
+      assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
+        "X-Csrf-Token": "test-csrf-token-123",
+        "X-Hologram-User-Seal": "seal-1",
       });
     });
 
@@ -314,6 +328,7 @@ describe("Writes", () => {
 
       assert.deepStrictEqual(await Writes.send(batch), {
         httpStatus: 403,
+        refusal: "failed",
         status: "failed",
       });
     });
@@ -541,6 +556,182 @@ describe("Writes", () => {
         }
 
         sinon.assert.notCalled(catchingUp);
+      });
+    });
+
+    describe("a refusal by the CSRF check", () => {
+      let originalDataLayer, reattachStub, reloadStub;
+
+      const refusing = (headers = {}) =>
+        (fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .callsFake(async () => new Response(null, {headers, status: 403})));
+
+      const answered = (refusal) => ({
+        httpStatus: 403,
+        refusal,
+        status: "failed",
+      });
+
+      beforeEach(() => {
+        globalThis.Hologram.pageUserSeal = "seal-1";
+
+        originalDataLayer = Hologram.dataLayer;
+
+        Hologram.dataLayer = {
+          catchUpIdentity: sinon.spy(),
+          holdsUnsentWrites: sinon.stub().returns(false),
+        };
+
+        reattachStub = sinon.stub(Sse, "reattach").resolves(true);
+        reloadStub = sinon.stub(BrowserLocation, "reload");
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+
+        IdentityTracker.documentPeriod = null;
+        IdentityTracker.period = null;
+        IdentityTracker.periods = new Set();
+        IdentityTracker.tag = null;
+      });
+
+      it("takes the session's token and answers resend, sending nothing again itself", async () => {
+        refusing({"hologram-csrf-token": "token-2"});
+
+        assert.deepStrictEqual(
+          await Writes.send(batch, {}, {mayRecover: true}),
+          answered("resend"),
+        );
+
+        sinon.assert.calledOnce(reattachStub);
+        sinon.assert.calledOnce(fetchStub);
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("answers failed without recovering when the send may not recover", async () => {
+        refusing({"hologram-csrf-token": "token-2"});
+
+        assert.deepStrictEqual(await Writes.send(batch), answered("failed"));
+
+        sinon.assert.notCalled(reattachStub);
+        assert.equal(globalThis.Hologram.csrfToken, "test-csrf-token-123");
+      });
+
+      it("answers failed for a refusal with no token to recover with", async () => {
+        refusing();
+
+        assert.deepStrictEqual(
+          await Writes.send(batch, {}, {mayRecover: true}),
+          answered("failed"),
+        );
+
+        sinon.assert.notCalled(reattachStub);
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("reloads the page and answers reloading when the browser moved to another user", async () => {
+        refusing({"hologram-user-changed": "true"});
+
+        assert.deepStrictEqual(
+          await Writes.send(batch, {}, {mayRecover: true}),
+          answered("reloading"),
+        );
+
+        sinon.assert.calledOnce(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
+      it("answers failed without reloading while the tab holds writes only in its memory", async () => {
+        Hologram.dataLayer.holdsUnsentWrites.returns(true);
+        refusing({"hologram-user-changed": "true"});
+
+        assert.deepStrictEqual(
+          await Writes.send(batch, {}, {mayRecover: true}),
+          answered("failed"),
+        );
+
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
+      // One made while the request was out would be lost to the reload too.
+      it("asks whether the tab holds such writes once the refusal is in", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          Hologram.dataLayer.holdsUnsentWrites.returns(true);
+
+          return new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          });
+        });
+
+        assert.deepStrictEqual(await Writes.send(batch), answered("failed"));
+
+        sinon.assert.notCalled(reloadStub);
+      });
+
+      it("answers resend without reloading when the page holds another seal than the batch went with", async () => {
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          globalThis.Hologram.pageUserSeal = "seal-2";
+
+          return new Response(null, {
+            headers: {"hologram-user-changed": "true"},
+            status: 403,
+          });
+        });
+
+        assert.deepStrictEqual(
+          await Writes.send(batch, {}, {mayRecover: true}),
+          answered("resend"),
+        );
+
+        sinon.assert.notCalled(reloadStub);
+        sinon.assert.notCalled(reattachStub);
+      });
+
+      it("takes in the refusal's identity once, before it recovers", async () => {
+        IdentityTracker.init("1.tag-1");
+
+        const observing = sinon.spy(Client, "observeIdentity");
+
+        refusing({
+          "hologram-csrf-token": "token-2",
+          [IdentityTracker.HEADER]: "2.tag-2",
+        });
+
+        await Writes.send(batch, {}, {mayRecover: true});
+
+        assert.equal(IdentityTracker.tag, "2.tag-2");
+        sinon.assert.calledOnce(observing);
+        sinon.assert.calledOnce(Hologram.dataLayer.catchUpIdentity);
+
+        assert.isTrue(
+          Hologram.dataLayer.catchUpIdentity.firstCall.calledBefore(
+            reattachStub.firstCall,
+          ),
+        );
+      });
+
+      it("doesn't end the recovery at the request's deadline", async () => {
+        const timers = sinon.useFakeTimers();
+
+        let reattached;
+
+        reattachStub.returns(new Promise((resolve) => (reattached = resolve)));
+        refusing({"hologram-csrf-token": "token-2"});
+
+        const sending = Writes.send(batch, {}, {mayRecover: true});
+
+        await timers.tickAsync(deadlineFor(batch));
+
+        assert.isFalse(fetchStub.firstCall.args[1].signal.aborted);
+
+        reattached(true);
+
+        assert.deepStrictEqual(await sending, answered("resend"));
+        assert.equal(globalThis.Hologram.csrfToken, "token-2");
       });
     });
 

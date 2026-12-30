@@ -3,6 +3,7 @@
 import App from "./app.mjs";
 import Client from "./client.mjs";
 import Config from "./config.mjs";
+import Hologram from "./hologram.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Replica from "./replica.mjs";
 import Serializer from "./serializer.mjs";
@@ -63,7 +64,7 @@ export default class Writes {
   //   {status: "rejected", rejection_reason, rejection_write_index}
   //     - refused; rejection_reason is a serialized term
   //   {status: "failed", httpStatus}
-  //     - no verdict at all, so the batch is still pending
+  //     - no verdict at all, so the batch is still pending; a 403 also carries refusal (see below)
   //
   // A confirmation is handed back exactly as it arrived. Both of its maps are keyed by the
   // write's position as a string, and their values are wire spellings - the same shape a frame
@@ -81,9 +82,29 @@ export default class Writes {
   // server_limit, its batch limit, or memory_limit, how many bytes of memory decoding a batch may
   // take. Each is null when not named, and a proxy's 413 names neither.
   //
-  // The third is not a rejection and must never be treated as one: a 403 says the identity was
-  // refused before the writes were read, and a network failure says nothing was read at all. What
-  // the sender does about it is its own decision.
+  // The third is not a rejection and must never be treated as one: a 403 says the CSRF token or the
+  // identity was refused before the writes were read, and a network failure says nothing was read at
+  // all. What the sender does about it is its own decision.
+  //
+  // A 403 carries what became of it as refusal (see Client.takeRefusal):
+  //
+  //   "resend"
+  //     - the CSRF check refused the batch and it may go once more, as the tab is on the session the
+  //       browser holds now, or its page holds another seal than the batch went with
+  //   "reloading"
+  //     - the browser moved to another user, and the page is reloading
+  //   "failed"
+  //     - any other, the refused identity among them
+  //
+  // The batch is never sent again from here: the recovery can take up to Config.reattachTimeoutMs,
+  // and what the sender asks before a send, like whether this tab still sends the queue, can have
+  // changed by then. Only a send with mayRecover recovers, so that the sender can keep a batch
+  // refused each time from recovering each time. A stream whose expired receipts have it wait for the
+  // sender (see Sse.connect) can be the one the recovery waits for, and both go on once that time is
+  // over.
+  //
+  // The page doesn't reload while this tab holds writes only in its memory, which the reload would
+  // lose. The refusal is "failed" then.
   //
   // A 400 is different again - it means this client built a malformed envelope, which is a bug in
   // the framework rather than an answer about the writes, so it is raised loudly.
@@ -92,19 +113,32 @@ export default class Writes {
   // settles, and the sender loop holds its guard until it does - so one dead connection would stop
   // the queue for the life of the page rather than for one send. Aborting makes it an ordinary
   // no-verdict answer, which the loop already keeps pending and tries again. A big body gets longer,
-  // since it can't be told from a dead connection while it uploads.
+  // since it can't be told from a dead connection while it uploads. It covers the answer and not the
+  // recovery from a refusal, which has a limit of its own.
   //
   // The origin is {dataModelDigest, replica}, each half defaulting to the one in use (see
   // buildPayload).
-  static async send(batch, origin) {
+  static async send(batch, origin, {mayRecover = false} = {}) {
     const body = $.encodePayload(batch, origin);
     const controller = new AbortController();
 
+    // Read when sent, so that a refusal is recovered from only while the tab still holds it.
+    const sentToken = globalThis.Hologram.csrfToken;
+
+    const headers = {
+      "X-Csrf-Token": sentToken,
+    };
+
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
+    if (sentSeal) {
+      headers["X-Hologram-User-Seal"] = sentSeal;
+    }
+
     const opts = {
       method: "POST",
-      headers: {
-        "X-Csrf-Token": globalThis.Hologram.csrfToken,
-      },
+      headers,
       body,
       signal: controller.signal,
     };
@@ -125,6 +159,21 @@ export default class Writes {
     // streams is the same silence as a request that never answers.
     try {
       const response = await fetch("/hologram/write", opts);
+
+      // Takes in the identity itself, before it recovers.
+      if (response.status === 403) {
+        clearTimeout(deadline);
+
+        const refusal = await Client.takeRefusal(
+          response,
+          sentToken,
+          mayRecover,
+          sentSeal,
+          !Hologram.dataLayer?.holdsUnsentWrites(),
+        );
+
+        return {httpStatus: 403, refusal, status: "failed"};
+      }
 
       // A tab that only saves sends no command, and while its stream serves the previous user, the
       // server answers each of its saves with a conflict: this reply is where the tab learns of the

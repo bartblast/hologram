@@ -623,15 +623,28 @@ export default class Client {
   // with (see #readRefusal), "reloading" when the browser moved to another user and the page
   // reloads, and "failed" for any other refusal. Only the first refusal of a request may
   // recover: mayRecover is false for the reply to one sent again, which answers "failed" unless it
-  // reloads.
-  static async takeRefusal(response, sentToken, mayRecover, sentSeal) {
+  // reloads. With mayReload false the page is left as it is when the browser moved to another user,
+  // and the answer is "failed", for a caller that would lose something to the reload.
+  static async takeRefusal(
+    response,
+    sentToken,
+    mayRecover,
+    sentSeal,
+    mayReload = true,
+  ) {
     let identity = null;
     let refusal = null;
 
     try {
       identity = $.observeIdentity(response);
 
-      refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
+      refusal = $.#readRefusal(
+        response,
+        sentToken,
+        sentSeal,
+        identity,
+        mayReload,
+      );
     } finally {
       if (identity !== null) {
         $.catchUpIdentity(identity);
@@ -791,6 +804,8 @@ export default class Client {
   // now. The request is sent once more with it then, for the server to answer for the page as it
   // is, as a refusal to recover from with no token to take (see #recoverToken).
   //
+  // With mayReload false nothing reloads, and a refusal that would is one of the others.
+  //
   // A refusal to recover from names the identity the browser's session holds now, the server
   // having made the token for the session the request's cookie carried. Its tag is taken in even
   // when it reads as no newer than the tab's, which the session the browser kept gives when it
@@ -799,7 +814,13 @@ export default class Client {
   // as made for another identity. The answer of the settlement already under way names the same
   // tag. The identity observeIdentity answered is updated to match, so that the stream catches up
   // with it at once (see catchUpIdentity).
-  static #readRefusal(response, sentToken, sentSeal, identity) {
+  static #readRefusal(
+    response,
+    sentToken,
+    sentSeal,
+    identity,
+    mayReload = true,
+  ) {
     if (response.status !== 403) {
       return null;
     }
@@ -807,6 +828,10 @@ export default class Client {
     if (response.headers.get("hologram-user-changed") === "true") {
       if (globalThis.Hologram.pageUserSeal !== sentSeal) {
         return {sentToken, token: null};
+      }
+
+      if (!mayReload) {
+        return null;
       }
 
       BrowserLocation.reload();

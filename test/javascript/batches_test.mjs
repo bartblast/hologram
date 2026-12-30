@@ -447,7 +447,9 @@ describe("Batches", () => {
         written();
         await flushing;
 
-        assert.isTrue(sendStub.calledOnceWithExactly(second, undefined));
+        assert.isTrue(
+          sendStub.calledOnceWithExactly(second, undefined, undefined),
+        );
       });
 
       // A later batch may name a row this one created, and a frame naming the later number marks
@@ -5080,8 +5082,10 @@ describe("Batches", () => {
       };
       const sendStub = sinon.stub(Writes, "send").resolves(answer);
 
-      assert.equal(await Batches.answerFor(batch, origin), answer);
-      sinon.assert.calledOnceWithExactly(sendStub, batch, origin);
+      const opts = {mayRecover: true};
+
+      assert.equal(await Batches.answerFor(batch, origin, opts), answer);
+      sinon.assert.calledOnceWithExactly(sendStub, batch, origin, opts);
     });
 
     it("answers a failure with nobody's answer", async () => {

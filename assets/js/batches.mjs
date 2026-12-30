@@ -191,10 +191,11 @@ export default class Batches {
   // anything about the writes. A malformed envelope is NOT - that is this client's own bug, and it
   // is raised rather than retried forever.
   //
-  // The origin is what a batch of an older bundle goes out under (see Writes.send).
-  static async answerFor(batch, origin) {
+  // The origin is what a batch of an older bundle goes out under, and the options say whether this
+  // send may recover from a refused CSRF token (see Writes.send).
+  static async answerFor(batch, origin, opts) {
     try {
-      return await Writes.send(batch, origin);
+      return await Writes.send(batch, origin, opts);
     } catch (error) {
       if (error instanceof HologramRuntimeError) {
         batch.mark("pending");

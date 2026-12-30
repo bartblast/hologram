@@ -2363,6 +2363,21 @@ describe("Client", () => {
       sinon.assert.calledOnce(reloadStub);
     });
 
+    it("answers failed without reloading when the browser moved to another user and the caller doesn't let the page reload", async () => {
+      const outcome = await Client.takeRefusal(
+        refused({"hologram-user-changed": "true"}),
+        "token-1",
+        true,
+        "seal-1",
+        false,
+      );
+
+      assert.equal(outcome, "failed");
+      sinon.assert.notCalled(reloadStub);
+      sinon.assert.notCalled(reattachStub);
+      assert.equal(globalThis.Hologram.csrfToken, "token-1");
+    });
+
     // The refusal is about the seal the request went with, which can name the same user as the
     // page's, each seal being encrypted anew, or another one.
     it("answers resend without reloading when the page holds another seal than the request went with", async () => {
