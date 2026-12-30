@@ -543,10 +543,19 @@ defmodule Hologram.WriteBatch.Translation.Fill do
         settles?: false
     }
 
-    standing = plain_value(fill, entry, landing)
+    in_one_snapshot(fn ->
+      standing = plain_value(fill, entry, landing)
 
-    standing != nil and (standing != {:ok, nil} or optional?(fill, context)) and
-      plain_value(fill, entry, without_log(context)) == standing
+      standing != nil and (standing != {:ok, nil} or optional?(fill, context)) and
+        plain_value(fill, entry, without_log(context)) == standing
+    end)
+  end
+
+  # Two values are compared as read from one snapshot, as a commit between the reads would make them differ too.
+  defp in_one_snapshot(fun) do
+    {:ok, result} = Connection.snapshot(fun)
+
+    result
   end
 
   @doc """
@@ -562,17 +571,19 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     own = Map.get(context.held_back, context.index, MapSet.new())
     context = %{context | mark?: false, settles?: false}
 
-    given = plain_value(fill, entry, context)
+    in_one_snapshot(fn ->
+      given = plain_value(fill, entry, context)
 
-    reads_own? =
-      (not fill.nulls_only or given == {:ok, nil}) and
-        fill
-        |> read_fields(context)
-        |> Enum.any?(&(&1 in own))
+      reads_own? =
+        (not fill.nulls_only or given == {:ok, nil}) and
+          fill
+          |> read_fields(context)
+          |> Enum.any?(&(&1 in own))
 
-    given != nil and
-      (reads_own? or
-         plain_value(fill, entry, %{context | batch: context.landing_batch}) != given)
+      given != nil and
+        (reads_own? or
+           plain_value(fill, entry, %{context | batch: context.landing_batch}) != given)
+    end)
   end
 
   defp plain_value(fill, entry, context) do
