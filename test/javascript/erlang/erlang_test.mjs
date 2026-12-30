@@ -25465,11 +25465,45 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
     });
 
+    it("bytes on both sides of a binary", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Bitstring.fromBytes([3, 4]),
+          Type.integer(5),
+          Type.integer(6),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4, 5, 6]));
+    });
+
+    it("bytes on both sides of a text binary", () => {
+      const result = list_to_binary(
+        Type.list([Type.integer(97), Type.bitstring("b"), Type.integer(99)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("abc"));
+    });
+
     it("nested list", () => {
       const result = list_to_binary(
         Type.list([
           Type.list([Type.integer(1), Type.integer(2)]),
           Type.list([Type.integer(3), Type.integer(4)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
+    });
+
+    it("bytes before, in and after a nested list", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.list([Type.integer(2), Type.integer(3)]),
+          Type.integer(4),
         ]),
       );
 
@@ -25745,6 +25779,29 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(
         result,
         Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]),
+      );
+    });
+
+    it("bitstring with leftover bits between bytes", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.bitstring([1, 0, 1]),
+          Type.integer(3),
+          Type.integer(4),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([
+          ...[0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 0, 0, 0, 1, 0],
+          ...[1, 0, 1],
+          ...[0, 0, 0, 0, 0, 0, 1, 1],
+          ...[0, 0, 0, 0, 0, 1, 0, 0],
+        ]),
       );
     });
 

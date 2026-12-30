@@ -14087,8 +14087,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_binary([<<255, 254>>, "a"]) == <<255, 254, 97>>
     end
 
+    test "bytes on both sides of a binary" do
+      assert :erlang.list_to_binary([1, 2, <<3, 4>>, 5, 6]) == <<1, 2, 3, 4, 5, 6>>
+    end
+
+    test "bytes on both sides of a text binary" do
+      assert :erlang.list_to_binary([97, "b", 99]) == "abc"
+    end
+
     test "nested list" do
       assert :erlang.list_to_binary([[1, 2], [3, 4]]) == <<1, 2, 3, 4>>
+    end
+
+    test "bytes before, in and after a nested list" do
+      assert :erlang.list_to_binary([1, [2, 3], 4]) == <<1, 2, 3, 4>>
     end
 
     test "deeply nested list" do
@@ -14216,6 +14228,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "bitstrings with leftover bits" do
       assert :erlang.list_to_bitstring([<<0b101::3>>, 255, <<0b01::2>>]) ==
                <<0b1011111111101::13>>
+    end
+
+    test "bitstring with leftover bits between bytes" do
+      assert :erlang.list_to_bitstring([1, 2, <<0b101::3>>, 3, 4]) ==
+               <<1, 2, 0b101::3, 3, 4>>
     end
 
     test "bitstrings with leftover bits, text already read" do

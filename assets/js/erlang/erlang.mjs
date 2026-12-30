@@ -1011,7 +1011,8 @@ const Erlang = {
   // Deps: []
 
   // Shared by the functions that take an iolist apart. Returns the bitstrings the given iolist is made
-  // of, in order, as an array, or null when the term isn't an iolist. isChunk tells which terms count
+  // of, in order, as an array, or null when the term isn't an iolist. The bytes between two bitstrings
+  // make one chunk, since a bitstring per byte is slow for a long list. isChunk tells which terms count
   // as a bitstring in it, as only list_to_bitstring/1 takes the ones with leftover bits.
   // Start _iolist_chunks/2
   "_iolist_chunks/2": (ioList, isChunk) => {
@@ -1020,6 +1021,16 @@ const Erlang = {
     }
 
     const chunks = [];
+
+    // The bytes that came after the last chunk
+    let bytes = [];
+
+    const flushBytes = () => {
+      if (bytes.length > 0) {
+        chunks.push(Bitstring.fromBytes(bytes));
+        bytes = [];
+      }
+    };
 
     // What's left of the lists that are still open, the innermost last. The walk
     // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
@@ -1033,21 +1044,15 @@ const Erlang = {
         rest = Type.listTail(rest);
 
         if (Type.isInteger(item)) {
-          const value = Type.integerToBigInt(item);
+          const value = Type.integerToNumber(item);
 
-          if (value < 0n || value > 255n) {
+          if (value < 0 || value > 255) {
             return null;
           }
 
-          const segment = Type.bitstringSegment(item, {
-            type: "integer",
-            size: Type.integer(8),
-            unit: 1n,
-            endianness: "big",
-          });
-
-          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
+          bytes.push(value);
         } else if (isChunk(item)) {
+          flushBytes();
           chunks.push(item);
         } else if (Type.isList(item)) {
           pending.push(rest);
@@ -1059,11 +1064,14 @@ const Erlang = {
 
       // An improper list's tail is never a list, so only a bitstring is allowed there.
       if (isChunk(rest)) {
+        flushBytes();
         chunks.push(rest);
       } else if (!Type.isList(rest)) {
         return null;
       }
     }
+
+    flushBytes();
 
     return chunks;
   },
