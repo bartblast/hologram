@@ -6980,7 +6980,7 @@ const Erlang = {
   // Deps: []
 
   // Start hibernate/3
-  // For code that can't pause, where the process can't sleep. It throws also when a message is
+  // For code that can't pause, where the process can't sleep. It raises also when a message is
   // waiting, since the port can't drop the JS calls above it, as running the function would need.
   "hibernate/3": (module, fun, args) => {
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
@@ -6991,7 +6991,9 @@ const Erlang = {
       ]);
     }
 
-    Interpreter.raiseHibernateWouldWait();
+    Interpreter.raiseCantWaitHereError(
+      "make the process sleep with :erlang.hibernate/3",
+    );
   },
   // End hibernate/3
   // Deps: []

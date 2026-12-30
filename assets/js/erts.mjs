@@ -329,6 +329,14 @@ export default class ERTS {
     return result;
   }
 
+  // Whether the Task struct is one that registerPromise() made for a JS promise, also when its promise
+  // was taken already. Any other task was made in Elixir, like with Task.async/1, and never had one.
+  static isPromiseTask(taskStruct) {
+    const mfa = Type.mapGet(taskStruct, Type.atom("mfa")) ?? Type.nil();
+
+    return Type.encodeMapKey(mfa) === Type.encodeMapKey($.#TASK_MFA);
+  }
+
   static isRegexLoaded() {
     return $.#regex !== null;
   }

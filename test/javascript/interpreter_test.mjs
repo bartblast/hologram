@@ -9,6 +9,7 @@ import {
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
@@ -1853,6 +1854,25 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("names the caller when code in the callback can't wait", () => {
+      const fun = clauseFunFixture(
+        1,
+        clauses(() => Interpreter.raiseCantWaitHereError("wait")),
+        context,
+      );
+
+      assertBoxedError(
+        () =>
+          Interpreter.callAnonymousFunctionSync(
+            fun,
+            [Type.integer(1)],
+            "Aaa.my_fun/1",
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", "a callback passed to Aaa.my_fun/1"),
+      );
     });
 
     it("raises for a compiled fun that waits, naming where it was defined", () => {
@@ -21371,14 +21391,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("raiseHibernateWouldWait()", () => {
-    assert.throw(
-      () => Interpreter.raiseHibernateWouldWait(),
-      HologramInterpreterError,
-      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-    );
-  });
-
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
 
@@ -22759,6 +22771,62 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
       );
+    });
+  });
+
+  describe("withNoWaitPlace()", () => {
+    const assertPlace = (place) =>
+      assertBoxedError(
+        () => Interpreter.raiseCantWaitHereError("wait"),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", place),
+      );
+
+    it("returns the result, and names the place only during the call", () => {
+      const result = Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => {
+          assertPlace("my place");
+          return 7;
+        },
+      );
+
+      assert.strictEqual(result, 7);
+      assertPlace(null);
+    });
+
+    it("names the inner place, and the outer one again after it", () => {
+      Interpreter.withNoWaitPlace(
+        () => "outer place",
+        () => {
+          Interpreter.withNoWaitPlace(
+            () => "inner place",
+            () => assertPlace("inner place"),
+          );
+
+          assertPlace("outer place");
+
+          Interpreter.withNoWaitPlace(null, () => assertPlace(null));
+          assertPlace("outer place");
+        },
+      );
+    });
+
+    it("forgets the place when the call throws", () => {
+      const error = new Error("my error");
+
+      assert.throws(
+        () =>
+          Interpreter.withNoWaitPlace(
+            () => "my place",
+            () => {
+              throw error;
+            },
+          ),
+        error,
+      );
+
+      assertPlace(null);
     });
   });
 });

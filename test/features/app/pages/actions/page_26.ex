@@ -31,6 +31,9 @@ defmodule HologramFeatureTests.Actions.Page26 do
       <button $click="await_forever">Await forever</button>
     </p>
     <p>
+      <button $click="await_in_callback">Await in callback</button>
+    </p>
+    <p>
       <button $click="await_slowly">Await slowly</button>
     </p>
     <Component22 cid="component_22" />
@@ -47,13 +50,24 @@ defmodule HologramFeatureTests.Actions.Page26 do
     put_state(component, :result, :never)
   end
 
+  # Only the second item awaits, so the action pauses halfway through the list.
+  def action(:await_in_callback, _params, component) do
+    result = Enum.map([1, 2, 3], fn x -> if x == 2, do: await_slow_value(20), else: x end)
+
+    put_state(component, :result, result)
+  end
+
   # Longer than the driver waits for an assertion, so a held component shows as a failed
   # assertion rather than as a late success.
   def action(:await_slowly, _params, component) do
-    :helpers
-    |> JS.call(:slowValue, [5000])
-    |> Task.await()
+    await_slow_value(5000)
 
     put_state(component, :result, :awaited_slowly)
+  end
+
+  defp await_slow_value(ms) do
+    :helpers
+    |> JS.call(:slowValue, [ms])
+    |> Task.await()
   end
 end
