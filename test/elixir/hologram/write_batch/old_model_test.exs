@@ -12031,6 +12031,66 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert stored_visit(second).title == "B"
   end
 
+  # A visit's title is made from its city, a place's street from the title of the visit it saw, and a project's name
+  # from the code of its spot. The title the first update settles is too long for the street, so the batch is
+  # rewritten as a whole, settling nothing. Only without what the oplog says of other rows has the project nothing
+  # left, and neither its stamp nor its base revisions are checked.
+  test "lands an old batch rewritten as a whole with a write that is refused and only holds what the oplog says" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
+    from = &%Value{term: {:name, &1}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        %{op: :create_entity_type, entity_type: Project},
+        visit_member(Project, :spot, Stop, optional: true),
+        %{op: :create_entity_type, entity_type: Place},
+        visit_member(Place, :seen, Visit, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string, backfill: from.([:city]), optional: true),
+        visit_member(Place, :street, :string, backfill: from.([:seen, :title])),
+        visit_member(Project, :name, :string, backfill: from.([:spot, :code]), optional: true),
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Place, name: :seen},
+        %{op: :delete_relationship, entity_type: Project, name: :spot}
+      ]
+    )
+
+    for {stamp, given} <- [
+          {stamp_ago(-60), %{}},
+          {stamp_ago(28), %{"base_revisions" => "x"}}
+        ] do
+      visit = create_visit(%{title: "Short"})
+      set_revisions(Visit, visit.id, %{"title" => stamp_ago(10)})
+      log_removal(Visit, visit.id, %{"city" => "Short"})
+      log_fill(Visit, visit.id, %{"title" => "Short"})
+
+      spot = create_removed_stop(%{"code" => "O1"})
+
+      project =
+        %{name: "B"}
+        |> Project.new()
+        |> DB.create!()
+
+      set_revisions(Project, project.id, %{"name" => stamp_ago(60)})
+
+      place_id = Entity.generate_id()
+      named = typed_write("update", Project, project.id, %{"spot_id" => spot.id}, stamp: stamp)
+
+      land_twice([
+        visit_update(visit, %{"city" => "Longer than eight"}, stamp: stamp_ago(30)),
+        typed_write("create", Place, place_id, %{"seen_id" => visit.id}, stamp: stamp_ago(29)),
+        Map.merge(named, given)
+      ])
+
+      assert stored_visit(visit).title == "Short"
+      assert EntityOperations.get(Place, place_id).street == "Short"
+      assert EntityOperations.get(Project, project.id).name == "B"
+    end
+  end
+
   # A stop's city is made from its first and last name, which the same file deletes. A note is made required
   # from the city of the area, and then deleted.
   defp stand_logged_names do
@@ -12522,8 +12582,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
         assert {[nil, "Bo Lee"], %{"1" => "other_rows_and_settling"}, %{"1" => "copies"}} =
                  given.("other_rows_and_settling")
 
-        assert {[nil, nil], %{"1" => "copies"}, next_ways} = given.("copies")
-        refute Map.has_key?(next_ways, "1")
+        assert {[nil, nil], %{"1" => "copies"}, %{"1" => "log"}} = given.("copies")
       end
     end)
   end
@@ -13505,6 +13564,42 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert EntityOperations.get(Project, project.id).code == "P1"
   end
 
+  # The stop's city is made from the code its area had, and the project's code, sent empty, from the one it had, which
+  # another project has. The project goes without copies first, which changes nothing for it, and then without the
+  # oplog.
+  test "keeps a deleted value in an old batch beside a write that lands only without the oplog" do
+    base =
+      Enum.reject(
+        visit_base(),
+        &(&1[:name] in [:keeper, :title] or {&1[:entity_type], &1[:name]} == {Stop, :city})
+      )
+
+    code = %Value{term: {:name, [:area, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true) | taken_project_fields()
+      ]),
+      Enum.concat([
+        [
+          visit_member(Stop, :city, :string, backfill: code, optional: true),
+          %{op: :delete_attribute, entity_type: Stop, name: :code}
+        ],
+        fill_taken_code()
+      ])
+    )
+
+    area = create_removed_stop(%{"code" => "A1"})
+    project = create_taken_project("1")
+    id = Entity.generate_id()
+
+    batch = land_twice([emptied_code(project), area_create(id, area)])
+
+    assert recorded_ways(batch) == %{"0" => "log"}
+    assert EntityOperations.get(Stop, id).city == "A1"
+    assert EntityOperations.get(Project, project.id).code == "P1"
+  end
+
   # Each write can land only without the oplog. More of them than can go another way one by one have the batch
   # rewritten as a whole, and then without the oplog.
   test "lands an old batch refused with the oplog without it, though an update sets a deleted field" do
@@ -13654,6 +13749,55 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
       Oplog.append_encoded([effect], middle_digest)
       log_removal(Visit, visit.id, %{"city" => "Oslo", "was_open" => nil}, middle_digest)
+
+      new_data = Map.put(beside, "city", "Moss")
+      land_twice([visit_update(visit, new_data, stamp: stamp_ago(30))])
+
+      assert %{open: true, title: "Moss"} = stored_visit(visit)
+    end
+  end
+
+  # As above, but `open` is made from `shut`, which is made from `was_open`. So the nil a later step fills is made from
+  # a settled one, which would be the same without the oplog.
+  test "settles an old update's value beside a nil made from another one it settles" do
+    filled = &visit_member(Visit, &1, &2, backfill: %Value{term: {:name, &3}}, optional: true)
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title] or &1 == visit_open()))
+
+    deleted =
+      for name <- [:city, :shut, :was_open],
+          do: %{op: :delete_attribute, entity_type: Visit, name: name}
+
+    last = [change_attribute(Visit, :open, optional: false, backfill: true) | deleted]
+
+    for beside <- [%{}, %{"was_open" => nil}] do
+      stand_logged(
+        Enum.concat(base, [visit_member(Visit, :was_open, :boolean, optional: true)]),
+        [
+          filled.(:title, :string, [:city]),
+          filled.(:shut, :boolean, [:was_open]),
+          filled.(:open, :boolean, [:shut]) | last
+        ]
+      )
+
+      middle_digest = split_last_file(length(last))
+
+      visit = create_visit(%{title: "Oslo"})
+      set_revisions(Visit, visit.id, Map.new(["open", "title"], &{&1, stamp_ago(15)}))
+
+      effect = %{
+        entity_id: visit.id,
+        entity_type: Visit,
+        new_data: %{"open" => nil, "shut" => nil, "title" => "Oslo"},
+        old_data: nil,
+        op: :update,
+        server_written_at: minutes_ago(15),
+        written_at: minutes_ago(15)
+      }
+
+      Oplog.append_encoded([effect], middle_digest)
+
+      removed = %{"city" => "Oslo", "shut" => nil, "was_open" => nil}
+      log_removal(Visit, visit.id, removed, middle_digest)
 
       new_data = Map.put(beside, "city", "Moss")
       land_twice([visit_update(visit, new_data, stamp: stamp_ago(30))])
@@ -14097,6 +14241,43 @@ defmodule Hologram.WriteBatch.OldModelTest do
     write = visit_update(create_merged_visit(), new_data, stamp: stamp_ago(30))
 
     assert translate_logged([write], "title") == {["Moss N2"], %{"0" => ["title"]}}
+  end
+
+  # A visit's title is made from its city and code, and a stop's city from the title of the visit it saw. An update
+  # that sends the city alone has the code of its title from the oplog. One that sends both has nothing from it.
+  test "tells a value copied from one an old update settles" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title] or &1[:name] == :city))
+    optional = &visit_member(&1, &2, &3, optional: true)
+    filled = &visit_member(&1, &2, :string, backfill: %Value{term: &3}, optional: true)
+
+    stand_logged(
+      Enum.concat(base, [
+        optional.(Stop, :seen, Visit),
+        optional.(Visit, :city, :string),
+        optional.(Visit, :code, :string)
+      ]),
+      [
+        filled.(Visit, :title, {:concat, [name: [:city], value: " ", name: [:code]]}),
+        filled.(Stop, :city, {:name, [:seen, :title]}),
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Visit, name: :code},
+        %{op: :delete_relationship, entity_type: Stop, name: :seen}
+      ]
+    )
+
+    for {sent, title} <- [{%{}, "Moss N1"}, {%{"code" => "N2"}, "Moss N2"}] do
+      visit = create_merged_visit()
+
+      writes = [
+        visit_update(visit, Map.put(sent, "city", "Moss"), stamp: stamp_ago(30)),
+        typed_write("create", Stop, Entity.generate_id(), %{"seen_id" => visit.id},
+          stamp: stamp_ago(29)
+        )
+      ]
+
+      assert translate_logged(writes, "city") ==
+               {[nil, title], %{"0" => ["title"], "1" => ["city"]}}
+    end
   end
 
   test "tells an old batch's value copied from a link that is from the oplog" do

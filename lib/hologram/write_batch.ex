@@ -164,8 +164,9 @@ defmodule Hologram.WriteBatch do
   # entity can have - an app's own serial id - is recorded as nobody, a visitor's batch. The writes
   # still run under the user id itself, which is acting and so judged rather than trusted.
   #
-  # A batch rewritten a write at a time can hold a write that has nothing left once it's rewritten as a whole,
-  # so a stamp no write may have doesn't refuse it before that was tried. The last attempt has nothing left to try.
+  # A batch rewritten a write at a time can hold a write that has nothing left once it's rewritten as a whole, and
+  # one rewritten as a whole a write that has nothing left once it goes without more of what the oplog says. So a
+  # stamp no write may have doesn't refuse it before that was tried. The last attempt has nothing left to try.
   defp apply_batch(envelope, raw, server_struct, translation, clock_allowance_ms) do
     record_actor_id = Auth.canonical_id(server_struct.user_id)
 
@@ -175,7 +176,7 @@ defmodule Hologram.WriteBatch do
     else
       {:rejected, _index, _reason}
       when translation != nil and translation.fallback != nil and
-             translation.info.ways not in [nil, %{}] ->
+             translation.info.ways != %{} ->
         :translate_fallback
 
       {:rejected, index, reason} ->
@@ -1437,8 +1438,8 @@ defmodule Hologram.WriteBatch do
 
   # A batch rewritten from an older model is parsed as rewritten, and its writes are kept as they
   # arrived. One rewritten a write at a time can hold a value from the oplog that breaks a rule on each way the
-  # write went, or one the rewriting didn't judge, so it's rewritten as a whole when the parse refuses it, unless
-  # it was the last attempt.
+  # write went, or one the rewriting didn't judge, so it's rewritten as a whole when the parse refuses it. One
+  # rewritten as a whole goes without more of what the oplog says then, unless it was the last attempt.
   defp parse_and_apply(raw, server_struct, translation, clock_allowance_ms) do
     arrived = if translation, do: translation.raw, else: raw
 
@@ -1451,7 +1452,7 @@ defmodule Hologram.WriteBatch do
 
       _refused_or_invalid
       when translation != nil and translation.fallback != nil and
-             translation.info.ways not in [nil, %{}] ->
+             translation.info.ways != %{} ->
         :translate_fallback
 
       {:invalid, message} ->

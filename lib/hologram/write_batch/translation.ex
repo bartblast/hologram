@@ -111,7 +111,8 @@ defmodule Hologram.WriteBatch.Translation do
     and the version of the file filling it as `filled_by`. They're recorded for an old batch that lands
     later and fills the same field, to weigh its own values against and to fill the others from
   - `logged` - per rewritten write, by its own index as a string, each of its fields, or the relationship it
-    links, a fill gave a value from the oplog, read there or copied from another field that got one
+    links, a fill gave a value from the oplog, read there or copied from another field that got one, and each
+    settled one, even with the value it would have without the oplog
   - `logs_elsewhere?` - whether a fill of any write that doesn't settle its field could read a deleted field
     of another row from the oplog in the rewriting that stood
   - `made` - per rewritten write making a row a create backfill made, or updating the row a value moved
@@ -486,7 +487,11 @@ defmodule Hologram.WriteBatch.Translation do
     taken = Map.new(places, fn {index, place} -> {index, Enum.at(ways, place)} end)
     walked = walk_steps(%{start | placed: placed, ways: taken}, steps, call_starts)
     {moving, lacking} = to_move(walked)
-    moved = next_places(walked, moving, lacking)
+
+    moved =
+      moving
+      |> Enum.reject(&stays_without_copies?(walked, &1, lacking))
+      |> then(&next_places(walked, &1, lacking))
 
     cond do
       # A write of a deleted type or role refuses the batch whatever is taken from the oplog.
@@ -527,7 +532,6 @@ defmodule Hologram.WriteBatch.Translation do
 
     for index <- indexes,
         place = Map.get(places, index, 0),
-        not stays_without_copies?(walked, index, place, lacking),
         next = place_after(ways, place, index in logged and index not in lacking),
         next < length(ways),
         into: %{},
@@ -542,8 +546,11 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # What comes after that way is only for a write that can't be rewritten with what the oplog says. One given it
-  # was refused as the batch was applied, or landed so before, and a lacking one can be.
-  defp stays_without_copies?(%{placed: {ways, _places}} = walked, index, place, lacking) do
+  # was refused as the batch was applied, or landed so before, and a lacking one can be. One refused on it as the
+  # batch is applied goes further all the same (see `next_ways/1`).
+  defp stays_without_copies?(%{placed: {ways, places}} = walked, index, lacking) do
+    place = Map.get(places, index, 0)
+
     not Enum.at(ways, place).copies? and
       (walked.given_places[index] == place or index in lacking)
   end
@@ -845,12 +852,25 @@ defmodule Hologram.WriteBatch.Translation do
   # A write split in two has what's known of its fields under one key.
   defp logged_fields(walked, {entry, key}) do
     logged = Map.get(walked.logged, key, [])
+    settled = Map.get(walked.settled, key, %{})
 
-    for {member, name} <- set_members(entry), member in logged, do: name
+    for {member, name} <- set_members(entry),
+        member in logged or is_map_key(settled, member),
+        do: name
   end
 
-  # The fields the given rows of a batch have from the log, each with the label of its type. They're collected once
-  # a step, as going through the rows for each fill would take the square of the batch's size.
+  # A settled field counts as one from the oplog, even with the value it would have without it, as the batch can be
+  # refused for settling it, and the write then has to go the way that doesn't.
+  defp logged_or_settled(%{logged: logged, settled: settled}) do
+    Enum.reduce(settled, logged, fn {key, fields}, acc ->
+      fields = MapSet.new(fields, &elem(&1, 0))
+
+      Map.update(acc, key, fields, &MapSet.union(&1, fields))
+    end)
+  end
+
+  # The given fields of the rows of a batch, each with the label of its type. They're collected once a step, as
+  # going through the rows for each fill would take the square of the batch's size.
   defp logged_types(_batch_rows, logged) when logged == %{}, do: MapSet.new()
 
   defp logged_types(batch_rows, logged) do
@@ -1891,6 +1911,8 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   defp fill_context(walked, {op, pre_model, _post_model, _chunk_model}, before, batch_rows) do
+    logged_or_settled = logged_or_settled(before)
+
     %{
       actor_id: walked.actor_id,
       as_filled: [],
@@ -1905,7 +1927,8 @@ defmodule Hologram.WriteBatch.Translation do
       later: walked.later,
       log: walked.log,
       logged: before.logged,
-      logged_types: logged_types(batch_rows, before.logged),
+      logged_or_settled: logged_or_settled,
+      logged_types: logged_types(batch_rows, logged_or_settled),
       logs_elsewhere?: walked.logs_elsewhere?,
       mark?: true,
       model: pre_model,
@@ -1926,15 +1949,15 @@ defmodule Hologram.WriteBatch.Translation do
     %{
       context
       | index: key,
-        kept_out: if(copies?, do: %{}, else: logged_by_others(context.logged, key)),
+        kept_out: if(copies?, do: %{}, else: by_others(context.logged_or_settled, key)),
         log: log,
         logs_elsewhere?: logs_elsewhere?,
         unreadable: unreadable(walked, write)
     }
   end
 
-  defp logged_by_others(logged, key),
-    do: Map.reject(logged, fn {other, _fields} -> arrival(other) == arrival(key) end)
+  defp by_others(fields, key),
+    do: Map.reject(fields, fn {other, _fields} -> arrival(other) == arrival(key) end)
 
   # The creates of the given type are made the rows the create backfill makes, each right before the one
   # it's made for, where a later step finds it like any other write (see `order_writes/2`).
@@ -3114,13 +3137,8 @@ defmodule Hologram.WriteBatch.Translation do
   defp put_settled(walked, index, field, {result, nil}),
     do: if(is_tuple(result), do: put_member(walked, :unsettled, index, field), else: walked)
 
-  # A settled value counts as one from the oplog, even one that would be the same without it, as the batch can be
-  # refused for settling it, and the write then has to go the way that doesn't.
-  defp put_settled(walked, index, field, {_result, settled}) do
-    walked = put_logged(walked, index, field, true)
-
-    update_in(walked.settled[index], &Map.put(&1 || %{}, field, settled))
-  end
+  defp put_settled(walked, index, field, {_result, settled}),
+    do: update_in(walked.settled[index], &Map.put(&1 || %{}, field, settled))
 
   # On the way without the oplog, a value made from one a newer edit had replaced is there for the other fills to
   # read, as the batch may not land without them, but doesn't land itself (see `take_held_back/1`). Neither does
