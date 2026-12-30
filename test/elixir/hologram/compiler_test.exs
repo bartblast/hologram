@@ -214,6 +214,7 @@ defmodule Hologram.CompilerTest do
     "elixir/hologram/query/stage.mjs",
     "local_database.mjs",
     "model.mjs",
+    "notice_card.mjs",
     "overlay.mjs",
     "query_check.mjs",
     "query_kernel.mjs",
