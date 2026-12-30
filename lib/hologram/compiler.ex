@@ -2661,9 +2661,7 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the digest of what the given gate's reading of a page's protocol implementations starts from
   besides the page's own reach: the struct implementations the runtime can dispatch to, and the
-  struct types any page can hold. When it moves, the reflection functions of any page can move,
-  though no module the page reaches was edited (see the `:impl_reaching_modules` option of
-  `partition_pages_to_rebuild/3`).
+  struct types any page can hold.
   """
   @spec impl_inputs_digest(DynamicCallGate.t()) :: String.t()
   def impl_inputs_digest(gate) do
@@ -2879,7 +2877,7 @@ defmodule Hologram.Compiler do
         reach =
           read_graph.()
           |> CallGraph.list_page_reach(page_module, analyses, module_info_plt, reach_opts)
-          |> Map.delete(:impl_modules)
+          |> Map.drop([:component_modules, :impl_modules])
 
         {page_module, reach}
       end)
@@ -3255,7 +3253,8 @@ defmodule Hologram.Compiler do
   Splits the given pages into the ones a compile must rebuild and the ones whose bundle it can reuse.
 
   A page is rebuilt when the pages PLT holds no state for it (a new page, or the first compile in a
-  VM), when the modules of its kept MFAs meet `reaching_modules` (see
+  VM), when the modules of its kept MFAs or of its components, the ones the runtime holds included,
+  meet `reaching_modules` (see
   `Hologram.Compiler.CallGraph.list_modules_reaching/2`: every way a page's bundle depends on a
   module is a path in the call graph from a vertex of the page, or of a component it renders, to that
   module, except what changes through a protocol), when the bundle its kept state describes, its gzip
@@ -3569,18 +3568,8 @@ defmodule Hologram.Compiler do
   Options:
 
     * `:gate` - the dynamic call gate the pages are listed with (see
-      `Hologram.Compiler.DynamicCallGate`). The kept pages that are listed again, with `:relist_all?`
-      or for `:impl_reaching_modules`, are listed with it, as their kept MFA lists were. Defaults to
-      none, under which no page is checked for `:impl_reaching_modules`.
-    * `:impl_reaching_modules` - the modules whose edit can move which reflection functions a page's
-      bundle holds, though the page's own code doesn't reach it: the ones that reach the changed
-      ones, and the protocols of the new implementations. An otherwise kept page is listed again when
-      its own modules or the ones the gate read for it beyond them meet these (see
-      `CallGraph.list_page_reach/5`), or when what the gate starts that reading from isn't
-      what its state recorded (see `impl_inputs_digest/1`). With `:relist_all?` every kept page is
-      checked. A page is rebuilt when its reflection functions differ from the ones its state
-      recorded. Otherwise it's kept, and its state in the result has the modules and the digest of
-      now, for the caller to keep. Defaults to none.
+      `Hologram.Compiler.DynamicCallGate`); read only with `:relist_all?`, where the kept pages are
+      listed again with it, as their kept MFA lists were. Defaults to none.
     * `:mfa_sets` - the MFA sets `:waiting_graph` was built with; read only with it.
     * `:pages_plt` - the PLT of page states kept by `Hologram.Compiler.Cache`.
     * `:page_mfas_plt` - the PLT of page MFA lists kept by `Hologram.Compiler.Cache`; read only with
@@ -3607,8 +3596,9 @@ defmodule Hologram.Compiler do
       leaves the page's bundle, and one that left it enters, and a reflection function the runtime
       opens or closes enters or leaves it, and so does the code a rule that goes off or on again
       gates. The otherwise kept pages are listed again and those whose
-      list differs from the one their bundle was built from are rebuilt, and listed again with their
-      batch: few pages move, and a page's list is taken when the page is built.
+      list or component modules differ from the ones their bundle was built from are rebuilt, and
+      listed again with their batch: few pages move, and a page's list is taken when the page is
+      built.
     * `:rebuild_all?` - when the JS import modules the runtime registers changed. Page bundles leave
       those imports out, which their MFA lists do not show, so every page is rebuilt.
     * `:waiting_graph` - the graph of waiting code (see `CallGraph.build_waiting_graph/2`), given when
@@ -3618,11 +3608,7 @@ defmodule Hologram.Compiler do
       than their state recorded are rebuilt (see `list_reached_copy_mfas/4`). Defaults to none, which
       checks nothing.
 
-  The call graph is read only with `:relist_all?`, and with a gate when a kept page has to be listed
-  again for its reflection functions. A caller that passes `:relist_all?` false may pass nil: that
-  check is skipped then, and a page whose digest differs keeps the digest it has, so the next compile
-  that has a graph checks it. The compile task has no graph only when it kept all that the gate's
-  reading of the pages depends on, so no page's reflection functions can have moved then.
+  The call graph is read only with `:relist_all?`, so a caller that passes it false may pass nil.
   """
   @spec partition_pages_to_rebuild([module], CallGraph.t() | nil, T.opts()) ::
           {[module], [{module, map}]}
@@ -3641,21 +3627,12 @@ defmodule Hologram.Compiler do
         )
       end
 
-    {moved_pages, unmoved_pages, reach_by_page} =
+    {moved_pages, still_kept_pages} =
       if opts[:relist_all?] do
         relist_kept_pages(kept_pages, call_graph, opts[:page_mfas_plt], opts[:gate])
       else
-        {[], kept_pages, %{}}
+        {[], kept_pages}
       end
-
-    {reflection_changed_pages, still_kept_pages} =
-      partition_reflection_changed_pages(
-        unmoved_pages,
-        call_graph,
-        opts[:gate],
-        Keyword.get(opts, :impl_reaching_modules, MapSet.new()),
-        reach_by_page
-      )
 
     {copy_changed_pages, copy_unchanged_pages} =
       partition_copy_changed_pages(still_kept_pages, opts[:mfa_sets], opts[:waiting_graph])
@@ -3670,7 +3647,6 @@ defmodule Hologram.Compiler do
       Enum.concat([
         pages_to_rebuild,
         moved_pages,
-        reflection_changed_pages,
         copy_changed_pages,
         atom_list_changed_pages
       ])
@@ -4833,27 +4809,6 @@ defmodule Hologram.Compiler do
 
   defp collect_property_names(_value, _ucp?, acc), do: acc
 
-  # Takes what the given kept pages reach from the given reach by page, or lists it with the gate for a
-  # page not there, and returns by page the impl modules of now (see CallGraph.list_page_reach/5), or
-  # :moved when the page's reflection functions aren't the ones its state recorded. With no page to
-  # list the graph isn't read.
-  defp check_reflection_mfas(kept_pages, call_graph, gate, reach_by_page) do
-    newly_listed_reach_by_page =
-      kept_pages
-      |> Enum.map(fn {page_module, _page_state} -> page_module end)
-      |> Enum.reject(&is_map_key(reach_by_page, &1))
-      |> list_bundle_reach_by_page(call_graph, gate: gate)
-      |> Map.new()
-
-    Map.new(kept_pages, fn {page_module, page_state} ->
-      reach = reach_by_page[page_module] || newly_listed_reach_by_page[page_module]
-
-      if list_reflection_mfas(reach.mfas) == page_state.reflection_mfas,
-        do: {page_module, reach.impl_modules},
-        else: {page_module, :moved}
-    end)
-  end
-
   # The formats of the given entity type's attributes that the client's model holds (see
   # render_constraints/2).
   defp client_formats(entity_type) do
@@ -5972,7 +5927,10 @@ defmodule Hologram.Compiler do
 
   defp keep_protocol_dispatcher_function_def?(_function_def, _dropped_impls), do: true
 
-  # nil when the page must be rebuilt, its kept state otherwise.
+  # nil when the page must be rebuilt, its kept state otherwise. The struct types that the server
+  # callbacks of the page's components name are among the ones it can hold, so an edit that reaches a
+  # component's module can change its reflection functions. The page's modules don't tell of a
+  # component whose client functions are all in the runtime.
   defp keepable_page_state(
          pages_plt,
          page_module,
@@ -5984,6 +5942,7 @@ defmodule Hologram.Compiler do
     with false <- MapSet.member?(pending_pages, page_module),
          {:ok, page_state} <- PLT.get(pages_plt, page_module),
          true <- MapSet.disjoint?(page_state.modules, reaching_modules),
+         true <- MapSet.disjoint?(page_state.component_modules, reaching_modules),
          false <- js_inputs_changed?(page_state.bundle_info.js_inputs, js_fingerprints),
          true <- usable_bundle?(page_state.bundle_info, static_dir) do
       page_state
@@ -6547,57 +6506,6 @@ defmodule Hologram.Compiler do
       Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
 
     {changed_page_modules, unchanged_pages}
-  end
-
-  # The kept pages whose reflection functions aren't the ones their state recorded, and the rest with
-  # their states, which take the impl modules and the digest of now when the page was checked. A page
-  # listed already, in the given reach by page, isn't listed again. See the `:impl_reaching_modules`
-  # option of partition_pages_to_rebuild/3 for which pages are checked.
-  defp partition_reflection_changed_pages(kept_pages, call_graph, gate, _modules, _reach_by_page)
-       when call_graph == nil or gate == nil do
-    {[], kept_pages}
-  end
-
-  defp partition_reflection_changed_pages(
-         kept_pages,
-         call_graph,
-         gate,
-         impl_reaching_modules,
-         reach_by_page
-       ) do
-    digest = impl_inputs_digest(gate)
-
-    # What the gate reads for a page can grow with neither the digest nor an edit near the page
-    # telling so: a protocol the runtime stops calling joins the pages graph. The pages are relisted
-    # then, so every page listed already is checked.
-    checked_pages =
-      Enum.filter(kept_pages, fn {page_module, page_state} ->
-        is_map_key(reach_by_page, page_module) or
-          page_state.impl_inputs_digest != digest or
-          not MapSet.disjoint?(page_state.modules, impl_reaching_modules) or
-          not MapSet.disjoint?(page_state.impl_modules, impl_reaching_modules)
-      end)
-
-    impl_modules_by_page =
-      check_reflection_mfas(checked_pages, call_graph, gate, reach_by_page)
-
-    {changed_pages, unchanged_pages} =
-      Enum.split_with(kept_pages, fn {page_module, _page_state} ->
-        impl_modules_by_page[page_module] == :moved
-      end)
-
-    refreshed_pages =
-      Enum.map(unchanged_pages, fn {page_module, page_state} ->
-        case impl_modules_by_page do
-          %{^page_module => impl_modules} ->
-            {page_module, %{page_state | impl_inputs_digest: digest, impl_modules: impl_modules}}
-
-          _no_check ->
-            {page_module, page_state}
-        end
-      end)
-
-    {Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end), refreshed_pages}
   end
 
   # A compiled module is read. Any other beam is checked against its entry's mtime and size first:
@@ -7210,26 +7118,31 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The kept pages whose MFAs moved, the ones whose MFAs are unchanged, with their states, and what
-  # every kept page reaches as listed now. A page's MFAs as its bundle was built from them are read
-  # from the page MFAs PLT. A page with no list there counts as moved: its state was loaded from the
-  # compile state dump, which does not hold the lists (see
-  # Hologram.Compiler.Cache.dump_compile_state/2).
+  # The kept pages whose MFAs or component modules moved, and the ones where both are unchanged, with
+  # their states. A page's MFAs as its bundle was built from them are read from the page MFAs PLT. A
+  # page with no list there counts as moved: its state was loaded from the compile state dump, which
+  # does not hold the lists (see Hologram.Compiler.Cache.dump_compile_state/2). The component modules
+  # can move while the MFAs stay, when a function that names a component leaves the runtime and the
+  # component's own functions don't. Its state would miss that component, and a later edit of the
+  # component's server code would leave the bundle stale.
   defp relist_kept_pages(kept_pages, call_graph, page_mfas_plt, gate) do
-    reach_by_kept_page =
+    reach_by_page =
       kept_pages
       |> Enum.map(fn {page_module, _page_state} -> page_module end)
       |> list_bundle_reach_by_page(call_graph, gate: gate)
       |> Map.new()
 
     {changed_pages, unchanged_pages} =
-      Enum.split_with(kept_pages, fn {page_module, _page_state} ->
-        PLT.get(page_mfas_plt, page_module) != {:ok, reach_by_kept_page[page_module].mfas}
+      Enum.split_with(kept_pages, fn {page_module, page_state} ->
+        reach = reach_by_page[page_module]
+
+        PLT.get(page_mfas_plt, page_module) != {:ok, reach.mfas} or
+          page_state.component_modules != reach.component_modules
       end)
 
     moved_pages = Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
 
-    {moved_pages, unchanged_pages, reach_by_kept_page}
+    {moved_pages, unchanged_pages}
   end
 
   # TODO: Drop the umbrella? param and resolve the beam path with :code.which/1

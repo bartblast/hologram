@@ -9254,6 +9254,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert gated_reach.types == ungated_reach.types
     end
 
+    test "lists the page and its components, the ones whose functions the runtime holds included" do
+      {call_graph, gate} = reach_gate([], [{ReachTest.Named, :template, 0}], [])
+
+      reach =
+        call_graph
+        |> CallGraph.get_graph()
+        |> list_page_reach(
+          ReachTest.Page,
+          PLT.start(),
+          CallGraph.module_info_plt(call_graph),
+          gate: gate
+        )
+
+      assert reach.component_modules ==
+               MapSet.new([ReachTest.Layout, ReachTest.Named, ReachTest.Page])
+
+      refute {ReachTest.Named, :template, 0} in reach.mfas
+    end
+
     test "lists the implementation for a type the page holds and what it reaches" do
       modules = reach_gate_impl_modules([], [])
 

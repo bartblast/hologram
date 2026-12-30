@@ -59,6 +59,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # What one walk of a page lists (see list_page_reach/5).
   @type page_reach :: %{
+          required(:component_modules) => MapSet.t(module),
           required(:impl_modules) => MapSet.t(module),
           required(:mfas) => [mfa],
           required(:types) => [module],
@@ -2601,6 +2602,9 @@ defmodule Hologram.Compiler.CallGraph do
       the page's entry MFAs and the client code of the components its templatables' server callbacks
       reference. That code can build a struct of such a type on the client, where nothing announces
       it. A type only the server callbacks name is not among them.
+    * `:component_modules` - the page itself and the components whose server callbacks it counts as
+      its own: the ones its client code reaches and the ones those callbacks name. A component whose
+      client functions the runtime holds is among them, though none of its functions is in `:mfas`.
     * `:impl_modules` - the modules of the code beyond the page's own reach that runs on its values:
       the implementations for the struct types the page can hold, the `message/1` of the exceptions
       among those types when the page asks for it, and what those reach, the protocols they call
@@ -2625,6 +2629,7 @@ defmodule Hologram.Compiler.CallGraph do
     page_mfas = finalize_reachable_mfas(graph, walk.page_state, module_info_plt)
 
     reach = %{
+      component_modules: MapSet.new(walk.templatables),
       impl_modules: gate_impl_modules(walk),
       mfas: bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, opts[:gate]),
       types: chunk_types(walk.client_state)
@@ -5293,11 +5298,9 @@ defmodule Hologram.Compiler.CallGraph do
     # walk: a page that calls the protocol depends only on the implementations for its own types.
     # Its page state holds the ones for built-in types, and the data layer's kept reach the ones for
     # struct types (see list_page_impl_mfas/6), so the pages an edited implementation affects are
-    # found by that intersection rather than through the dispatch edges. The reflection functions an
-    # edited implementation opens or closes are found by one too, with the modules the page state
-    # holds of the gate's walk (see list_page_reach/5). What an implementation changes in its
-    # protocol's callers, which functions wait for a task and which waiting copies a page holds, is
-    # found apart from this walk (see async_changed_modules/3 in the compile task and
+    # found by that intersection rather than through the dispatch edges. What an implementation changes
+    # in its protocol's callers, which functions wait for a task and which waiting copies a page holds,
+    # is found apart from this walk (see async_changed_modules/3 in the compile task and
     # Hologram.Compiler.partition_pages_to_rebuild/3). Editing a protocol module itself still reaches
     # its callers, since the target modules are unioned back in.
     |> Enum.reject(protocol_function_mfa?)

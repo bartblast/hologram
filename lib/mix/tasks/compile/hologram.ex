@@ -983,7 +983,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       {pages_to_rebuild, kept_pages} =
         Compiler.partition_pages_to_rebuild(page_modules, call_graph_for_pages,
           gate: gate,
-          impl_reaching_modules: impl_reaching_modules,
           js_fingerprints: js_fingerprints,
           list_atoms?: list_atoms?,
           mfa_sets: mfa_sets,
@@ -1211,7 +1210,6 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
       keep_runtime_state(cache.runtime, runtime_entry_files_info, runtime_dynamic_calls)
-      keep_page_states(kept_pages, cache.pages_plt)
 
       # The after picture, for the first compile in the next VM: the bundles on disk, what they were
       # built from, and the pages this compile is about to build, pending. Written before the before
@@ -1749,6 +1747,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     batch = %{
       chunk_types_by_page: list_batch_chunk_types(batch_reach_by_page, context),
+      component_modules_by_page:
+        Map.new(batch_reach_by_page, fn {page_module, reach} ->
+          {page_module, reach.component_modules}
+        end),
       impl_modules_by_page:
         Map.new(batch_reach_by_page, fn {page_module, reach} ->
           {page_module, reach.impl_modules}
@@ -2001,10 +2003,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     )
   end
 
-  # The modules whose edit can move what is read of a page through the implementations it can enter,
-  # by the data layer and by the dynamic call gate: the ones reaching the edit, and the protocols of
-  # the new implementations (see list_new_impls/4), since a page dispatching one of those can enter
-  # the implementation, and no page's read holds it yet.
+  # The modules whose edit can move what the data layer reads of a page through the implementations it
+  # can enter: the ones reaching the edit, and the protocols of the new implementations (see
+  # list_new_impls/4), since a page dispatching one of those can enter the implementation, and no
+  # page's read holds it yet.
   defp impl_reaching_modules(reaching_modules, new_impls, module_info_plt) do
     new_impls
     |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
@@ -2332,6 +2334,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         page_state = %{
           bundle_info: bundle_info,
           chunk_types: batch.chunk_types_by_page[page_module],
+          component_modules: batch.component_modules_by_page[page_module],
           impl_inputs_digest: context.impl_inputs_digest,
           impl_modules: batch.impl_modules_by_page[page_module],
           lists_atoms?: context.list_atoms? or looks_up_atoms?,
@@ -2445,17 +2448,6 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The batch that builds the rest records them next to the kept ones.
   defp keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis) do
     put_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
-  end
-
-  # The states of the kept pages the partition refreshed (see
-  # Hologram.Compiler.partition_pages_to_rebuild/3). The others aren't put again, since a put makes the
-  # compile state dump be written.
-  defp keep_page_states(kept_pages, pages_plt) do
-    Enum.each(kept_pages, fn {page_module, page_state} ->
-      if PLT.get(pages_plt, page_module) != {:ok, page_state} do
-        Cache.put_page_state(page_module, page_state)
-      end
-    end)
   end
 
   # The runtime bundle carries the functions every page leaves out, so it is rebuilt when its MFAs,
@@ -3154,11 +3146,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       not Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app())
   end
 
-  # The page callers of the exposed runtime functions and the callers of Exception.message/1 are left
-  # out: a page whose reach gains or loses one had a module it reaches edited, and is rebuilt for
-  # that, or one only an implementation it can enter reaches, and is checked for that (see the
-  # :impl_reaching_modules option of Hologram.Compiler.partition_pages_to_rebuild/3). A page that does
-  # not reach it lists the same MFAs either way.
+  # The page callers of the exposed runtime functions are left out: one opens functions only for a page
+  # that has it in its own reach. The page starts or stops reaching it through an edit on a path from
+  # the page's code, which reaches a module the page records, so the page is rebuilt then. A page that
+  # doesn't reach it lists the same MFAs either way. The struct implementations the runtime dispatches
+  # and the callers of Exception.message/1 are left out too: the code they lead to opens no function
+  # in a page's bundle.
   defp runtime_dynamic_calls_changed?(kept_runtime, runtime_dynamic_calls) do
     keys = [:exposed, :indirect_calls, :open]
 

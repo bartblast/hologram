@@ -115,10 +115,12 @@ defmodule Hologram.Compiler.Cache do
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
   # code makes regex patterns, :regex_compiler when it compiles one from a string, and
-  # :runtime_atoms when it looks up atoms. The waiting MFAs are the page's async MFAs, and the
-  # reached copies the copy MFAs of the page's modules that they reached in the waiting graph the
-  # page was built with (see Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the
-  # ones the dynamic call gate read for the page beyond its own reach (see
+  # :runtime_atoms when it looks up atoms. The component modules are the page and its components,
+  # the ones the runtime holds included (see Hologram.Compiler.CallGraph.list_page_reach/5). The
+  # waiting MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules
+  # that they reached in the waiting graph the page was built with (see
+  # Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the ones the dynamic call gate
+  # read for the page beyond its own reach (see
   # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
   # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are
   # the reflection functions among the page's MFAs, which an edit of those modules can change. The
@@ -129,6 +131,7 @@ defmodule Hologram.Compiler.Cache do
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],
+          component_modules: MapSet.t(module),
           impl_inputs_digest: String.t(),
           impl_modules: MapSet.t(module),
           lists_atoms?: boolean,
@@ -412,11 +415,6 @@ defmodule Hologram.Compiler.Cache do
     {:reply, :ok, new_state}
   end
 
-  def handle_call({:put_page_state, page_module, page_state}, _from, state) do
-    PLT.put(state.pages_plt, page_module, page_state)
-    {:reply, :ok, %{state | compile_state_changed?: true}}
-  end
-
   def handle_call({:put_pending_pages, page_modules}, _from, state) do
     {:reply, :ok, put_dumped_field(state, :pending_pages, MapSet.new(page_modules))}
   end
@@ -594,17 +592,6 @@ defmodule Hologram.Compiler.Cache do
   @spec put_page(module, page_state, [mfa]) :: :ok
   def put_page(page_module, page_state, mfas) do
     GenServer.call(server(), {:put_page, page_module, page_state, mfas})
-  end
-
-  @doc """
-  Keeps the given state of a page whose bundle is kept, in place of the one kept before, and leaves
-  its MFA list as it is. For a compile that finds the page's bundle still right though what is
-  recorded next to it moved (see `Hologram.Compiler.partition_pages_to_rebuild/3`). The bundle info
-  must be the kept one: the paths of the files the bundle read are not taken again.
-  """
-  @spec put_page_state(module, page_state) :: :ok
-  def put_page_state(page_module, page_state) do
-    GenServer.call(server(), {:put_page_state, page_module, page_state})
   end
 
   @doc """

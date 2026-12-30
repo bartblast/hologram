@@ -9409,6 +9409,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         assert Enum.sort(Map.keys(page_state)) == [
                  :bundle_info,
                  :chunk_types,
+                 :component_modules,
                  :impl_inputs_digest,
                  :impl_modules,
                  :lists_atoms?,
@@ -10822,11 +10823,38 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert PLT.get(cache_state().page_mfas_plt, @reflection_closed_page) == {:ok, mfas}
     end
 
-    test "keeps the state of no page when the edit reaches no page", %{opts: opts} do
-      run(opts)
-      fake_edit(@unreached_module)
+    # The edit adds an action that calls __changeset__/0 on a module it reads from state.
+    test "rebuilds a page when an edit of its client code opens a reflection function", %{
+      opts: opts
+    } do
+      mfa = {@reflection_schema, :__changeset__, 0}
+      beam_path = :code.which(@reflection_closed_page)
 
-      assert count_calls({Cache, :put_page_state, 2}, fn -> run(opts) end) == 0
+      action_source = """
+        def action(:reflect, _params, component) do
+          ecto_schema = component.state.ecto_schema
+          put_state(component, :ecto_schema, ecto_schema.__changeset__())
+        end
+
+        def template do
+      """
+
+      edited_source =
+        @reflection_closed_page.module_info(:compile)[:source]
+        |> File.read!()
+        |> String.replace("  def template do\n", action_source)
+
+      run_rebuilding(opts, [@reflection_closed_page])
+
+      refute mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_closed_page)
+
+      remove_beam(@reflection_closed_page)
+      File.write!(beam_path, compile_module(edited_source))
+      reload_beam(@reflection_closed_page)
+      report_compiled(@reflection_closed_page)
+
+      assert @reflection_closed_page in run_recording_built(opts)
+      assert mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_closed_page)
     end
 
     # Kernel.struct!/2, a runtime function, calls __struct__/1 on its parameter. A struct's struct
@@ -12097,6 +12125,190 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert list_changed_bundles(removed_record, initial_record) == []
 
       put_page.("params.schema.__changeset__()")
+      assert list_changed_bundles(added_record, build_from_scratch(page_opts)) == []
+    end
+
+    # The broadcast puts the component's client functions in the runtime bundle, so the page's bundle
+    # has none of them. The component's init/3 calls the helper, which only runs on the server.
+    @tag timeout: 600_000
+    test "change the reflection functions of a page when server code of a component in the runtime starts or stops naming a schema",
+         %{opts: opts} do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      put_helper = fn code ->
+        edit_incremental_source(IncrementalBuild.AddedHelper, """
+        defmodule Hologram.Test.IncrementalBuild.AddedHelper do
+          def text, do: #{code}
+        end
+        """)
+      end
+
+      put_helper.(~s'"added"')
+
+      edit_incremental_source(IncrementalBuild.BroadcastComponent, """
+      defmodule Hologram.Test.IncrementalBuild.BroadcastComponent do
+        use Hologram.Component
+
+        def init(_props, component, _server) do
+          put_state(component, :value, Hologram.Test.IncrementalBuild.AddedHelper.text())
+        end
+
+        def template do
+          ~HOLO"broadcast"
+        end
+      end
+      """)
+
+      edit_incremental_source(IncrementalBuild.WaitingPage, """
+      defmodule Hologram.Test.IncrementalBuild.WaitingPage do
+        use Hologram.Page
+
+        route "/hologram-test-incremental-build-waitingpage"
+
+        layout Hologram.Test.IncrementalBuild.Layout
+
+        def init(_params, component, _server) do
+          put_state(component, :module, Hologram.Test.IncrementalBuild.BroadcastComponent)
+        end
+
+        def template do
+          ~HOLO"page"
+        end
+
+        def action(:show, params, component) do
+          put_state(component, :value, params.schema.__changeset__())
+        end
+      end
+      """)
+
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+      page_key = {:page, IncrementalBuild.WaitingPage}
+      mfa = {@reflection_schema, :__changeset__, 0}
+      schema_code = inspect(@reflection_schema)
+
+      initial_record = build_from_scratch(page_opts)
+      refute mfa in initial_record.mfas_by_bundle[page_key]
+
+      refute Enum.any?(initial_record.mfas_by_bundle[page_key], fn {module, _function, _arity} ->
+               module == IncrementalBuild.BroadcastComponent
+             end)
+
+      put_helper.(schema_code)
+      added_record = build_incrementally(page_opts)
+      assert mfa in added_record.mfas_by_bundle[page_key]
+
+      put_helper.(~s'"added"')
+      removed_record = build_incrementally(page_opts)
+      refute mfa in removed_record.mfas_by_bundle[page_key]
+      assert list_changed_bundles(removed_record, initial_record) == []
+
+      put_helper.(schema_code)
+      assert list_changed_bundles(added_record, build_from_scratch(page_opts)) == []
+    end
+
+    # The runtime holds the function that names the component, so the page doesn't count the component
+    # as its own. When the function leaves the runtime, the page does, with the same functions in its
+    # bundle: the runtime still holds the component's, since a broadcast names it too. The edit after
+    # that only touches server code the component calls.
+    @tag timeout: 600_000
+    test "change the reflection functions of a page after a function that names a component leaves the runtime",
+         %{opts: opts} do
+      on_exit(fn ->
+        unload(IncrementalBuild.NamedComponent)
+        unload(IncrementalBuild.NamingHelper)
+        unload(IncrementalBuild.WaitingPage)
+      end)
+
+      edit_incremental_source(IncrementalBuild.NamedComponent, """
+      defmodule Hologram.Test.IncrementalBuild.NamedComponent do
+        use Hologram.Component
+
+        def init(_props, component, _server) do
+          put_state(component, :value, Hologram.Test.IncrementalBuild.AddedHelper.text())
+        end
+
+        def template do
+          ~HOLO"named"
+        end
+      end
+      """)
+
+      edit_incremental_source(IncrementalBuild.NamingHelper, """
+      defmodule Hologram.Test.IncrementalBuild.NamingHelper do
+        def component, do: Hologram.Test.IncrementalBuild.NamedComponent
+      end
+      """)
+
+      edit_incremental_source(
+        IncrementalBuild.BroadcastComponent,
+        broadcast_component_source("{Hologram.Test.IncrementalBuild.NamingHelper.component()}")
+      )
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, """
+      defmodule Hologram.Test.IncrementalBuild.Broadcaster do
+        alias Hologram.Test.IncrementalBuild.BroadcastComponent
+        alias Hologram.Test.IncrementalBuild.NamedComponent
+
+        def notify do
+          Hologram.Realtime.broadcast_action(:channel, :show, %{
+            component: BroadcastComponent,
+            other_component: NamedComponent
+          })
+        end
+      end
+      """)
+
+      edit_incremental_source(IncrementalBuild.WaitingPage, """
+      defmodule Hologram.Test.IncrementalBuild.WaitingPage do
+        use Hologram.Page
+
+        route "/hologram-test-incremental-build-waitingpage"
+
+        layout Hologram.Test.IncrementalBuild.Layout
+
+        def init(_params, component, _server) do
+          put_state(component, :module, Hologram.Test.IncrementalBuild.NamingHelper.component())
+        end
+
+        def template do
+          ~HOLO"page"
+        end
+
+        def action(:show, params, component) do
+          put_state(component, :value, params.schema.__changeset__())
+        end
+      end
+      """)
+
+      page_opts = Keyword.put(opts, :page_modules, [IncrementalBuild.WaitingPage])
+      page_key = {:page, IncrementalBuild.WaitingPage}
+      component_mfa = {IncrementalBuild.NamedComponent, :template, 0}
+      helper_mfa = {IncrementalBuild.NamingHelper, :component, 0}
+      schema_mfa = {@reflection_schema, :__changeset__, 0}
+
+      initial_record = build_from_scratch(page_opts)
+      assert component_mfa in initial_record.mfas_by_bundle.runtime
+      assert helper_mfa in initial_record.mfas_by_bundle.runtime
+      refute schema_mfa in initial_record.mfas_by_bundle[page_key]
+
+      edit_incremental_source(
+        IncrementalBuild.BroadcastComponent,
+        broadcast_component_source("broadcast")
+      )
+
+      left_record = build_incrementally(page_opts)
+      assert component_mfa in left_record.mfas_by_bundle.runtime
+      refute helper_mfa in left_record.mfas_by_bundle.runtime
+      assert left_record.mfas_by_bundle[page_key] == initial_record.mfas_by_bundle[page_key]
+
+      edit_incremental_source(IncrementalBuild.AddedHelper, """
+      defmodule Hologram.Test.IncrementalBuild.AddedHelper do
+        def text, do: #{inspect(@reflection_schema)}
+      end
+      """)
+
+      added_record = build_incrementally(page_opts)
+      assert schema_mfa in added_record.mfas_by_bundle[page_key]
       assert list_changed_bundles(added_record, build_from_scratch(page_opts)) == []
     end
 
