@@ -2023,7 +2023,8 @@ defmodule Hologram.Controller do
     self_echoes = Realtime.get_self_echoes(final_server_struct, kept_sub_keys)
 
     result = %{
-      chunk_digests: page_chunk_digests(page_module, state_chunk_digests, self_echoes),
+      chunk_digests:
+        page_chunk_digests(page_module, mount_data.page_params, state_chunk_digests, self_echoes),
       component_registry: component_registry,
       mount_data: mount_data,
       page_module: page_module,
@@ -2629,10 +2630,12 @@ defmodule Hologram.Controller do
   end
 
   # The chunks a rendered page needs before it mounts: the ones it preloads for the struct types
-  # its client code names, the ones its state needs, and the ones its self echoes need.
-  defp page_chunk_digests(page_module, state_chunk_digests, self_echoes) do
+  # its client code names, the ones its params need, the ones its state needs, and the ones its self
+  # echoes need. An error page's params are its own: no client code can read the requested page's.
+  defp page_chunk_digests(page_module, page_params, state_chunk_digests, self_echoes) do
     [
       ChunkRegistry.lookup_page(page_module),
+      ChunkRegistry.lookup_term(page_params),
       state_chunk_digests,
       ChunkRegistry.lookup_term(self_echoes)
     ]
