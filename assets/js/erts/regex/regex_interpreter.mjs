@@ -65,6 +65,7 @@ const GROUP_TYPES = new Set([
 // in the same way. PCRE2 repeats them without a group.
 const SINGLE_CHARACTER_TYPES = new Set([
   "class",
+  "classOperation",
   "dot",
   "graphemeCluster",
   "literal",
@@ -143,6 +144,10 @@ const countGroups = ({branches, content, item, items, max, min, mode}) => {
 
   return count * copyCount + wrapperCount + (mode === "possessive" ? 1 : 0);
 };
+
+// Returns the items of all the classes in an extended class.
+const listOperandItems = ({items, operands}) =>
+  items ?? operands.flatMap(listOperandItems);
 
 // Returns true when the predicate holds for the node or for one inside it.
 const hasNode = (node, predicate) => {
@@ -799,6 +804,24 @@ export default class RegexInterpreter {
         : !(byte >= 0x0a && byte <= 0x0d) && byte !== 0x85;
     }
 
+    // PCRE2 compiles an extended class without properties to a table of the first 256 characters
+    if (node.type === "classOperation") {
+      const isTable =
+        !isWide &&
+        listOperandItems(node).every(
+          (item) =>
+            item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
+        );
+
+      if (!isTable) return false;
+
+      return byte === null
+        ? !Array.from({length: 256}).every((_item, codePoint) =>
+            $.#classOperationMatches(node, codePoint, state),
+          )
+        : $.#characterMatchEnd(node, state, position) === null;
+    }
+
     if (node.type !== "class" && node.type !== "shorthand") return false;
 
     const isClass = node.type === "class";
@@ -916,6 +939,10 @@ export default class RegexInterpreter {
           (state.caseless ||
             !isTorn(position) ||
             !$.#isOneCharacterClass(node));
+        break;
+
+      case "classOperation":
+        matches = $.#classOperationMatches(node, codePoint, state);
         break;
 
       case "dot":
@@ -1102,6 +1129,40 @@ export default class RegexInterpreter {
     }
 
     return true;
+  }
+
+  // Returns whether an operand of an extended class, a class or another operation, matches
+  // the code point. Each class applies its own negation and case folding, then the
+  // operators combine the results.
+  static #classOperandMatches(node, codePoint, state) {
+    return node.type === "class"
+      ? $.#classMatches(node, codePoint, state) !== node.negated
+      : $.#classOperationMatches(node, codePoint, state);
+  }
+
+  static #classOperationMatches({operands, operator}, codePoint, state) {
+    const matches = (operand) =>
+      $.#classOperandMatches(operand, codePoint, state);
+
+    const [first, second] = operands;
+
+    switch (operator) {
+      case "and":
+        return operands.every(matches);
+
+      case "not":
+        return !matches(first);
+
+      // An "or" can have a single operand
+      case "or":
+        return operands.some(matches);
+
+      case "subtract":
+        return matches(first) && !matches(second);
+
+      case "xor":
+        return matches(first) !== matches(second);
+    }
   }
 
   // Returns the end of the extended grapheme cluster that starts at the position,
@@ -1862,7 +1923,8 @@ export default class RegexInterpreter {
 
       // At its first position a greedy repeat goes on in the same frame, unless it
       // repeats a class
-      return item.type === "class" && !$.#hasOneCharacter(item)
+      return item.type === "classOperation" ||
+        (item.type === "class" && !$.#hasOneCharacter(item))
         ? $.#continueInFrame(state, end, continuation)
         : $.#continueAt(state, end, continuation);
     };

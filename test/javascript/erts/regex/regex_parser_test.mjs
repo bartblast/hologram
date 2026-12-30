@@ -3665,6 +3665,479 @@ describe("RegexParser", () => {
       });
     });
 
+    describe("extended character classes", () => {
+      const cls = (items, negated = false) => ({
+        type: "class",
+        negated: negated,
+        items: items,
+      });
+
+      const op = (operator, ...operands) => ({
+        type: "classOperation",
+        operator: operator,
+        operands: operands,
+      });
+
+      const a = cls([lit("a")]);
+      const b = cls([lit("b")]);
+      const c = cls([lit("c")]);
+
+      const digit = {type: "shorthand", letter: "d", negated: false};
+      const posixDigit = {type: "posixClass", name: "digit", negated: false};
+
+      const assertParsed = (source, expected, opts = {}) =>
+        assert.deepStrictEqual(RegexParser.parse(source, opts), expected);
+
+      const nested = (depth, operand) =>
+        `(?[${"(".repeat(depth)}${operand}${")".repeat(depth)}])`;
+
+      describe("operators", () => {
+        it("parses each binary operator", () => {
+          assertParsed("(?[ [a] + [b] ])", op("or", a, b));
+          assertParsed("(?[ [a] | [b] ])", op("or", a, b));
+          assertParsed("(?[ [a] & [b] ])", op("and", a, b));
+          assertParsed("(?[ [a] - [b] ])", op("subtract", a, b));
+          assertParsed("(?[ [a] ^ [b] ])", op("xor", a, b));
+        });
+
+        it("parses !", () => {
+          assertParsed("(?[ ![a] ])", op("not", a));
+          assertParsed("(?[ !\\d ])", op("not", cls([digit])));
+          assertParsed("(?[ ! ! [a] ])", op("not", op("not", a)));
+        });
+
+        it("keeps at most two ! operators in a row", () => {
+          assertParsed("(?[ !!![a] ])", op("not", a));
+          assertParsed("(?[ !!!![a] ])", op("not", op("not", a)));
+
+          assertParsed(`(?[ ${"!".repeat(50001)}[a] ])`, op("not", a));
+        });
+
+        it("binds ! tighter than &", () => {
+          assertParsed("(?[ ![a] & [b] ])", op("and", op("not", a), b));
+          assertParsed("(?[ [a] & ![b] ])", op("and", a, op("not", b)));
+        });
+
+        it("binds & tighter than the other binary operators", () => {
+          for (const [char, operator] of [
+            ["+", "or"],
+            ["|", "or"],
+            ["-", "subtract"],
+            ["^", "xor"],
+          ]) {
+            assertParsed(
+              `(?[ [a] ${char} [b] & [c] ])`,
+              op(operator, a, op("and", b, c)),
+            );
+
+            assertParsed(
+              `(?[ [a] & [b] ${char} [c] ])`,
+              op(operator, op("and", a, b), c),
+            );
+          }
+        });
+
+        it("groups operators of one level from the left", () => {
+          assertParsed(
+            "(?[ [a] - [b] + [c] ])",
+            op("or", op("subtract", a, b), c),
+          );
+
+          assertParsed("(?[ [a] | [b] ^ [c] ])", op("xor", op("or", a, b), c));
+
+          assertParsed("(?[ [a] & [b] & [c] ])", op("and", op("and", a, b), c));
+        });
+
+        it("groups operators by parentheses", () => {
+          assertParsed(
+            "(?[ [a] - ([b] + [c]) ])",
+            op("subtract", a, op("or", b, c)),
+          );
+
+          assertParsed("(?[ !([a] + [b]) ])", op("not", op("or", a, b)));
+        });
+      });
+
+      describe("operands", () => {
+        it("parses a single operand without brackets as an ordinary class", () => {
+          assertParsed("(?[ \\d ])", cls([digit]));
+          assertParsed("(?[\\n])", cls([lit("\n")]));
+          assertParsed("(?[ \\b ])", cls([lit("\b")]));
+          assertParsed("(?[ \\x{41} ])", cls([lit("A")]));
+          assertParsed("(?[ \\] ])", cls([lit("]")]));
+          assertParsed("(?[ [:digit:] ])", cls([posixDigit]));
+
+          assertParsed(
+            "(?[ [:^digit:] ])",
+            cls([{type: "posixClass", name: "digit", negated: true}]),
+          );
+
+          assertParsed(
+            "(?[ \\P{Lu} ])",
+            cls([{type: "unicodeProperty", name: "Lu", negated: true}]),
+          );
+        });
+
+        it("parses a single operand in brackets as a union of one operand", () => {
+          assertParsed("(?[[a]])", op("or", a));
+          assertParsed("(?[ [^a] ])", op("or", cls([lit("a")], true)));
+          assertParsed("(?[ (\\d) ])", op("or", cls([digit])));
+          assertParsed("(?[ (([a])) ])", op("or", a));
+        });
+
+        it("makes no node for parentheses", () => {
+          assertParsed("(?[ ([a] + [b]) ])", op("or", a, b));
+          assertParsed("(?[ [a] + ([b]) ])", op("or", a, b));
+        });
+
+        it("parses operands without brackets in an operation", () => {
+          assertParsed(
+            "(?[ [:digit:] - \\n & \\d ])",
+            op(
+              "subtract",
+              cls([posixDigit]),
+              op("and", cls([lit("\n")]), cls([digit])),
+            ),
+          );
+        });
+
+        it("parses the start of a bracketed class like in an ordinary one", () => {
+          assertParsed("(?[ []] ])", op("or", cls([lit("]")])));
+          assertParsed(
+            "(?[ [^]a] ])",
+            op("or", cls([lit("]"), lit("a")], true)),
+          );
+
+          assertParsed(
+            "(?[ [\\E^\\Q\\E]a] ])",
+            op("or", cls([lit("]"), lit("a")], true)),
+          );
+        });
+
+        it("parses ranges, sets and brackets in a bracketed class", () => {
+          assertParsed("(?[ [a-c] ])", op("or", cls([range("a", "c")])));
+
+          assertParsed(
+            "(?[ [[:digit:]\\d[(+] ])",
+            op("or", cls([posixDigit, digit, lit("["), lit("("), lit("+")])),
+          );
+        });
+      });
+
+      describe("ignored characters", () => {
+        it("skips spaces and tabs between operands", () => {
+          assertParsed("(?[\t [a]\t+ [b] \t])", op("or", a, b));
+          assertParsed("(?[[a]+[b]])", op("or", a, b));
+        });
+
+        it("skips spaces and tabs in a bracketed class", () => {
+          assertParsed("(?[ [ a\t] ])", op("or", a));
+          assertParsed("(?[ [ ^ a ] ])", op("or", cls([lit("a")], true)));
+          assertParsed("(?[ [ ]a ] ])", op("or", cls([lit("]"), lit("a")])));
+          assertParsed("(?[ [a - c] ])", op("or", cls([range("a", "c")])));
+        });
+
+        it("keeps quoted and escaped spaces in a bracketed class", () => {
+          assertParsed("(?[ [\\Q \\E] ])", op("or", cls([lit(" ")])));
+          assertParsed("(?[ [\\ ] ])", op("or", cls([lit(" ")])));
+        });
+
+        it("keeps spaces in an ordinary class after it", () => {
+          assertParsed(
+            "(?[ [a b] ])[ c]",
+            concat(
+              op("or", cls([lit("a"), lit("b")])),
+              cls([lit(" "), lit("c")]),
+            ),
+          );
+        });
+
+        it("skips \\E and empty quotes", () => {
+          assertParsed("(?[\\Q\\E[a]\\E+\\Q\\E\\E[b]\\E])", op("or", a, b));
+        });
+      });
+
+      describe("place in the pattern", () => {
+        it("can be repeated", () => {
+          assertParsed("(?[ [a] ])+", quant(1, null, "greedy", op("or", a)));
+
+          assertParsed(
+            "(?[ [a] + [b] ]){2,3}?",
+            quant(2, 3, "lazy", op("or", a, b)),
+          );
+        });
+
+        it("can come after a condition", () => {
+          const node = RegexParser.parse("(x)?(?(1)(?[ [a] ])|(?[ \\d ]))");
+          const {yes, no} = node.items.at(-1);
+
+          assert.deepStrictEqual(yes, op("or", a));
+          assert.deepStrictEqual(no, cls([digit]));
+        });
+
+        it("can't be a condition", () => {
+          assertRegexParseError(
+            "(?(?[ [a] ])b|c)",
+            "atomic assertion expected after (?( or (?(?C)",
+            3,
+          );
+        });
+
+        it("has a length of one character in a lookbehind", () => {
+          assertParsed("(?<=(?[ [a] + [b] ]))", {
+            type: "lookaround",
+            direction: "behind",
+            negated: false,
+            atomic: true,
+            content: op("or", a, b),
+            lengths: [1],
+          });
+        });
+
+        it("counts no option block", () => {
+          // PCRE2 allows 375 of them open at the same time
+          const node = RegexParser.parse("(?[ [a] ])".repeat(400));
+
+          assert.equal(node.items.length, 400);
+        });
+      });
+
+      describe("passes after the parser", () => {
+        const singleByte = {type: "singleByte"};
+
+        const allCharacters = (to) => cls([{type: "range", from: 0, to: to}]);
+
+        // After \C on a 3-byte character such a class takes the rest of it
+        it("replaces an operation that matches everything with a class of all characters", () => {
+          assertParsed(
+            "\\C(?[ [^a] + [a] ])",
+            concat(singleByte, allCharacters(0x10ffff)),
+            {unicode: true},
+          );
+
+          assertParsed(
+            "\\C(?[ [^a] + [a] ])",
+            concat(singleByte, allCharacters(0xff)),
+          );
+        });
+
+        it("replaces it also with (*NO_AUTO_POSSESS)", () => {
+          assertParsed(
+            "(*NO_AUTO_POSSESS)\\C(?[ [^a] + [a] ])",
+            concat(
+              {type: "startOption", name: "NO_AUTO_POSSESS", value: null},
+              singleByte,
+              allCharacters(0x10ffff),
+            ),
+            {unicode: true},
+          );
+        });
+
+        it("keeps an operation that doesn't match everything", () => {
+          assertParsed(
+            "\\C(?[ [^a] + [b] ])",
+            concat(singleByte, op("or", cls([lit("a")], true), b)),
+            {unicode: true},
+          );
+        });
+
+        it("makes a repeat possessive, unless (*NO_AUTO_POSSESS) turns that off", () => {
+          const source = "c(?R)a|(?[ [a] + [b] ])*\\d?";
+
+          const repeatMode = (ast) => {
+            const [repeat] = ast.branches[1].items;
+            assert.deepStrictEqual(repeat.item, op("or", a, b));
+
+            return repeat.mode;
+          };
+
+          const [, alternation] = RegexParser.parse(source).items;
+          assert.equal(repeatMode(alternation), "possessive");
+
+          const {items} = RegexParser.parse(`(*NO_AUTO_POSSESS)(?:${source})`);
+
+          assert.equal(repeatMode(items.at(-1).content), "greedy");
+        });
+      });
+
+      describe("nesting", () => {
+        it("parses up to 15 levels, the outer class included", () => {
+          assertParsed(nested(13, "[a]"), op("or", a));
+          assertParsed(nested(14, "\\d"), op("or", cls([digit])));
+          assertParsed(nested(14, "[:digit:]"), op("or", cls([posixDigit])));
+        });
+
+        it("raises on more", () => {
+          const message = "extended character class nesting is too deep";
+
+          assertRegexParseError(nested(14, "[a]"), message, 17);
+          assertRegexParseError(nested(15, "\\d"), message, 17);
+          assertRegexParseError(`(?[${"(".repeat(15)}`, message, 17);
+        });
+      });
+
+      describe("errors", () => {
+        const assertErrors = (message, cases) => {
+          for (const [source, position, opts] of cases) {
+            assertRegexParseError(source, message, position, opts);
+          }
+        };
+
+        it("raises on an operand without an operator before it", () => {
+          assertErrors(
+            "unexpected expression in extended character class (no preceding operator)",
+            [
+              ["(?[ [a] [b] ])", 9],
+              ["(?[ [a] ([b]) ])", 9],
+              ["(?[ [a] ![b] ])", 9],
+              ["(?[ [a] \\d ])", 10],
+              ["(?[ [a] \\n ])", 10],
+              ["(?[ [a] \\x{41} ])", 14],
+              ["(?[ [a] [:digit:] ])", 17],
+              ["(?[ [a] [:foo:] ])", 15],
+              ["(?[ [a] [.x.] ])", 13],
+              // Comes before the error for the depth
+              [nested(14, "\\d[a]"), 20],
+            ],
+          );
+        });
+
+        it("raises on a binary operator without an operand before it", () => {
+          assertErrors(
+            "unexpected operator in extended character class (no preceding operand)",
+            [
+              ["(?[ + [a] ])", 5],
+              ["(?[ & [a] ])", 5],
+              ["(?[^[a]])", 4],
+              ["(?[ [a] + + [b] ])", 11],
+              ["(?[ [a] && [b] ])", 10],
+              ["(?[ ! - [a] ])", 7],
+              ["(?[ ( | [a]) ])", 7],
+            ],
+          );
+        });
+
+        it("raises on an operator without an operand after it", () => {
+          assertErrors(
+            "expected operand after operator in extended character class",
+            [
+              ["(?[ [a] + ])", 11],
+              ["(?[ [a] & ])", 11],
+              ["(?[ ! ])", 7],
+              ["(?[ [a] + ! ])", 13],
+              ["(?[ ([a] + ) ])", 12],
+            ],
+          );
+        });
+
+        it("raises on an empty class or empty parentheses", () => {
+          assertErrors("empty expression in extended character class", [
+            ["(?[]", 4],
+            ["(?[ ])", 5],
+            ["(?[ () ])", 6],
+          ]);
+        });
+
+        it("raises when no ) follows the final ]", () => {
+          assertErrors(
+            "terminating ] with no following closing parenthesis in (?[...]",
+            [
+              ["(?[ [a] ]", 9],
+              ["(?[ [a] ] )", 9, {extended: true}],
+              ["(?[[a]]])", 7],
+            ],
+          );
+        });
+
+        it("raises on an unexpected character", () => {
+          assertErrors(
+            "unexpected character in (?[...]) extended character class",
+            [
+              ["(?[a])", 4],
+              ["(?[ [a] b ])", 9],
+              ["(?[\n[a]])", 4, {extended: true}],
+              ["(?[ # ])", 5, {extended: true}],
+              ["(?[:alpha:])", 4],
+              ["(?[\\Qa\\E])", 6],
+              ["(?[ [a] \\Qb\\E ])", 11],
+              ["(?[ \\Q ])", 7],
+            ],
+          );
+        });
+
+        it("raises after the whole unexpected character", () => {
+          assertErrors(
+            "unexpected character in (?[...]) extended character class",
+            [
+              ["(?[ \u{1F600} ])", 6, {unicode: true}],
+              ["(?[ \\Q\u{1F600}\\E ])", 8, {unicode: true}],
+            ],
+          );
+        });
+
+        it("raises on brackets that don't match", () => {
+          assertErrors("missing closing parenthesis", [
+            ["(?[ ([a] ])", 9],
+            ["(?[ ( ])", 6],
+            // Comes before the error for the operator
+            ["(?[ ([a] + ])", 11],
+          ]);
+
+          assertErrors("unmatched closing parenthesis", [
+            ["(?[ [a]) ])", 8],
+            ["(?[ ) ])", 5],
+            ["(?[ [a] + ) ])", 11],
+          ]);
+        });
+
+        it("raises when the pattern ends in it", () => {
+          assertErrors("missing terminating ] for character class", [
+            ["(?[", 3],
+            ["(?[ [a", 6],
+            ["(?[ [a]", 7],
+            ["(?[ [a] +", 9],
+            ["(?[ !", 5],
+            ["(?[ \\Q", 6],
+            ["(?[ ( ", 6],
+            ["(?[ ([a]", 8],
+          ]);
+
+          assertErrors("missing closing parenthesis", [["(?[ (", 5]]);
+          assertErrors("\\ at end of pattern", [["(?[ [a] \\", 9]]);
+        });
+
+        it("raises the errors of an escape before the one for a missing operator", () => {
+          assertErrors("escape sequence is invalid in character class", [
+            ["(?[ \\B ])", 6],
+            ["(?[ [a] \\B ])", 10],
+            ["(?[ \\R ])", 6],
+            ["(?[ \\X ])", 6],
+          ]);
+
+          assertErrors("\\N is not supported in a class", [["(?[ \\N ])", 6]]);
+
+          assertErrors("unknown property after \\P or \\p", [
+            ["(?[ [a] \\p{Foo} ])", 15],
+          ]);
+        });
+
+        it("raises on an invalid POSIX class", () => {
+          assertErrors("unknown POSIX class name", [["(?[ [:foo:] ])", 11]]);
+
+          assertErrors("POSIX collating elements are not supported", [
+            ["(?[ [.a.] ])", 9],
+            ["(?[ [=a=] ])", 9],
+          ]);
+        });
+
+        it("raises on an invalid range in a bracketed class", () => {
+          assertErrors("invalid range in character class", [
+            ["(?[ [a-\\d] ])", 9],
+          ]);
+        });
+      });
+    });
+
     describe("extended mode", () => {
       it("ignores whitespace", () => {
         assert.deepEqual(

@@ -192,8 +192,9 @@ const Elixir_String = {
     });
   },
 
-  // TODO: in #2995, let the function this calls wait for a message in pausable code. A port can't
-  // pause, so it can't wait. In an action, the async version of the port awaits a task.
+  // A port can't pause, so a replacement function can't wait for a message here. Pausable code enters
+  // Scheduler.replaceString instead, which lets it wait. In an action, the async version of the port
+  // awaits a task.
   // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
   // Deps: [String.replace/4]
   "replace/3": function (subject, pattern, replacement) {

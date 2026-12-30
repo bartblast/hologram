@@ -27,9 +27,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
-  # The functions that the BEAM implements in C and that can pause the process, with the names of
-  # the scheduler's blocks for them, which pausable code enters instead of calling the ports.
-  @scheduler_blocks %{{:erlang, :hibernate, 3} => "hibernate", {:erlang, :yield, 0} => "yield"}
+  # The hand-ported functions that can pause the process, with the names of the scheduler's blocks for
+  # them, which pausable code enters instead of calling the ports. The BEAM implements the ones of
+  # erlang in C. The others aren't C functions: they call a function that can wait for a message.
+  @scheduler_blocks %{
+    {String, :replace, 3} => "replaceString",
+    {:erlang, :hibernate, 3} => "hibernate",
+    {:erlang, :yield, 0} => "yield",
+    {:file, :format_error, 1} => "formatFileError"
+  }
 
   # The BIFs computed in place when both operands are small integers.
   @in_place_bifs [:*, :+, :-]
@@ -158,16 +164,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when arity in [2, 3],
       do: encode_tail_apply(context, erlang_apply(context, arity))
 
-  # The BEAM keeps the caller's frame for a function it implements in C, so the frame isn't dropped.
+  # The BEAM keeps the caller's frame for a function it implements in C, so the frame is dropped only
+  # for the others.
   def encode(
         {:call_ext_only, _arity, {:extfunc, module, name, arity}},
         %Context{mode: :pausable} = context
       )
       when is_map_key(@scheduler_blocks, {module, name, arity}) do
     mfa = {module, name, arity}
-    {entry_js, entry_context} = scheduler_entry(context, mfa)
-    {args_js, new_context} = pass_args(entry_context, mfa)
-    {[Context.location_js(context), args_js, "return #{entry_js};"], new_context}
+    {entry_js, entry_context} = entry = scheduler_entry(context, mfa)
+
+    if Context.c_function?(module, name, arity) do
+      {args_js, new_context} = pass_args(entry_context, mfa)
+      {[Context.location_js(context), args_js, "return #{entry_js};"], new_context}
+    else
+      entry_tail_call(mfa, entry)
+    end
   end
 
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do

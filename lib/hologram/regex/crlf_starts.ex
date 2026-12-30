@@ -435,6 +435,10 @@ defmodule Hologram.Regex.CrlfStarts do
     %{state | newline?: state.newline? or explicit_newline?(class)}
   end
 
+  defp collect({:class_operation, _operator, operands}, state) do
+    %{state | newline?: state.newline? or Enum.any?(operands, &explicit_newline_operand?/1)}
+  end
+
   defp collect({:group, number, name, content}, state) when name != nil do
     group_numbers = Map.update(state.group_numbers, name, [number], &[number | &1])
 
@@ -548,12 +552,14 @@ defmodule Hologram.Regex.CrlfStarts do
 
   defp explicit_newline?({:class, true, [{:range, code_point, code_point}]}), do: false
 
-  defp explicit_newline?({:class, _negated?, items}) do
-    Enum.any?(items, fn
-      {:literal, code_point} -> is_newline_code_point(code_point)
-      {:range, from, to} -> is_newline_code_point(from) or is_newline_code_point(to)
-      _item -> false
-    end)
+  defp explicit_newline?({:class, _negated?, items}), do: lists_newline?(items)
+
+  # Returns true for an operand of an extended class with a CR or LF that PCRE2 takes for an explicit
+  # one. A negated class of one character counts here.
+  defp explicit_newline_operand?({:class, _negated?, items}), do: lists_newline?(items)
+
+  defp explicit_newline_operand?({:class_operation, _operator, operands}) do
+    Enum.any?(operands, &explicit_newline_operand?/1)
   end
 
   # Past ASCII, characters in Unicode mode have case forms with other first bytes
@@ -611,6 +617,14 @@ defmodule Hologram.Regex.CrlfStarts do
       ["aP"] -> ~w(aP aT)
       ["xx"] -> ~w(x xx)
       [letter] -> [letter]
+    end)
+  end
+
+  defp lists_newline?(items) do
+    Enum.any?(items, fn
+      {:literal, code_point} -> is_newline_code_point(code_point)
+      {:range, from, to} -> is_newline_code_point(from) or is_newline_code_point(to)
+      _item -> false
     end)
   end
 
