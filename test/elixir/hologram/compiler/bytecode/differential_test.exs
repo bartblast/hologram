@@ -98,7 +98,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # As plain functions, these run out of the JS stack here, so only the pausable ones run.
+  # As plain functions, all but keysort/2 on sorted pairs run out of the JS stack here, so only the
+  # pausable ones run.
   test ":lists functions that recurse for each element, on 50,000 items", %{tmp_dir: tmp_dir} do
     source = """
     -module(lists_recursive).
