@@ -10,7 +10,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # Hologram.Compiler.CallGraph.list_chunk_entries/2). Not every dynamic call is tracked: a call
   # whose function name is known only at runtime (`apply(mod, fun, args)` with a variable `fun`,
   # `:erlang.make_fun/3`) is not, since the call graph adds no edge for such calls and no function
-  # reached only that way is bundled, reflection functions included.
+  # reached only that way is bundled, reflection functions included. The one exception, the edge for
+  # a `:erlang.make_fun/3` with literal arguments in `__middleware__/0`, bundles nothing: that
+  # function runs only on the server.
 
   alias Hologram.Compiler.IR
 

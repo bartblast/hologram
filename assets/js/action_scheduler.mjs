@@ -84,6 +84,54 @@ export default class ActionScheduler {
     }
   }
 
+  // Queues what the init of the given component put, on the server or on the client: the command and
+  // the page first, then the action, or a timer for it when it has a delay. The queue holds them until
+  // the render that shows the component is done. They are cleared from the registry's struct, so that
+  // neither a later action of the component nor a restored snapshot of the page repeats them.
+  // Deps: [:maps.get/3, :maps.put/3]
+  static queueInitResult(cid, componentStruct) {
+    const [nextAction, nextCommand, nextPage] = [
+      "next_action",
+      "next_command",
+      "next_page",
+    ].map((field) =>
+      Erlang_Maps["get/3"](Type.atom(field), componentStruct, Type.nil()),
+    );
+
+    const hasAction = !Type.isNil(nextAction);
+    const hasCommandOrPage = !Type.isNil(nextCommand) || !Type.isNil(nextPage);
+
+    if (!hasAction && !hasCommandOrPage) {
+      return;
+    }
+
+    ComponentRegistry.clearInitResult(cid);
+
+    if (hasCommandOrPage) {
+      ActionQueue.enqueueInitResult(
+        cid,
+        nextCommand,
+        nextPage,
+        PageEpochs.registryEpoch,
+        PageUser.actorKeyChanges(),
+      );
+    }
+
+    if (hasAction) {
+      const target = Erlang_Maps["get/3"](
+        Type.atom("target"),
+        nextAction,
+        Type.nil(),
+      );
+
+      const actionWithTarget = Type.isNil(target)
+        ? Erlang_Maps["put/3"](Type.atom("target"), cid, nextAction)
+        : nextAction;
+
+      $.enqueueAfterDelay(actionWithTarget, PageEpochs.registryEpoch);
+    }
+  }
+
   // Takes up the actions a restored page was still waiting for when it was left, the scheduled ones
   // and the ones it still awaits. The delay of a scheduled one kept running while the page was away:
   // an action whose time has passed goes on the queue, in the order they were due, and the others
@@ -164,36 +212,10 @@ export default class ActionScheduler {
     }
   }
 
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2]
   static queueServerInits() {
     for (const [cid, entry] of Object.values(ComponentRegistry.entries.data)) {
-      const componentStruct = Erlang_Maps["get/2"](Type.atom("struct"), entry);
-
-      const nextAction = Erlang_Maps["get/3"](
-        Type.atom("next_action"),
-        componentStruct,
-        Type.nil(),
-      );
-
-      if (!Type.isNil(nextAction)) {
-        ComponentRegistry.clearNextAction(cid);
-
-        let actionWithTarget = nextAction;
-
-        if (
-          Type.isNil(
-            Erlang_Maps["get/3"](Type.atom("target"), nextAction, Type.nil()),
-          )
-        ) {
-          actionWithTarget = Erlang_Maps["put/3"](
-            Type.atom("target"),
-            cid,
-            nextAction,
-          );
-        }
-
-        $.enqueueAfterDelay(actionWithTarget, PageEpochs.registryEpoch);
-      }
+      $.queueInitResult(cid, Erlang_Maps["get/2"](Type.atom("struct"), entry));
     }
   }
 

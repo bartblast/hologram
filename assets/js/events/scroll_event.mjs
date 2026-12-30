@@ -1,5 +1,6 @@
 "use strict";
 
+import Dom from "../dom.mjs";
 import Type from "../type.mjs";
 
 export default class ScrollEvent {
@@ -12,7 +13,9 @@ export default class ScrollEvent {
     // A window or document scroll fires on the document, whose scroll offsets live on the scrolling
     // element (the viewport scroller), not on the document itself. An element scroll fires on the
     // element, which carries its own offsets.
-    const scroller = target === document ? document.scrollingElement : target;
+    const scroller = Dom.wrap(
+      target === document ? document.scrollingElement : target,
+    );
 
     return Type.map([
       [Type.atom("scroll_left"), Type.float(scroller.scrollLeft)],

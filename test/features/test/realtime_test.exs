@@ -37,6 +37,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page37
   alias HologramFeatureTests.Realtime.Page38
   alias HologramFeatureTests.Realtime.Page4
+  alias HologramFeatureTests.Realtime.Page40
+  alias HologramFeatureTests.Realtime.Page41
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
   alias HologramFeatureTests.Realtime.Page7
@@ -66,6 +68,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_42 {:room, 42}
   @channel_43 {:room, 43}
   @channel_44 {:room, 44}
+  @channel_46 {:room, 46}
   @channel_9 {:room, 9}
 
   # Counts the page requests that were answered.
@@ -115,6 +118,22 @@ defmodule HologramFeatureTests.RealtimeTest do
     |> hover(css("h1"))
     |> button_up(:left)
     |> assert_page(Page28)
+  end
+
+  # Opens Page 40 and removes its subscription, while the tab's stream holds the event that tells the
+  # tab to drop the receipt.
+  defp visit_and_unsubscribe_with_held_drop(session) do
+    session =
+      session
+      |> hold_receipt_events_on_load()
+      |> visit(Page40)
+      |> wait_for_own_subscription(@channel_46)
+
+    Realtime.unsubscribe({:instance, current_instance_id(session)}, @channel_46, "page")
+
+    session
+    |> await_held_receipt_drop()
+    |> wait_for_no_subscription(@channel_46)
   end
 
   # Opens the page, which subscribes to the channel, with a live stream, then holds each later stream
@@ -1111,6 +1130,51 @@ defmodule HologramFeatureTests.RealtimeTest do
       Realtime.broadcast_action(@channel_41, :show, message: "for the shown page")
 
       assert_text(session, css("#received"), "for the shown page")
+    end
+  end
+
+  # The tab hears of a removal only after it has subscribed again. A command's own broadcast reaches
+  # the tab only when the tab holds a receipt for the subscription. The broadcast from the test comes
+  # over the stream, so once it shows, the stream has sent every event the new subscription causes.
+  describe "late removal messages" do
+    feature "a late removal doesn't end a subscription a command made again", %{session: session} do
+      session =
+        session
+        |> visit_and_unsubscribe_with_held_drop()
+        |> click(button("Resubscribe"))
+        |> assert_text(css("#resubscribed"), "true")
+        |> wait_for_own_subscription(@channel_46)
+
+      Realtime.broadcast_action(@channel_46, :show, message: "from the test")
+
+      session
+      |> assert_text(css("#received"), "from the test")
+      |> release_receipt_events()
+      |> click(button("Broadcast"))
+      |> assert_text(css("#received"), "from the tab's own command")
+    end
+
+    feature "a late removal doesn't end a subscription the page the tab moved to made again",
+            %{session: session} do
+      session = visit_and_unsubscribe_with_held_drop(session)
+      instance_id = current_instance_id(session)
+
+      session =
+        session
+        |> click(link("Go to Page 41"))
+        |> assert_page(Page41)
+        |> wait_for_own_subscription(@channel_46)
+
+      # The same instance id proves that no new document was loaded, so the stream is the same too.
+      assert current_instance_id(session) == instance_id
+
+      Realtime.broadcast_action(@channel_46, :show, message: "from the test")
+
+      session
+      |> assert_text(css("#received"), "from the test")
+      |> release_receipt_events()
+      |> click(button("Broadcast"))
+      |> assert_text(css("#received"), "from the tab's own command")
     end
   end
 

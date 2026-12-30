@@ -256,7 +256,11 @@ defmodule Hologram.DB.QueryRunner do
 
   # JSON writes a whole float as a whole number, so 7.0 arrives as 7 - read back as the float the
   # column holds.
-  defp decode_embedded_value(value, :float) when is_integer(value), do: value * 1.0
+  defp decode_embedded_value(value, :float) when is_integer(value) do
+    {:ok, float} = Codec.decode_json(value, :float)
+
+    float
+  end
 
   # JSON has no number for NaN and the infinities, so they arrive as text - read back as the atoms
   # the driver gives for them.

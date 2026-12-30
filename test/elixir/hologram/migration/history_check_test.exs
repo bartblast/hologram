@@ -1335,15 +1335,15 @@ defmodule Hologram.Migration.HistoryCheckTest do
       refute same_fn_code_of?(applied_body, body)
     end
 
-    test "is false for an edited alias inside an if around the op" do
+    test "is false for an edited alias inside parentheses around the op" do
       applied_body = """
-      if true do
+      (
         alias String.Chars, as: Text
 
         update_entity_type MyApp.Task do
           add_attribute :rank_text, :string, backfill: fn rank -> Text.to_string(rank) end
         end
-      end
+      )
       """
 
       body = edit(applied_body, "alias String.Chars,", "alias Macro,")

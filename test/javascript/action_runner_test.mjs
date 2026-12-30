@@ -2896,6 +2896,232 @@ describe("ActionRunner", () => {
       assert.deepStrictEqual(executed, [action1, action2, action3]);
     });
 
+    describe("the command and page an init put", () => {
+      let goToStub, sendCommandStub;
+
+      const command = Type.commandStruct({name: Type.atom("my_command")});
+      const page = Type.alias("MyPage");
+
+      const commandTo = (target) =>
+        Type.commandStruct({name: Type.atom("my_command"), target: target});
+
+      const enqueueInitResult = (nextCommand, nextPage) =>
+        ActionQueue.enqueueInitResult(cid1, nextCommand, nextPage, 0, 0);
+
+      beforeEach(() => {
+        goToStub = sinon.stub(Navigation, "goTo").resolves();
+        sendCommandStub = sinon.stub(Client, "sendCommand").resolves();
+      });
+
+      afterEach(() => {
+        ComponentRegistry.clear();
+        Hologram.dataLayer = null;
+      });
+
+      it("sends the command to the component", () => {
+        enqueueInitResult(command, Type.nil());
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(sendCommandStub, commandTo(cid1), 0);
+        sinon.assert.notCalled(goToStub);
+        sinon.assert.notCalled(executeActionStub);
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      it("sends the command to its own target", () => {
+        enqueueInitResult(commandTo(cid2), Type.nil());
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(sendCommandStub, commandTo(cid2), 0);
+      });
+
+      it("opens the page", () => {
+        enqueueInitResult(Type.nil(), page);
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnceWithExactly(goToStub, page);
+        sinon.assert.notCalled(sendCommandStub);
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      it("sends the command, then opens the page, then runs what is queued behind them", () => {
+        enqueueInitResult(command, page);
+        ActionScheduler.enqueue(action1, 0);
+
+        sinon.assert.callOrder(sendCommandStub, goToStub, executeActionStub);
+      });
+
+      it("runs what is queued behind them when sending the command raises, and raises the error", () => {
+        sendCommandStub.throws(new Error("send failed"));
+
+        enqueueInitResult(command, Type.nil());
+
+        assert.throws(
+          () => ActionScheduler.enqueue(action1, 0),
+          Error,
+          "send failed",
+        );
+
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+      });
+
+      it("opens the page and runs what is queued behind them when the command is rejected", async () => {
+        const rejection = Promise.reject(new Error("send failed"));
+        // Nobody handles it in the app, where it's reported as unhandled.
+        rejection.catch(() => null);
+        sendCommandStub.returns(rejection);
+
+        enqueueInitResult(command, page);
+        ActionScheduler.enqueue(action1, 0);
+        await clock.tickAsync(0);
+
+        sinon.assert.calledOnceWithExactly(goToStub, page);
+        sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
+      });
+
+      it("wait while the page is mounting", () => {
+        enqueueInitResult(command, page);
+
+        PageMount.isMounting = true;
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        PageMount.isMounting = false;
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      it("wait while a render is on the stack", () => {
+        enqueueInitResult(command, page);
+
+        PageRender.isRendering = true;
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        PageRender.isRendering = false;
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      // As when the render of an action's result shows the component for the first time.
+      it("wait while an action holds the lock", () => {
+        enqueueInitResult(command, page);
+
+        const lock = ActionLock.acquire();
+
+        try {
+          ActionRunner.run();
+
+          sinon.assert.notCalled(sendCommandStub);
+          sinon.assert.notCalled(goToStub);
+        } finally {
+          ActionLock.end(lock);
+        }
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      it("don't wait for the component's awaiting action", () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+        ActionScheduler.enqueue(action1, 0);
+
+        enqueueInitResult(command, page);
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+
+      it("are dropped with a warning when the page has been left", () => {
+        enqueueInitResult(command, page);
+
+        PageEpochs.registryEpoch = 1;
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped the command or page put in the init of a component on a page that has been left:",
+          '"my_component_1"',
+        );
+
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      it("are dropped with a warning when the logged-in user changed", () => {
+        enqueueInitResult(command, page);
+
+        Hologram.dataLayer = {actorKeyChanges: () => 1};
+        ActionRunner.run();
+
+        sinon.assert.notCalled(sendCommandStub);
+        sinon.assert.notCalled(goToStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          "Hologram: dropped the command or page put in the init of a component that was waiting when the logged-in user changed:",
+          '"my_component_1"',
+        );
+
+        assert.deepStrictEqual(ActionQueue.entries, []);
+      });
+
+      // An action returns the struct it was given, with whatever init left in it.
+      it("aren't repeated by a later action of the component", () => {
+        ComponentRegistry.putEntry(
+          cid1,
+          Type.map([
+            [Type.atom("module"), module7],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({nextCommand: command, nextPage: page}),
+            ],
+          ]),
+        );
+
+        sinon.stub(PageRender, "render");
+        sinon.stub(Renderer, "refreshDerived");
+
+        sinon
+          .stub(Interpreter, "callNamedFunction")
+          .callsFake((_module, _fun, args) => args.data[2]);
+
+        executeActionStub.callThrough();
+
+        ActionScheduler.queueInitResult(
+          cid1,
+          ComponentRegistry.getComponentStruct(cid1),
+        );
+
+        ActionRunner.run();
+
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+
+        ActionScheduler.enqueue(action1, 0);
+
+        sinon.assert.calledOnce(executeActionStub);
+        sinon.assert.calledOnce(sendCommandStub);
+        sinon.assert.calledOnce(goToStub);
+      });
+    });
+
     // An action that waited to run while someone logged in or out would read, act and render as the
     // new user, so the walk drops it, as it drops one whose page has been left.
     describe("a change of the logged-in user", () => {

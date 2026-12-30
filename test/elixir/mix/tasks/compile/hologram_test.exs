@@ -66,6 +66,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module14
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module15
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module16
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module19
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
@@ -6040,6 +6042,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert load_page_digest_items(opts) == partial_digests
+      test_page_bundles(opts)
+    end
+
+    test "rebuilds only the page whose middleware calls an edited module", %{opts: opts} do
+      run(opts)
+      fake_edit(Module19)
+
+      {record_built, recorded_built} = record_calls()
+      edit_opts = Keyword.put(opts, :bundles_built, record_built)
+
+      assert count_built_bundles(fn -> run(edit_opts) end) == 1
+      assert recorded_built.() == [[Module17]]
       test_page_bundles(opts)
     end
 

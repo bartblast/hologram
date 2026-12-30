@@ -36,7 +36,7 @@ defmodule Hologram.Compiler.CallGraph do
   @type dynamic_call :: {:dynamic_call, mfa, atom, arity, DynamicCallSites.kind()}
 
   # What the walk of build_reach/3 reached: the state expand_reachable_state/4 works on, and the
-  # templatables whose client entries and server callbacks it walked.
+  # templatables whose client entries, server callbacks and middlewares it walked.
   @type reach :: %{
           pending_impl_candidates: [{module, [vertex]}],
           reached_vertices: MapSet.t(vertex),
@@ -104,7 +104,7 @@ defmodule Hologram.Compiler.CallGraph do
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
   # nothing printed meaning 0).
-  @dump_version 6
+  @dump_version 7
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field) or gets it as an argument (e.g. the time
@@ -932,6 +932,31 @@ defmodule Hologram.Compiler.CallGraph do
     |> build(args, from_vertex)
   end
 
+  # A page's, component's or middleware's __middleware__/0 captures the functions the server runs
+  # with Function.capture/3, which compiles to :erlang.make_fun/3. The edge to the captured function
+  # makes an edit of a module that only a middleware calls reach the page. A capture in any other
+  # function adds no such edge: in client code the edge would put the captured function into the
+  # bundles.
+  def build(
+        call_graph,
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :make_fun,
+          args:
+            [
+              %IR.AtomType{value: module},
+              %IR.AtomType{value: function},
+              %IR.IntegerType{value: arity}
+            ] = args
+        },
+        {_module, :__middleware__, 0} = from_vertex
+      ) do
+    call_graph
+    |> add_edge(from_vertex, {:erlang, :make_fun, 3})
+    |> add_edge(from_vertex, {module, function, arity})
+    |> build(args, from_vertex)
+  end
+
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
@@ -992,9 +1017,10 @@ defmodule Hologram.Compiler.CallGraph do
   A graph build_reach/3 grew from nothing holds what the pages and the runtime reach, so a struct
   type no page names, its implementations, and what only they call, are not in it until this walk
   builds them. The walk starts from every entry vertex with every such type reachable, follows
-  edges with the rules of reachable_mfas/5, and runs in rounds like build_reach/3: `build_modules`
-  is called with the modules a round needs built, and the next round walks the graph again. When a
-  round asks for no module, the graph holds everything a chunk can hold.
+  edges with the rules of reachable_mfas/5, adds the module vertex, server callbacks and middlewares
+  of every component it reaches, and runs in rounds like build_reach/3: `build_modules` is called
+  with the modules a round needs built, and the next round walks the graph again. When a round asks
+  for no module, the graph holds everything a chunk can hold.
 
   A protocol whose functions only chunk code calls is no client protocol and has no entries of its
   own: the walk follows its functions to every implementation (the `:opaque_protocols` option of
@@ -1053,11 +1079,15 @@ defmodule Hologram.Compiler.CallGraph do
   The walk follows edges with the rules of reachable_mfas/4 (protocol functions opaque, an
   implementation entered once its type is reached), over one type set for the whole app, and adds
   what the listings add: the dispatch helpers of the reached protocol functions, and the module
-  vertex and server callbacks of every component it reaches. It runs in rounds: a round walks the
-  graph as it is, and the reached functions and module vertices of modules the graph holds no
-  definition of, which the module info PLT knows, are what `build_modules` is called with. Those
+  vertex, server callbacks and middlewares of every component it reaches. It runs in rounds: a round
+  walks the graph as it is, and the reached functions and module vertices of modules the graph holds
+  no definition of, which the module info PLT knows, are what `build_modules` is called with. Those
   are walked again in the next round, with their calls in place. When a round asks for no module,
   the graph holds everything every listing of the compile can reach.
+
+  No listing holds the middlewares of the pages and components, which run only on the server. They
+  are walked so that an edit of a module only they call reaches the pages (see
+  list_modules_reaching/2).
 
   What the walk reached is kept in the agent, and dumped with the graph, so the walk starts from
   what the given diff (narrowed, see narrow_diff/2, and already patched in) replaced: the reached
@@ -2613,9 +2643,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Walks from the given entries with the rules of expand_reachable_state/4, then from what the
   # listings add to what that reached: the dispatch helpers of the reached protocol functions, and
-  # the module vertex and server callbacks of each component reached for the first time. Returns the
-  # grown reach and the entries that are not vertices of the graph (a function of a module not built
-  # yet, or one no module defines).
+  # the module vertex, server callbacks and middlewares of each component reached for the first time.
+  # Returns the grown reach and the entries that are not vertices of the graph (a function of a
+  # module not built yet, or one no module defines).
   defp expand_reach(graph, reach, entries, module_info_plt) do
     expanded_reach = expand_reachable_state(graph, reach, entries, module_info_plt)
 
@@ -3184,7 +3214,7 @@ defmodule Hologram.Compiler.CallGraph do
     )
   end
 
-  # A page's client entries (its own and its layout's) and its server callbacks.
+  # A page's client entries (its own and its layout's), its server callbacks and its middlewares.
   defp page_entries(module, module_info_plt) do
     if flag?(module_info_plt, module, :page?) do
       list_page_entry_mfas(module, module_info_plt) ++ server_entries(module)
@@ -3506,7 +3536,11 @@ defmodule Hologram.Compiler.CallGraph do
     end)
   end
 
-  defp server_entries(module), do: [{module, :command, 3}, {module, :init, 3}]
+  # The functions of a page or a component that run only on the server: the one that lists its
+  # middlewares, and its server callbacks.
+  defp server_entries(module) do
+    [{module, :__middleware__, 0}, {module, :command, 3}, {module, :init, 3}]
+  end
 
   # Runs the protocol-aware fixpoint from the given entry vertices and returns the
   # resulting state: the reached vertex set, the accumulated dispatch types, and the
@@ -3561,8 +3595,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp struct_map?(_ir, _types), do: false
 
-  # A component's module vertex, which carries the edges to its client functions, and its server
-  # callbacks.
+  # A component's module vertex, which carries the edges to its client functions, its server
+  # callbacks and its middlewares.
   defp templatable_entries(module), do: [module | server_entries(module)]
 
   defp unbuilt_module?(module, graph_modules, module_info_plt) do

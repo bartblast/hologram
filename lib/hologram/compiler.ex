@@ -6400,8 +6400,8 @@ defmodule Hologram.Compiler do
     render_json_object([{"query", render_derived_term(term, [term.entity, entity_type])}])
   end
 
-  # An integer a float field holds is rendered as the float the server reads it as, because the two
-  # runtimes round an integer past 64 bits differently.
+  # An integer a float field holds is rendered as the float the server reads it as, so the browser
+  # holds the value the field is declared to have.
   defp render_derived_definition({:value, value}, _entity_type, type) do
     value_js =
       value

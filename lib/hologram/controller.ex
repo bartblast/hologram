@@ -1624,7 +1624,7 @@ defmodule Hologram.Controller do
       :stale ->
         new_adds = Enum.reject(adds, &Map.has_key?(bindings, &1))
 
-        {receipts, _removed_adds} = build_command_receipts(new_adds, server, applied_at)
+        {receipts, _kept_adds} = build_command_receipts(new_adds, server, applied_at)
 
         {receipts, drops, true, Map.filter(ops, fn {_key, op} -> op == :put end)}
 
@@ -1637,8 +1637,10 @@ defmodule Hologram.Controller do
         # Only the bindings this command made or took over are let go. Any other add may have been bound
         # after the removal, and when it wasn't, the removal's own drop takes it. The connection is told
         # over its topic, since another node may hold it.
-        {added_receipts, removed_adds} =
+        {added_receipts, kept_adds} =
           build_command_receipts(actually_added, server, applied_at)
+
+        removed_adds = actually_added -- Enum.map(kept_adds, fn {key, _valid_from} -> key end)
 
         # The tab has no valid receipt for an add that was bound already when the command's receipts
         # don't name it, as when the connection missed the removal the add undoes. Without a new one
@@ -1649,11 +1651,22 @@ defmodule Hologram.Controller do
           |> Enum.reject(&Map.has_key?(bindings, &1))
           |> reject_other_owners_keys(server)
 
-        {unheld_receipts, _removed_unheld_adds} =
+        {unheld_receipts, _kept_unheld_adds} =
           build_command_receipts(unheld_adds, server, applied_at)
 
         if removed_adds != [],
           do: broadcast_to_instance(server.instance_id, {:drop_sub_receipts, removed_adds})
+
+        # The connection sends a new receipt for the ones it told the client to drop before, since that
+        # drop can reach the client after this command's reply and take the receipt in it. Sent only
+        # after the check, as the binding of an add removed meanwhile would give a receipt that outlives
+        # the removal.
+        if kept_adds != [],
+          do:
+            broadcast_to_instance(
+              server.instance_id,
+              {:subscriptions_added, kept_adds, server.user_id}
+            )
 
         # Turned into deletes rather than left out, since the page may have held the subscription when
         # it sent the command, and the self echoes go to those too. An add that was bound already keeps
@@ -1768,8 +1781,8 @@ defmodule Hologram.Controller do
     built_conn
   end
 
-  # The receipts for the given keys a command subscribed, and the keys among them that were removed
-  # since the command started, which get none.
+  # The receipts for the given keys a command subscribed, and those keys, each with the time it's valid
+  # from. The ones removed since the command started are in neither.
   #
   # No receipt is signed later than `applied_at`, read once the command's changes were applied. A
   # tombstone made after it can be of another command that deleted the subscription this one just made,
@@ -1783,9 +1796,10 @@ defmodule Hologram.Controller do
         build_receipt({key, valid_from, outlived_tombstone_at}, server)
       end)
 
-    kept_keys = Enum.map(checked_subscriptions, fn {key, _valid_from, _newest_at} -> key end)
+    kept_subscriptions =
+      Enum.map(checked_subscriptions, fn {key, valid_from, _newest_at} -> {key, valid_from} end)
 
-    {receipts, keys -- kept_keys}
+    {receipts, kept_subscriptions}
   end
 
   defp build_cookie_opts(cookie_struct) do
