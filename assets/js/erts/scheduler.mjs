@@ -13,6 +13,7 @@ import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
+import Utils from "../utils.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
 // call sites, and the loop in run() calls one block after another, so a process's calls live on its
@@ -762,7 +763,7 @@ function failureReason(error) {
     }
   }
 
-  const message = Type.bitstring(jsErrorParts(error).message);
+  const message = Type.bitstring(Utils.jsErrorParts(error).message);
 
   return Type.tuple([
     Type.tuple([Type.atom("js_error"), message]),
@@ -860,18 +861,6 @@ function isInstanceOf(error, errorClass) {
   }
 }
 
-// The name and the message of a thrown value that isn't a boxed error. JS code can throw anything,
-// also a value that can't be turned into a string.
-function jsErrorParts(error) {
-  try {
-    return error instanceof Error
-      ? {name: String(error.name), message: String(error.message)}
-      : {name: "throw", message: String(error)};
-  } catch {
-    return {name: "throw", message: "unprintable JavaScript value"};
-  }
-}
-
 // The rest of Scheduler.formatFileError, for a reason with a line: calls the format_error/1 of the
 // reason's module, and joins the line and the text it returns.
 function callFormatError(stack) {
@@ -920,7 +909,7 @@ function logCrash(process, error) {
 
   try {
     if (!isBoxedError(error)) {
-      const {name, message} = jsErrorParts(error);
+      const {name, message} = Utils.jsErrorParts(error);
 
       // With more than one argument the first one is a format string, and the message can have a %
       // in it.

@@ -7,16 +7,21 @@ import {
   defineRuntimeGlobals,
   registerWebApis,
   sinon,
+  waitForEventLoop,
 } from "../support/helpers.mjs";
 
 import AssetPathRegistry from "../../../assets/js/asset_path_registry.mjs";
 import Client from "../../../assets/js/client.mjs";
+import Deserializer from "../../../assets/js/deserializer.mjs";
 import {defineStructFunctions} from "../../../assets/js/elixir/hologram/entity.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
+import Serializer from "../../../assets/js/serializer.mjs";
 import TrustedTypes from "../../../assets/js/trusted_types.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WorkerRuntime from "../../../assets/js/erts/worker_runtime.mjs";
@@ -38,11 +43,11 @@ describe("WorkerRuntime", () => {
   // Statics and globals that a start or a test sets, all of them shared with the other test files.
   const SAVED = [
     [AssetPathRegistry, ["entries", "manifest"]],
-    [ERTS, ["clockOffset", "keptTimeOffset", "localTermHashSeed"]],
+    [ERTS, ["clockOffset", "keptTimeOffset", "localTermHashSeed", "scheduler"]],
     [NodeTable, ["clientCreation"]],
     [ScriptRegistry, ["paths", "statuses"]],
     [TrustedTypes, ["cachedPolicy"]],
-    [WorkerRuntime, ["dataLayer", "hasFailed"]],
+    [WorkerRuntime, ["dataLayer", "hasFailed", "startedCalls"]],
     [globalThis, ["addEventListener", "importScripts", "postMessage"]],
     [
       globalThis.Hologram,
@@ -123,6 +128,7 @@ describe("WorkerRuntime", () => {
     TrustedTypes.cachedPolicy = null;
     WorkerRuntime.dataLayer = null;
     WorkerRuntime.hasFailed = false;
+    WorkerRuntime.startedCalls = new Set();
 
     delete globalThis.Hologram.pendingDataModel;
     delete globalThis.Hologram.pendingScripts;
@@ -453,6 +459,351 @@ describe("WorkerRuntime", () => {
       assertFailed(
         `HologramRuntimeError: Failed to run script: 0 of 1 announced themselves: ${scriptB.path}`,
       );
+    });
+  });
+
+  describe("call", () => {
+    const module = Type.atom("worker_runtime_test");
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+
+    // The processes that pausing/1 has paused, oldest first.
+    let paused;
+
+    const define = (name, arity, jsFunction) =>
+      Interpreter.defineErlangFunction(
+        "worker_runtime_test",
+        name,
+        arity,
+        jsFunction,
+      );
+
+    const raising = (error) => () => {
+      throw error();
+    };
+
+    const call = (id, name, args = []) =>
+      send({
+        type: "call",
+        id: id,
+        call: Serializer.serialize(
+          Type.tuple([module, Type.atom(name), Type.list(args)]),
+          "client",
+        ),
+      });
+
+    // Lets the paused process go on, with the value as what it was waiting for.
+    const resume = (process, value) => Scheduler.resume(process, [value]);
+
+    const assertAnswer = (expected) =>
+      assert.deepStrictEqual(posted(), [expected]);
+
+    const assertRaised = (kind, value) => {
+      assert.lengthOf(posted(), 1);
+      const [{type, id, error}] = posted();
+
+      assert.equal(type, "raised");
+      assert.equal(id, 1);
+
+      assert.deepStrictEqual(
+        Deserializer.deserialize(error),
+        Type.tuple([Type.atom(kind), value]),
+      );
+    };
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+      paused = [];
+
+      define("pair", 2, (left, right) => Type.tuple([left, right]));
+
+      // Returns its argument and the value it's resumed with.
+      Interpreter.definePausableFunction(
+        "worker_runtime_test",
+        "pausing",
+        1,
+        (stack) => {
+          stack.push(Scheduler.state.x[0], (stack) => {
+            const arg = stack.pop();
+            Scheduler.state.x[0] = Type.tuple([arg, Scheduler.state.x[0]]);
+            return stack.pop();
+          });
+
+          paused.push(Scheduler.current());
+          return Scheduler.pause(stack.pop());
+        },
+      );
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      delete globalThis.Erlang_Worker_runtime_test;
+    });
+
+    it("answers with the result", async () => {
+      call(1, "pair", [a, b]);
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "result",
+        id: 1,
+        result: Serializer.serialize(Type.tuple([a, b]), "client"),
+      });
+
+      assert.equal(WorkerRuntime.startedCalls.size, 0);
+    });
+
+    it("answers a function that pauses once it returns", async () => {
+      call(1, "pausing", [a]);
+      await waitForEventLoop();
+
+      assert.deepStrictEqual(posted(), []);
+      assert.deepStrictEqual([...WorkerRuntime.startedCalls], [1]);
+
+      resume(paused[0], b);
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "result",
+        id: 1,
+        result: Serializer.serialize(Type.tuple([a, b]), "client"),
+      });
+
+      assert.equal(WorkerRuntime.startedCalls.size, 0);
+    });
+
+    it("answers a function that fails after a pause", async () => {
+      Interpreter.definePausableFunction(
+        "worker_runtime_test",
+        "exiting",
+        0,
+        () => {
+          paused.push(Scheduler.current());
+
+          return Scheduler.pause(() => {
+            throw new HologramBoxedError(a, Type.atom("exit"));
+          });
+        },
+      );
+
+      call(1, "exiting");
+      await waitForEventLoop();
+      assert.deepStrictEqual(posted(), []);
+
+      resume(paused[0], b);
+      await waitForEventLoop();
+
+      assertRaised("exit", a);
+      assert.equal(WorkerRuntime.startedCalls.size, 0);
+    });
+
+    it("runs other calls while one is paused", async () => {
+      call(1, "pausing", [a]);
+      call(2, "pausing", [b]);
+      call(3, "pair", [a, b]);
+      await waitForEventLoop();
+
+      resume(paused[1], a);
+      await waitForEventLoop();
+
+      resume(paused[0], a);
+      await waitForEventLoop();
+
+      assert.deepStrictEqual(
+        posted().map(({id}) => id),
+        [3, 2, 1],
+      );
+    });
+
+    it("answers a raise with the exception", async () => {
+      const struct = Type.errorStruct("ArgumentError", "my_message");
+
+      define(
+        "raising",
+        0,
+        raising(() => new HologramBoxedError(struct)),
+      );
+
+      call(1, "raising");
+      await waitForEventLoop();
+
+      assertRaised("error", struct);
+      assert.equal(WorkerRuntime.startedCalls.size, 0);
+    });
+
+    for (const kind of ["throw", "exit"]) {
+      it(`answers a call that ends with a value of kind ${kind}`, async () => {
+        define(
+          "raising",
+          0,
+          raising(() => new HologramBoxedError(a, Type.atom(kind))),
+        );
+
+        call(1, "raising");
+        await waitForEventLoop();
+
+        assertRaised(kind, a);
+      });
+    }
+
+    it("tells which function is missing", async () => {
+      call(1, "missing", [a, b]);
+      await waitForEventLoop();
+
+      assert.lengthOf(posted(), 1);
+
+      const [kind, struct] = Type.tupleToArray(
+        Deserializer.deserialize(posted()[0].error),
+      );
+
+      const field = (name) => Type.mapGet(struct, Type.atom(name));
+
+      assert.deepStrictEqual(kind, Type.atom("error"));
+      assert.isTrue(Type.isStruct(struct, "UndefinedFunctionError"));
+      assert.deepStrictEqual(field("module"), module);
+      assert.deepStrictEqual(field("function"), Type.atom("missing"));
+      assert.deepStrictEqual(field("arity"), Type.integer(2));
+    });
+
+    it("answers a JS error with its name and message", async () => {
+      define(
+        "raising",
+        0,
+        raising(() => new TypeError("my_message")),
+      );
+
+      call(1, "raising");
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "errored",
+        id: 1,
+        name: "TypeError",
+        message: "my_message",
+      });
+
+      assert.equal(WorkerRuntime.startedCalls.size, 0);
+    });
+
+    it("answers a result that can't be serialized", async () => {
+      define("unserializable", 0, () => Type.tuple([Symbol("my_symbol")]));
+
+      call(1, "unserializable");
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "errored",
+        id: 1,
+        name: "HologramRuntimeError",
+        message: 'type "symbol" is not supported by the serializer',
+      });
+    });
+
+    it("answers a thrown value that can't be serialized", async () => {
+      define(
+        "raising",
+        0,
+        raising(
+          () =>
+            new HologramBoxedError(
+              Type.tuple([Symbol("my_symbol")]),
+              Type.atom("throw"),
+            ),
+        ),
+      );
+
+      call(1, "raising");
+      await waitForEventLoop();
+
+      assert.lengthOf(posted(), 1);
+      assert.equal(posted()[0].type, "errored");
+      assert.equal(posted()[0].id, 1);
+    });
+
+    it("answers a raise whose exception can't be worked out", async () => {
+      const error = new HologramBoxedError(a);
+
+      sinon.stub(error, "struct").get(() => {
+        throw new TypeError("my_message");
+      });
+
+      define(
+        "raising",
+        0,
+        raising(() => error),
+      );
+
+      call(1, "raising");
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "errored",
+        id: 1,
+        name: "TypeError",
+        message: "my_message",
+      });
+    });
+
+    it("answers a call that can't be read", async () => {
+      send({type: "call", id: 1, call: "["});
+      await waitForEventLoop();
+
+      assert.lengthOf(posted(), 1);
+      assert.equal(posted()[0].type, "errored");
+      assert.equal(posted()[0].name, "SyntaxError");
+      assert.equal(WorkerRuntime.startedCalls.size, 0);
+    });
+
+    it("finds a function of a script loaded just before", async () => {
+      scriptBodies[scriptB.path] = () =>
+        announce(() => define("loaded", 0, () => a));
+
+      send({type: "load", script: scriptB});
+      call(1, "loaded");
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "result",
+        id: 1,
+        result: Serializer.serialize(a, "client"),
+      });
+    });
+
+    it("after a failure, answers the started calls and runs no new one", async () => {
+      const queued = sinon.spy(() => a);
+      define("queued", 0, queued);
+
+      scriptBodies[scriptB.path] = () => {
+        throw new Error("my_error");
+      };
+
+      call(1, "pair", [a, b]);
+      await waitForEventLoop();
+      globalThis.postMessage.resetHistory();
+
+      call(2, "pausing", [a]);
+      send({type: "load", script: scriptB});
+      call(3, "queued");
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "failed",
+        reason: "Error: my_error",
+        startedCalls: [2],
+      });
+
+      globalThis.postMessage.resetHistory();
+      resume(paused[0], b);
+      await waitForEventLoop();
+
+      assertAnswer({
+        type: "result",
+        id: 2,
+        result: Serializer.serialize(Type.tuple([a, b]), "client"),
+      });
+
+      sinon.assert.notCalled(queued);
     });
   });
 
