@@ -2815,6 +2815,49 @@ defmodule Hologram.Migration.ExtractTest do
     end)
   end
 
+  # The lines a draft suggests when two types each move a value to the other.
+  test "run/3, makes no rows for the ones another create made, with creates both ways",
+       %{scratch: scratch} = context do
+    zone = """
+    create_entity_type MyApp.Zone do
+      add_attribute :city, :string
+      add_attribute :m, :string, optional: true
+    end
+    """
+
+    extracts = """
+    update_entity_type MyApp.Trip do
+      add_attribute :m, :string, optional: true
+      add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: street)
+      delete_attribute :street
+    end
+
+    update_entity_type MyApp.Zone do
+      add_relationship :trip, MyApp.Trip, optional: true, backfill: create(m: m)
+      delete_attribute :m
+    end
+    """
+
+    route(scratch, fn ->
+      {standing_files, standing_model} = compiled(context, [zone])
+      {files, model} = compiled(context, [zone, extracts])
+
+      assert run(standing_files, standing_model, @context) == :ok
+
+      trip_id = insert_trip("a", street: "Main")
+      insert_row("my_app_zone", city: "Oslo", m: "x")
+      insert_row("my_app_zone", city: "Rome")
+
+      assert run(files, model, @context) == :ok
+
+      assert [["Main", main_id, nil], ["Oslo", _oslo_id, made_id], ["Rome", _rome_id, nil]] =
+               rows("my_app_zone", ["city", "id", "trip_id"], "city")
+
+      assert rows("my_app_trip", ["id", "m", "zone_id"], "m") ==
+               [[made_id, "x", nil], [trip_id, nil, main_id]]
+    end)
+  end
+
   # Past what PostgreSQL's compression could bring under an index entry's size.
   defp random_text(size) do
     size

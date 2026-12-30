@@ -902,7 +902,7 @@ defmodule Hologram.Migration.GeneratorTest do
       {"resolve! :move, attributes: [:m], to: MyApp.Trip\n", ""},
       {"    add_relationship :trip, MyApp.Trip, optional: true\n",
        "    add_relationship :trip, MyApp.Trip, optional: true, " <>
-         "backfill: create(m: m, zone_id: id)\n"}
+         "backfill: create(m: m)\n"}
     ]
 
     # Carrier creates rows of Zone, Trip creates rows of Carrier and reads Zone, so Zone's block, which
@@ -1125,6 +1125,48 @@ defmodule Hologram.Migration.GeneratorTest do
          both_ways_current.(attributes, relationships), draft_lines, both_ways}
       end
 
+    # Trip's create stands above the block where Zone gets its to-one to Trip, so it's suggested without
+    # the link back. So is Zone's, below, as the rows of Zone made above hold no :m.
+    suggested_create_zone =
+      "    #   add_relationship :zone, MyApp.Zone, optional: true, backfill: create(city: city)  - each\n"
+
+    unlinked_zone =
+      "    # It leaves out :trip of MyApp.Zone, which points to MyApp.Trip only below it.\n"
+
+    unlinked_draft_lines = [
+      suggested_create_zone,
+      unlinked_zone,
+      "    #   add_relationship :trip, MyApp.Trip, optional: true, backfill: create(m: m)  - each row\n",
+      "    # The create leaves out :zone of MyApp.Trip, as with it each MyApp.Zone made above, which\n" <>
+        "    # holds none of the values, would need an empty MyApp.Trip. The rows it makes have no :zone,\n" <>
+        "    # but :trip of the MyApp.Zone they're made from points at them.\n"
+    ]
+
+    unlinked_cases =
+      for {label, dir, member} <- [
+            {"only added in the same file", "added", ""},
+            {"taking over the name of an attribute", "name", "add_attribute :trip, :string"},
+            {"taking over the column of an attribute", "column",
+             "add_attribute :trip_id, :string"}
+          ] do
+        {"an extract into a target with a link back #{label}, with one the other way",
+         "extract_unlinked_#{dir}", [create_city_trip, both_ways_zone.(member)],
+         both_ways_current.([city], []), unlinked_draft_lines, both_ways}
+      end
+
+    # Every row of Zone needs a row of Trip here, those Trip's create makes above included.
+    unlinked_required_case =
+      {"an extract into a target with a required link back only added in the same file, with one the other way",
+       "extract_unlinked_required", [create_city_trip, both_ways_zone.("")],
+       put_in(both_ways_current.([city], []), [MyApp.Zone, :relationships], [
+         {:trip, MyApp.Trip, []}
+       ]), [suggested_create_zone, unlinked_zone],
+       [
+         {"resolve! :fill, attributes: [:trip]",
+          "add_relationship :trip, MyApp.Trip, backfill: create(m: m, zone_id: id)"}
+         | Enum.take(both_ways, 3)
+       ]}
+
     # Trip gives Zone's :city a value of the type it only gets in this file.
     gives_new_type =
       "    # The create(...) suggested below gives :city a value of its new type, so the type changes\n" <>
@@ -1135,6 +1177,7 @@ defmodule Hologram.Migration.GeneratorTest do
             {"changing the type of an attribute", "type", ":string", ":integer",
              {:city, :string, []},
              [
+               suggested_create_zone,
                "\n  update_entity_type MyApp.Zone do\n",
                "    update_attribute :city, type: :string\n  end\n\n  update_entity_type MyApp.Trip do\n"
              ]},
@@ -1345,7 +1388,8 @@ defmodule Hologram.Migration.GeneratorTest do
          "  update_entity_type MyApp.Zone do\n" <>
            gives_new_target.("MyApp.Trip") <>
            "    update_relationship :boss, type: MyApp.Trip\n  end\n\n" <>
-           "  update_entity_type MyApp.Trip do\n"
+           "  update_entity_type MyApp.Trip do\n",
+         "    #       id)  - each row, those made above included, gets a MyApp.Trip of its own, with what it\n"
        ],
        [
          {"resolve! :move, attributes: [:city], to: MyApp.Zone\n",
@@ -1420,7 +1464,7 @@ defmodule Hologram.Migration.GeneratorTest do
          {"resolve! :move, attributes: [:m], to: MyApp.Trip\n", ""},
          {"    add_relationship :trip, MyApp.Trip, optional: true\n",
           "    add_relationship :trip, MyApp.Trip, optional: true, " <>
-            "backfill: create(m: m, zone_id: id)\n"}
+            "backfill: create(m: m)\n"}
        ]}
     ]
 
@@ -2052,7 +2096,9 @@ defmodule Hologram.Migration.GeneratorTest do
                 "    delete_attribute :n"}
              | Enum.take(linked_ring_edits, 2)
            ]}
-          | lifted_cases ++
+          | unlinked_cases ++
+              [unlinked_required_case] ++
+              lifted_cases ++
               lifted_type_cases ++
               lifted_value_cases ++
               [lifted_two_creates_case] ++
@@ -2730,7 +2776,7 @@ defmodule Hologram.Migration.GeneratorTest do
         |> File.read!()
         |> String.split("update_entity_type MyApp.Trip do", parts: 2)
 
-      # The create has a trip_id, so the comment says which :trip it leaves out.
+      # Zone gets a to-one :trip below, so the comment says which :trip the create leaves out.
       assert above =~
                normalize_newlines("""
                    # The create(...) suggested below gives no value for the attribute :trip, so the attribute
@@ -2738,7 +2784,130 @@ defmodule Hologram.Migration.GeneratorTest do
                    update_attribute :trip, optional: true
                """)
 
-      assert below =~ "backfill: create(city: city, trip_id:"
+      assert below =~ "backfill: create(city: city)"
+      refute below =~ "trip_id:"
+    end
+
+    test "lifts nothing over a nil given by a create that leaves out its link back" do
+      opts = opts!("unlinked_lone_nil")
+
+      migrations =
+        history([
+          {"20260813091521000",
+           """
+           create_entity_type MyApp.Trip do
+             add_attribute :city, :string, optional: true
+           end
+
+           create_entity_type MyApp.Zone do
+             add_attribute :city, :string
+             add_attribute :m, :string, optional: true
+           end
+           """}
+        ])
+
+      # The create passes over a row holding a nil, whether :city takes one below or not.
+      for {city_opts, dir, line} <- [
+            {[max_length: 9, optional: true], "optional",
+             "update_attribute :city, max_length: 9, optional: true"},
+            {[max_length: 9], "required", "update_attribute :city, max_length: 9"}
+          ] do
+        opts = Keyword.update!(opts, :dir, &Path.join(&1, dir))
+        File.mkdir_p!(opts[:dir])
+
+        current =
+          model(%{
+            MyApp.Trip => %{
+              attributes: [{:m, :string, [optional: true]}],
+              relationships: [{:zone, MyApp.Zone, [optional: true]}]
+            },
+            MyApp.Zone => %{
+              attributes: [{:city, :string, city_opts}],
+              relationships: [{:trip, MyApp.Trip, [optional: true]}]
+            }
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        draft = File.read!(path)
+        text = String.replace(draft, ~r/\s+(# *)?/, " ")
+
+        assert text =~
+                 "backfill: create(city: city) - each row holding a value gets a MyApp.Zone of " <>
+                   "its own, with what it reads deleted below The answers above"
+
+        refute draft =~ "a nil"
+        assert [above, _below] = String.split(draft, "    " <> line <> "\n")
+        assert above =~ "update_entity_type MyApp.Trip do"
+      end
+    end
+
+    test "says that a create left without its link back makes a row for each row when it's given a value too" do
+      opts = opts!("unlinked_gives")
+      {migrations, current} = both_ways_case("", [{:code, :string, []}], [])
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      text =
+        path
+        |> File.read!()
+        |> String.replace(~r/\s+(# *)?/, " ")
+
+      assert text =~
+               "backfill: create(city: city) - each row gets a MyApp.Zone of its own, with what it " <>
+                 "reads deleted below, giving :code too"
+    end
+
+    # Each case gives Zone's :m, and Trip's attributes and options of its to-one to Zone.
+    for {label, dir, m_opts, trip_attributes, link_opts} <- [
+          {"the rows made above hold a value", "default", ", default: \"none\"",
+           [{:m, :string, [optional: true]}], [optional: true]},
+          {"the developer adds a value", "gives", ", optional: true",
+           [{:code, :string, []}, {:m, :string, [optional: true]}], [optional: true]},
+          {"the link back is required", "required", ", optional: true",
+           [{:m, :string, [optional: true]}], []}
+        ] do
+      test "keeps the link back in the create below another making rows of its type when #{label}" do
+        opts = opts!("linked_#{unquote(dir)}")
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type MyApp.Trip do
+               add_attribute :city, :string
+             end
+
+             create_entity_type MyApp.Zone do
+               add_attribute :city, :string
+               add_attribute :m, :string#{unquote(m_opts)}
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            MyApp.Trip => %{
+              attributes: unquote(Macro.escape(trip_attributes)),
+              relationships: [{:zone, MyApp.Zone, unquote(link_opts)}]
+            },
+            MyApp.Zone => %{
+              attributes: [{:city, :string, []}],
+              relationships: [{:trip, MyApp.Trip, [optional: true]}]
+            }
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        text =
+          path
+          |> File.read!()
+          |> String.replace(~r/\s+(# *)?/, " ")
+
+        assert text =~ "leaves out :trip of MyApp.Zone"
+        assert text =~ "backfill: create(m: m, zone_id: id)"
+        refute text =~ "leaves out :zone"
+      end
     end
 
     test "says that a create reading a member lifted above another is refused over its nils" do
@@ -2767,7 +2936,7 @@ defmodule Hologram.Migration.GeneratorTest do
           },
           MyApp.Zone => %{
             attributes: [{:city, :string, []}],
-            relationships: [{:trip, MyApp.Trip, [optional: true]}]
+            relationships: [{:trip, MyApp.Trip, []}]
           }
         })
 
@@ -5175,8 +5344,9 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       assert rendered =~
-               "what it reads deleted below, giving :zip too, but a row whose :street or :city is " <>
-                 "nil is\n    # refused, so give it a value, like street: coalesce(street, <value>)\n"
+               "with what it reads\n    # deleted below, giving :zip too, but a row whose :street or " <>
+                 ":city is nil is refused, so give\n    # it a value, like street: " <>
+                 "coalesce(street, <value>)\n"
 
       assert rendered =~
                "read through :place, which is deleted below,\n    # but a row it's nil in is " <>

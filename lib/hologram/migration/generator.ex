@@ -1170,9 +1170,11 @@ defmodule Hologram.Migration.Generator do
   # above it: a to-one its new target, an attribute its new type, and an enum the values it gains.
   # The ops to go above are put in the plan's :lifted_ops. Lifting can empty a block, which can
   # change the order of the others, and it can make a create below give a nil, so it repeats until
-  # there's nothing more to lift.
+  # there's nothing more to lift. The order can change which links back a create leaves out too, so
+  # each turn takes them out of the plan's own creates again, and the last one keeps them so.
   defp lift_requirements(plan, replayed, current_model) do
     models = {replayed, current_model}
+    settled = settle_back_links(plan, models)
 
     lifted_members =
       for %{name: name} = op <- Map.get(plan, :lifted_ops, []), do: {op.entity_type, name}
@@ -1181,7 +1183,7 @@ defmodule Hologram.Migration.Generator do
     path_reads = path_reads(plan)
 
     lifts =
-      for {ops, creates} <- blocks_below_creates(plan),
+      for {ops, creates} <- blocks_below_creates(settled),
           op <- ops,
           lift =
             find_value_lift(op, creates, path_reads, replayed) ||
@@ -1190,7 +1192,7 @@ defmodule Hologram.Migration.Generator do
           do: lift
 
     if lifts == [] do
-      note_nil_reads(plan, nil_members, models)
+      note_nil_reads(settled, nil_members, models)
     else
       lifts
       |> Enum.reduce(plan, &put_lift(&2, &1, replayed))
@@ -1258,12 +1260,10 @@ defmodule Hologram.Migration.Generator do
   # The ops of each block written with the fills, with the creates suggested above it that add rows
   # of its type, each as the type asking for it and the move.
   defp blocks_below_creates(plan) do
-    # A question about a delete is written in place of its op, so it takes no part in the order.
-    questions = Enum.reject(plan.questions, &(&1.kind == :delete))
-    {_plain_blocks, _early_blocks, fill_blocks} = entity_blocks(%{plan | questions: questions})
-
     {blocks, _creates} =
-      Enum.map_reduce(fill_blocks, [], fn {:block, entity_type, ops, questions}, creates ->
+      plan
+      |> fill_blocks()
+      |> Enum.map_reduce([], fn {:block, entity_type, ops, questions}, creates ->
         own_creates =
           for question <- questions,
               %{value: {:create, _pairs}} = move <- Map.get(question, :moves, []),
@@ -1275,6 +1275,164 @@ defmodule Hologram.Migration.Generator do
       end)
 
     blocks
+  end
+
+  # The blocks written with the fills, in their order. A question about a delete is written in place
+  # of its op, so it takes no part in the order.
+  defp fill_blocks(plan) do
+    questions = Enum.reject(plan.questions, &(&1.kind == :delete))
+    {_plain_blocks, _early_blocks, fill_blocks} = entity_blocks(%{plan | questions: questions})
+
+    fill_blocks
+  end
+
+  # Takes the links back that a create can't give where it stands, or that would make rows of nothing
+  # but nils, out of the suggested creates, and says so in their questions. A temporary to-one's
+  # create keeps them all, since nothing else ties the rows it makes to the ones they're made from.
+  defp settle_back_links(plan, models) do
+    blocks = fill_blocks(plan)
+
+    questions =
+      Enum.map(plan.questions, fn
+        %{entity_type: entity_type, moves: moves} = question ->
+          {above, [_own | below]} = Enum.split_while(blocks, &(elem(&1, 1) != entity_type))
+          below_types = Enum.map(below, &elem(&1, 1))
+          above_questions = Enum.flat_map(above, &elem(&1, 3))
+          made_above? = {:create, entity_type} in all_move_ends(above_questions)
+
+          {moves, lines} =
+            moves
+            |> Enum.map(&settle_move(&1, entity_type, below_types, made_above?, plan, models))
+            |> Enum.unzip()
+
+          put_left_out_lines(%{question | moves: moves}, lines)
+
+        question ->
+          question
+      end)
+
+    %{plan | questions: questions}
+  end
+
+  defp put_left_out_lines(question, lines) do
+    left_out_lines =
+      lines
+      |> Enum.concat()
+      |> Enum.uniq()
+
+    if left_out_lines == [],
+      do: question,
+      else: Map.put(question, :order_lines, left_out_lines)
+  end
+
+  # The move with the links back its create gives, and a line on each one it leaves out.
+  defp settle_move(
+         %{value: {:path, _names}} = move,
+         _source,
+         _below,
+         _made_above?,
+         _plan,
+         _models
+       ),
+       do: {move, []}
+
+  defp settle_move(
+         %{later_ops: [_op | _ops]} = move,
+         _source,
+         _below,
+         made_above?,
+         _plan,
+         _models
+       ),
+       do: {Map.put(move, :made_above?, made_above?), []}
+
+  defp settle_move(move, source, below_types, made_above?, plan, models) do
+    {:create, pairs} = move.value
+    links = for {link, :id} <- pairs, do: link
+
+    missing_links =
+      if move.target in below_types,
+        do: Enum.reject(links, &link_above?(&1, move.target, source, plan, models)),
+        else: []
+
+    given_links = links -- missing_links
+
+    empty_row_links =
+      if made_above? and makes_empty_rows?(move, given_links, source, models),
+        do: given_links,
+        else: []
+
+    missing_lines =
+      for link <- missing_links do
+        "It leaves out #{inspect(link)} of #{inspect(move.target)}, which points to " <>
+          "#{inspect(source)} only below it."
+      end
+
+    empty_row_lines =
+      for link <- empty_row_links do
+        "The create leaves out #{inspect(link)} of #{inspect(move.target)}, as with it each " <>
+          "#{inspect(source)} made above, which holds none of the values, would need an empty " <>
+          "#{inspect(move.target)}. The rows it makes have no #{inspect(link)}, but " <>
+          "#{inspect(move.op.name)} of the #{inspect(source)} they're made from points at them."
+      end
+
+    {leave_out_links(move, missing_links ++ empty_row_links), missing_lines ++ empty_row_lines}
+  end
+
+  # Whether the target points to the source through the link above a create standing above its block:
+  # it did before the file, or the change of its target goes above the create, which one of a to-many
+  # doesn't.
+  defp link_above?(link, target, source, plan, {replayed, _current_model}) do
+    case List.keyfind(replayed.entity_types[target].relationships, link, 0) do
+      {_name, ^source, _opts} ->
+        true
+
+      {_name, old_type, _opts} when not is_list(old_type) ->
+        Enum.any?(
+          plan.ops,
+          &(match?(%{op: :update_relationship, entity_type: ^target, name: ^link}, &1) and
+              &1.changes[:type] == source)
+        )
+
+      _none ->
+        false
+    end
+  end
+
+  # Whether the links are all that keeps the create from passing over the rows of its type made above
+  # it, as an id is never nil. No create gives those rows what this one reads, as the type loses it,
+  # so they hold a nil there unless it has a default. A value the developer has to add makes a row for
+  # each of them anyway. A nil the create is refused over doesn't by itself: without the links, only
+  # a row holding some of the values is refused, and only a value replacing its nils makes the others.
+  defp makes_empty_rows?(%{op: op} = move, links, source, {replayed, current_model}) do
+    {:create, pairs} = move.value
+
+    all_nil? =
+      Enum.all?(pairs, fn {name, field} ->
+        field == :id or is_nil(attribute_opts(replayed, source, name)[:default])
+      end)
+
+    all_optional? =
+      Enum.all?(links, fn link ->
+        {_name, _type, opts} =
+          List.keyfind!(current_model.entity_types[move.target].relationships, link, 0)
+
+        opts[:optional] == true
+      end)
+
+    op.op == :add_relationship and op.opts[:optional] == true and
+      not Keyword.has_key?(move.notes, :gives) and all_nil? and all_optional?
+  end
+
+  # A create left with one value can pass over a row holding a nil there, so it isn't refused over it.
+  defp leave_out_links(move, links) do
+    {:create, pairs} = move.value
+    kept_pairs = Enum.reject(pairs, fn {name, field} -> field == :id and name in links end)
+    settled = %{move | value: {:create, kept_pairs}}
+
+    if passes_over_nil?(settled),
+      do: %{settled | notes: Keyword.delete(settled.notes, :nils_refused)},
+      else: settled
   end
 
   # Why the op's member can't stay required above the op: a create there leaves it out, or can give
@@ -1807,7 +1965,10 @@ defmodule Hologram.Migration.Generator do
       |> move_ends()
       |> Enum.flat_map(&order_lines(&1, above, below))
 
-    if lines == [], do: question, else: Map.put(question, :order_lines, lines)
+    # What settle_back_links/2 says of the creates comes below what they need.
+    if lines == [],
+      do: question,
+      else: Map.update(question, :order_lines, lines, &(lines ++ &1))
   end
 
   defp order_lines({:create, target}, _above, below) do
@@ -1943,8 +2104,13 @@ defmodule Hologram.Migration.Generator do
         op.op == :update_relationship ->
           "each row holding nil"
 
-        op.opts[:optional] == true and not List.keymember?(pairs, :id, 1) ->
+        # A value to be added by hand makes the row whatever the others hold.
+        op.opts[:optional] == true and not List.keymember?(pairs, :id, 1) and
+            not Keyword.has_key?(move.notes, :gives) ->
           "each row holding a value"
+
+        move[:made_above?] ->
+          "each row, those made above included,"
 
         true ->
           "each row"
