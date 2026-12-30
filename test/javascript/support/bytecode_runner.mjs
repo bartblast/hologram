@@ -190,21 +190,13 @@ function hideStubsFromFunctionExported(stubbedKeys) {
   };
 }
 
-// Calls the function and returns {returned: value} or {thrown: error}, both as they are. A function
+// Calls the function in the current process and returns {returned: value} or {thrown: error}, both as
+// they are. A pausable function runs to its end there too, so it can't wait for a message. A function
 // compiled as async, or a waiting copy (named f@async), returns a promise, which is awaited. Any
 // other function's result isn't, so a promise it returns is the value.
 export async function callRaw(moduleProxy, name, args, isAwaited) {
   try {
-    const key = `${name}/${args.length}`;
-
-    // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
-    const entry = key in moduleProxy ? moduleProxy[key].entry : undefined;
-
-    if (entry !== undefined) {
-      return {returned: await processResult(entry, args)};
-    }
-
-    const result = moduleProxy[key](...args);
+    const result = moduleProxy[`${name}/${args.length}`](...args);
 
     // Nothing awaits a promise the call wasn't expected to return, so its rejection would end the
     // node process. Encoding it crashes the call instead (see encodeOutcome).
@@ -218,12 +210,30 @@ export async function callRaw(moduleProxy, name, args, isAwaited) {
   }
 }
 
-// Calls the function as callRaw does and returns its encoded result.
-export async function callResult(moduleProxy, name, args, isAwaited) {
-  return encodeOutcome(await callRaw(moduleProxy, name, args, isAwaited));
+// Calls the function and returns its encoded result. A pausable function runs as a process of its own.
+async function callResult(moduleProxy, name, args, isAwaited) {
+  const key = `${name}/${args.length}`;
+
+  // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
+  const entry = key in moduleProxy ? moduleProxy[key].entry : undefined;
+
+  return encodeOutcome(
+    entry === undefined
+      ? await callRaw(moduleProxy, name, args, isAwaited)
+      : await callInProcess(entry, args),
+  );
 }
 
-// Turns what callRaw returns into an encoded result.
+// Calls a pausable function as a process of its own and returns the outcome as callRaw does.
+async function callInProcess(entry, args) {
+  try {
+    return {returned: await processResult(entry, args)};
+  } catch (error) {
+    return {thrown: error};
+  }
+}
+
+// Turns what callRaw or callInProcess returns into an encoded result.
 export function encodeOutcome(outcome) {
   if ("thrown" in outcome) {
     return thrownResult(outcome.thrown);

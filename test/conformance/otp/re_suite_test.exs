@@ -12,13 +12,9 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
          [:replace_autogen, :split_autogen]},
         {"expects a match that depends on PCRE2's start optimizations, which the client doesn't " <>
            "have (#2761)", [:opt_no_start_optimize]},
-        {"\\w matches only ASCII characters on the client, even with the ucp option (#1825)",
-         [:opt_ucp]},
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
-        {"spawns a process, which the client can't do yet (#2304)", [:kill_yielding]},
-        {"spawns a process, which the client can't do yet (#2304), and past that traces it, which " <>
-           "it can't do yet either (#2329)", [:yield_on_subject_validation]}
+        {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]}
       ],
       not_run: [
         {"runs a regex that backtracks for longer than a case may run, since the client has no " <>

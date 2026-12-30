@@ -86,12 +86,6 @@ defmodule Hologram.Regex.LookbehindCapturesTest do
       assert unsafe?("(?<=(a?)?)x")
     end
 
-    test "is true for an atomic group next to or around a group in a lookbehind" do
-      assert unsafe?("(?<=(?>(a)))x")
-      assert unsafe?("(?<=(?>a)(b))c")
-      assert unsafe?("(?<=(a)(?>b))c")
-    end
-
     test "is false for a group in a lookbehind that can also match at the subject start" do
       refute unsafe?("(?<=(^|\\s))#")
       refute unsafe?("(?<=(\\A|, ?))a")
@@ -139,15 +133,9 @@ defmodule Hologram.Regex.LookbehindCapturesTest do
       refute unsafe?("(a|ba)(?<=b??a)c")
     end
 
-    test "is true for a possessive quantifier next to a group in a lookbehind" do
-      assert unsafe?("(?<=a?+(b))c")
-      assert unsafe?("(?<=(?=\\R{1,2}+)(b))c")
-      refute unsafe?("(?<=(?=\\R{1,2})(b))c")
-    end
-
-    test "is true for a quantifier that PCRE2 makes possessive next to a group in a lookbehind" do
-      assert unsafe?("(?<=\\R?\\N(b))c")
-      refute unsafe?("(*NO_AUTO_POSSESS)(?<=\\R?\\N(b))c")
+    test "is false for an atomic group or a possessive quantifier in a lookahead in a lookbehind" do
+      refute unsafe?("(?<=(?=(a)(?>b))a)b")
+      refute unsafe?("(?<=(?=\\R{1,2}+)(b))c")
     end
 
     test "is false for an unlimited quantifier in a lookahead in a lookbehind" do

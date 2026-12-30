@@ -39,6 +39,10 @@ defmodule Hologram.Test.StdlibRunner do
   # How much longer than the script timeout the runner waits, for ChromeDriver to report it.
   @answer_margin 2_000
 
+  # How long Wallaby waits for an answer before it sends the request again, unless a case may run
+  # longer.
+  @min_recv_timeout 60_000
+
   # The name of the test's exit callback that kills the current browser. A test has one per name.
   @kill_callback {__MODULE__, :kill_browser}
 
@@ -89,8 +93,8 @@ defmodule Hologram.Test.StdlibRunner do
   ## Options
 
     * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
-      module, may run, in ms, defaults to #{@default_case_timeout}. Has to stay well below the 60
-      s after which Wallaby sends a request again
+      module, may run, in ms, defaults to #{@default_case_timeout}. One that gives no answer takes
+      twice as long, since it's run once more, and has to fit in the test's own timeout
     * `:log_dir` - the dir of `hangs.txt`, defaults to the one of this run's ChromeDriver logs
     * `:not_run` - the cases to leave out, each as its name or as `{module, name}`, which get no
       result in any of their groups
@@ -102,6 +106,7 @@ defmodule Hologram.Test.StdlibRunner do
     cases = Enum.reject(suite.cases, &(&1.name in not_run or {&1.module, &1.name} in not_run))
 
     ensure_wallaby_started()
+    set_recv_timeout(case_timeout)
 
     # Covers a run that raises or is cut off by ExUnit while its browser hangs, which would leave
     # Wallaby's session store stuck for the suites after it.
@@ -198,7 +203,7 @@ defmodule Hologram.Test.StdlibRunner do
         capabilities: %{chromeOptions: %{args: @chrome_args}}
       )
 
-      Application.put_env(:wallaby, :hackney_options, timeout: 60_000, recv_timeout: 60_000)
+      set_recv_timeout(@default_case_timeout)
 
       :ok = BrowserSession.start_wallaby()
     end
@@ -600,6 +605,17 @@ defmodule Hologram.Test.StdlibRunner do
 
   defp plain_status({:error, error_kind, value, stacktrace}),
     do: {:failed, failure_message(error_kind, value, stacktrace)}
+
+  # A request that is sent again would run its case twice in the same browser. The task in execute/4
+  # is what ends a call that takes too long, so this only has to be longer.
+  defp set_recv_timeout(case_timeout) do
+    recv_timeout = max(@min_recv_timeout, case_timeout + 2 * @answer_margin)
+
+    Application.put_env(:wallaby, :hackney_options,
+      timeout: 60_000,
+      recv_timeout: recv_timeout
+    )
+  end
 
   # The reason of a skip that is returned, thrown or exited with.
   defp skip_reason({:ok, {:skip_and_save, reason, _config}}), do: {:ok, reason}

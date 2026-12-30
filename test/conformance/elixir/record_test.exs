@@ -14,31 +14,30 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
            :"test extract/2 handles nested records too",
            :"test extract_all/1 extracts all records information from an Erlang file"
          ]},
-        {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that asks the code server for the folder of a library (#2318), reads a file in " <>
-           "it (#1532) and loads the module's code (#2318), which it can't do yet either",
+        {"defines a module, which waits for a message, and a case can't do that until it " <>
+           "runs in its own process (#2996), and past that asks the code server for the " <>
+           "folder of a library (#2318), reads a file in it (#1532) and loads the module's " <>
+           "code (#2318), which the client can't do yet either",
          [:"test extract/2 with defstruct"]},
-        {"send messages to themselves, which needs pausable execution (#2304)",
-         [
-           :"test nested records preserve side-effects order",
-           :"test records preserve side-effects order"
-         ]},
-        {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that load the module's code, which it can't do yet either (#2318)",
+        {"reads how long assert_receive waits from ExUnit's application env, which the page " <>
+           "doesn't have", [:"test nested records preserve side-effects order"]},
+        {"define a module, which waits for a message, and a case can't do that until it runs " <>
+           "in its own process (#2996), and past that load the module's code, which the " <>
+           "client can't do yet either (#2318)",
          [
            :"test macro and record with the same name defined",
            :"test records defined multiple times"
          ]},
-        {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-           "past that loads the module's code (#2318), writes it to a file (#1532) and asks the " <>
-           "code server for its docs (#2318), which it can't do yet either",
-         [:"test docs metadata"]},
-        {"captures IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-           "that defines a module, which it can't do yet either (#2318)",
+        {"defines a module, which waits for a message, and a case can't do that until it " <>
+           "runs in its own process (#2996), and past that loads the module's code (#2318), " <>
+           "writes it to a file (#1532) and asks the code server for its docs (#2318), " <>
+           "which the client can't do yet either", [:"test docs metadata"]},
+        {"calls ExUnit's capture server, which the page doesn't start, and past that defines " <>
+           "a module, which the client can't do yet (#2318)",
          [:"test warnings warns on bad record update input"]},
-        {"captures IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-           "that evaluates code (#2330) that defines a module (#2318), which it can't do yet either",
-         [:"test warnings defrecord warns with duplicate keys"]}
+        {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
+           "evaluates code (#2330) that defines a module (#2318), which the client can't do " <>
+           "yet", [:"test warnings defrecord warns with duplicate keys"]}
       ]
     )
   end

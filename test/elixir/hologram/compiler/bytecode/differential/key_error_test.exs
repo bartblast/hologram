@@ -4,9 +4,16 @@ defmodule Hologram.Compiler.Bytecode.Differential.KeyErrorTest do
 
   @moduletag :tmp_dir
 
+  setup_all do
+    [
+      prepared_other_modules:
+        prepare_other_modules([:elixir_utils, Exception | elixir_modules(KeyError)])
+    ]
+  end
+
   # The maps have a single key, since the error's text lists several atom keys in an order that the
   # BEAM and the client each choose.
-  test "KeyError.blame/2", %{tmp_dir: tmp_dir} do
+  test "KeyError.blame/2", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     exceptions = [
       # a close key
       %KeyError{key: :nmae, term: %{name: 1}},
@@ -33,7 +40,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.KeyErrorTest do
       assert_module_runs_like_beam(KeyError, tmp_dir,
         args: %{{:blame, 2} => Enum.map(exceptions, &[&1, []])},
         only: [blame: 2],
-        other_modules: [:elixir_utils, Exception | elixir_modules(KeyError)]
+        prepared_other_modules: prepared_other_modules
       )
 
     assert run.skipped_calls == %{}

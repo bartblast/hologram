@@ -1,13 +1,19 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  setDevTools,
+  sinon,
+} from "./support/helpers.mjs";
 
 import CallStack from "../../assets/js/erts/call_stack.mjs";
+import DevTools from "../../assets/js/dev_tools.mjs";
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
+import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import Type from "../../assets/js/type.mjs";
-import UncaughtErrorOverlay from "../../assets/js/uncaught_error_overlay.mjs";
 import UncaughtErrors from "../../assets/js/uncaught_errors.mjs";
 
 defineRuntimeGlobals();
@@ -22,12 +28,14 @@ describe("UncaughtErrors", () => {
     beforeEach(() => {
       CallStack.reset();
       originalBoxedError = globalThis.Hologram.lastBoxedError;
-      overlayShowStub = sinon.stub(UncaughtErrorOverlay, "show");
+      setDevTools();
+      overlayShowStub = sinon.stub(DevTools, "showUncaughtError");
       globalThis.Hologram.config.errorOverlay = false;
     });
 
     afterEach(() => {
       overlayShowStub.restore();
+      Hologram.devTools = null;
       globalThis.Hologram.config.errorOverlay = false;
 
       if (originalBoxedError === undefined) {
@@ -53,6 +61,20 @@ describe("UncaughtErrors", () => {
       UncaughtErrors.handle(boxedError());
 
       sinon.assert.notCalled(overlayShowStub);
+    });
+
+    it("records the error in a build without the dev tools", () => {
+      Hologram.devTools = null;
+      globalThis.Hologram.config.errorOverlay = true;
+
+      UncaughtErrors.handle(boxedError());
+
+      sinon.assert.notCalled(overlayShowStub);
+
+      assert.deepStrictEqual(GlobalRegistry.get("lastBoxedError"), {
+        module: "MyError",
+        message: "my message",
+      });
     });
 
     it("records the error for the feature test helpers", () => {

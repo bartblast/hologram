@@ -352,7 +352,7 @@ const Erlang_Io = {
   // The first element of the request pair tells whether to convert a binary reply of a device that
   // doesn't know Unicode. It's never read, since it's true only for a PID of another node, which gives
   // no reply.
-  // TODO: in #2304, remove this port once pausable execution is always on.
+  // TODO: in #2305, remove this port once pausable execution is always on.
   // Start execute_request/3
   "execute_request/3": (pid, requestPair, errorTag) => {
     if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {

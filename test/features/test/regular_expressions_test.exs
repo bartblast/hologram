@@ -224,6 +224,23 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(["1", "2", "3"]))
   end
 
+  feature "repeated groups and lookarounds", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='repeated groups and lookarounds']"))
+    |> assert_text(
+      css("#result"),
+      inspect([
+        [{0, 5}, {0, 2}, {3, 2}],
+        [{0, 0}, {0, 0}],
+        [{0, 2}],
+        [{1, 1}],
+        [{0, 1}, {0, 1}],
+        [{0, 0}]
+      ])
+    )
+  end
+
   feature "server-sent regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

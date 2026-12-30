@@ -15,15 +15,11 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
-import {
-  callRaw,
-  callResult,
-  encodeOutcome,
-  resultJson,
-} from "./bytecode_runner.mjs";
+import {callRaw, encodeOutcome, resultJson} from "./bytecode_runner.mjs";
 
 // The classes a script's define function takes, the ones PageCode hands to it (see PageCode.#deps).
 export const deps = {
@@ -43,15 +39,22 @@ const REDUCTIONS_LEFT = Type.atom("reds_left");
 const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
-// callback of a scope, and each case with its callbacks, runs in a new process. This clears only the
-// dictionary and the tables that process would leave. The tables are dropped without giving them to
-// their heirs, since an heir can be the root process itself.
+// callback of a scope, and each case with its callbacks, runs in a new process. This clears what that
+// process would leave, like its dictionary, its mailbox and its tables. The tables are dropped without
+// giving them to their heirs, since an heir can be the root process itself.
 //
-// Nothing else can be left while pausable execution is off, since the functions that would leave it
-// raise without a scheduler, and the root process is the only one. With it on (#2304) this isn't
-// enough: the mailbox, timers, monitors, links and registered names stay behind, and the tables of
-// other live processes are dropped, which the BEAM keeps.
+// With pausable execution on it also ends every other process, with its tables and its registered name.
+// The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
+// fails here. No suite that runs today has one (ets_SUITE would).
+//
+// With it off there is nothing but the dictionary and the tables to clear, since the functions that
+// would leave anything else raise without a scheduler, and the root process is the only one.
 function clearProcessState() {
+  if (ERTS.scheduler !== null) {
+    ERTS.scheduler.reset();
+    return;
+  }
+
   ERTS.processDictionary.clear();
   ERTS.etsTables.reset();
 }
@@ -82,7 +85,7 @@ function isConfig(value, callbackName) {
 // run none of its cases. With these answers it goes on without them. To be removed once the client has
 // an application controller.
 function defineApplicationControl() {
-  Interpreter.defineErlangFunction("application", "start", 1, (app) =>
+  replaceFunction("application", "start", 1, (app) =>
     Type.tuple([
       Type.atom("error"),
       Type.tuple([
@@ -92,7 +95,7 @@ function defineApplicationControl() {
     ]),
   );
 
-  Interpreter.defineErlangFunction("application", "stop", 1, (app) =>
+  replaceFunction("application", "stop", 1, (app) =>
     Type.tuple([
       Type.atom("error"),
       Type.tuple([Type.atom("not_started"), app]),
@@ -108,38 +111,30 @@ function defineApplicationControl() {
 // places where a regex yields always reads as undefined, as on a regular build of the BEAM, since only a
 // debug build keeps it. Any other state raises, since the client has no answer.
 function defineInternalState() {
-  Interpreter.defineErlangFunction(
-    "erts_debug",
-    "get_internal_state",
-    1,
-    (item) => {
-      if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
-        return Type.integer(4000);
-      }
+  replaceFunction("erts_debug", "get_internal_state", 1, (item) => {
+    if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
+      return Type.integer(4000);
+    }
 
-      if (Interpreter.isStrictlyEqual(item, REGEX_YIELD_COVERAGE)) {
-        return Type.atom("undefined");
-      }
+    if (Interpreter.isStrictlyEqual(item, REGEX_YIELD_COVERAGE)) {
+      return Type.atom("undefined");
+    }
 
-      if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
-        Interpreter.raiseBifError(
-          "badarg",
-          "erts_debug",
-          "get_internal_state",
-          [item],
-          null,
-        );
-      }
+    if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_debug",
+        "get_internal_state",
+        [item],
+        null,
+      );
+    }
 
-      return Type.boolean(true);
-    },
-  );
+    return Type.boolean(true);
+  });
 
-  Interpreter.defineErlangFunction(
-    "erts_debug",
-    "set_internal_state",
-    2,
-    (_item, _value) => Type.boolean(true),
+  replaceFunction("erts_debug", "set_internal_state", 2, (_item, _value) =>
+    Type.boolean(true),
   );
 }
 
@@ -159,7 +154,7 @@ function defineProtocolImpls() {
 
     const compiled = proxy["__protocol__/1"];
 
-    proxy["__protocol__/1"] = (item) => {
+    const replacement = (item) => {
       if (Interpreter.isStrictlyEqual(item, consolidated)) {
         return Type.boolean(false);
       }
@@ -170,6 +165,9 @@ function defineProtocolImpls() {
 
       return compiled(item);
     };
+
+    addEntry(replacement, 1);
+    proxy["__protocol__/1"] = replacement;
   }
 }
 
@@ -179,7 +177,7 @@ function defineProtocolImpls() {
 function defineRuntimeStatistics() {
   let lastTime = 0;
 
-  Interpreter.defineErlangFunction("erlang", "statistics", 1, (item) => {
+  replaceFunction("erlang", "statistics", 1, (item) => {
     if (!Interpreter.isStrictlyEqual(item, Type.atom("runtime"))) {
       Interpreter.raiseNotYetPortedError("erlang", "statistics", 1);
     }
@@ -196,12 +194,25 @@ function defineRuntimeStatistics() {
 // The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
 // the client can't answer. The cases use the factor only to scale their work or their time limits.
 function defineTimetrapScaleFactor() {
-  Interpreter.defineErlangFunction(
-    "test_server",
-    "timetrap_scale_factor",
-    0,
-    () => Type.integer(1),
+  replaceFunction("test_server", "timetrap_scale_factor", 0, () =>
+    Type.integer(1),
   );
+}
+
+// Gives the plain function an entry block, since pausable code enters a function it takes for a pausable
+// one through its entry, with the args in the registers (see Interpreter.definePausableFunction()).
+function addEntry(fun, arity) {
+  fun.entry = (stack) => {
+    const x = ERTS.scheduler.state.x;
+    x[0] = fun(...x.slice(0, arity));
+
+    return stack.pop();
+  };
+}
+
+// Puts the function in place of the compiled one, which can be a pausable one.
+function replaceFunction(module, name, arity, fun) {
+  addEntry(Interpreter.defineErlangFunction(module, name, arity, fun), arity);
 }
 
 // Replaces three functions of trace_sessions, a helper module of the suites that trace, with ones that do
@@ -209,25 +220,19 @@ function defineTimetrapScaleFactor() {
 // process, which the client can't do, so a suite that calls them would run none of its cases, even the
 // ones that don't trace. To be removed once the client can trace (#2329).
 function defineTraceSessions() {
-  Interpreter.defineErlangFunction(
+  replaceFunction(
     "trace_sessions",
     "init_per_suite",
     2,
     (config, _suiteModule) => config,
   );
 
-  Interpreter.defineErlangFunction(
-    "trace_sessions",
-    "end_per_suite",
-    1,
-    (_config) => Type.atom("ok"),
+  replaceFunction("trace_sessions", "end_per_suite", 1, (_config) =>
+    Type.atom("ok"),
   );
 
-  Interpreter.defineErlangFunction(
-    "trace_sessions",
-    "end_per_testcase",
-    1,
-    (_config) => Type.boolean(true),
+  replaceFunction("trace_sessions", "end_per_testcase", 1, (_config) =>
+    Type.boolean(true),
   );
 }
 
@@ -307,7 +312,7 @@ async function moduleContext(module) {
 // in mix test --seed 0, so that each run draws the same numbers. The draws in these tests then go
 // through the compiled functions of :rand, not the Math.random() path an app's draws take without a
 // seed. It works because a test runs in the process that is seeded here. Once each test has a process
-// of its own (#2304), the seed has to be set in that one.
+// of its own (#2996), the seed has to be set in that one.
 async function seedRandomNumbers(module, name) {
   const seed = Type.tuple([
     await callOrThrow("erlang", "phash2", [Type.atom(module)]),
@@ -319,7 +324,7 @@ async function seedRandomNumbers(module, name) {
 }
 
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
-// test_pid is the same for every test until each has a process of its own (#2304). Two things ExUnit
+// test_pid is the same for every test until each has a process of its own (#2996). Two things ExUnit
 // does are left out:
 // - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
 // - capture_log has no effect.
@@ -414,7 +419,7 @@ async function runExUnitCase({configs}, module, name) {
 
   return JSON.stringify({
     case: resultJson(
-      await callResult(moduleProxy(module), name, [context], true),
+      encodeOutcome(await callRaw(moduleProxy(module), name, [context], true)),
     ),
   });
 }
@@ -432,7 +437,8 @@ async function runExUnitCase({configs}, module, name) {
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
 //
-// The steps are awaited, since they can be compiled as async.
+// The steps are awaited, since they can be compiled as async. They all run in the root process, so a
+// step that has to wait for a message fails until each case has a process of its own (#2996).
 
 // Calls end_per_group with the config of the innermost open scope, or end_per_suite when the group
 // is null, and closes the scope. An ExUnit module has no end callback.
@@ -505,7 +511,7 @@ export async function runCase(run, module, name) {
   }
 
   const caseResult = resultJson(
-    await callResult(moduleProxy(module), name, [config], true),
+    encodeOutcome(await callRaw(moduleProxy(module), name, [config], true)),
   );
 
   const end = await runEnd(
@@ -521,25 +527,47 @@ export async function runCase(run, module, name) {
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
 // one.
-export function start({appVersions, config, pcre2Version}) {
+export function start({appVersions, config, pausableExecution, pcre2Version}) {
   globalThis.Hologram.config = config;
+
+  // Set before the functions are defined, since pausable ones read it then.
+  if (pausableExecution) {
+    ERTS.scheduler = Scheduler;
+  }
+
   ERTS.appVersions = appVersions;
   ERTS.pcre2Version = pcre2Version;
 
   PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);
 
-  // The last step of ct:log and ct:pal. It isn't compiled for the page, and it sends the message to
-  // Common Test's logger process, which the client doesn't have. So the message is dropped.
-  moduleProxy("ct_logs")["cast/1"] = () => Type.atom("ok");
+  // The last step of ct:log and ct:pal. It sends the message to Common Test's logger process, which the
+  // client doesn't have. With pausable execution off it isn't compiled for the page, so this one runs and
+  // drops the message. With it on it's compiled and its module calls it directly, not this one: it finds
+  // no logger and prints the message.
+  replaceFunction("ct_logs", "cast", 1, () => Type.atom("ok"));
 
   // The compiled one needs Common Test's processes, which the client doesn't have. The runner limits
   // how long a case may run (see Hologram.Test.StdlibRunner), so no timetrap is set.
-  moduleProxy("ct")["timetrap/1"] = () => Type.atom("infinity");
+  replaceFunction("ct", "timetrap", 1, () => Type.atom("infinity"));
+
+  // The compiled one asks Common Test's processes too. The answer is the one for a time limit that isn't
+  // scaled, which benchmarks check before they run.
+  replaceFunction("ct", "get_timetrap_info", 0, () =>
+    Type.tuple([
+      Type.atom("infinity"),
+      Type.tuple([Type.boolean(false), Type.integer(1)]),
+    ]),
+  );
 
   // The compiled one reads a table Common Test creates when it starts. The page has no config file, so
   // the answer is always the default.
-  moduleProxy("ct")["get_config/2"] = (_required, defaultValue) => defaultValue;
+  replaceFunction(
+    "ct",
+    "get_config",
+    2,
+    (_required, defaultValue) => defaultValue,
+  );
 
   // These come last, so that they replace the compiled functions.
   defineApplicationControl();

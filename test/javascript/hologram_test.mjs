@@ -7,6 +7,7 @@ import {
   errorsRaisedLater,
   ownUrl,
   registerWebApis,
+  setDevTools,
   sinon,
   snapshotKeyOf,
   waitForEventLoop,
@@ -362,6 +363,7 @@ describe("Hologram", () => {
 
       window.requestAnimationFrame = (callback) => callback();
 
+      setDevTools();
       globalThis.Hologram.config.errorOverlay = true;
       globalThis.Hologram._pendingJsInteropActions = [];
 
@@ -379,6 +381,7 @@ describe("Hologram", () => {
 
     afterEach(() => {
       ServerErrorOverlay.hide();
+      Hologram.devTools = null;
       sandbox.restore();
       block.remove();
 

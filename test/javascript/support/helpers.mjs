@@ -12,6 +12,7 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
+import DevTools from "../../../assets/js/dev_tools.mjs";
 import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -22,6 +23,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -339,6 +341,32 @@ export function assertRegexParseError(source, message, position, opts = {}) {
   assert.instanceOf(error, RegexParseError);
   assert.equal(error.message, message);
   assert.equal(error.position, position);
+}
+
+// Asserts that the write, which names itself verb in its errors, is refused in a spawned process and
+// adds nothing to the open batch, that the same write goes to that batch in the root process, and
+// that a process is refused the same way with no batch open.
+export function assertWriteRefusedInProcess(callable, verb) {
+  const message = `${verb} was called in a spawned process - only an action's own code can write, not a process it spawned`;
+
+  const assertRefused = () =>
+    assertBoxedError(
+      () => runInProcess(callable),
+      "Hologram.MisuseError",
+      message,
+    );
+
+  const {writes} = Batches.current();
+  const before = [...writes];
+
+  assertRefused();
+  assert.deepStrictEqual(writes, before);
+
+  callable();
+  assert.isAbove(writes.length, before.length);
+
+  Batches.reset();
+  assertRefused();
 }
 
 // An anonymous function whose body waits without setting a timer, for tests
@@ -993,9 +1021,46 @@ export function resetNodeTable() {
   ERTS.regexPatternRegistry.clear();
 }
 
+// Calls the function in a spawned process, and returns what it returned or throws what it threw.
+export function runInProcess(callable) {
+  const previousScheduler = ERTS.scheduler;
+  let outcome = null;
+
+  Scheduler.reset();
+  ERTS.scheduler = Scheduler;
+
+  try {
+    Scheduler.spawn((stack) => {
+      try {
+        outcome = {result: callable()};
+      } catch (error) {
+        outcome = {error};
+      }
+
+      return stack.pop();
+    }, []);
+
+    Scheduler.run();
+  } finally {
+    Scheduler.reset();
+    ERTS.scheduler = previousScheduler;
+  }
+
+  if ("error" in outcome) {
+    throw outcome.error;
+  }
+
+  return outcome.result;
+}
+
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;
+}
+
+// Hands the dev tools to the runtime, as the runtime entry file of a build that ships them does.
+export function setDevTools() {
+  Hologram.devTools = DevTools;
 }
 
 // What the snapshot of the given entry is kept under when its page is under the address bar's URL.

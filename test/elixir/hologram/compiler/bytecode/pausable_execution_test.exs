@@ -11,9 +11,17 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.IR
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Framework
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module61
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module62
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module82
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module83
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -27,7 +35,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   """
 
   setup do
-    Application.delete_env(:hologram, :pausable_execution)
+    Application.put_env(:hologram, :pausable_execution, false)
     on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
   end
 
@@ -259,6 +267,37 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       assert has_posix_edge?(on_call_graph)
     end
 
+    test "build_beam_module/4 adds the edges to the servers and the children a function starts only when pausable execution is on" do
+      expected_edges = [
+        {{Module62, :init, 1}, CallGraph.otp_vertex(Module61)},
+        {{Module62, :init, 1}, {Module64, :start, 2}},
+        {{Module65, :my_fun_1, 1}, CallGraph.otp_vertex(Module63)},
+        {{Module65, :my_fun_1, 1}, {Module64, :start, 2}},
+        {{Module82, :start_link, 1}, CallGraph.otp_vertex(:my_server)},
+        {{Module82, :switch_server, 1}, CallGraph.otp_vertex(:my_other_server)},
+        {{Module83, :start_link, 1}, CallGraph.server_vertex(Module83)}
+      ]
+
+      build_edges = fn ->
+        module_info_plt = PLT.start()
+        call_graph = CallGraph.start(module_info_plt: module_info_plt)
+
+        for module <- [Module62, Module65, Module82, Module83] do
+          info = CompiledErlang.info(module, @erlang_js_dir)
+          CallGraph.build_beam_module(call_graph, module, info, IR.for_module(module))
+        end
+
+        CallGraph.edges(call_graph)
+      end
+
+      off_edges = build_edges.()
+      assert {{Module82, :start_link, 1}, {GenServer, :start_link, 2}} in off_edges
+      assert expected_edges -- off_edges == expected_edges
+
+      enable_pausable_execution()
+      assert expected_edges -- build_edges.() == []
+    end
+
     test "start/1 takes the setting" do
       refute CallGraph.start().pausable_execution?
 
@@ -330,6 +369,27 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       # Only prim_tty names this module, in a call that adds it as a handler to a gen_event.
       assert {:prim_tty_sighandler, :handle_event, 2} in mfas
     end
+
+    # With pausable execution on, the bytecode compiler refuses none of the functions, so the rules
+    # show only without it. One test, as each call builds the call graph.
+    @tag timeout: 300_000
+    test "elixir_stdlib_refused_deps/0 with pausable execution off" do
+      result = Framework.elixir_stdlib_refused_deps()
+
+      # A refused function depends on itself, and so does a function that calls it.
+      assert result[{Task, :shutdown, 2}] == [{Task, :shutdown, 2}]
+      assert {Task, :yield_receive, 3} in result[{Task, :yield, 2}]
+
+      refute Map.has_key?(result, {Kernel, :hd, 1})
+
+      # The bytecode compiler skips a hand-ported function too, but it runs on the client.
+      assert {Task, :await, 1} in CallGraph.manually_ported_elixir_mfas()
+      refute Map.has_key?(result, {Task, :await, 1})
+
+      # What a protocol can dispatch to counts: the implementation of Enumerable for
+      # GenEvent.Stream uses receive.
+      assert {Enumerable.GenEvent.Stream, :next, 2} in result[{Enum, :map, 2}]
+    end
   end
 
   # The hand port of io:execute_request/3 can't wait for the reply of a process, so it's used only
@@ -345,7 +405,8 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       mfa_sets = %{
         async_mfas: MapSet.new(),
         copy_mfas: MapSet.new(),
-        pausable_mfas: pausable_mfas
+        pausable_mfas: pausable_mfas,
+        server_only_mfas: MapSet.new(CallGraph.server_only_mfas())
       }
 
       js =

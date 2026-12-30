@@ -94,12 +94,6 @@ export function codePointInRanges(ranges, codePoint) {
   return false;
 }
 
-// Returns true when the code point is a word char (\w): an ASCII digit,
-// letter or underscore.
-export function isWordCodePoint(codePoint) {
-  return codePointInRanges(WORD_RANGES, codePoint);
-}
-
 // Returns the ranges of a POSIX class. In a caseless pattern PCRE2 reads upper
 // and lower as alpha, so negated they leave out all the ASCII letters. With ucp
 // it doesn't, so there the caller has to pass false.

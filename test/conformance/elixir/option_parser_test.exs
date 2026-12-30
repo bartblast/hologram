@@ -4,7 +4,7 @@ defmodule Hologram.Conformance.Elixir.OptionParserTest do
   test "option_parser_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "option_parser_test"}, tmp_dir,
       failing: [
-        {"capture IO, which starts a process, and the client can't do that yet (#2304)",
+        {"call ExUnit's capture server, which the page doesn't start",
          [
            # OptionParserTest has a test with this name too, and that one passes.
            {OptionsParserDeprecationsTest, :"test parses --key value option"},

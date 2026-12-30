@@ -11,12 +11,12 @@ defmodule Mix.Tasks.Holo.Compiler.RuntimeToMfaPathsTest do
 
   describe "run/1" do
     test "destination included in the runtime" do
-      output = capture_io(fn -> Task.run(["{Enum, :into_protocol, 2}"]) end)
+      output = capture_io(fn -> Task.run(["{String.Chars, :impl_for!, 1}"]) end)
 
       expected =
         normalize_newlines("""
-        {Enum, :into, 2} -> {Enum, :into_protocol, 2}
-        [{Enum, :into, 2}, {Enum, :into_protocol, 2}]
+        {String.Chars, :to_string, 1} -> {String.Chars, :impl_for!, 1}
+        [{String.Chars, :to_string, 1}, {String.Chars, :impl_for!, 1}]
         """)
 
       assert String.contains?(output, expected)

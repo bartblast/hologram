@@ -92,19 +92,6 @@ function capturesSameText(branch, context) {
 
   if (captureIndex === -1) return true;
 
-  // JS reads the translation of an atomic group or a possessive quantifier in the wrong
-  // direction here. In a lookahead it reads them right, but those are rare enough to not
-  // tell apart
-  // TODO: remove when they work in a native lookbehind
-  if (
-    hasNode(
-      branch,
-      (node) => node.type === "atomicGroup" || node.mode === "possessive",
-    )
-  ) {
-    return false;
-  }
-
   // With a fixed length from the first group on, what comes before it can't move the
   // groups
   const tail = joinMeasures(measures.slice(captureIndex));

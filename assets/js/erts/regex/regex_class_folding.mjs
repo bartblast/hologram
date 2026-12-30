@@ -2,11 +2,9 @@
 
 "use strict";
 
-import {
-  applyOptionSetting,
-  foldClassOperand,
-} from "./regex_auto_possessifier.mjs";
+import {foldClassOperand} from "./regex_auto_possessifier.mjs";
 import {startFlags} from "./regex_crlf_starts.mjs";
+import {ERTS} from "./regex_deps.mjs";
 
 // Returns the given tree, with each extended class that PCRE2 folds to one that matches
 // everything replaced with an ordinary class of all characters. After a \C in Unicode mode
@@ -33,13 +31,14 @@ export function foldClassOperations(ast, opts, settings) {
           : node;
 
       case "optionSetting":
-        flags = applyOptionSetting(flags, node);
+        flags = ERTS.regex.applyOptionSetting(flags, node);
         return node;
     }
 
     const outerFlags = flags;
 
-    if (node.type === "optionGroup") flags = applyOptionSetting(flags, node);
+    if (node.type === "optionGroup")
+      flags = ERTS.regex.applyOptionSetting(flags, node);
 
     // Arrays too
     for (const [key, value] of Object.entries(node)) {

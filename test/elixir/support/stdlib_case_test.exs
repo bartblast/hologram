@@ -8,6 +8,7 @@ defmodule Hologram.Test.StdlibCaseTest do
       from_elixir: 2,
       from_otp: 2,
       problems: 3,
+      stdlib_tag!: 1,
       summary: 2
     ]
 
@@ -314,6 +315,25 @@ defmodule Hologram.Test.StdlibCaseTest do
                ":a in MyModule2 is listed more than once",
                ":b is listed more than once"
              ]
+    end
+  end
+
+  describe "stdlib_tag!/1" do
+    test "is true without a CI job" do
+      assert stdlib_tag!(async: false) == true
+    end
+
+    test "is the CI job" do
+      assert stdlib_tag!(async: false, ci_job: :bs_utf) == :bs_utf
+      assert stdlib_tag!(async: false, ci_job: :slow) == :slow
+    end
+
+    test "raises for an unknown CI job" do
+      expected_msg = "unknown :ci_job :slwo, expected one of: [:bs_utf, :slow]"
+
+      assert_raise ArgumentError, expected_msg, fn ->
+        stdlib_tag!(async: false, ci_job: :slwo)
+      end
     end
   end
 

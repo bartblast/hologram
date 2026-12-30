@@ -25,7 +25,8 @@ Benchee.run(
     mfa_sets = %{
       async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      pausable_mfas: MapSet.new()
+      pausable_mfas: MapSet.new(),
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
@@ -37,7 +38,7 @@ Benchee.run(
       js_dir: Path.join([Reflection.root_dir(), "assets", "js"]),
       module_info_plt: module_info_plt,
       module_metadata: Compiler.build_module_metadata(module_info_plt),
-      subsystems: [:data_layer],
+      subsystems: [:data_layer, :dev_tools],
       tmp_dir:
         Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "create_runtime_entry_file_5"])
     ]

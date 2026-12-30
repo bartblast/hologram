@@ -4,7 +4,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.TimeTest do
 
   @moduletag :tmp_dir
 
-  test "Time", %{tmp_dir: tmp_dir} do
+  setup_all do
+    [prepared_other_modules: prepare_other_modules(elixir_modules(Time))]
+  end
+
+  test "Time", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
     # The rest read the clock.
     only =
       Time.module_info(:exports) --
@@ -12,7 +16,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.TimeTest do
 
     assert_module_runs_like_beam(Time, tmp_dir,
       only: only,
-      other_modules: elixir_modules(Time)
+      prepared_other_modules: prepared_other_modules
     )
   end
 end

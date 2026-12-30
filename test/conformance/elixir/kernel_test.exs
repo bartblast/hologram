@@ -2,19 +2,18 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"starts an agent, which is a process, and the client can't start one yet (#2304)",
-     [:"doctest Kernel.is_pid/1 (51)"]},
+    {"starts an agent and waits for its answer, which a case can't do until it runs in its " <>
+       "own process (#2996)", [:"doctest Kernel.is_pid/1 (51)"]},
     {"needs a port, and the client has none", [:"doctest Kernel.is_port/1 (54)"]},
-    {"sends a message to itself, which needs pausable execution (#2304)",
-     [:"doctest Kernel.send/2 (74)"]},
-    {"spawn a process and receive its message, which needs pausable execution (#2304)",
+    {"wait for a message, which a case can't do until it runs in its own process (#2996)",
      [
        :"doctest Kernel.spawn/1 (75)",
        :"doctest Kernel.spawn_link/1 (76)",
        :"doctest Kernel.spawn_monitor/1 (77)"
      ]},
-    {"define a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that load the module's code, which it can't do yet either (#2318)",
+    {"define a module, which waits for a message, and a case can't do that until it runs in " <>
+       "its own process (#2996), and past that load the module's code, which the client " <>
+       "can't do yet either (#2318)",
      [
        :"test @ matching attribute",
        :"test @ setting attribute with do-block",
@@ -25,8 +24,9 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test in/2 too large list in guards"
      ]},
     {"evaluate code, which the client can't do yet (#2330), and the code defines a module, " <>
-       "which starts a process (#2304) and loads the module's code (#2318), and it can't do " <>
-       "either yet",
+       "which waits for a message, and a case can't do that until it runs in its own " <>
+       "process (#2996), and loads the module's code, which the client can't do yet either " <>
+       "(#2318)",
      [
        :"test defdelegate raises with non-variable arguments",
        :"test in/2 with a compile-time non-list in tail in guards",
@@ -36,7 +36,8 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
      ]},
     {"evaluates code, which the client can't do yet (#2330)",
      [:"test access with dynamic paths"]},
-    {"capture IO, which starts a process, and the client can't do that yet (#2304)",
+    {"capture IO, which reads the group leader with process_info/2, and the client can't do " <>
+       "that yet (#2312)",
      [
        :"test dbg/2 doesn't print any colors if :syntax_colors is []",
        :"test dbg/2 prints binding() if no arguments are given",
@@ -44,35 +45,19 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test dbg/2 prints the given expression with complex options",
        :"test tap/1"
      ]},
-    {"capture IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-       "that evaluate code, which it can't do yet either (#2330)",
+    {"capture IO, which reads the group leader with process_info/2, and the client can't do " <>
+       "that yet (#2312), and past that evaluate code, which it can't do yet either (#2330)",
      [:"test use/2 multi-call", :"test use/2 multi-call with options"]},
-    {"captures IO, which starts a process, and the client can't do that yet (#2304), and past " <>
-       "that evaluates code (#2330) that defines a module (#2318), which it can't do yet either",
-     [:"test use/2 multi-call with unquote"]},
+    {"captures IO, which reads the group leader with process_info/2, and the client can't do " <>
+       "that yet (#2312), and past that evaluates code (#2330) that defines a module " <>
+       "(#2318), which it can't do yet either", [:"test use/2 multi-call with unquote"]},
     {"evaluates code that uses dbg/2, which reads a setting only the compiler needs, so the " <>
        "client leaves it out until it can evaluate code (#2330)",
      [:"test dbg/2 is not allowed in pattern matches"]},
-    {"defines a module, which starts a process, and the client can't do that yet (#2304), and " <>
-       "past that the module uses dbg/2, which reads a setting only the compiler needs, so the " <>
-       "client leaves it out until it can evaluate code (#2330)",
-     [:"test dbg/2 is not allowed in guards"]}
-  ]
-
-  # The test file of Elixir 1.20 has this test under another name.
-  @failing_before_1_20 [
-    {"sends messages to itself, which needs pausable execution (#2304)",
-     [:"test in/2 performs all side-effects"]}
-  ]
-
-  # In the test file of Elixir 1.19 the first test doesn't send messages, and the second one has
-  # another name.
-  @failing_since_1_20 [
-    {"send messages to themselves, which needs pausable execution (#2304)",
-     [
-       :"test in/2 with literals on right side",
-       :"test in/2 performs all side-effects in order"
-     ]}
+    {"defines a module, which waits for a message, and a case can't do that until it runs in " <>
+       "its own process (#2996), and past that the module uses dbg/2, which reads a setting " <>
+       "only the compiler needs, so the client leaves it out until it can evaluate code " <>
+       "(#2330)", [:"test dbg/2 is not allowed in guards"]}
   ]
 
   test "kernel_test.exs", %{tmp_dir: tmp_dir} do
@@ -83,10 +68,7 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
       #   optimized", call the macros by a name known only at run time.
       # - KernelTest: "function_exported?/3" looks up a function of the test module that nothing calls.
       called: [Calendar.ISO, Kernel, KernelTest],
-      failing:
-        @failing ++
-          before_elixir("1.20.0", @failing_before_1_20) ++
-          from_elixir("1.20.0", @failing_since_1_20)
+      failing: @failing
     )
   end
 end
