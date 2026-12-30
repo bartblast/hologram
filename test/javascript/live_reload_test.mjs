@@ -2,6 +2,7 @@
 
 import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 
+import ERTS from "../../assets/js/erts.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -14,6 +15,7 @@ describe("LiveReload", () => {
     LiveReload.pageBundleDigests = new Map();
     LiveReload.requestedPageDigests = new Map();
     LiveReload.releasedPages = new Set();
+    ERTS.workerPool = null;
     sinon.restore();
   });
 
@@ -141,6 +143,24 @@ describe("LiveReload", () => {
       assert.deepStrictEqual(
         releaseStub.args.map(([digest]) => digest).sort(),
         ["page2_digest_a", "page2_digest_b"],
+      );
+    });
+
+    it("has the workers let go of the same scripts", () => {
+      const releaseScripts = sinon.spy();
+      ERTS.workerPool = {releaseScripts: releaseScripts};
+      sinon.stub(Interpreter, "releaseScriptCopies");
+
+      const page2 = Type.atom("Elixir.MyApp.Page2");
+      LiveReload.recordPageBundleRequest(page2, "page2_digest_a");
+      LiveReload.recordPageBundle(page2, "page2_digest_b");
+      LiveReload.pageBundleDigests.set("Elixir.MyApp.Page4", "page4_digest");
+
+      LiveReload.releasePages(["Elixir.MyApp.Page2", "Elixir.MyApp.Page3"]);
+
+      sinon.assert.calledOnceWithExactly(
+        releaseScripts,
+        new Set(["page2_digest_a", "page2_digest_b"]),
       );
     });
   });

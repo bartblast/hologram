@@ -247,6 +247,11 @@ export default class ERTS {
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
 
+  // The class of the pool of web workers (see erts/worker_pool.mjs), set by the runtime entry file of a
+  // build with the pool and null otherwise. Public because the entry file sets it. Not imported in this
+  // file, which would put it in every build.
+  static workerPool = null;
+
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS
   // table's ref comes back as the original object (see EtsTables.canonicalReference).
