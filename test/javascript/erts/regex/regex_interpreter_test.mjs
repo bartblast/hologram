@@ -10,6 +10,18 @@ import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
 
+const assertMatches = (cases) => {
+  for (const [source, subject, expected, opts] of cases) {
+    const result = match(source, subject, opts);
+
+    assert.deepEqual(
+      result && [result.start, result.end],
+      expected,
+      JSON.stringify([source, subject]),
+    );
+  }
+};
+
 const match = (source, subject, opts = {}) => {
   const result = matchFull(source, subject, opts);
 
@@ -2078,18 +2090,6 @@ describe("RegexInterpreter", () => {
     });
 
     describe("named (*SKIP)", () => {
-      const assertMatches = (cases) => {
-        for (const [source, subject, expected, opts] of cases) {
-          const result = match(source, subject, opts);
-
-          assert.deepEqual(
-            result && [result.start, result.end],
-            expected,
-            JSON.stringify([source, subject]),
-          );
-        }
-      };
-
       it("tries the start again without the (*SKIP) when it has no mark", () => {
         assertMatches([
           ["A(*SKIP:A)B|AC", "AC", [0, 2]],
@@ -2212,6 +2212,95 @@ describe("RegexInterpreter", () => {
         const opts = {newline: "crlf", startPosition: 1};
 
         assertMatches([[source, "\r\nc", [1, 3], opts]]);
+      });
+    });
+
+    describe("verbs in assertions", () => {
+      const verbs = ["(*COMMIT)", "(*PRUNE)", "(*SKIP)"];
+
+      it("lets all but (*THEN) go on through a positive assertion", () => {
+        for (const verb of verbs) {
+          // With (*COMMIT) the search ends, with the others it goes on at the next start
+          const later = verb === "(*COMMIT)" ? null : [1, 2];
+
+          assertMatches([
+            [`(?=a${verb}b|a)a`, "ac", null],
+            [`(?*a${verb}b|a)a`, "ac", null],
+            [`(?:(?=a${verb}b)|a)c|c`, "ac", later],
+            [`(?=(?=a${verb}b)|a)a|c`, "ac", later],
+            [`(?<=a${verb}b|a)c|c`, "aac", null],
+          ]);
+        }
+      });
+
+      it("skips to the position of a (*SKIP) in a positive assertion", () => {
+        assertMatches([
+          ["(?=aa(*SKIP)b)a|a", "aaac", [2, 3]],
+          ["(?=aa(*PRUNE)b)a|a", "aaac", [2, 3]],
+        ]);
+      });
+
+      it("succeeds in a negative assertion at once", () => {
+        for (const verb of verbs) {
+          assertMatches([
+            [`(?!a${verb}b|a)ac`, "ac", [0, 2]],
+            [`(?!(?=a${verb}b)|a)ac`, "ac", [0, 2]],
+            [`(?!(?*a${verb}b)|a)ac`, "ac", [0, 2]],
+            [`(?<!a${verb}b|a)c`, "aac", [2, 3]],
+            [`(?<!(?<=a${verb}b)|a)c`, "aac", [2, 3]],
+          ]);
+        }
+      });
+
+      it("makes a condition false at once", () => {
+        for (const verb of verbs) {
+          assertMatches([
+            [`(?(?=a${verb}b|a)ab|ac)`, "ac", [0, 2]],
+            [`(?(?=(?=a${verb}b)|a)ab|ac)`, "ac", [0, 2]],
+            [`(?(?!a${verb}b|a)ac|ab)`, "ac", [0, 2]],
+            [`(?(?!(?=a${verb}b)|a)ac|ab)`, "ac", [0, 2]],
+            [`(?(?<=a${verb}b|a)x|c)`, "aac", [2, 3]],
+            [`(?(?<!a${verb}b|a)c|x)`, "aac", [2, 3]],
+          ]);
+        }
+      });
+
+      it("tries the next branch of an assertion with (*THEN)", () => {
+        assertMatches([
+          ["(?=a(*THEN)b|a)ac", "ac", [0, 2]],
+          ["(?!a(*THEN)b|a)ac", "ac", null],
+          ["(?!a(*THEN)b|b)ac", "ac", [0, 2]],
+          ["(?!(?=a(*THEN)b)|a)ac", "ac", null],
+          ["(?(?=a(*THEN)b|a)ac|x)", "ac", [0, 2]],
+          ["(?(?!a(*THEN)b|a)x|ac)", "ac", [0, 2]],
+          ["(?(?=(?=a(*THEN)b)|a)ac|x)", "ac", [0, 2]],
+        ]);
+      });
+
+      it("ends a later (*THEN) at a positive assertion that has matched", () => {
+        assertMatches([
+          ["a+(?=)(*THEN)ab|x", "aab", [0, 3]],
+          ["a+(?=a|b)(*THEN)ab|x", "aab", [0, 3]],
+          ["a+(?<=a)(*THEN)ab|x", "aab", [0, 3]],
+          ["a+(?*a|b)(*THEN)ab|x", "aab", [0, 3]],
+        ]);
+      });
+
+      it("lets a later (*THEN) go on through other assertions", () => {
+        assertMatches([
+          ["a+(?=(*ACCEPT))(*THEN)ab|x", "aab", null],
+          ["a+(*napla:(*ACCEPT))(*THEN)ab|x", "aab", null],
+          ["a+(?!c)(*THEN)ab|x", "aab", null],
+          ["a+(?(?=a|b)(*THEN)ab|x)|x", "aab", null],
+        ]);
+      });
+
+      it("lets a later verb other than (*THEN) go on through an assertion", () => {
+        assertMatches([
+          ["a+(?=a|b)(*COMMIT)ab|b", "aab", null],
+          ["a+(?=a|b)(*PRUNE)ab|b", "aab", [2, 3]],
+          ["(?*a(*:x))a(*SKIP:x)b|a+", "aac", null],
+        ]);
       });
     });
 

@@ -87,11 +87,10 @@ let unicodeMatchersData = null;
 // The item whose characters are the word characters of \b and \B.
 const WORD_SHORTHAND = {letter: "w", negated: false, type: "shorthand"};
 
-// The signals of the backtracking control verbs that make a match fail. The call and the
-// assertion are the innermost ones open at the verb, or null.
+// The signals of the backtracking control verbs that make a match fail. The call is the
+// innermost one open at the verb, or null.
 class VerbSignal {
-  constructor(call, assertion, position) {
-    this.assertion = assertion;
+  constructor(call, position) {
     this.call = call;
     this.position = position;
   }
@@ -114,8 +113,8 @@ class RecursionLoopSignal {}
 
 // The signal of a named (*SKIP) until it reaches the mark with its name
 class SkipArgSignal extends VerbSignal {
-  constructor(call, assertion, name) {
-    super(call, assertion);
+  constructor(call, name) {
+    super(call);
     this.name = name;
   }
 }
@@ -130,6 +129,10 @@ const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
 // PCRE2 compares the names of verbs as C strings, which end at a NUL
 const isSameVerbName = (name1, name2) =>
   name1.split("\0", 1)[0] === name2.split("\0", 1)[0];
+
+// Tells the signals that decide a negative assertion or a condition at once. The one of
+// a named (*SKIP) goes on, since its mark can be outside.
+const isDeciding = (signal) => !(signal instanceof SkipArgSignal);
 
 const isThen = (signal) => signal instanceof ThenSignal;
 
@@ -359,8 +362,6 @@ export default class RegexInterpreter {
       accept: finish,
       // What the ASCII option letters keep from ucp, see applyOptionSetting()
       ascii: [],
-      // The innermost open assertion
-      assertion: null,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
       checkStart: checkStart,
@@ -1485,7 +1486,8 @@ export default class RegexInterpreter {
     const {depth, reportedStart} = shared;
     const entry = $.#markEntry(state);
 
-    $.#pushChoice(state, position, () => matchBranch(negated));
+    // The choice is below the ones of the assertion, whose branches (*THEN) tries first
+    $.#pushChoice(state, position, () => matchBranch(negated), isDeciding);
 
     return $.#matchNode(assertion, state, position, () => {
       $.#leave(state, entry);
@@ -1547,18 +1549,14 @@ export default class RegexInterpreter {
       return $.#continueAt(state, position, continuation);
     };
 
-    // Verb signals act only within the assertion: (*ACCEPT) makes it succeed,
-    // the other verbs make it fail. A named (*SKIP) isn't one of them, since its
-    // mark can be outside. In a non-atomic one the rest of the pattern runs with
-    // the choices of the assertion still there. Of its verbs only (*THEN) makes
-    // the assertion try its next branch or fail, matching PCRE2 behavior.
+    // In PCRE2 only (*THEN) ends at a positive assertion, which then fails. The other verbs
+    // go on through it. A negative one succeeds with any verb but a named (*SKIP), also when
+    // it comes from an assertion in the negative one.
     $.#pushChoice(
       state,
       position,
       node.negated ? proceed : fail,
-      (signal) =>
-        !(signal instanceof SkipArgSignal) &&
-        (signal.assertion === assertionState || isThen(signal)),
+      node.negated ? isDeciding : isThen,
     );
 
     // An (*ACCEPT) in the assertion captures only the groups opened in it
@@ -1580,14 +1578,20 @@ export default class RegexInterpreter {
       },
     };
 
-    assertionState.assertion = assertionState;
-
     const succeed = (endPosition) => {
       $.#lookAt(state, endPosition);
 
       if (node.negated || node.atomic) $.#leave(state, entry);
 
-      return node.negated ? fail() : proceed();
+      if (node.negated) return fail();
+
+      // A later (*THEN) still ends at an atomic assertion, unless (*ACCEPT) ended it. In a
+      // non-atomic one the choices that catch it are still there.
+      if (node.atomic && state.hasThen) {
+        $.#pushChoice(state, position, () => $.#backtrack(state), isThen);
+      }
+
+      return proceed();
     };
 
     return node.direction === "ahead"
@@ -2190,10 +2194,7 @@ export default class RegexInterpreter {
     };
 
     const signalWith = (SignalClass, argument) =>
-      $.#unwind(
-        state,
-        new SignalClass(state.openCall, state.assertion, argument),
-      );
+      $.#unwind(state, new SignalClass(state.openCall, argument));
 
     switch (node.verb) {
       case "accept":
@@ -2217,10 +2218,13 @@ export default class RegexInterpreter {
       case "mark":
         // Like the frame PCRE2 has for the mark, the choice is gone once an atomic group
         // or lookaround around it has ended, or a verb signal has passed it
-        $.#pushChoice(state, position, () => $.#backtrack(state), null, {
-          assertion: state.assertion,
-          name: node.name,
-        });
+        $.#pushChoice(
+          state,
+          position,
+          () => $.#backtrack(state),
+          null,
+          node.name,
+        );
 
         return matchRest();
 
@@ -2402,14 +2406,19 @@ export default class RegexInterpreter {
 
   // Keeps a choice to go back to when what's tried first fails: the function to run
   // then and all that a match changes on its way. The catches function tells which
-  // verb signals end at the choice. The mark is the name of a (*MARK) and the assertion
-  // it's in.
-  static #pushChoice({shared}, position, resume, catches = null, mark = null) {
+  // verb signals end at the choice. The mark name is the one of a (*MARK).
+  static #pushChoice(
+    {shared},
+    position,
+    resume,
+    catches = null,
+    markName = null,
+  ) {
     shared.choices.push({
       captures: shared.captures,
       catches,
       depth: shared.depth,
-      mark,
+      markName,
       openGroups: shared.openGroups,
       position,
       reportedStart: shared.reportedStart,
@@ -2746,14 +2755,10 @@ export default class RegexInterpreter {
 
       if (
         signal instanceof SkipArgSignal &&
-        choice.mark &&
-        isSameVerbName(choice.mark.name, signal.name)
+        choice.markName !== null &&
+        isSameVerbName(choice.markName, signal.name)
       ) {
-        signal = new SkipSignal(
-          signal.call,
-          choice.mark.assertion,
-          choice.position,
-        );
+        signal = new SkipSignal(signal.call, choice.position);
       }
 
       if (choice.catches?.(signal)) return $.#resume(state, choice);
