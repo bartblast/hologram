@@ -146,6 +146,50 @@ describe("ErrorCode", () => {
       sinon.assert.notCalled(warn);
     });
 
+    describe("in a web worker, which has no document", () => {
+      let importScripts, originalImportScripts;
+
+      beforeEach(() => {
+        originalImportScripts = globalThis.importScripts;
+
+        importScripts = sinon.stub().callsFake(() => {
+          globalThis.Hologram.pendingErrorCode = defineFunctions;
+        });
+
+        globalThis.importScripts = importScripts;
+        delete globalThis.document;
+      });
+
+      afterEach(() => {
+        if (originalImportScripts === undefined) {
+          delete globalThis.importScripts;
+        } else {
+          globalThis.importScripts = originalImportScripts;
+        }
+      });
+
+      it("imports the script", () => {
+        sinon
+          .stub(TrustedTypes, "scriptUrl")
+          .callsFake((url) => `trusted:${url}`);
+
+        assert.isTrue(ErrorCode.define());
+
+        sinon.assert.calledOnceWithExactly(importScripts, `trusted:${PATH}`);
+        sinon.assert.calledOnce(defineFunctions);
+        assert.isEmpty(requests);
+      });
+
+      it("warns and tells that the functions aren't defined after a failed import", () => {
+        importScripts.throws(new Error("network error"));
+
+        assert.isFalse(ErrorCode.define());
+
+        assert.equal(ErrorCode.status, "failed");
+        sinon.assert.calledOnceWithExactly(warn, WARNING);
+      });
+    });
+
     it("does nothing once the functions are defined", () => {
       ErrorCode.define();
 

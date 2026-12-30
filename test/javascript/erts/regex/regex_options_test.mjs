@@ -2,7 +2,12 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
-import {applyOptionSetting} from "../../../../assets/js/erts/regex/regex_options.mjs";
+import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
+
+import {
+  applyOptionSetting,
+  startOptionSettings,
+} from "../../../../assets/js/erts/regex/regex_options.mjs";
 
 defineRuntimeGlobals();
 
@@ -110,5 +115,19 @@ describe("applyOptionSetting()", () => {
       applyOptionSetting({caseless: false}, setting({set: "i"})),
       {caseless: true},
     );
+  });
+});
+
+describe("startOptionSettings()", () => {
+  const settings = (source) => startOptionSettings(RegexParser.parse(source));
+
+  it("reads NOTEMPTY verb", () => {
+    assert.deepEqual(settings("(*NOTEMPTY)a"), {notempty: true});
+  });
+
+  it("reads NOTEMPTY_ATSTART verb", () => {
+    assert.deepEqual(settings("(*NOTEMPTY_ATSTART)a"), {
+      notemptyAtStart: true,
+    });
   });
 });

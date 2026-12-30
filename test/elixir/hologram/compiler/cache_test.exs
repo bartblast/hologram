@@ -277,6 +277,18 @@ defmodule Hologram.Compiler.CacheTest do
       end)
     end
 
+    # 1 and 1.0 are different values in a derived field's definition.
+    test "is set by a put of a value that differs only in a number's type, which replaces the kept one",
+         %{path: path} do
+      put_data_layer(%{derived: %{definitions: %{{Module1, :a} => {:value, 1}}}})
+      dump_compile_state(path, false)
+
+      put_data_layer(%{derived: %{definitions: %{{Module1, :a} => {:value, 1.0}}}})
+
+      assert get().compile_state_changed?
+      assert get().data_layer.derived.definitions[{Module1, :a}] === {:value, 1.0}
+    end
+
     test "is left clear by a put of the value already kept", %{path: path} do
       Enum.each(put_new_values(), fn put -> put.() end)
       dump_compile_state(path, false)

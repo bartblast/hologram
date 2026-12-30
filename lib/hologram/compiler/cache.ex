@@ -764,9 +764,10 @@ defmodule Hologram.Compiler.Cache do
 
   # Sets a field the compile state dump holds, and marks the compile state as changed when the value
   # differs from the kept one: the compile task puts most of them again on every compile, and a
-  # compile that changed nothing must not rewrite the dump.
+  # compile that changed nothing must not rewrite the dump. Compared strictly, since 1 and 1.0 are
+  # different values in a derived field's query.
   defp put_dumped_field(state, key, value) do
-    if Map.fetch!(state, key) == value do
+    if Map.fetch!(state, key) === value do
       state
     else
       %{state | key => value, :compile_state_changed? => true}

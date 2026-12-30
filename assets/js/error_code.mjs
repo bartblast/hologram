@@ -241,6 +241,12 @@ export default class ErrorCode {
     $.isRequested = true;
 
     try {
+      // A web worker has no document to run the script in, but it can import one, which blocks too.
+      if (globalThis.document === undefined) {
+        globalThis.importScripts(TrustedTypes.scriptUrl(path));
+        return;
+      }
+
       const request = new XMLHttpRequest();
       request.open("GET", path, false);
       request.send();

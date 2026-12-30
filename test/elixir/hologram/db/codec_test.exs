@@ -162,6 +162,20 @@ defmodule Hologram.DB.CodecTest do
       assert decode_json(2, :float) === {:ok, 2.0}
     end
 
+    # A browser spells 6.853704104479601e19 as these digits. Converting the integer with * 1.0 gives
+    # the neighbouring float before Erlang/OTP 29.1.
+    test "reads a whole number of 2^64 or more back as the :float value nearest to it" do
+      assert decode_json(68_537_041_044_796_010_000, :float) === {:ok, 6.853_704_104_479_601e19}
+      assert decode_json(-68_537_041_044_796_010_000, :float) === {:ok, -6.853_704_104_479_601e19}
+    end
+
+    test "reads the largest float's integer back as a :float value" do
+      largest = 1.797_693_134_862_315_7e308
+
+      assert decode_json(trunc(largest), :float) === {:ok, largest}
+      assert decode_json(trunc(-largest), :float) === {:ok, -largest}
+    end
+
     # Compared strictly: -0.0 equals 0.0 under ==. The client writes negative zero as -0.0,
     # which Jason reads as the float -0.0.
     test "reads negative zero back as a :float value" do
@@ -242,6 +256,15 @@ defmodule Hologram.DB.CodecTest do
         |> String.to_integer()
 
       assert decode_json(too_large, :float) == :error
+    end
+
+    # 2^1024 - 1 has as many digits as the largest float, and rounds past it.
+    test "refuses the integers just past the largest :float value" do
+      ceiling = 2 ** 1024
+
+      for integer <- [ceiling, ceiling - 1, -ceiling, 1 - ceiling] do
+        assert decode_json(integer, :float) == :error
+      end
     end
 
     test "refuses a value that is not the type's JSON form" do

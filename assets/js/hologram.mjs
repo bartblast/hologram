@@ -10,6 +10,7 @@ import BrowserLocation from "./browser_location.mjs";
 import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import Debouncer from "./debouncer.mjs";
+import ERTS from "./erts.mjs";
 import ErrorCode from "./error_code.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import InitialScripts from "./initial_scripts.mjs";
@@ -49,9 +50,10 @@ export default class Hologram {
   // and may not finish before the document goes away. The next document moves the copy to OPFS
   // (see PageSnapshots.moveSessionCopies).
   //
-  // A click can leave the document before the timer that ends the hold on its dispatches, like one
-  // that submits a form to the server. So the hold ends here, for the page to be saved with the
-  // $click_outside action's render in place. An action that raises doesn't stop the save.
+  // A click or a submit can leave the document before the timer that ends the hold on its
+  // dispatches, like one that submits a form to the server. So the hold ends here, for the page to
+  // be saved with the $click_outside action's render in place. An action that raises doesn't stop
+  // the save.
   static handleBeforeunloadEvent() {
     try {
       ClickHold.release();
@@ -246,11 +248,17 @@ export default class Hologram {
 
     // The document's own page bundle and chunks are what its mount waits for. Their script
     // elements are in the document the server sent, so they are not requested. The mount's wait
-    // and the failure handler are set before the scripts are tracked, which can find some of them
-    // failed already.
+    // and the handlers are set before the scripts are tracked, which can find some of them failed
+    // already, and before the first ones are defined.
     MountGate.require(InitialScripts.digests());
     ScriptRegistry.failureHandler = (digest) =>
       PageCode.handleScriptFailure(digest);
+
+    // The workers of the pool load every script the page has loaded.
+    if (ERTS.workerPool !== null) {
+      ScriptRegistry.loadHandler = (script) =>
+        ERTS.workerPool.addScript(script);
+    }
 
     ScriptRegistry.markRequested(InitialScripts.list());
     InitialScripts.track();

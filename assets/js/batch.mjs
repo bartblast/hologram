@@ -39,10 +39,11 @@ export default class Batch {
   // a write points at.
   copy = null;
 
-  // Whether the store holds this batch: null while the filing is in flight, true once it is stored
-  // and for a batch read back from it, false when it never got there. A batch the store doesn't
-  // hold exists only in this tab, so nothing else will ever send it. Not part of `record()`: what
-  // is kept of a batch is filed by being kept.
+  // Whether the store holds this batch: null while the filing is in flight, also while one that
+  // failed in a working store is made again (see Batches.#number), true once it is stored and for a
+  // batch read back from it, false when there was no store or it was lost first. A batch the store
+  // doesn't hold exists only in this tab, so nothing else will ever send it. Not part of
+  // `record()`: what is kept of a batch is filed by being kept.
   filed = null;
 
   // The writes the page's copy of their row already includes, by their position in `writes`, as the

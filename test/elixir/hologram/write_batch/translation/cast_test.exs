@@ -51,6 +51,7 @@ defmodule Hologram.WriteBatch.Translation.CastTest do
   test "casts an integer to a float" do
     assert value(5, :integer, :float) == {:ok, 5.0}
     assert value("9007199254740993", :integer, :float) == {:ok, 9_007_199_254_740_992.0}
+    assert value("28974877699358741856", :integer, :float) == {:ok, 2.897_487_769_935_874e19}
   end
 
   test "rounds a float to an integer the way PostgreSQL does, a half to the even neighbour" do

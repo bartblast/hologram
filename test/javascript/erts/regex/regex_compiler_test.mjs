@@ -124,6 +124,41 @@ describe("RegexCompiler", () => {
       });
     });
 
+    describe("wrong limit verb value before invalid UTF-8", () => {
+      const compileInvalid = (verbs, opts) =>
+        RegexCompiler.compileBinary(
+          Bitstring.fromBytes([...new TextEncoder().encode(verbs), 0xff]),
+          opts,
+        );
+
+      it("beats the UTF-8 error after a UTF start option verb", () => {
+        assert.deepEqual(compileInvalid("(*UTF)(*LIMIT_MATCH=x)", {}), {
+          error: {
+            message: "(*VERB) not recognized or malformed",
+            position: 20,
+          },
+        });
+      });
+
+      it("beats the UTF-8 error in unicode mode", () => {
+        assert.deepEqual(compileInvalid("(*LIMIT_MATCH=x)", {unicode: true}), {
+          error: {
+            message: "(*VERB) not recognized or malformed",
+            position: 14,
+          },
+        });
+      });
+
+      it("doesn't beat the UTF-8 error when the value is missing", () => {
+        assert.deepEqual(compileInvalid("(*LIMIT_MATCH)", {unicode: true}), {
+          error: {
+            message: "UTF-8 error: illegal byte (0xfe or 0xff)",
+            position: 14,
+          },
+        });
+      });
+    });
+
     it("converts parse error positions to byte offsets in unicode mode", () => {
       const result = RegexCompiler.compileBinary(
         Bitstring.fromBytes([0xc3, 0xa9, 0x28]),
@@ -493,6 +528,10 @@ describe("RegexCompiler", () => {
 
     it("returns false for UTF verb after limit verb without value", () => {
       assert.isFalse(RegexCompiler.hasUtfStartOption("(*LIMIT_MATCH)(*UTF)a"));
+    });
+
+    it("returns false for UTF verb before limit verb with a wrong value", () => {
+      assert.isFalse(RegexCompiler.hasUtfStartOption("(*UTF)(*LIMIT_MATCH=x)"));
     });
 
     it("returns false for UTF verb after option verb with unexpected value", () => {

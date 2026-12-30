@@ -26,6 +26,7 @@ import BrowserLocation from "../../assets/js/browser_location.mjs";
 import ClickHold from "../../assets/js/click_hold.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import ErrorCode from "../../assets/js/error_code.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
@@ -423,11 +424,24 @@ describe("Hologram", () => {
       LiveReload.requestedPageDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
+      ERTS.workerPool = null;
       ScriptRegistry.failureHandler = null;
+      ScriptRegistry.loadHandler = null;
       ScriptRegistry.paths.clear();
       ScriptRegistry.statuses.clear();
       ScriptRegistry.waiters = [];
     });
+
+    // A document starts once per copy of the module, so each of these tests starts one of its own.
+    const startFreshDocument = async (copyName) => {
+      const {default: FreshHologram} = await import(
+        `../../assets/js/hologram.mjs?${copyName}`
+      );
+
+      IdentityTracker.init(bootData.identityTag, bootData.userSeal);
+      FreshHologram.run();
+      await waitForEventLoop();
+    };
 
     // The start rethrows what raised in it, which reaches no handler, so it is caught here, or
     // the test run would end.
@@ -577,6 +591,38 @@ describe("Hologram", () => {
 
       assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
+    });
+
+    it("tells the pool of workers about the document's own scripts and the later ones", async () => {
+      const addScript = sinon.spy();
+      ERTS.workerPool = {addScript: addScript};
+
+      await startFreshDocument("with-worker-pool");
+
+      const documentScript = {
+        digest: "document-error-page",
+        path: PageCode.pageBundlePath(errorPageModule, "document-error-page"),
+      };
+
+      sinon.assert.calledOnceWithExactly(addScript, documentScript);
+
+      const laterScript = {digest: "later", path: "/hologram/chunk-later.js"};
+      ScriptRegistry.markRequested([laterScript]);
+
+      globalThis.Hologram.pendingScripts = [
+        {define: () => null, digest: "later"},
+      ];
+
+      PageCode.defineLoadedScripts();
+
+      assert.deepStrictEqual(addScript.args, [[documentScript], [laterScript]]);
+    });
+
+    it("sets no load handler without a pool of workers", async () => {
+      await startFreshDocument("without-worker-pool");
+
+      assert.isTrue(ScriptRegistry.isLoaded(["document-error-page"]));
+      assert.isNull(ScriptRegistry.loadHandler);
     });
   });
 });

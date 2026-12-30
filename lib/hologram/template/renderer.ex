@@ -1899,6 +1899,7 @@ defmodule Hologram.Template.Renderer do
 
     returned_server_struct = put_carried_changes(initialized_server_struct, module, server_struct)
 
+    validate_no_next_page(component_struct.next_page, module)
     if !page?, do: validate_no_status(returned_server_struct.status, module)
 
     # A page that ends the request isn't rendered, and its init/3 needn't have set the state the
@@ -3359,6 +3360,17 @@ defmodule Hologram.Template.Renderer do
     end
 
     :ok
+  end
+
+  # The browser could only open the page after showing the one being rendered, so the visitor would
+  # see the wrong page flash, and Back would land on it. A redirect set along with it doesn't make
+  # the put_page right, so it raises then too.
+  defp validate_no_next_page(nil, _module), do: :ok
+
+  defp validate_no_next_page(_next_page, module) do
+    raise Hologram.MisuseError,
+      message:
+        "#{Reflection.module_name(module)} called put_page in init/3, but the browser could open that page only after showing the one being rendered. To open another page instead, use put_redirect in the page's init/3 or in middleware. To show this page first, put an action that calls put_page."
   end
 
   # Only a page's init/3 ends the request. A component is initialized after it, in template order,

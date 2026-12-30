@@ -1,6 +1,17 @@
-# credo:disable-for-this-file Credo.Check.Readability.Specs
-# An implementation of the protocol a page calls, for an exception that only the runtime's error code
-# names.
-defimpl Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module14, for: ArithmeticError do
-  def label(_error), do: "arithmetic error"
+# A page with a middleware.
+defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module25 do
+  use Hologram.Page
+
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module26
+
+  route "/hologram-test-fixtures-mix-tasks-compile-hologram-module25"
+
+  layout Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
+
+  middleware Module26
+
+  @impl Page
+  def template do
+    ~HOLO""
+  end
 end

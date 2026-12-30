@@ -8,6 +8,8 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
   import Mox, only: [stub: 3]
 
   alias Hologram.DB.Connection
+  alias Hologram.DB.Instance
+  alias Hologram.DB.Instance.Store
   alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity
@@ -46,6 +48,16 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
     })
 
     :ok
+  end
+
+  # Has the calling process use an instance leased to a test.
+  defp lease_instance do
+    start_supervised!(Store)
+
+    instance = Instance.new("my_db")
+    Instance.put_current(instance)
+
+    instance
   end
 
   defp log_lines(log) do
@@ -531,6 +543,37 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
       assert line =~ "connection not available and request was dropped from queue"
     end
 
+    test "warns while the lease of the stream's test database goes on" do
+      place = seed()
+      cursor = Cursor.encode(place, Oplog.sync_tokens_digest(), @cursor_digest, types_digest(), 0)
+      lease_instance()
+
+      log =
+        capture_log(fn ->
+          run_on_refusing_pool(fn ->
+            read_sync_start(cursor, nil, @policy_digest, false, true)
+          end)
+        end)
+
+      assert log =~ "the database pool turned away a sync stream's catch-up check"
+    end
+
+    test "says nothing once the lease of the stream's test database is ending" do
+      place = seed()
+      cursor = Cursor.encode(place, Oplog.sync_tokens_digest(), @cursor_digest, types_digest(), 0)
+      Store.put_ending(lease_instance())
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{check_refused?: true, cursor: ^cursor, resync_reason: nil}} =
+                   run_on_refusing_pool(fn ->
+                     read_sync_start(cursor, nil, @policy_digest, false, true)
+                   end)
+        end)
+
+      assert log == ""
+    end
+
     # The rebuild a place names is compared before anything is read.
     test "still tells a client behind the node's rebuild to resync" do
       seq = Rebuild.seq()
@@ -633,12 +676,23 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       assert log =~ "the database pool turned away a sync stream's count of applied batches"
     end
+
+    test "says nothing of it once the lease of the stream's test database is ending" do
+      Store.put_ending(lease_instance())
+
+      log =
+        capture_log(fn ->
+          assert run_on_refusing_pool(fn -> read_applied_seq(@replica_id) end) == :unread
+        end)
+
+      assert log == ""
+    end
   end
 
   describe "check_handshake/1" do
     # The lens of an old client is worked out from the migration history, which nothing has read
     # yet, so the pool is asked for it.
-    test "answers :refused when the pool turns away an old client's migration history" do
+    setup do
       on_exit(&Lens.reset_cache/0)
 
       Lens.reset_cache()
@@ -651,6 +705,12 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
         synced_types: ["MyApp.OldTask"]
       }
 
+      %{greeting: greeting}
+    end
+
+    test "answers :refused when the pool turns away an old client's migration history", %{
+      greeting: greeting
+    } do
       log =
         capture_log(fn ->
           assert run_on_refusing_pool(fn -> check_handshake(greeting) end) == :refused
@@ -658,6 +718,19 @@ defmodule Hologram.Realtime.SSE.ReadSyncStartTest do
 
       assert log =~ "the database pool turned away the migration history"
       assert [_line] = log_lines(log)
+    end
+
+    test "says nothing of it once the lease of the stream's test database is ending", %{
+      greeting: greeting
+    } do
+      Store.put_ending(lease_instance())
+
+      log =
+        capture_log(fn ->
+          assert run_on_refusing_pool(fn -> check_handshake(greeting) end) == :refused
+        end)
+
+      assert log == ""
     end
   end
 end

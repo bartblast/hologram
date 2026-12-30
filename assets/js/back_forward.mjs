@@ -354,7 +354,7 @@ export default class BackForward {
     const isSuperseded = () => PageEpochs.latest() !== epoch || isOvertaken();
 
     const giveWay = (refusal) =>
-      $.#giveWay(refusal, historyEntryId, pageSnapshot, epoch, navigation);
+      $.#giveWay(refusal, historyEntryId, epoch, navigation);
 
     if (refusal !== null) {
       return giveWay(refusal);
@@ -708,7 +708,6 @@ export default class BackForward {
   // navigation, and is given its claim (see SubscriptionReceiptRegistry.claim).
   static async loadHistoryEntryPage(
     historyEntryId,
-    pageSnapshot,
     epoch,
     navigation,
     previousClaim = null,
@@ -727,18 +726,14 @@ export default class BackForward {
       return;
     }
 
-    // What the browser shows for the entry already, query string and fragment included.
+    // What the browser shows for the entry already, query string and fragment included. For an error
+    // page's entry it is the URL of the page requested in the first place, whose middleware then runs
+    // again.
     const {hash, pathname, search} = window.location;
     const pagePath = `${pathname}${search}${hash}`;
 
-    // The entry of an error page is asked for by the page requested in the first place, whose
-    // middleware then runs again.
-    const {pageModule, pageParams} = pageSnapshot.requestedPage ?? pageSnapshot;
-    const toParam = Type.tuple([pageModule, pageParams]);
-
     try {
       await Client.fetchPage(
-        toParam,
         (payload) =>
           // The page on its way is a later navigation's by now.
           isSuperseded()
@@ -753,7 +748,7 @@ export default class BackForward {
 
           Navigation.loadAfresh(navigation, null);
         },
-        {isTakenOver: isSuperseded, previousClaim},
+        {isTakenOver: isSuperseded, pagePath, previousClaim},
       );
     } catch (error) {
       if (!isSuperseded()) {
@@ -1281,11 +1276,10 @@ export default class BackForward {
   // refusal is an answer of #refusalOf, or "chunks" when one of the snapshot's chunks can't be had.
   //
   // The snapshot gives way to the entry's page, asked for the way a fresh visit asks for it: its
-  // middleware runs, so a page that requires a login redirects. But not when app code has changed
-  // the entry's URL, as the page asked for would be the one of the old URL. The entry is then
-  // loaded afresh, so an app whose own popstate listener rewrites the URL on every Back gets a
-  // fresh page each time.
-  static #giveWay(refusal, historyEntryId, pageSnapshot, epoch, navigation) {
+  // middleware runs, so a page that requires a login redirects. But when app code has changed the
+  // entry's URL, the entry is loaded afresh, so an app whose own popstate listener rewrites the URL
+  // on every Back gets a fresh page each time.
+  static #giveWay(refusal, historyEntryId, epoch, navigation) {
     if (refusal === "address") {
       // A mount still waiting belongs to a navigation this one supersedes.
       MountGate.cancel();
@@ -1294,12 +1288,7 @@ export default class BackForward {
       return Navigation.loadAfresh(navigation, null);
     }
 
-    return $.loadHistoryEntryPage(
-      historyEntryId,
-      pageSnapshot,
-      epoch,
-      navigation,
-    );
+    return $.loadHistoryEntryPage(historyEntryId, epoch, navigation);
   }
 
   // Whether the actions the page on screen waits for, the scheduled ones or the ones it awaits, or

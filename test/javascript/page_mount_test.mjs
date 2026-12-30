@@ -816,7 +816,7 @@ describe("PageMount", () => {
           IdentityTracker.observe("2.tag-2");
           bundleArrives("stale-13");
 
-          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+          const [, , {previousClaim}] = fetchPageStub.firstCall.args;
 
           assert.strictEqual(previousClaim, claim);
         } finally {
@@ -824,18 +824,17 @@ describe("PageMount", () => {
         }
       });
 
-      // An error page has no address of its own, and the user who signed in may get the page.
+      // An error page is shown at the requested page's address, and the user who signed in may get
+      // that page.
       it("asks for the requested page when the one that waits is an error page", async () => {
-        const deniedPageModule = Type.alias(
-          "Hologram.Test.Fixtures.DeniedPage",
-        );
-
-        const deniedPageParams = Type.map([[Type.atom("id"), Type.integer(7)]]);
-
         await showPage("stale-12", {
           requestedPage: {
-            pageModule: serialized(deniedPageModule),
-            pageParams: serialized(deniedPageParams),
+            pageModule: serialized(
+              Type.alias("Hologram.Test.Fixtures.DeniedPage"),
+            ),
+            pageParams: serialized(
+              Type.map([[Type.atom("id"), Type.integer(7)]]),
+            ),
           },
         });
 
@@ -844,10 +843,7 @@ describe("PageMount", () => {
 
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          fetchPageStub.firstCall.args[0],
-          Type.tuple([deniedPageModule, deniedPageParams]),
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       // The visitor asked for another page meanwhile, which takes over from this one's.
@@ -861,7 +857,7 @@ describe("PageMount", () => {
           bundleArrives("stale-7");
 
           sinon.assert.calledOnce(fetchPageStub);
-          const answer = fetchPageStub.lastCall.args[1];
+          const answer = fetchPageStub.lastCall.args[0];
 
           Navigation.count += 1;
 
@@ -992,10 +988,7 @@ describe("PageMount", () => {
 
           sinon.assert.calledOnce(fetchPageStub);
 
-          assert.deepStrictEqual(
-            Type.tupleGet(fetchPageStub.firstCall.args[0], 0),
-            snapshotModule,
-          );
+          assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
 
           sinon.assert.notCalled(dataLayer.restore);
           sinon.assert.notCalled(reloadStub);
@@ -1082,19 +1075,24 @@ describe("PageMount", () => {
         });
 
         // A page that never got to mount left its data behind.
-        it("doesn't mistake a page it took over from for the one to ask for", async () => {
-          await showPage("abandoned-1");
-          await restore("history-snapshot-2", "restored-2");
+        it("doesn't go on with the claim of a page it took over from", async () => {
+          const claim = App.subscriptionReceiptRegistry.claim();
 
-          IdentityTracker.observe("2.tag-2");
-          await restoredBundleArrives("restored-2");
+          try {
+            await showPage("abandoned-1", {claimedSubReceipts: claim});
+            await restore("history-snapshot-2", "restored-2");
 
-          sinon.assert.calledOnce(fetchPageStub);
+            IdentityTracker.observe("2.tag-2");
+            await restoredBundleArrives("restored-2");
 
-          assert.deepStrictEqual(
-            Type.tupleGet(fetchPageStub.firstCall.args[0], 0),
-            snapshotModule,
-          );
+            sinon.assert.calledOnce(fetchPageStub);
+
+            const [, , {previousClaim}] = fetchPageStub.firstCall.args;
+
+            assert.isNull(previousClaim);
+          } finally {
+            App.subscriptionReceiptRegistry.releaseClaims();
+          }
         });
 
         // The page that answers is the one left next, and is saved where it was scrolled to.
@@ -1104,7 +1102,7 @@ describe("PageMount", () => {
           IdentityTracker.observe("2.tag-2");
           await restoredBundleArrives("restored-4");
 
-          await fetchPageStub.firstCall.args[1]({
+          await fetchPageStub.firstCall.args[0]({
             ...payloadFor("restored-answer-4"),
             actorKey: "u2",
             identityPeriod: IdentityTracker.period,
@@ -1148,7 +1146,7 @@ describe("PageMount", () => {
             put_entity: {"App.Task": [{id: "t2", title: "Bob's task"}]},
           };
 
-          await fetchPageStub.firstCall.args[1]({
+          await fetchPageStub.firstCall.args[0]({
             ...payloadFor("restored-answer"),
             actorKey: "u2",
             identityPeriod: IdentityTracker.period,
@@ -3401,7 +3399,7 @@ describe("PageMount", () => {
         sinon.assert.calledOnce(fetchPageStub);
 
         // The page the server answers with.
-        await fetchPageStub.firstCall.args[1](pagePayload("PageA"));
+        await fetchPageStub.firstCall.args[0](pagePayload("PageA"));
         runFrame();
         MountGate.settle();
         runFrame();
@@ -3672,10 +3670,7 @@ describe("PageMount", () => {
         assert.equal(pageName(), "PageB");
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          Type.tupleGet(fetchPageStub.firstCall.args[0], 0),
-          storedSnapshot(historyId).pageModule,
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       it("don't keep another document from restoring their page when they settle between its save and a navigation's frame", async () => {
@@ -3848,10 +3843,7 @@ describe("PageMount", () => {
         assert.equal(pageName(), "PageB");
         sinon.assert.calledOnce(fetchPageStub);
 
-        assert.deepStrictEqual(
-          Type.tupleGet(fetchPageStub.firstCall.args[0], 0),
-          storedSnapshot(historyId).pageModule,
-        );
+        assert.equal(fetchPageStub.firstCall.args[2].pagePath, ownUrl());
       });
 
       it("don't keep the same document from restoring the page, which takes over their list", async () => {
