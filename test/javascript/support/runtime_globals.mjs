@@ -10,9 +10,11 @@ import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
+import Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/parallel_checker.mjs";
 import Elixir_String_Tokenizer from "../../../assets/js/elixir/string/tokenizer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
+import Erlang_Application_Controller from "../../../assets/js/erlang/application_controller.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
@@ -39,7 +41,6 @@ import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mj
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Records from "../../../assets/js/erlang/records.mjs";
-import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
@@ -55,7 +56,12 @@ import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
 
+import {PROPERTY_NAMES} from "./regex_property_names.mjs";
+import {buildRegexUnicode} from "./regex_unicode.mjs";
+
 const DEFAULT_ERROR_INFO_REASON = "errors were found at the given arguments";
+
+const REGEX_UNICODE = buildRegexUnicode();
 
 // Keep this message in sync with build_bad_arity_error_msg in Hologram.Commons.TestUtils.
 export function buildBadArityErrorMsg(fun, args) {
@@ -548,10 +554,18 @@ export function defineRuntimeGlobals() {
   RegexEngine.provideDeps(regexDeps);
   ERTS.regex = RegexEngine;
   RegexCompiler.provideDeps(regexDeps);
+  RegexCompiler.providePropertyNames(PROPERTY_NAMES);
   ERTS.regexCompiler = RegexCompiler;
+
+  // The script with the Unicode data comes with the compiler's.
+  ERTS.regexUnicode = REGEX_UNICODE;
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
+  defineGlobalModule(
+    "Erlang_Application_Controller",
+    Erlang_Application_Controller,
+  );
   defineGlobalModule("Erlang_Atomics", Erlang_Atomics);
   defineGlobalModule("Erlang_Beam_Lib", Erlang_Beam_Lib);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
@@ -578,7 +592,6 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Rand", Erlang_Rand);
   defineGlobalModule("Erlang_Re", Erlang_Re);
   defineGlobalModule("Erlang_Records", Erlang_Records);
-  defineGlobalModule("Erlang_Sets", Erlang_Sets);
   defineGlobalModule("Erlang_String", Erlang_String);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
   defineGlobalModule("Erlang_Unicode_Util", Erlang_Unicode_Util);
@@ -724,6 +737,11 @@ export function defineRuntimeGlobals() {
   defineGlobalModule(
     "Elixir_MatchError",
     defineElixirTermErrorModule("no match of right hand side value:"),
+  );
+
+  defineGlobalModule(
+    "Elixir_Module_ParallelChecker",
+    Elixir_Module_ParallelChecker,
   );
 
   defineGlobalModule("Elixir_String_Chars", defineElixirStringCharsModule());

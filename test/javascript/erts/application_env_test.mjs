@@ -21,12 +21,12 @@ describe("ApplicationEnv", () => {
       );
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(ApplicationEnv.data.size, 1);
+      assert.equal(ApplicationEnv.data.size, 2);
 
       ApplicationEnv.clear();
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(ApplicationEnv.data.size, 0);
+      assert.equal(ApplicationEnv.data.size, 1);
     });
 
     it("brings back a default that was overwritten", () => {
@@ -48,6 +48,71 @@ describe("ApplicationEnv", () => {
         result,
         Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
       );
+    });
+
+    it("brings back a default that was deleted", () => {
+      const app = Type.atom("elixir");
+      const key = Type.atom("time_zone_database");
+
+      ApplicationEnv.delete(app, key);
+      ApplicationEnv.clear();
+
+      assert.deepStrictEqual(
+        ApplicationEnv.get(app, key, Type.nil()),
+        Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
+    });
+  });
+
+  describe("delete()", () => {
+    it("removes a key that was put", () => {
+      const app = Type.atom("my_app");
+      ApplicationEnv.put(app, Type.atom("key_1"), Type.integer(1));
+      ApplicationEnv.put(app, Type.atom("key_2"), Type.integer(2));
+
+      ApplicationEnv.delete(app, Type.atom("key_1"));
+
+      assert.deepStrictEqual(
+        ApplicationEnv.get(app, Type.atom("key_1"), Type.nil()),
+        Type.nil(),
+      );
+
+      assert.deepStrictEqual(
+        ApplicationEnv.get(app, Type.atom("key_2"), Type.nil()),
+        Type.integer(2),
+      );
+    });
+
+    it("removes a default", () => {
+      const app = Type.atom("elixir");
+      const key = Type.atom("time_zone_database");
+
+      ApplicationEnv.delete(app, key);
+
+      assert.deepStrictEqual(
+        ApplicationEnv.get(app, key, Type.nil()),
+        Type.nil(),
+      );
+    });
+
+    it("does nothing when the key doesn't exist", () => {
+      const app = Type.atom("my_app");
+      ApplicationEnv.put(app, Type.atom("my_key"), Type.integer(1));
+
+      ApplicationEnv.delete(app, Type.atom("other_key"));
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(app),
+        Type.keywordList([[Type.atom("my_key"), Type.integer(1)]]),
+      );
+    });
+
+    it("does nothing when the app doesn't exist", () => {
+      const app = Type.atom("my_app");
+
+      ApplicationEnv.delete(app, Type.atom("my_key"));
+
+      assert.deepStrictEqual(ApplicationEnv.getAll(app), Type.list());
     });
   });
 
@@ -150,6 +215,103 @@ describe("ApplicationEnv", () => {
       assert.deepStrictEqual(
         result,
         Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+      );
+    });
+  });
+
+  describe("getAll()", () => {
+    it("returns an empty list when the app doesn't exist", () => {
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(Type.atom("my_app")),
+        Type.list(),
+      );
+    });
+
+    it("returns the keys with their values", () => {
+      const app = Type.atom("my_app");
+      ApplicationEnv.put(app, Type.atom("key_1"), Type.integer(1));
+      ApplicationEnv.put(app, Type.atom("key_2"), Type.nil());
+      ApplicationEnv.put(Type.atom("other_app"), Type.atom("key_3"), app);
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(app),
+        Type.keywordList([
+          [Type.atom("key_1"), Type.integer(1)],
+          [Type.atom("key_2"), Type.nil()],
+        ]),
+      );
+    });
+
+    it("returns a key that is not an atom", () => {
+      const app = Type.atom("my_app");
+      const key = Type.bitstring("my_key");
+      ApplicationEnv.put(app, key, Type.integer(1));
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(app),
+        Type.list([Type.tuple([key, Type.integer(1)])]),
+      );
+    });
+
+    it("leaves out a deleted key", () => {
+      const app = Type.atom("my_app");
+      ApplicationEnv.put(app, Type.atom("key_1"), Type.integer(1));
+      ApplicationEnv.put(app, Type.atom("key_2"), Type.integer(2));
+      ApplicationEnv.delete(app, Type.atom("key_1"));
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(app),
+        Type.keywordList([[Type.atom("key_2"), Type.integer(2)]]),
+      );
+    });
+
+    it("returns an overwritten key once, with the new value", () => {
+      const app = Type.atom("my_app");
+      const key = Type.atom("my_key");
+      ApplicationEnv.put(app, key, Type.integer(1));
+      ApplicationEnv.put(app, key, Type.integer(2));
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(app),
+        Type.keywordList([[key, Type.integer(2)]]),
+      );
+    });
+
+    // The "default env of :elixir" test in test/elixir/hologram/ex_js_consistency/erlang/application_test.exs
+    // checks the same list against elixir.app. Always update both together.
+    it("returns the default env of :elixir", () => {
+      const syntaxColors = Type.keywordList([
+        [Type.atom("atom"), Type.atom("cyan")],
+        [Type.atom("binary"), Type.atom("default_color")],
+        [Type.atom("boolean"), Type.atom("magenta")],
+        [Type.atom("charlist"), Type.atom("yellow")],
+        [Type.atom("list"), Type.atom("default_color")],
+        [Type.atom("map"), Type.atom("default_color")],
+        [Type.atom("nil"), Type.atom("magenta")],
+        [Type.atom("number"), Type.atom("yellow")],
+        [Type.atom("string"), Type.atom("green")],
+        [Type.atom("tuple"), Type.atom("default_color")],
+        [Type.atom("variable"), Type.atom("light_cyan")],
+        [Type.atom("call"), Type.atom("default_color")],
+        [Type.atom("operator"), Type.atom("default_color")],
+      ]);
+
+      const expected = Type.keywordList([
+        [Type.atom("ansi_syntax_colors"), syntaxColors],
+        [Type.atom("check_endianness"), Type.boolean(true)],
+        [
+          Type.atom("dbg_callback"),
+          Type.tuple([Type.alias("Macro"), Type.atom("dbg"), Type.list()]),
+        ],
+        [
+          Type.atom("time_zone_database"),
+          Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
+        ],
+      ]);
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(Type.atom("elixir")),
+        expected,
       );
     });
   });

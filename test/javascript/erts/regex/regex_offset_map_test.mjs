@@ -186,4 +186,55 @@ describe("RegexOffsetMap", () => {
       assert.equal(offsetMap.toIndex(100), 50);
     });
   });
+
+  describe("text with stand-ins for bad bytes", () => {
+    // é: 2 bytes, a stand-in: 1 byte, 💀 (D83D DC80): 4 bytes / 2 units,
+    // a stand-in: 1 byte, a: 1 byte
+    const standInText = "é\udcff\u{1F480}\udc80a";
+
+    // [index, byte offset] of each character's start and of the end
+    const positions = [
+      [0, 0],
+      [1, 2],
+      [2, 3],
+      [4, 7],
+      [5, 8],
+      [6, 9],
+    ];
+
+    for (const byteLength of [9, null]) {
+      it(`converts both ways with the byte length ${byteLength}`, () => {
+        const offsetMap = new RegexOffsetMap(standInText, byteLength);
+
+        for (const [index, byteOffset] of positions) {
+          assert.equal(offsetMap.toByteOffset(index), byteOffset);
+          assert.equal(offsetMap.toIndex(byteOffset), index);
+        }
+
+        assert.equal(offsetMap.byteLength(), 9);
+      });
+    }
+
+    it("converts both ways when every unit is one byte", () => {
+      for (const byteLength of [3, null]) {
+        const offsetMap = new RegexOffsetMap("a\udcffb", byteLength);
+
+        assert.equal(offsetMap.toByteOffset(2), 2);
+        assert.equal(offsetMap.toIndex(2), 2);
+        assert.equal(offsetMap.byteLength(), 3);
+      }
+    });
+
+    it("converts past several checkpoints", () => {
+      const offsetMap = new RegexOffsetMap("é\udc80".repeat(150), 450);
+
+      assert.equal(offsetMap.toByteOffset(250), 375);
+      assert.equal(offsetMap.toIndex(374), 249);
+      assert.equal(offsetMap.toByteOffset(21), 32);
+    });
+
+    it("counts other lone surrogates as 3 bytes", () => {
+      assert.equal(new RegexOffsetMap("\udc7f\udd00", null).byteLength(), 6);
+    });
+  });
 });

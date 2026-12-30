@@ -134,6 +134,17 @@ export default class ERTS {
   // Entries are released once no ref for them is in memory (see RefTable).
   static regexPatternRegistry = RegexPatternRegistry;
 
+  // The RegexUnicode with the data of every property, set by a script of its own (see
+  // Hologram.Compiler.build_regex_unicode_js/1), which loads wherever the regex compiler does. Null
+  // without it.
+  static regexUnicode = null;
+
+  // The data the regex engine reads: of every property where it's loaded, and otherwise of the used
+  // ones. Null without both.
+  static get loadedRegexUnicode() {
+    return $.regexUnicode ?? $.usedRegexUnicode;
+  }
+
   // How the server joins characters into graphemes, see GraphemeUnicode. Built on the first use, since
   // the runtime bundle assigns unicodeLiterals after this class is loaded.
   static #graphemes = null;
@@ -214,6 +225,11 @@ export default class ERTS {
 
   static uniqueIntegerSequence = new Sequence();
 
+  // The RegexUnicode with the data of only the properties the app's fixed regexes use, set by a script
+  // of its own (see Hologram.Compiler.build_regex_used_unicode_js/2), which loads with the regex engine
+  // where the regex compiler doesn't. Null without it.
+  static usedRegexUnicode = null;
+
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
@@ -239,6 +255,22 @@ export default class ERTS {
     }
 
     return ref;
+  }
+
+  // Returns the characters that have any of the given regex properties (see RegexUnicode.charSet()).
+  // It's here since an error class bundled with the regex engine would be a second copy, which the
+  // runtime doesn't know.
+  static regexCharSet(properties) {
+    const data = $.loadedRegexUnicode;
+    const missing = properties.find((property) => !data?.hasProperty(property));
+
+    if (missing !== undefined) {
+      throw new HologramRuntimeError(
+        `The Unicode data of \\p{${missing}} is not loaded`,
+      );
+    }
+
+    return data.charSet(properties);
   }
 
   // Mirrors the format_error_map/3 that erl_erts_errors, erl_kernel_errors and erl_stdlib_errors
@@ -284,9 +316,11 @@ export default class ERTS {
   }
 
   // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the
-  // engine too, whose script can come after the compiler's.
+  // engine and the data of every Unicode property too, whose scripts can come after the compiler's.
   static isRegexCompilerLoaded() {
-    return $.#regexCompiler !== null && $.#regex !== null;
+    return (
+      $.#regexCompiler !== null && $.#regex !== null && $.regexUnicode !== null
+    );
   }
 
   // The PID registered under the name (an atom), or null when nobody has it. Without the scheduler only

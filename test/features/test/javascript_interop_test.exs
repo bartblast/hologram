@@ -167,6 +167,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "106")
     end
 
+    feature "Enum.sort_by/2", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.sort_by"))
+      |> assert_text(css("#call_result"), "[3, 2, 1]")
+    end
+
     feature "Enum.filter/2", %{session: session} do
       session
       |> visit(AsyncPage)

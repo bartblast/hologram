@@ -21,11 +21,177 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # passing calls raise while others reach such a function. C functions are always skipped and never
   # listed. Each comment names everything the function waits on.
 
+  # Each mode of :lists has its own test, since one test of them all can run past ExUnit's timeout on
+  # a slow machine.
+
   test ":lists", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:lists, tmp_dir,
+    assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args())
+  end
+
+  test ":lists as pausable code", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args(), pausable: :listed)
+  end
+
+  test ":lists as pausable code without stacktraces", %{tmp_dir: tmp_dir} do
+    assert_module_runs_like_beam(:lists, tmp_dir,
       args: lists_args(),
-      groups?: true
+      pausable: :listed,
+      stacktraces?: false
     )
+  end
+
+  test ":lists functions that call callbacks", %{tmp_dir: tmp_dir} do
+    many = Enum.to_list(1..60)
+    mixed = [3, 1, 2.0, :b, "x", {1}, 2, [], 1.0, :a, [1], 3]
+
+    lists = [[], [1], [2, 1], many, mixed]
+
+    sort_lists =
+      lists ++ [Enum.reverse(many), List.duplicate(1, 60), scrambled(60), [2, 2.0, 2, 1]]
+
+    calls =
+      for(
+        function <- [:filter, :flatmap, :map, :mapfoldl],
+        list <- lists ++ [[1, 2 | 3], :abc],
+        do: {function, [list]}
+      ) ++
+        for(
+          order <- [:ascending, :descending, :strict, :always, :never, :inconsistent, :by_parity],
+          list <- sort_lists,
+          do: {:sort, [order, list]}
+        ) ++
+        for(list <- [[1 | 2], [1, 2 | 3], [1, 2, 3 | 4], :abc], do: {:sort, [:ascending, list]}) ++
+        for(
+          function <- [:filter, :flatmap, :map, :mapfoldl, :sort, :sort_arity],
+          list <- [[], [1, 2]],
+          do: {:bad_fun, [function, list]}
+        ) ++
+        [
+          bad_result: [:filter, [1, 2]],
+          bad_result: [:flatmap, [1, 2]],
+          bad_result: [:mapfoldl, [1, 2]],
+          bad_result: [:sort, [1, 2]],
+          bad_result: [:sort, [1, 2 | 3]]
+        ]
+
+    BytecodeRunner.assert_runs_like_beam(lists_callbacks_source(), calls, tmp_dir,
+      other_modules: [object_code(:lists)]
+    )
+  end
+
+  # As plain functions, all but sort/2 run out of the JS stack here, so only the pausable ones run.
+  test ":lists functions that call callbacks, on 50,000 items", %{tmp_dir: tmp_dir} do
+    assert_pausable_code_runs_like_beam(
+      lists_callbacks_source(),
+      long_lists_callbacks_calls(),
+      [:lists],
+      tmp_dir
+    )
+  end
+
+  test ":lists functions that call callbacks that wait, on 50,000 items", %{tmp_dir: tmp_dir} do
+    assert_waiting_code_runs_like_beam(
+      lists_callbacks_source(),
+      long_lists_callbacks_calls(),
+      [:lists],
+      tmp_dir
+    )
+  end
+
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2", %{tmp_dir: tmp_dir} do
+    many = Enum.to_list(1..60)
+
+    collection_calls =
+      for(
+        list <- [[], [1], many],
+        version <- [1, 2],
+        do: {:filter, [version, list]}
+      ) ++
+        for(list <- [[], [1], many], do: {:map, [Map.new(list, &{&1, -&1})]}) ++
+        for(
+          function <- [:not_a_fun, :wrong_arity, :bad_result, :raises],
+          version <- [1, 2],
+          list <- [[], [1, 2]],
+          do: {:bad_filter, [function, version, list]}
+        ) ++
+        for(term <- [:abc, %{}, {}], do: {:filter_term, [term]}) ++
+        for(
+          function <- [:not_a_fun, :wrong_arity, :raises],
+          map <- [%{}, %{1 => 2}, :abc],
+          do: {:bad_map, [function, map]}
+        )
+
+    replace_calls =
+      for(
+        subject <- ["", "b", "abc", String.duplicate("ab", 60)],
+        options <- [
+          [],
+          [:global],
+          [scope: {1, -1}],
+          [:global, scope: {0, 0}],
+          [:global, scope: {1, 1}],
+          [scope: {-1, 5}],
+          [:global, scope: {-1, 5}],
+          [scope: {4, 8}],
+          [:global, scope: {4, 8}],
+          [:global, insert_replaced: 1],
+          [:global, :bad]
+        ],
+        function <- [:replace, :replace_compiled],
+        do: {function, [subject, options]}
+      ) ++
+        for(
+          class <- [:error, :exit, :throw],
+          reason <- [:badopt, :badarg, :my_reason],
+          options <- [[], [:global]],
+          do: {:replace_raising, [class, reason, options]}
+        ) ++
+        for(result <- ["x", :abc, 5, <<5::3>>, ["x"]], do: {:replaced_matches, [result]})
+
+    BytecodeRunner.assert_runs_like_beam(
+      callbacks_source(),
+      collection_calls ++ replace_calls,
+      tmp_dir,
+      other_modules: Enum.map(callbacks_modules(), &object_code/1)
+    )
+  end
+
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2, on 50,000 items", %{tmp_dir: tmp_dir} do
+    assert_pausable_code_runs_like_beam(
+      callbacks_source(),
+      long_callbacks_calls(),
+      callbacks_modules(),
+      tmp_dir
+    )
+  end
+
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2 with callbacks that wait, on 50,000 items",
+       %{tmp_dir: tmp_dir} do
+    assert_waiting_code_runs_like_beam(
+      callbacks_source(),
+      long_callbacks_calls(),
+      callbacks_modules(),
+      tmp_dir
+    )
+  end
+
+  test ":binary.replace/4, :maps.map/2 and :sets.filter/2 with callbacks that fail after a wait",
+       %{tmp_dir: tmp_dir} do
+    calls =
+      [{:failing, [:map_broken_iterator, {:result, 1}]}] ++
+        for(
+          function <- [:filter, :map, :replace],
+          class <- [:error, :exit, :throw],
+          reason <- [:badopt, :my_reason],
+          do: {:failing, [function, {class, reason}]}
+        ) ++
+        for(
+          function <- [:filter, :replace],
+          result <- [:maybe_not, 5, ["x" | :y]],
+          do: {:failing, [function, {:result, result}]}
+        )
+
+    assert_waiting_code_runs_like_beam(callbacks_source(), calls, callbacks_modules(), tmp_dir)
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
@@ -49,13 +215,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # The calls that reach the comprehension over a version 2 set in filter/2 or map/2 are skipped: it
-  # calls erts_internal:mc_iterator/1, which this test's runtime doesn't load and a real bundle
-  # compiles.
+  # The comprehension over a version 2 set in filter/2 and map/2 calls erts_internal:mc_iterator/1.
   test ":sets", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:sets, tmp_dir,
       args: sets_args(),
-      other_modules: [:lists, :maps, :proplists]
+      other_modules: [:erts_internal, :lists, :maps, :proplists]
     )
   end
 
@@ -523,7 +687,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":binary", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:binary, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:binary, tmp_dir,
       args: binary_args(),
       other_modules: [:lists]
     )
@@ -1202,7 +1366,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   test ":os on Windows", %{tmp_dir: tmp_dir} do
     # The client answers like a Unix BEAM, which takes any character in a variable's name. A Windows
     # BEAM raises on one above 0xFFFF.
-    run = assert_os_runs_like_beam(tmp_dir, %{{:getenv, 2} => "by design"})
+    platform_known = %{{:getenv, 2} => "by design"}
+
+    # Each call looks up every folder of PATH, or of the path it's given, with four extensions
+    # through the VM's one file server, which other tests wait on too. No result is compared, since
+    # both functions are skipped.
+    left_out = [find_executable: 1, find_executable: 2]
+
+    run = assert_os_runs_like_beam(tmp_dir, platform_known, left_out)
 
     assert Enum.all?(run.known, fn
              {{:getenv, [name, default]}, beam_result, js_result} ->
@@ -1352,6 +1523,91 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # As plain functions, these run out of the JS stack here, so only the pausable ones run. The module
+  # builds the nested data itself, since node can't parse a literal this deep.
+  #
+  # filename picks its path rules by os:type/0, which is win32 on a Windows BEAM and {:unix, :web} on
+  # the client.
+  @tag :skip_on_windows
+  test ":filename functions, on 50,000 characters", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_filename).
+    -export([run/3]).
+
+    run(Function, Kind, Count) -> filename:Function(input(Kind, Count)).
+
+    input(flat, Count) -> lists:duplicate(Count, $a);
+    input(flat_path, Count) -> "/dir/" ++ lists:duplicate(Count, $a) ++ "/file.erl";
+    input(flat_segments, Count) -> lists:append(lists:duplicate(Count div 2, "/a"));
+    input(parts, Count) -> lists:duplicate(Count, ["/", [$a, b]]);
+    input(nested_first, Count) -> nest("dir", fun(Name) -> [Name, "/a"] end, Count);
+    input(nested_last, Count) -> nest("file", fun(Name) -> [$a, $/, Name] end, Count).
+
+    nest(Name, _Wrap, 0) -> Name;
+    nest(Name, Wrap, Count) -> nest(Wrap(Name), Wrap, Count - 1).
+    """
+
+    calls =
+      for function <- [:basename, :dirname, :flatten],
+          kind <- [:flat, :flat_path, :flat_segments, :parts, :nested_first, :nested_last],
+          do: {:run, [function, kind, 50_000]}
+
+    assert_pausable_code_runs_like_beam(source, calls, [:filename, :lists, :os], tmp_dir)
+  end
+
+  # As plain functions, these run out of the JS stack here, so only the pausable ones run.
+  test ":maps.to_list/1 on an iterator, on 50,000 entries", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_maps).
+    -export([ordered/2, unordered/1]).
+
+    ordered(Map, Order) -> maps:to_list(maps:iterator(Map, Order)).
+
+    unordered(Map) -> lists:sort(maps:to_list(maps:iterator(Map))).
+    """
+
+    map = Map.new(1..50_000, &{&1, -&1})
+    calls = [ordered: [map, :ordered], ordered: [map, :reversed], unordered: [map]]
+
+    assert_pausable_code_runs_like_beam(source, calls, [:lists, :maps], tmp_dir)
+  end
+
+  # As plain functions, these run out of the JS stack here, so only the pausable ones run.
+  test "String functions, on 50,000 characters or matches", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(deep_string).
+    -export([downcase/1, replace/4, replace_fun/3, upcase/1]).
+
+    downcase(String) -> 'Elixir.String':downcase(String, ascii).
+
+    replace(Subject, Pattern, Replacement, Options) ->
+      'Elixir.String':replace(Subject, Pattern, Replacement, Options).
+
+    replace_fun(Subject, Pattern, Options) ->
+      Fun = fun(Match) -> <<"<", Match/binary, ">">> end,
+      'Elixir.String':replace(Subject, Pattern, Fun, Options).
+
+    upcase(String) -> 'Elixir.String':upcase(String, ascii).
+    """
+
+    count = 50_000
+    letters = String.duplicate("aB", div(count, 2))
+    subject = String.duplicate("ab", count)
+
+    calls = [
+      downcase: [letters],
+      replace: [subject, "b", "xy", []],
+      replace: [subject, "b", "xy", [global: true]],
+      replace: [subject, "b", "xy", [global: false]],
+      replace: [String.duplicate("a-B-", div(count, 2)), ["a", "B"], "xy", []],
+      replace_fun: [subject, "b", []],
+      upcase: [letters]
+    ]
+
+    modules = [:binary, :lists, IO, Keyword, String]
+    assert_pausable_code_runs_like_beam(source, calls, modules, tmp_dir)
+  end
+
   # String is compiled, and the functions of String.Unicode with the tables are hand ports, as in a
   # build. The characters from U+20000 up have no case. contexts/2 puts each character between a letter
   # and a sigma, then between a sigma and a letter. Takes several seconds, and much longer on a slow CI
@@ -1386,12 +1642,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     last = 0x1FFFF
     modes = [:default, :ascii, :greek, :turkic]
 
-    # The :ascii mode of Elixir recurses once for each character, which overflows the JS stack.
-    # TODO: in #2304, use the same characters for it.
     character_calls =
-      for function <- [:downcase, :upcase], mode <- modes do
-        {:characters, [function, if(mode == :ascii, do: 0xFF, else: last), mode]}
+      for function <- [:downcase, :upcase], mode <- modes -- [:ascii] do
+        {:characters, [function, last, mode]}
       end
+
+    # The :ascii mode of Elixir recurses once for each byte, which overflows the JS stack in plain
+    # functions, so these run only as pausable code.
+    ascii_character_calls =
+      for function <- [:downcase, :upcase], do: {:characters, [function, last, :ascii]}
 
     strings = [
       "",
@@ -1447,16 +1706,24 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     }
     """
 
-    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+    opts = [
       other_modules: other_modules,
       ported: [{:unicode_util, :gc, 1} | string_unicode_mfas],
       setup_js: setup_js,
       timeout: 120_000
-    )
+    ]
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, opts)
+
+    binary = BytecodeRunner.compile_erlang(source)
+    pausable_opts = Keyword.put(opts, :pausable, :listed)
+
+    assert BytecodeRunner.run_js(binary, ascii_character_calls, tmp_dir, pausable_opts) ==
+             BytecodeRunner.run_beam(binary, ascii_character_calls)
   end
 
-  # The functions of Elixir that replaced hand-written ports. An app env with a value isn't tested, since
-  # the client can't set one.
+  # The functions of Elixir that replaced hand-written ports. An app env with a value is tested in
+  # "application env".
   test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
     source = """
     -module(former_elixir_ports).
@@ -1517,6 +1784,258 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       end)
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
+  # The env is global on the BEAM and the file is async, so the calls use apps no other test does, and
+  # clean up after themselves. What get_all_env/1 gives is sorted, since its order is unspecified on the
+  # BEAM. A timeout of 0 and invalid ones aren't tested, since the BEAM exits with them and the client
+  # ignores them. A non-atom key isn't given to Application, since it prints a deprecation warning then.
+  test "application env", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(application_env_calls).
+    -export([
+      application/2, application_config/1, delete_env/3, erlang/4, erlang_config/1, get_all_env/1,
+      no_application/0, put_all_env/1, put_all_env/2, put_env/4, set_config/2, set_env/1, set_env/2
+    ]).
+
+    application(Value, Opts) ->
+      try
+        [
+          'Elixir.Application':get_all_env(env_calls),
+          'Elixir.Application':delete_env(env_calls, a),
+          'Elixir.Application':put_env(env_calls, a, old),
+          'Elixir.Application':put_env(env_calls, a, Value),
+          'Elixir.Application':put_env(env_calls, b, Value, Opts),
+          'Elixir.Application':get_env(env_calls, a, default),
+          'Elixir.Application':get_env(env_calls, c, default),
+          'Elixir.Application':fetch_env(env_calls, b),
+          'Elixir.Application':fetch_env(env_calls, c),
+          lists:sort('Elixir.Application':get_all_env(env_calls)),
+          'Elixir.Application':get_all_env(env_calls_empty),
+          'Elixir.Application':delete_env(env_calls, a),
+          'Elixir.Application':get_all_env(env_calls),
+          'Elixir.Application':delete_env(env_calls, b, Opts),
+          'Elixir.Application':fetch_env(env_calls, b),
+          'Elixir.Application':get_all_env(env_calls)
+        ]
+      after
+        clean_up(env_calls)
+      end.
+
+    application_config(no_opts) ->
+      with_config(fun() -> 'Elixir.Application':put_all_env(config()) end);
+    application_config(Opts) ->
+      with_config(fun() -> 'Elixir.Application':put_all_env(config(), Opts) end).
+
+    clean_up(App) ->
+      [application:unset_env(App, Key, [{persistent, true}])
+        || {Key, _Value} <- application:get_all_env(App)].
+
+    config() ->
+      [{env_calls, [{a, 1}, {b, [{c, 2}]}]}, {env_calls_other, [{a, 3}]}, {env_calls_empty, []}].
+
+    delete_env(App, Key, Opts) -> 'Elixir.Application':delete_env(App, Key, Opts).
+
+    erlang(App, Key, Value, Opts) ->
+      try
+        [
+          application:unset_env(App, Key),
+          application:set_env(App, Key, old),
+          application:set_env(App, Key, Value),
+          application:get_env(App, Key),
+          application:get_all_env(App),
+          application:unset_env(App, Key),
+          application:get_env(App, Key),
+          application:set_env(App, Key, Value, Opts),
+          application:get_env(App, Key, default),
+          application:unset_env(App, Key, Opts),
+          application:get_env(App, Key, default),
+          application:get_all_env(App)
+        ]
+      after
+        clean_up(App)
+      end.
+
+    erlang_config(no_opts) -> with_config(fun() -> application:set_env(config()) end);
+    erlang_config(Opts) -> with_config(fun() -> application:set_env(config(), Opts) end).
+
+    get_all_env(App) -> 'Elixir.Application':get_all_env(App).
+
+    no_application() ->
+      [
+        application:get_env(a),
+        application:get_all_env(),
+        application:get_application(),
+        application:get_key(vsn),
+        application:get_all_key()
+      ].
+
+    put_all_env(Config) -> 'Elixir.Application':put_all_env(Config).
+
+    put_all_env(Config, Opts) -> 'Elixir.Application':put_all_env(Config, Opts).
+
+    put_env(App, Key, Value, Opts) -> 'Elixir.Application':put_env(App, Key, Value, Opts).
+
+    set_config(Config, Opts) -> application_controller:set_env(Config, Opts).
+
+    set_env(Config) -> application:set_env(Config).
+
+    set_env(Config, Opts) -> application:set_env(Config, Opts).
+
+    with_config(SetConfig) ->
+      Apps = [env_calls, env_calls_other, env_calls_empty],
+      try
+        application:set_env(env_calls, a, old),
+        application:set_env(env_calls, kept, 0),
+        [SetConfig() | [lists:sort(application:get_all_env(App)) || App <- Apps]]
+      after
+        [clean_up(App) || App <- Apps]
+      end.
+    """
+
+    opts_values = [
+      [],
+      [persistent: true],
+      [timeout: 1000],
+      [timeout: :infinity],
+      [persistent: true, timeout: 1000]
+    ]
+
+    app = :env_calls
+
+    # Configs the checks refuse. With the :abc one of set_config below, they cover every message of
+    # theirs. The ones with several mistakes show the order of the checks.
+    bad_configs = [
+      [{app, a: 1}, {app, b: 2}],
+      [{app, [:a]}, {app, b: 2}],
+      [{app, [:a]}, {:env_calls_other, 1}],
+      [{app, a: 1}, {:env_calls_other, 1}],
+      [{app, a: 1} | :abc],
+      [{1.5, a: 1}],
+      [{{:a, 1}, a: 1}],
+      [{1.5, 1}],
+      [{app, 1}],
+      [{app, 1} | :abc],
+      [{:"a b", 1}],
+      [{:"é ż", [{:"a b", 1}, {:"a b", 2}]}],
+      [{app, [{:a, 1}, {:b, 2}, {:a, 3}]}],
+      [{app, [{:a, 1}, {:a, 2} | :abc]}],
+      [{app, [{:a, 1} | :abc]}],
+      [{app, [{:a, 1}, {1.5, 1}]}],
+      [{app, [{%{a: [1, -2]}, 1}]}],
+      [{app, [:a]}],
+      [{app, [:a | :abc]}],
+      [{app, [{:a, 1, 2}]}],
+      [{app, [[]]}],
+      [:abc],
+      [:"é ż"],
+      [{:a, 1}],
+      [{app, [], 1}],
+      [kernel: [distributed: :abc]],
+      [kernel: [distributed: [:abc]]],
+      [kernel: [distributed: [{:a, 1}]]],
+      [kernel: [distributed: [{"a", []}]]],
+      [kernel: [distributed: [{:a, 1.5, []}]]],
+      [kernel: [distributed: [{:a, :abc, []}]]],
+      [kernel: [distributed: [{:a, 1, :b}]]],
+      [kernel: [distributed: [{:a, 1, [], 2}]]],
+      [kernel: [distributed: [{:a, []} | :abc]]],
+      [kernel: [{:distributed, [{:a, []}, {:b, 1, [:c]}, {:d, :infinity, []}]}, :abc]]
+    ]
+
+    # Configs whose wrong term the client prints in another way than the BEAM, with the client's text.
+    other_text_configs = [
+      {[{"app", a: 1}], "application: <<97,112,112>>; application name must be an atom"},
+      {[{~c"app", a: 1}], "application: [97,112,112]; application name must be an atom"},
+      {[{"app", 1}], "application: <<97,112,112>>; parameters must be a list"},
+      {[{app, [{"a", 1}]}], "application: env_calls; invalid parameter name: <<97>>"},
+      {[{app, [~c"a"]}], "application: env_calls; invalid parameter: [97]"},
+      {["app"], "invalid application config: <<97,112,112>>"},
+      {[Enum.to_list(1..40)], "invalid application config: [#{Enum.join(1..40, ",")}]"}
+    ]
+
+    put_calls =
+      for opts <- opts_values, value <- [1, nil, %{a: [~c"b", "c"]}] do
+        {:application, [value, opts]}
+      end
+
+    erlang_calls =
+      for {app, key} <- [{app, :a}, {"env_calls", "a"}, {{app, 1}, [1.5]}],
+          opts <- opts_values ++ [1000, :infinity] do
+        {:erlang, [app, key, "value", opts]}
+      end
+
+    config_calls =
+      for name <- [:application_config, :erlang_config], opts <- [:no_opts | opts_values] do
+        {name, [opts]}
+      end
+
+    bad_config_calls =
+      Enum.flat_map(bad_configs, fn config ->
+        [
+          put_all_env: [config],
+          put_all_env: [config, []],
+          set_env: [config],
+          set_env: [config, []]
+        ]
+      end)
+
+    other_text_calls = for {config, _text} <- other_text_configs, do: {:set_config, [config, []]}
+
+    beam_results =
+      for {config, text} <- other_text_configs, into: %{} do
+        {{:set_config, [config, []]}, {:ok, {:error, String.to_charlist(text)}}}
+      end
+
+    calls =
+      put_calls ++
+        erlang_calls ++
+        config_calls ++
+        bad_config_calls ++
+        other_text_calls ++
+        [
+          no_application: [],
+          delete_env: ["app", :a, []],
+          delete_env: [app, :a, :abc],
+          get_all_env: ["app"],
+          put_all_env: [[]],
+          put_all_env: [:abc],
+          put_all_env: [[], :abc],
+          put_env: ["app", :a, 1, []],
+          put_env: [app, :a, 1, :abc],
+          set_config: [:abc, []],
+          set_config: [[{app, :abc}], []],
+          set_env: [:abc],
+          set_env: [[], :abc]
+        ]
+
+    otp_opts =
+      BytecodeRunner.otp_module_opts([
+        :application,
+        :application_controller,
+        :epp,
+        :erl_features,
+        :erl_scan,
+        :erlang,
+        :io_lib,
+        :io_lib_format,
+        :io_lib_pretty,
+        :lists,
+        :maps,
+        :proplists,
+        :string,
+        :unicode,
+        :unicode_util
+      ])
+
+    {Application, binary, _path} = :code.get_object_code(Application)
+
+    opts =
+      otp_opts
+      |> Keyword.update!(:other_modules, &[binary | &1])
+      |> Keyword.put(:beam_results, beam_results)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, opts)
   end
 
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
@@ -1745,11 +2264,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
   end
 
-  defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
+  defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}, left_out \\ []) do
     # The run calls each function on the BEAM too. There cmd/1 and cmd/2 would run drawn strings in a
     # shell, and internal_init_cmd_shell/0 sets the shell they use for the whole VM.
     with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
-    only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
+
+    only =
+      :os.module_info(:exports) --
+        ([module_info: 0, module_info: 1] ++ with_side_effects ++ left_out)
 
     assert_runs_like_beam_in_both_modes(:os, tmp_dir,
       only: only,
@@ -1884,7 +2406,34 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           do: ["abcabc", "b", replacement, options]
         )
 
-    %{{:replace, 3} => replace_3, {:replace, 4} => replace_4}
+    ranges = [
+      {0, 0},
+      {0, 3},
+      {1, 2},
+      {3, -2},
+      {3, 0},
+      {0, 4},
+      {4, 0},
+      {-1, 1},
+      {0, -1},
+      {0, :abc}
+    ]
+
+    bin_to_list_2 =
+      for subject <- ["abc", <<0, 255, 128>>, :abc, <<5::3>>],
+          range <- [:abc | ranges],
+          do: [subject, range]
+
+    bin_to_list_3 =
+      for [subject, {position, length}] <- bin_to_list_2, do: [subject, position, length]
+
+    %{
+      {:bin_to_list, 1} => Enum.map(["", "abc", <<0, 255, 128>>, "全息图", :abc, <<5::3>>], &[&1]),
+      {:bin_to_list, 2} => bin_to_list_2,
+      {:bin_to_list, 3} => bin_to_list_3,
+      {:replace, 3} => replace_3,
+      {:replace, 4} => replace_4
+    }
   end
 
   # Drawn binaries and lists are almost never numbers in the drawn base, drawn time units are rarely
@@ -2149,6 +2698,199 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           do: [fun, list1, list2, list3]
         )
     }
+  end
+
+  defp assert_pausable_code_runs_like_beam(source, calls, modules, tmp_dir) do
+    binary = BytecodeRunner.compile_erlang(source)
+
+    js_results =
+      BytecodeRunner.run_js(binary, calls, tmp_dir,
+        other_modules: Enum.map(modules, &object_code/1),
+        pausable: :listed,
+        timeout: 60_000
+      )
+
+    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  end
+
+  # Runs the calls with the callback of an action that waits, like one that calls a JS function with
+  # a promise. It has no counterpart on the BEAM, where the same calls get a fun that returns the same
+  # value at once.
+  #
+  # Each called function has a version with the _through suffix, whose first argument is the fun that
+  # every callback of the source calls with its result.
+  defp assert_waiting_code_runs_like_beam(source, calls, modules, tmp_dir) do
+    binary = BytecodeRunner.compile_erlang(source)
+    other_binaries = Enum.map(modules, &object_code/1)
+
+    copy_mfas =
+      for module_binary <- [binary | other_binaries],
+          beam_file = BeamFile.read(module_binary),
+          function <- beam_file.functions,
+          into: MapSet.new(),
+          do: {beam_file.module, function.name, function.arity}
+
+    # Its plain version raises, so a call that doesn't go through the waiting code fails.
+    waiting_fun = """
+    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
+      () => { throw new Error("plain version called"); }, null, null,
+      async (result) => { await null; return result; })
+    """
+
+    js_calls =
+      for {function, args} <- calls,
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          do: {:"#{function}_through@async", [{:js, waiting_fun} | args]}
+
+    js_results =
+      BytecodeRunner.run_js(binary, js_calls, tmp_dir,
+        copy_mfas: copy_mfas,
+        other_modules: other_binaries,
+        timeout: 60_000
+      )
+
+    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  end
+
+  defp callbacks_modules, do: [:binary, :erts_internal, :lists, :maps, :proplists, :sets]
+
+  # replaced_matches/1: the matches the fun gets, also when its result isn't valid.
+  defp callbacks_source do
+    """
+    -module(callbacks).
+    -export([bad_filter/3, bad_map/2, failing/2, failing_through/3, filter/2, filter_term/1, filter_through/3, map/1, map_through/2,
+             replace/2, replace_compiled/2, replace_raising/3, replace_through/3, replaced_matches/1]).
+
+    filter(Version, List) -> filter_through(fun(X) -> X end, Version, List).
+    map(Map) -> map_through(fun(X) -> X end, Map).
+    replace(Subject, Options) -> replace_through(fun(X) -> X end, Subject, Options).
+
+    filter_through(F, Version, List) -> sets:filter(fun(X) -> F(X rem 2 =:= 1) end, set(Version, List)).
+    map_through(F, Map) -> maps:map(fun(Key, Value) -> F({Key, Value}) end, Map).
+    replace_through(F, Subject, Options) ->
+        binary:replace(Subject, <<"b">>, fun(Match) -> F(<<"[", Match/binary, "]">>) end, Options).
+
+    failing(Function, Outcome) -> failing_through(fun(X) -> X end, Function, Outcome).
+
+    failing_through(F, filter, Outcome) -> sets:filter(fun(X) -> outcome(F(X), Outcome) end, set(2, [1, 2]));
+    failing_through(F, map, Outcome) -> maps:map(fun(Key, _) -> outcome(F(Key), Outcome) end, \#{1 => 2});
+    failing_through(F, map_broken_iterator, Outcome) ->
+        maps:map(fun(Key, _) -> outcome(F(Key), Outcome) end, {1, a, {2, b, abc}});
+    failing_through(F, replace, Outcome) ->
+        binary:replace(<<"abcb">>, <<"b">>, fun(Match) -> outcome(F(Match), Outcome) end, [global]).
+
+    outcome(_, {result, Result}) -> Result;
+    outcome(_, {Class, Reason}) -> erlang:raise(Class, Reason, []).
+
+    filter_term(Term) -> sets:filter(fun(_) -> true end, Term).
+
+    bad_filter(not_a_fun, Version, List) -> sets:filter(not_a_fun, set(Version, List));
+    bad_filter(wrong_arity, Version, List) -> sets:filter(fun(X, _Y) -> X end, set(Version, List));
+    bad_filter(bad_result, Version, List) -> sets:filter(fun(_X) -> maybe_not end, set(Version, List));
+    bad_filter(raises, Version, List) -> sets:filter(fun(_X) -> error(my_reason) end, set(Version, List)).
+
+    bad_map(not_a_fun, Map) -> maps:map(not_a_fun, Map);
+    bad_map(wrong_arity, Map) -> maps:map(fun(X) -> X end, Map);
+    bad_map(raises, Map) -> maps:map(fun(_Key, _Value) -> error(my_reason) end, Map).
+
+    replace_compiled(Subject, Options) ->
+        Pattern = binary:compile_pattern([<<"b">>, <<"ca">>]),
+        binary:replace(Subject, Pattern, fun(Match) -> <<"[", Match/binary, "]">> end, Options).
+
+    replace_raising(Class, Reason, Options) ->
+        binary:replace(<<"abcb">>, <<"b">>, fun(_Match) -> erlang:raise(Class, Reason, []) end, Options).
+
+    replaced_matches(Result) ->
+        put(matches, []),
+        Fun = fun(Match) -> put(matches, [Match | get(matches)]), Result end,
+        Outcome = try binary:replace(<<"abcacb">>, [<<"b">>, <<"c">>], Fun, [global]) catch Class:Reason -> {Class, Reason} end,
+        {Outcome, get(matches)}.
+
+    set(Version, List) -> sets:from_list(List, [{version, Version}]).
+    """
+  end
+
+  defp long_callbacks_calls do
+    list = Enum.to_list(1..50_000)
+    subject = String.duplicate("ab", 50_000)
+
+    [
+      filter: [1, list],
+      filter: [2, list],
+      map: [Map.new(list, &{&1, -&1})],
+      replace: [subject, []],
+      replace: [subject, [:global]],
+      replace: [subject, [:global, insert_replaced: 1]],
+      replace: [subject, [:global, scope: {50_000, 50_000}]]
+    ]
+  end
+
+  defp lists_callbacks_source do
+    """
+    -module(lists_callbacks).
+    -export([bad_fun/2, bad_result/2, filter/1, filter_through/2, flatmap/1, flatmap_through/2,
+             map/1, map_through/2, mapfoldl/1, mapfoldl_through/2, sort/2, sort_through/3]).
+
+    filter(List) -> filter_through(fun(X) -> X end, List).
+    flatmap(List) -> flatmap_through(fun(X) -> X end, List).
+    map(List) -> map_through(fun(X) -> X end, List).
+    mapfoldl(List) -> mapfoldl_through(fun(X) -> X end, List).
+    sort(Order, List) -> sort_through(fun(X) -> X end, Order, List).
+
+    filter_through(F, List) -> lists:filter(fun(X) -> F(is_integer(X) andalso X rem 2 =:= 1) end, List).
+    flatmap_through(F, List) -> lists:flatmap(fun(X) -> F(items(X)) end, List).
+    map_through(F, List) -> lists:map(fun(X) -> F({X}) end, List).
+    mapfoldl_through(F, List) -> lists:mapfoldl(fun(X, Acc) -> F({{X, Acc}, Acc + 1}) end, 0, List).
+    sort_through(F, Order, List) -> lists:sort(fun(A, B) -> F(ordered(Order, A, B)) end, List).
+
+    items(X) when is_integer(X), X rem 3 =:= 0 -> [];
+    items(X) -> [X, {X}].
+
+    ordered(ascending, A, B) -> A =< B;
+    ordered(descending, A, B) -> A >= B;
+    ordered(strict, A, B) -> A < B;
+    ordered(always, _A, _B) -> true;
+    ordered(never, _A, _B) -> false;
+    ordered(inconsistent, A, B) -> erlang:phash2({A, B}, 2) =:= 0;
+    ordered(by_parity, A, B) -> is_integer(A) andalso is_integer(B) andalso A rem 2 =< B rem 2.
+
+    bad_fun(mapfoldl, List) -> lists:mapfoldl(fun(X) -> X end, 0, List);
+    bad_fun(sort, List) -> lists:sort(not_a_fun, List);
+    bad_fun(sort_arity, List) -> lists:sort(fun(X) -> X end, List);
+    bad_fun(Function, List) -> lists:Function(fun(X, _Y) -> X end, List).
+
+    bad_result(mapfoldl, List) -> lists:mapfoldl(fun(X, _Acc) -> X end, 0, List);
+    bad_result(sort, List) -> lists:sort(fun(_A, _B) -> maybe_not end, List);
+    bad_result(Function, List) -> lists:Function(fun(_X) -> maybe_not end, List).
+    """
+  end
+
+  defp long_lists_callbacks_calls do
+    count = 50_000
+    list = Enum.to_list(1..count)
+
+    [
+      filter: [list],
+      flatmap: [list],
+      map: [list],
+      mapfoldl: [list],
+      sort: [:ascending, list],
+      sort: [:ascending, Enum.reverse(list)],
+      sort: [:ascending, List.duplicate(1, count)],
+      sort: [:ascending, scrambled(count)],
+      sort: [:inconsistent, scrambled(count)]
+    ]
+  end
+
+  defp object_code(module) do
+    {^module, binary, _path} = :code.get_object_code(module)
+    binary
+  end
+
+  # The numbers from 1 to the count in a fixed mixed-up order, each once, as 7,919 is a prime that
+  # divides none of the counts used here.
+  defp scrambled(count) do
+    for index <- 1..count, do: rem(index * 7_919, count) + 1
   end
 
   # fetch/2 returns a value only for a key that is found, and the others call their fun only for one

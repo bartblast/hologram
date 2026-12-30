@@ -6,6 +6,10 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
+import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
+
+import ERTS from "../../../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
 import {walkAst} from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -135,6 +139,18 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses the long names of the non-atomic lookarounds", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*non_atomic_positive_lookahead:a)"),
+          RegexParser.parse("(*napla:a)"),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("(*non_atomic_positive_lookbehind:a)"),
+          RegexParser.parse("(*naplb:a)"),
+        );
+      });
+
       it("parses (?* as non-atomic positive lookahead", () => {
         assert.deepEqual(RegexParser.parse("(?*a)"), {
           type: "lookaround",
@@ -182,18 +198,60 @@ describe("RegexParser", () => {
       });
 
       it("raises on unknown alpha assertion name", () => {
-        assertRegexParseError(
-          "(*foo:a)",
-          "(*alpha_assertion) not recognized",
-          5,
-        );
+        for (const [source, position] of [
+          ["(*foo:a)", 5],
+          ["(*pL:a)", 4],
+          ["(*constructor:a)", 13],
+        ]) {
+          assertRegexParseError(
+            source,
+            "(*alpha_assertion) not recognized",
+            position,
+          );
+        }
       });
 
       it("raises on alpha assertion without colon", () => {
+        for (const [source, position] of [
+          ["(*atomic)", 9],
+          ["(*pla :a)", 6],
+          ["(*pla😀:a)", 7],
+        ]) {
+          assertRegexParseError(
+            source,
+            "(*alpha_assertion) not recognized",
+            position,
+            {unicode: true},
+          );
+        }
+      });
+
+      it("raises on alpha assertion name at the end of the pattern", () => {
+        assertRegexParseError("(*pl", "missing closing parenthesis", 4);
+      });
+
+      it("raises on alpha assertion name longer than 128 chars", () => {
+        const name = "a".repeat(129);
+
+        for (const [source, position] of [
+          [`(*${name}:a)`, 131],
+          [`(*${name})`, 131],
+          [`(*${name}`, 131],
+          [`(?(*${name}:a)b)`, 133],
+        ]) {
+          assertRegexParseError(
+            source,
+            "subpattern name is too long (maximum 128 code units)",
+            position,
+          );
+        }
+      });
+
+      it("raises on unknown alpha assertion name of 128 chars", () => {
         assertRegexParseError(
-          "(*atomic)",
+          `(*${"a".repeat(128)}:a)`,
           "(*alpha_assertion) not recognized",
-          9,
+          130,
         );
       });
     });
@@ -973,6 +1031,39 @@ describe("RegexParser", () => {
           "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
           15,
         );
+      });
+
+      it("raises on a name repeated or a number named twice, whichever PCRE2 finds first", () => {
+        const sameName =
+          "two named subpatterns have the same name (PCRE2_DUPNAMES not set)";
+
+        const sameNumber =
+          "different names for subpatterns of the same number are not allowed";
+
+        for (const [source, message, position, opts] of [
+          ["(?|(?<n>a)|(?<m>b))", sameNumber, 16],
+          ["(?|(?<n>a)|(?<m>b))", sameNumber, 16, {dupnames: true}],
+          ["(?|(?<n>a)|(b)(?<n>c))", sameName, 19],
+          ["(?|(?<n>a)(?<m>b)|(?<m>c)(?<n>d))", sameNumber, 23],
+          ["(?<n>a)(?|(?<m>b)|(?<n>c))", sameName, 23],
+          // The first number of the name counts, also when the pair is there already
+          ["(?J)(?|(?<n>a)(?<n>b)|(?-J)(x)(?<n>c))", sameName, 35],
+        ]) {
+          assertRegexParseError(source, message, position, opts);
+        }
+      });
+
+      it("allows another name for a number when the name comes first", () => {
+        for (const source of [
+          "(?<n>a)(?|(?<m>b)|(?<n>c))",
+          "(?<n>a)(?<m>b)(?|(?<n>c)|(?<m>d))",
+          "(?|(?<n>a)(?<m>b)|(?<n>x)(?<n>c))",
+          "(?|(?<n>a)(?<m>b)|(x)(?<n>c))",
+        ]) {
+          assert.doesNotThrow(() =>
+            RegexParser.parse(source, {dupnames: true}),
+          );
+        }
       });
     });
 
@@ -2059,6 +2150,27 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses bare name condition with a non-ASCII letter", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?<é>a)(?(é)b)", {unicode: true}),
+          RegexParser.parse("(?<é>a)(?(<é>)b)", {unicode: true}),
+        );
+      });
+
+      it("parses quoted name that has another meaning as a bare word", () => {
+        for (const name of ["DEFINE", "R", "R1", "VERSION1"]) {
+          for (const quoted of [`<${name}>`, `'${name}'`]) {
+            const ast = RegexParser.parse(`(?<${name}>a)(?(${quoted})b)`);
+
+            assert.deepEqual(ast.items[1].condition, {
+              kind: "group",
+              number: null,
+              name: name,
+            });
+          }
+        }
+      });
+
       it("parses whole-pattern recursion condition", () => {
         assert.deepEqual(
           RegexParser.parse("(a)(?(R)b|c)"),
@@ -2081,6 +2193,38 @@ describe("RegexParser", () => {
             no: lit("d"),
           }),
         );
+      });
+
+      it("parses recursion condition with a zero as any recursion", () => {
+        const expected = RegexParser.parse("(?(R)a|b)");
+
+        assert.deepEqual(RegexParser.parse("(?(R0)a|b)"), expected);
+        assert.deepEqual(RegexParser.parse("(?(R00)a|b)"), expected);
+      });
+
+      it("parses condition on a group named like a recursion", () => {
+        for (const word of ["R", "R0", "R1", "R99999"]) {
+          for (const [start, end] of [
+            [`(?<${word}>a)(?(`, ")b|c)"],
+            // The group can come later
+            ["(?=(?(", `)b|c)*)(?<${word}>a)`],
+          ]) {
+            assert.deepEqual(
+              RegexParser.parse(`${start}${word}${end}`),
+              RegexParser.parse(`${start}<${word}>${end}`),
+            );
+          }
+        }
+      });
+
+      it("parses recursion condition when a group has another recursion's name", () => {
+        const ast = RegexParser.parse("(?<R>a)(?<R01>b)(?(R1)c)");
+
+        assert.deepEqual(ast.items[2].condition, {
+          kind: "recursion",
+          number: 1,
+          name: null,
+        });
       });
 
       it("parses named recursion condition", () => {
@@ -2129,6 +2273,44 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses alpha assertion condition", () => {
+        const equivalents = [
+          ["(*pla:a)", "(?=a)"],
+          ["(*positive_lookahead:a)", "(?=a)"],
+          ["(*nla:a)", "(?!a)"],
+          ["(*plb:a)", "(?<=a)"],
+          ["(*negative_lookbehind:a)", "(?<!a)"],
+        ];
+
+        for (const [alpha, symbolic] of equivalents) {
+          assert.deepEqual(
+            RegexParser.parse(`(?(${alpha.slice(1)}b|c)`),
+            RegexParser.parse(`(?(${symbolic.slice(1)}b|c)`),
+          );
+        }
+      });
+
+      it("parses assertion condition after what PCRE2 ignores", () => {
+        const expected = RegexParser.parse("(?(?=a)a|b)");
+
+        for (const ignored of [
+          "(?#x)",
+          "(?#x)(?#y)",
+          "(?#x)\\E",
+          "(?#x)\\Q\\E",
+        ]) {
+          assert.deepEqual(
+            RegexParser.parse(`(?(${ignored.slice(1)}(?=a)a|b)`),
+            expected,
+          );
+        }
+
+        assert.deepEqual(
+          RegexParser.parse("(?(?#x) #y\n(?=a)a|b)", {extended: true}),
+          expected,
+        );
+      });
+
       it("parses VERSION condition with >=", () => {
         assert.deepEqual(RegexParser.parse("(?(VERSION>=10.4)a|b)"), {
           type: "conditional",
@@ -2173,6 +2355,63 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on more than two branches at the last position PCRE2 kept in the branch", () => {
+        for (const [source, position] of [
+          ["x(?(?=)a|b|c)", 0],
+          ["(x)\\1(?(?=a)a|b|c)", 5],
+          ["(x)\\1\\1(?(?=a)a|b|c)", 5],
+          ["(x)(?1)(?(?=a)a|b|c)", 6],
+          ["(x)(?R)(?(?=a)a|b|c)", 6],
+          ["(?<n>x)\\k<n>(?(?=a)a|b|c)", 10],
+          ["(x)(?(1)y)(?(?=a)a|b|c)", 3],
+          ["(x)(?(DEFINE)y)(?(?=a)a|b|c)", 6],
+          ["(x)(?(+1)a|b|c)(y)", 4],
+          ["(x)(?(01)a|b|c)", 4],
+          // The offset starts at 0 in each branch, and an inner one doesn't change it
+          ["(x)(?:\\1)(?(?=a)a|b|c)", 0],
+          ["(x)\\1|(?(R)a|b|c)", 0],
+          ["(x)\\1(?=(?(R)a|b|c))", 0],
+          ["(x)(?(?=\\1)a|b|c)", 0],
+          ["(x)(?(1)a\\1|b|c)", 3],
+        ]) {
+          assertRegexParseError(
+            source,
+            "conditional subpattern contains more than two branches",
+            position,
+          );
+        }
+      });
+
+      it("raises on more than two branches after the errors that come later", () => {
+        assertRegexParseError(
+          "()(?(1)a|b|c)(",
+          "missing closing parenthesis",
+          14,
+        );
+
+        assertRegexParseError(
+          "()(?(1)a|b|c)(?5)",
+          "reference to non-existent subpattern",
+          16,
+        );
+      });
+
+      it("checks the branches past the second for other errors", () => {
+        assertRegexParseError(
+          "()(?(1)a|b|(?<=c*))",
+          "length of lookbehind assertion is not limited",
+          11,
+        );
+      });
+
+      it("raises the error of the group that closes first when more groups have too many branches", () => {
+        assertRegexParseError(
+          "()(?(1)(?(DEFINE)a|b)|b|c)",
+          "DEFINE subpattern contains more than one branch",
+          10,
+        );
+      });
+
       it("raises on DEFINE with more than one branch", () => {
         assertRegexParseError(
           "(?(DEFINE)a|b)",
@@ -2181,20 +2420,170 @@ describe("RegexParser", () => {
         );
       });
 
-      it("raises on condition referencing non-existent group", () => {
+      it("raises on DEFINE with more than one branch after the errors that come later", () => {
         assertRegexParseError(
-          "(?(2)a|b)(x)",
-          "reference to non-existent subpattern",
-          2,
+          "(?(DEFINE)a|b)(",
+          "missing closing parenthesis",
+          15,
         );
       });
 
-      it("raises on relative condition referencing non-existent group", () => {
+      it("parses an assertion condition that starts with a newline", () => {
+        const {condition} = RegexParser.parse("(?(?=\n)a)");
+
+        assert.deepEqual(condition.assertion.content, lit("\n"));
+      });
+
+      it("raises on a condition that isn't an assertion", () => {
+        const conditions = [
+          "?:a)",
+          "?>a)",
+          "?*a)",
+          "?<*a)",
+          "?<n>a)",
+          "?i)",
+          "?1)",
+          "?:a",
+          "?=",
+        ];
+
+        for (const condition of conditions) {
+          assertRegexParseError(
+            `(?(${condition}`,
+            "atomic assertion expected after (?( or (?(?C)",
+            3,
+          );
+        }
+      });
+
+      it("raises on what can't be a condition after a comment", () => {
+        const items = [
+          ["\\Qa\\E", 7],
+          ["\\Q", 7],
+          ["\\", 8],
+          [" (?=a)", 8],
+          ["(1)", 8],
+          ["(?:a)", 8],
+          ["(?=", 8],
+          ["😀", 9],
+        ];
+
+        for (const [item, position] of items) {
+          assertRegexParseError(
+            `(?(?#x)${item}`,
+            "atomic assertion expected after (?( or (?(?C)",
+            position,
+            {unicode: true},
+          );
+        }
+
+        assertRegexParseError("(?(?#x)", "missing closing parenthesis", 7);
+        assertRegexParseError("(?(?#x", "missing ) after (?# comment", 6);
+      });
+
+      it("raises on an alpha condition that isn't an atomic lookaround", () => {
+        const conditions = [
+          ["*napla:a", 9],
+          ["*naplb:a", 9],
+          ["*atomic:a", 10],
+          ["*sr:a", 6],
+          ["*asr:a", 7],
+          ["*scs:(1)a", 7],
+          ["*scan_substring:(1)a", 18],
+          ["*non_atomic_positive_lookahead:a", 33],
+          ["*ACCEPT:a", 3],
+          ["*F", 3],
+          ["*:a", 3],
+          ["*p", 3],
+        ];
+
+        for (const [condition, position] of conditions) {
+          assertRegexParseError(
+            // Without the closing parentheses there are too few chars after (*p
+            condition === "*p" ? "(?(*p" : `(?(${condition})a)`,
+            "atomic assertion expected after (?( or (?(?C)",
+            position,
+          );
+        }
+      });
+
+      it("raises on a malformed alpha condition", () => {
+        for (const [source, position] of [
+          ["(?(*p:a)a)", 5],
+          ["(?(*foo:a)a)", 7],
+          ["(?(*pla)a)", 8],
+        ]) {
+          assertRegexParseError(
+            source,
+            "(*alpha_assertion) not recognized",
+            position,
+          );
+        }
+
+        assertRegexParseError("(?(*pla", "missing closing parenthesis", 7);
+
         assertRegexParseError(
-          "^(a)(?(+1)b|c)$",
-          "reference to non-existent subpattern",
-          7,
+          "(?(*plb:a+)b)",
+          "length of lookbehind assertion is not limited",
+          4,
         );
+      });
+
+      it("raises on a quantifier after an assertion condition", () => {
+        for (const [source, position] of [
+          ["(?(?=a)+b|c)", 8],
+          ["(?(*pla:a)+b|c)", 11],
+          ["(?(?#x)(?=a){2}b)", 15],
+        ]) {
+          assertRegexParseError(
+            source,
+            "quantifier does not follow a repeatable item",
+            position,
+          );
+        }
+      });
+
+      it("raises on a condition with a wrong group number", () => {
+        const missing = "reference to non-existent subpattern";
+        const tooBig = "subpattern number is too big";
+        const zero = "a relative value of zero is not allowed";
+
+        for (const [source, message, position] of [
+          ["(?(2)a|b)(x)", missing, 2],
+          ["(?(20)a)", missing, 3],
+          ["^(a)(?(+1)b|c)$", missing, 7],
+          ["x(?(+33)a)", missing, 5],
+          ["(?(65535)b)", missing, 6],
+          // These are known before the rest of the pattern is parsed
+          ["x(?(-33)a)", missing, 7],
+          ["(a)(?(0)b)", missing, 7],
+          ["(?(00)b)", missing, 5],
+          ["(?(0x)a)", missing, 4],
+          ["(?(-1", missing, 5],
+          ["(?(65536)b)", tooBig, 8],
+          ["(?(65536x)b)", tooBig, 8],
+          ["(?(+0)b)", zero, 5],
+          ["(?(-0)b)", zero, 5],
+        ]) {
+          assertRegexParseError(source, message, position);
+        }
+      });
+
+      it("raises on a condition without a name", () => {
+        for (const condition of [
+          ")a)",
+          "+a)b)",
+          "-",
+          " 1)a)",
+          "!)a)",
+          "é)b)",
+        ]) {
+          assertRegexParseError(
+            `(?(${condition}`,
+            "subpattern name expected",
+            3,
+          );
+        }
       });
 
       it("raises on condition referencing non-existent name", () => {
@@ -2211,6 +2600,28 @@ describe("RegexParser", () => {
           "reference to non-existent subpattern",
           3,
         );
+      });
+
+      it("raises on a too big recursion number in source order with other errors", () => {
+        const tooBig = "subpattern number is too big";
+
+        for (const [source, message, position] of [
+          ["(?(R65536)a)", tooBig, 8],
+          ["(?(R0065536)a)", tooBig, 10],
+          ["(?(R99999999999)a)", tooBig, 8],
+          ["(?(R65535)a)", "reference to non-existent subpattern", 3],
+          ["(?(R65536)a)(?=\\K)", tooBig, 8],
+          [
+            "(?=\\K)(?(R65536)a)",
+            "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+            18,
+          ],
+          ["(?(2)b)(?(R65536)a)", "reference to non-existent subpattern", 2],
+          ["(?(R65536)a)(?(2)b)", tooBig, 8],
+          ["(?(R)a|b|c)(?(R65536)a)", tooBig, 19],
+        ]) {
+          assertRegexParseError(source, message, position);
+        }
       });
 
       it("raises on junk after condition number", () => {
@@ -2233,35 +2644,48 @@ describe("RegexParser", () => {
         );
       });
 
-      it("raises on VERSION condition with invalid operator", () => {
+      it("raises on a malformed VERSION condition", () => {
+        for (const [source, position, opts] of [
+          ["(?(VERSION>10)a)", 11],
+          ["(?(VERSION =1)a|b)", 11],
+          ["(?(VERSION1)a)", 11],
+          ["(?<VERSION1>a)(?(VERSION1)b|c)", 25],
+          ["(?(VERSION>=a)", 12],
+          ["(?(VERSION=a1)", 12],
+          ["(?(VERSION=\u{1F600})a)", 13, {unicode: true}],
+          ["(?(VERSION>=1001)a)", 16],
+          ["(?(VERSION>=10.1001)a)", 19],
+          ["(?(VERSION>=10.99999)a)", 20],
+          ["(?(VERSION>=10.)a|b)", 16],
+          ["(?(VERSION>=10.", 15],
+          ["(?(VERSION=1.2.3)a|b)", 15],
+          ["(?(VERSION>=10", 14],
+        ]) {
+          assertRegexParseError(
+            source,
+            "syntax error or number too big in (?(VERSION condition",
+            position,
+            opts,
+          );
+        }
+      });
+
+      // PCRE2 wants 10 code units, which are bytes in UTF mode
+      it("reads VERSION as a name near the end of the pattern", () => {
+        const missingTerminator =
+          "syntax error in subpattern name (missing terminator?)";
+
+        assertRegexParseError("(?(VERSION1", missingTerminator, 11);
+
+        assertRegexParseError("(?(VERSION\u00E9", missingTerminator, 11, {
+          unicode: true,
+        });
+
         assertRegexParseError(
-          "(?(VERSION>10)a)",
+          "(?(VERSION\u00E91",
           "syntax error or number too big in (?(VERSION condition",
           11,
-        );
-      });
-
-      it("raises on VERSION condition with too big major version", () => {
-        assertRegexParseError(
-          "(?(VERSION>=1001)a)",
-          "syntax error or number too big in (?(VERSION condition",
-          16,
-        );
-      });
-
-      it("raises on VERSION condition with too big minor version", () => {
-        assertRegexParseError(
-          "(?(VERSION>=10.1001)a)",
-          "syntax error or number too big in (?(VERSION condition",
-          19,
-        );
-      });
-
-      it("raises after the last digit of a too big VERSION condition number", () => {
-        assertRegexParseError(
-          "(?(VERSION>=10.99999)a)",
-          "syntax error or number too big in (?(VERSION condition",
-          20,
+          {unicode: true},
         );
       });
 
@@ -2271,6 +2695,443 @@ describe("RegexParser", () => {
           "reference to non-existent subpattern",
           3,
         );
+      });
+    });
+
+    // Most of these patterns end in a missing parenthesis, because the passes that
+    // run after the parser recurse on the JS stack, which would overflow there.
+    describe("deep nesting", () => {
+      // The test functions run on the test runner's stack, and what comes after an
+      // await starts on an empty one
+      const assertUnclosed = async (source, opts = {}) => {
+        await null;
+
+        assertRegexParseError(
+          source,
+          "missing closing parenthesis",
+          source.length,
+          opts,
+        );
+      };
+
+      it("parses deeply nested capturing groups", async () => {
+        await null;
+
+        const source = `${"(".repeat(1179)}a${")".repeat(1179)}`;
+        let node = RegexParser.parse(source);
+
+        for (let number = 1; number <= 1179; number++) {
+          const {content, ...group} = node;
+
+          assert.deepEqual(group, {type: "group", number: number, name: null});
+          node = content;
+        }
+
+        assert.deepEqual(node, lit("a"));
+      });
+
+      // Each of these openers is nested alone
+      const openers = {
+        alternation: "(b|",
+        "atomic group": "(?>",
+        "atomic group in the (*atomic:...) form": "(*atomic:",
+        "capturing group": "(",
+        conditional: "(?(R)",
+        "conditional with an assertion": "(?(?=a)",
+        lookahead: "(?=",
+        "lookahead in the (*pla:...) form": "(*pla:",
+        lookbehind: "(?<=",
+        "negative lookahead": "(?!",
+        "non-atomic lookahead": "(?*",
+        "non-atomic lookbehind": "(?<*",
+        "script run": "(*sr:",
+      };
+
+      for (const [name, opener] of Object.entries(openers)) {
+        it(`raises on 9,000 unclosed groups: ${name}`, async () => {
+          await assertUnclosed(opener.repeat(9000));
+        });
+      }
+
+      it("raises on 9,000 unclosed groups: named group", async () => {
+        const names = Array.from({length: 9000}, (_item, index) => index);
+
+        await assertUnclosed(names.map((name) => `(?<n${name}>`).join(""));
+      });
+
+      // PCRE2 allows at most 375 of these to be open, so they stand in plain groups
+      const blockOpeners = {
+        "atomic script run": "(*asr:",
+        "branch reset group": "(?|",
+        "non-capturing group": "(?:",
+        "option group": "(?i:",
+      };
+
+      for (const [name, opener] of Object.entries(blockOpeners)) {
+        it(`raises on 375 unclosed groups in 9,000 others: ${name}`, async () => {
+          await assertUnclosed("(".repeat(9000) + opener.repeat(375));
+        });
+      }
+
+      it("raises on unclosed groups nested in the assertion of a condition", async () => {
+        await assertUnclosed(`(?(?=${"(".repeat(9000)}`);
+      });
+
+      it("raises on 9,000 unclosed groups with no_auto_capture", async () => {
+        await assertUnclosed("(".repeat(9000), {no_auto_capture: true});
+      });
+    });
+
+    describe("nesting limits", () => {
+      // Closes the groups that the given openers leave open
+      const nest = (openers) => {
+        const openCount = openers.split("(").length - openers.split(")").length;
+
+        return openers + ")".repeat(openCount);
+      };
+
+      // The test functions run on the test runner's stack, and what comes after an
+      // await starts on an empty one
+      const assertParses = async (source, opts = {}) => {
+        await null;
+
+        assert.doesNotThrow(() => RegexParser.parse(source, opts));
+      };
+
+      const assertRaises = async (source, message, position, opts = {}) => {
+        await null;
+
+        assertRegexParseError(source, message, position, opts);
+      };
+
+      describe("option blocks", () => {
+        const message =
+          "(?| and/or (?J: or (?x: parentheses are too deeply nested";
+
+        // Each opener with the number of its chars that PCRE2 has read when it raises
+        const openers = [
+          ["branch reset group", "(?|", 2],
+          ["non-capturing group", "(?:", 2],
+          ["option group", "(?i:", 2],
+          ["option group that unsets", "(?-i:", 2],
+          ["option group with ^", "(?^:", 2],
+          ["atomic script run", "(*asr:", 6],
+          ["atomic script run, long form", "(*atomic_script_run:", 20],
+          ["lookahead condition", "(?(?=", 5],
+          ["negative lookahead condition", "(?(?!", 5],
+          ["lookbehind condition", "(?(?<=", 6],
+          ["negative lookbehind condition", "(?(?<!", 6],
+          ["alpha lookahead condition", "(?(*pla:", 8],
+          ["alpha lookbehind condition", "(?(*nlb:", 8],
+        ];
+
+        for (const [name, opener, length] of openers) {
+          it(`allows 375 nested blocks: ${name}`, async () => {
+            await assertParses(nest(opener.repeat(375)));
+          });
+
+          it(`raises on 376 nested blocks: ${name}`, async () => {
+            await assertRaises(
+              nest(opener.repeat(376)),
+              message,
+              375 * opener.length + length,
+            );
+          });
+        }
+
+        it("counts all the kinds together", async () => {
+          const openers = "(?:(?|(?i:(*asr:(?(?=".repeat(75);
+
+          await assertParses(nest(openers));
+          await assertRaises(nest(`${openers}(?:`), message, 75 * 21 + 2);
+        });
+
+        it("doesn't count the other groups", async () => {
+          const blocks = "(?:".repeat(375);
+
+          await assertParses(
+            nest(`${blocks}()(?<n>(?>(?=(?!(?<=(*sr:(?(1)(?#c)(?1)`),
+          );
+        });
+
+        it("doesn't count the groups that closed", async () => {
+          await assertParses("(?:a)(?i:a)(?|a)(*asr:a)(?(?=a)a)".repeat(376));
+        });
+
+        it("counts one block for the option settings of a group without one", async () => {
+          const openers = "(?:".repeat(373);
+
+          await assertParses(nest(`${openers}((?i)a(?x)b(?s)(?:`));
+          await assertRaises(
+            nest(`${openers}((?i)a(?x)b(?s)(?:(?:`),
+            message,
+            373 * 3 + 1 + 14 + 3 + 2,
+          );
+        });
+
+        it("keeps the block of an option setting after a nested group", async () => {
+          await assertParses(nest(`${"(?:".repeat(373)}((?i)(a)(?x)(?:`));
+        });
+
+        it("raises on a condition that isn't an assertion first", async () => {
+          for (const condition of ["?:a)", "?i)", "?i:a)", "?|a)"]) {
+            await assertRaises(
+              nest(`${"(?:".repeat(375)}(?(${condition}b`),
+              "atomic assertion expected after (?( or (?(?C)",
+              375 * 3 + 3,
+            );
+          }
+        });
+
+        it("closes the block of an option setting with its group", async () => {
+          await assertParses(nest(`${"(?:".repeat(374)}((?i)a)(?:`));
+        });
+
+        it("counts the option settings outside groups", async () => {
+          await assertParses(nest(`(?i)${"(?:".repeat(374)}`));
+          await assertRaises(
+            nest(`(?i)${"(?:".repeat(375)}`),
+            message,
+            4 + 374 * 3 + 2,
+          );
+        });
+
+        it("needs a free block for an option setting in a group that has one", async () => {
+          await assertParses(nest(`${"(?:".repeat(374)}(?i)(?:`));
+          await assertRaises(
+            nest(`${"(?:".repeat(375)}(?i)`),
+            message,
+            375 * 3 + 2,
+          );
+        });
+
+        it("raises before it reads the letters of an option setting", async () => {
+          await assertRaises(`${"(?:".repeat(375)}(?z`, message, 375 * 3 + 2);
+        });
+      });
+
+      describe("depth", () => {
+        const message = "parentheses are too deeply nested";
+
+        for (const opener of ["(", "(?>", "(?<="]) {
+          it(`raises past the 10,001st nested group: ${opener}`, async () => {
+            const position = 10_001 * opener.length;
+
+            await assertRaises(
+              nest(`${opener.repeat(10_001)}a`),
+              message,
+              position,
+            );
+
+            await assertRaises(`${opener.repeat(10_001)}a`, message, position);
+          });
+        }
+
+        it("allows 10,000 nested groups", async () => {
+          const source = `${"(".repeat(10_000)}a`;
+
+          await assertRaises(
+            source,
+            "missing closing parenthesis",
+            source.length,
+          );
+        });
+
+        it("doesn't raise at the end of the pattern", async () => {
+          await assertRaises(
+            "(".repeat(10_001),
+            "missing closing parenthesis",
+            10_001,
+          );
+        });
+
+        it("counts a conditional and the assertion of its condition", async () => {
+          await assertRaises(
+            `${"(".repeat(9998)}(?(?=a)b)`,
+            "missing closing parenthesis",
+            9998 + 9,
+          );
+
+          await assertRaises(`${"(".repeat(9999)}(?(?=a)b)`, message, 9999 + 5);
+
+          await assertRaises(
+            `${"(".repeat(10_000)}(?(?=a)b)`,
+            message,
+            10_000 + 2,
+          );
+          await assertRaises(
+            `${"(".repeat(10_000)}(?(1)b)`,
+            message,
+            10_000 + 5,
+          );
+        });
+
+        it("raises on a condition that isn't an assertion first", async () => {
+          await assertRaises(
+            `${"(".repeat(9999)}(?(?>a)b)`,
+            "atomic assertion expected after (?( or (?(?C)",
+            9999 + 3,
+          );
+        });
+
+        it("doesn't count the groups that closed", async () => {
+          await assertRaises(
+            `${"(a)(?|a)(?(?=a)a)".repeat(10_001)}(`,
+            "missing closing parenthesis",
+            10_001 * 17 + 1,
+          );
+        });
+      });
+
+      describe("workspace", () => {
+        const message = "regular expression is too complicated";
+
+        // Asserts that the workspace is big enough for the pattern. The passes after the
+        // parser would overflow the JS stack, so this adds the one error that comes
+        // after the workspace's.
+        const assertFits = async (source, opts = {}) => {
+          await assertRaises(
+            `()(?(1)a|b|c)${source}`,
+            "conditional subpattern contains more than two branches",
+            2,
+            opts,
+          );
+        };
+
+        // The deepest nesting that PCRE2 has workspace for, when only groups are counted
+        const openers = [
+          ["atomic group", "", "(?>", 1964],
+          ["capturing group", "", "(", 1179],
+          ["conditional", "()", "(?(1)", 982],
+          ["conditional on a duplicated name", "(?<n>)(?<n>)", "(?(<n>)", 737],
+          ["conditional on a duplicated name R", "(?<R>)(?<R>)", "(?(R)", 737],
+          ["DEFINE conditional", "", "(?(DEFINE)", 1473],
+          ["lookahead", "", "(?=", 1964],
+          ["lookbehind", "", "(?<=", 1964],
+          ["lookbehind with a fixed length", "", "(?<=a", 982],
+          ["lookbehind with a variable length", "", "(?<=a?", 737],
+          ["script run", "", "(*sr:", 1964],
+          ["VERSION conditional", "", "(?(VERSION>=10)", 1473],
+        ];
+
+        for (const [name, start, opener, limit] of openers) {
+          const opts = {dupnames: true};
+
+          it(`allows ${limit} nested groups: ${name}`, async () => {
+            await assertFits(start + nest(opener.repeat(limit)), opts);
+          });
+
+          it(`raises on ${limit + 1} nested groups: ${name}`, async () => {
+            await assertRaises(
+              start + nest(opener.repeat(limit + 1)),
+              message,
+              0,
+              opts,
+            );
+          });
+        }
+
+        it("counts the kinds of groups together", async () => {
+          const plain = "(".repeat(1000);
+
+          await assertFits(nest(plain + "(?>".repeat(298)));
+          await assertRaises(nest(plain + "(?>".repeat(299)), message, 0);
+        });
+
+        it("counts a conditional on an assertion", async () => {
+          const plain = "(".repeat(1176);
+
+          await assertFits(nest(`${plain}(?>(?>(?(?=)a)`));
+          await assertRaises(nest(`${plain}(?>(?>(?>(?(?=)a)`), message, 0);
+        });
+
+        it("counts a name that repeats with the same number as one", async () => {
+          const start = "(?|(?<n>)|(?<n>))";
+
+          await assertFits(start + nest("(?(<n>)".repeat(982)));
+          await assertRaises(start + nest("(?(<n>)".repeat(983)), message, 0);
+        });
+
+        it("counts an atomic script run as two groups", async () => {
+          await assertFits(nest(`${"(".repeat(1177)}(*asr:`));
+          await assertRaises(nest(`${"(".repeat(1178)}(*asr:`), message, 0);
+        });
+
+        it("counts a group that closed", async () => {
+          await assertFits(nest(`${"(".repeat(1178)}(?:a)`));
+          await assertRaises(nest(`${"(".repeat(1179)}(?:a)`), message, 0);
+        });
+
+        it("doesn't count (?!) without a quantifier", async () => {
+          await assertFits(nest(`${"(".repeat(1179)}(?!)`));
+          await assertRaises(nest(`${"(".repeat(1179)}(?!)*`), message, 0);
+        });
+
+        it("counts the groups in every branch and repeat", async () => {
+          const deep = nest("(".repeat(1180));
+
+          await assertRaises(`a|b${deep}`, message, 0);
+          await assertRaises(`(?:${deep})+`, message, 0);
+          await assertRaises(`()(?(1)a|${deep})`, message, 0);
+          await assertRaises(`(?(?=${deep})a)`, message, 0);
+        });
+      });
+
+      describe("order of the workspace error and the others", () => {
+        const deep = nest("(".repeat(1180));
+        const message = "regular expression is too complicated";
+
+        it("raises on a missing reference only when it comes first", async () => {
+          await assertRaises(
+            `(?5000)${deep}`,
+            "reference to non-existent subpattern",
+            6,
+          );
+
+          await assertRaises(`${deep}(?5000)`, message, 0);
+        });
+
+        it("raises on a condition with a missing reference only when it comes first", async () => {
+          await assertRaises(
+            `(?(<x>)a)${deep}`,
+            "reference to non-existent subpattern",
+            4,
+          );
+
+          await assertRaises(`${deep}(?(<x>)a)`, message, 0);
+        });
+
+        it("raises on \\K in a lookaround only when it comes first", async () => {
+          const source = `(?=\\K)${deep}`;
+
+          await assertRaises(
+            source,
+            "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+            source.length,
+          );
+
+          await assertRaises(`${deep}(?=\\K)`, message, 0);
+        });
+
+        it("raises on a lookbehind first", async () => {
+          const error = "length of lookbehind assertion is not limited";
+
+          await assertRaises(`(?<=a*)${deep}`, error, 0);
+          await assertRaises(`${deep}(?<=a*)`, error, deep.length);
+        });
+
+        it("raises on a missing parenthesis first", async () => {
+          const error = "missing closing parenthesis";
+
+          await assertRaises(`(${deep}`, error, deep.length + 1);
+          await assertRaises(`${deep}(`, error, deep.length + 1);
+        });
+
+        it("raises on too many branches of a conditional last", async () => {
+          await assertRaises(`()(?(1)a|b|c)${deep}`, message, 0);
+          await assertRaises(`(?(DEFINE)a|b)${deep}`, message, 0);
+          await assertRaises(`()(?(1)a|b|${deep})`, message, 0);
+        });
       });
     });
 
@@ -2998,6 +3859,65 @@ describe("RegexParser", () => {
         );
       });
 
+      describe("group names with characters the browser gets wrong", () => {
+        const defaultData = ERTS.regexUnicode;
+
+        beforeEach(() => {
+          ERTS.regexUnicode = buildRegexUnicode([
+            // The server takes é for no letter here, and ² for a digit
+            [0xb2, 0xb2, ["N", "Nd"]],
+            [0xe9, 0xe9, []],
+            NEW_LETTER,
+          ]);
+        });
+
+        afterEach(() => {
+          ERTS.regexUnicode = defaultData;
+        });
+
+        it("parses the server's letters and digits", () => {
+          assert.deepEqual(
+            RegexParser.parse("(?<\u088f²>x)", {unicode: true}),
+            grp(1, lit("x"), "\u088f²"),
+          );
+        });
+
+        it("raises on a letter that the server doesn't take", () => {
+          assertRegexParseError("(?<é>x)", "subpattern name expected", 3, {
+            unicode: true,
+          });
+        });
+
+        it("raises on the server's digit at the start", () => {
+          assertRegexParseError(
+            "(?<²a>x)",
+            "subpattern name must start with a non-digit",
+            4,
+            {unicode: true},
+          );
+        });
+
+        it("raises without the data", () => {
+          ERTS.regexUnicode = null;
+
+          assert.throws(
+            () => RegexParser.parse("(?<é>x)", {unicode: true}),
+            HologramRuntimeError,
+            "The Unicode data of \\p{Nd} is not loaded",
+          );
+        });
+
+        it("raises without the data of a property in a repeat", () => {
+          ERTS.regexUnicode = null;
+
+          assert.throws(
+            () => RegexParser.parse("\\C\\p{L}*a", {unicode: true}),
+            HologramRuntimeError,
+            "The Unicode data of \\p{L} is not loaded",
+          );
+        });
+      });
+
       it("parses supplementary letter in group name in unicode mode", () => {
         assert.deepEqual(
           RegexParser.parse("(?<\u{1d400}>a)", {unicode: true}),
@@ -3117,6 +4037,154 @@ describe("RegexParser", () => {
           "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
           14,
         );
+      });
+
+      describe("too many capturing groups", () => {
+        const message = "too many capturing groups (maximum 65535)";
+        const groups = "()".repeat(65_535);
+
+        it("allows 65,535 groups", () => {
+          const {items} = RegexParser.parse(groups);
+
+          assert.equal(items.at(-1).number, 65_535);
+        });
+
+        it("raises on the opening of the 65,536th group", () => {
+          const reset = `(?|${groups}`;
+
+          const cases = [
+            [`${groups}()`, 131_071],
+            [`${groups}()[`, 131_071],
+            [`${groups}(?<n>a)`, 131_075],
+            [`${groups}(?<n>`, 131_075],
+            [`${groups}(?P<n>a)`, 131_076],
+            [`${groups}(?'n'a)`, 131_075],
+            [`${reset}()|a)`, 131_074],
+            [`${reset}|a)()`, 131_077],
+          ];
+
+          for (const [source, position] of cases) {
+            assertRegexParseError(source, message, position);
+          }
+        });
+
+        it("raises before the errors for named groups", () => {
+          const names = Array.from(
+            {length: 10_000},
+            (_item, index) => `(?<n${index + 1}>)`,
+          ).join("");
+
+          assertRegexParseError(
+            `(?<n>a)${"()".repeat(65_534)}(?<n>a)`,
+            message,
+            131_080,
+          );
+
+          assertRegexParseError(
+            `${names}${"()".repeat(55_535)}(?<x>)`,
+            message,
+            209_969,
+          );
+        });
+
+        it("raises after the errors in the opening", () => {
+          const cases = [
+            ["(", "missing closing parenthesis", 131_071],
+            ["(?<", "subpattern name expected", 131_073],
+            [
+              "(?<n",
+              "syntax error in subpattern name (missing terminator?)",
+              131_074,
+            ],
+          ];
+
+          for (const [opening, openingMessage, position] of cases) {
+            assertRegexParseError(groups + opening, openingMessage, position);
+          }
+        });
+      });
+
+      describe("too many named groups", () => {
+        const message = "too many named subpatterns (maximum 10000)";
+
+        const names = (count) =>
+          Array.from({length: count}, (_item, index) => `(?<n${index + 1}>)`);
+
+        // An unclosed group at the end gives this error only when the named groups fit
+        const assertFits = (source, opts = {}) =>
+          assertRegexParseError(
+            `${source}(`,
+            "missing closing parenthesis",
+            source.length + 1,
+            opts,
+          );
+
+        it("allows 10,000 named groups", () => {
+          const {items} = RegexParser.parse(names(10_000).join(""));
+
+          assert.equal(items.length, 10_000);
+          assert.equal(items[9999].name, "n10000");
+        });
+
+        it("raises on 10,001 named groups", () => {
+          assertRegexParseError(names(10_001).join(""), message, 98_904);
+        });
+
+        it("raises on 10,001 nested named groups", () => {
+          const openers = Array.from(
+            {length: 10_001},
+            (_item, index) => `(?<n${index}>`,
+          );
+
+          assertRegexParseError(
+            `${openers.join("")}a${")".repeat(10_001)}`,
+            message,
+            88_900,
+          );
+        });
+
+        it("raises before the error for a repeated name", () => {
+          const source = `${names(10_000).join("")}(?<n1>)`;
+
+          assertRegexParseError(source, message, 98_900);
+          assertRegexParseError(source, message, 98_900, {dupnames: true});
+        });
+
+        it("raises after the errors in the name", () => {
+          assertRegexParseError(
+            `${names(10_000).join("")}(?<a`,
+            "syntax error in subpattern name (missing terminator?)",
+            98_898,
+          );
+        });
+
+        it("counts a repeated name with another number", () => {
+          const opts = {dupnames: true};
+
+          assertFits("(?<n>)".repeat(10_000), opts);
+
+          assertRegexParseError("(?<n>)".repeat(10_001), message, 60_005, opts);
+        });
+
+        it("counts a repeated name with the same number once", () => {
+          const start = "(?|(?<a>)|(?<a>))";
+
+          assertFits(start + names(9999).join(""));
+
+          assertRegexParseError(
+            start + names(10_000).join(""),
+            message,
+            98_910,
+          );
+        });
+
+        it("raises on a repeated name with the same number past the limit", () => {
+          assertRegexParseError(
+            `(?|(?<a>)${names(9999).join("")}|(?<a>))`,
+            message,
+            98_898,
+          );
+        });
       });
 
       it("raises on unrecognized character after (?P", () => {
@@ -4865,7 +5933,7 @@ describe("RegexParser", () => {
       it("parses script property", () => {
         assert.deepEqual(RegexParser.parse("\\p{Greek}"), {
           type: "unicodeProperty",
-          name: "Greek",
+          name: "scx=Grek",
           negated: false,
         });
       });
@@ -4873,8 +5941,47 @@ describe("RegexParser", () => {
       it("parses name=value property", () => {
         assert.deepEqual(RegexParser.parse("\\p{sc=Greek}"), {
           type: "unicodeProperty",
-          name: "sc=Greek",
+          name: "sc=Grek",
           negated: false,
+        });
+      });
+
+      it("gives each spelling of a property the same name", () => {
+        const cases = [
+          ["\\p{greek}", "scx=Grek"],
+          ["\\p{Script=Grek}", "sc=Grek"],
+          ["\\p{L&}", "LC"],
+          ["\\p{bc=AL}", "bidiAL"],
+          ["\\p{White_Space}", "space"],
+          ["\\pl", "L"],
+        ];
+
+        for (const [source, name] of cases) {
+          assert.deepEqual(RegexParser.parse(source), {
+            type: "unicodeProperty",
+            name: name,
+            negated: false,
+          });
+        }
+      });
+
+      it("skips whitespace, hyphens and underscores before the caret", () => {
+        for (const source of ["\\p{ ^Lu}", "\\p{_^-Lu}", "\\p{\t^ Lu}"]) {
+          assert.deepEqual(RegexParser.parse(source), {
+            type: "unicodeProperty",
+            name: "Lu",
+            negated: true,
+          });
+        }
+      });
+
+      it("doesn't count the skipped characters in the length of a name", () => {
+        const source = "\\p{^" + "-".repeat(60) + "Lu" + " ".repeat(60) + "}";
+
+        assert.deepEqual(RegexParser.parse(source), {
+          type: "unicodeProperty",
+          name: "Lu",
+          negated: true,
         });
       });
 
@@ -4933,6 +6040,53 @@ describe("RegexParser", () => {
           "\\p{Zz}",
           "unknown property after \\P or \\p",
           6,
+        );
+      });
+
+      it("raises on unknown property with a longer name", () => {
+        const cases = [
+          ["\\p{Letter}", 10],
+          ["\\p{gc=Lu}", 9],
+          ["\\p{sc=}", 7],
+          ["\\p{^}", 5],
+          ["\\p{^^Lu}", 8],
+          ["\\p{sc=^Grek}", 12],
+          ["\\p{L.u}", 7],
+          ["\\p{" + "a".repeat(48) + "}", 52],
+        ];
+
+        for (const [source, position] of cases) {
+          assertRegexParseError(
+            source,
+            "unknown property after \\P or \\p",
+            position,
+          );
+        }
+      });
+
+      it("raises on a character that no property name can have", () => {
+        const cases = [
+          ["\\p{L{}", 5],
+          ["\\p{L%u}", 5],
+          ["\\p{Lé}", 5],
+          ["\\p{L\u00a0}", 5],
+          ["\\p{😀}", 5],
+        ];
+
+        for (const [source, position] of cases) {
+          assertRegexParseError(
+            source,
+            "malformed \\P or \\p sequence",
+            position,
+          );
+        }
+      });
+
+      it("raises on a property name that is too long", () => {
+        assertRegexParseError(
+          "\\p{^ " + "a".repeat(49) + "}",
+          "malformed \\P or \\p sequence",
+          54,
         );
       });
 
@@ -5010,6 +6164,30 @@ describe("RegexParser", () => {
           "a(*XYZ)",
           "(*VERB) not recognized or malformed",
           6,
+        );
+      });
+
+      it("raises on unrecognized verb with lowercase letters", () => {
+        assertRegexParseError(
+          "a(*Fail)",
+          "(*VERB) not recognized or malformed",
+          7,
+        );
+      });
+
+      it("raises on verb named like a built-in object property", () => {
+        assertRegexParseError(
+          "(*__proto__)",
+          "(*VERB) not recognized or malformed",
+          11,
+        );
+      });
+
+      it("raises on verb name longer than 128 chars", () => {
+        assertRegexParseError(
+          `(*${"A".repeat(129)})`,
+          "subpattern name is too long (maximum 128 code units)",
+          131,
         );
       });
 

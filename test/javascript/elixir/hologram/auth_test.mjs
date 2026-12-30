@@ -4,6 +4,7 @@ import {
   assert,
   assertBatchLimit,
   assertBoxedError,
+  assertWriteRefusedInProcess,
   defineRuntimeGlobals,
   sinon,
 } from "../../support/helpers.mjs";
@@ -8034,6 +8035,13 @@ describe("grant_role/3", () => {
       grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
     );
   });
+
+  it("raises in a spawned process", () => {
+    assertWriteRefusedInProcess(
+      () => grant(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
+      "grant_role",
+    );
+  });
 });
 
 describe("the trust claim on the grant verbs", () => {
@@ -8454,6 +8462,13 @@ describe("revoke_role/3", () => {
   it("raises when the write takes the batch over its size limit", () => {
     assertBatchLimit(() =>
       revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
+    );
+  });
+
+  it("raises in a spawned process", () => {
+    assertWriteRefusedInProcess(
+      () => revoke(Type.bitstring(GATED_BOB), Type.atom("viewer"), document()),
+      "revoke_role",
     );
   });
 });

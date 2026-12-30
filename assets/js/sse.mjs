@@ -5,16 +5,13 @@ import App from "./app.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
-import DatabaseNotice from "./database_notice.mjs";
 import Deserializer from "./deserializer.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
-import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageEpochs from "./page_epochs.mjs";
-import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
 import PendingActions from "./pending_actions.mjs";
 import Serializer from "./serializer.mjs";
@@ -420,36 +417,6 @@ export default class Sse {
         $.#receiveBroadcast(source, JSON.parse(event.data));
       });
 
-      // Live reload events carry plain JSON, when they carry anything, rather than serialized
-      // terms: the server builds them outside any page, from a compile error and a list of
-      // page names.
-      currentOnly.addEventListener("compilation_error", (event) => {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        LiveReload.showErrorOverlay(JSON.parse(event.data));
-      });
-
-      currentOnly.addEventListener("compiled", () => {
-        LiveReload.hideErrorOverlay();
-      });
-
-      // The code compiled, but the dev database isn't in step with it: the page is paused behind the
-      // dev database notice, which the page's own runtime doesn't run. It comes in place of a
-      // compiled event, so the compilation error overlay goes too.
-      currentOnly.addEventListener("database_mismatch", () => {
-        LiveReload.hideErrorOverlay();
-        DatabaseNotice.mount(document, {
-          csrfToken: () => globalThis.Hologram.csrfToken,
-          userSeal: () => globalThis.Hologram.pageUserSeal,
-          takeRefusal: (response, sentToken, mayRecover, sentSeal) =>
-            Client.takeRefusal(response, sentToken, mayRecover, sentSeal),
-        });
-      });
-
-      currentOnly.addEventListener("css_changed", (event) => {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        LiveReload.swapStylesheets(JSON.parse(event.data));
-      });
-
       source.addEventListener("drop_sub_receipts", (event) => {
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         const keys = Deserializer.deserialize(event.data);
@@ -470,16 +437,7 @@ export default class Sse {
       });
 
       Hologram.dataLayer?.listenToStream(currentOnly);
-
-      currentOnly.addEventListener("reload", (event) => {
-        LiveReload.handleReload(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          JSON.parse(event.data),
-          MountedPage.module(),
-          MountedPage.requestedPageModule(),
-          PageTransition.loadingPageModule,
-        );
-      });
+      Hologram.devTools?.listenToStream(currentOnly);
 
       source.onopen = () => {
         if (source !== $.eventSource) {

@@ -4,6 +4,10 @@ defmodule HologramFeatureTests.Entities.Review do
   alias HologramFeatureTests.Entities.Product
 
   attribute :author_email, :string, format: ~r/@/, optional: true
+
+  # No browser knows bidi classes.
+  attribute :author_name, :string, format: ~r/^\p{bc=L}+$/u, optional: true
+
   attribute :body, :string, max_length: 100, optional: true
   attribute :rating, :integer, in: 1..5
 

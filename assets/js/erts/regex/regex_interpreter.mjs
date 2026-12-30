@@ -8,8 +8,6 @@ import {caseVariants} from "./regex_case_folding.mjs";
 
 import {
   codePointInRanges,
-  isWordCodePoint,
-  POSIX_SETS,
   posixSet,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
@@ -39,7 +37,16 @@ import {
   previousCharacterStart,
 } from "./regex_torn_positions.mjs";
 
-import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
+import {
+  isReadWithUcp,
+  UCP_POSIX_SETS,
+  UCP_SHORTHAND_CLASSES,
+} from "./regex_ucp_sets.mjs";
+
+import {
+  unicodePropertySource,
+  unicodeSetSource,
+} from "./regex_unicode_properties.mjs";
 
 // The AST nodes of the groups whose content a possessive repeat matches directly. An
 // atomic group is one of them, since the repeat drops the choices of each round anyway.
@@ -65,9 +72,19 @@ const SINGLE_CHARACTER_TYPES = new Set([
   "unicodeProperty",
 ]);
 
-// Caches of Unicode property name → predicate over a char, one per caseless
-// flag value.
-const propertyMatchers = {caseless: new Map(), caseSensitive: new Map()};
+// Caches of regexes that match one char: by Unicode property name, one cache per
+// caseless flag value, and by the name of a POSIX class read with ucp.
+const unicodeMatchers = {
+  caseless: new Map(),
+  caseSensitive: new Map(),
+  ucpClasses: new Map(),
+};
+
+// The Unicode data the cached regexes were built from.
+let unicodeMatchersData = null;
+
+// The item whose characters are the word characters of \b and \B.
+const WORD_SHORTHAND = {letter: "w", negated: false, type: "shorthand"};
 
 // The signals of the backtracking control verbs that make a match fail. The call and the
 // assertion are the innermost ones open at the verb, or null.
@@ -98,19 +115,29 @@ class SkipSignal extends VerbSignal {}
 
 class ThenSignal extends VerbSignal {}
 
+// The Regional Indicators, two of which make a flag
+const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
+
 const isThen = (signal) => signal instanceof ThenSignal;
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
-  // a (*THEN), and the subroutine call table, group number → {flags, node}, with 0
-  // mapping to the whole pattern. The first definition wins for numbers
-  // repeated in branch reset groups.
+  // a subroutine call or a (*THEN), how far it looks back, and the subroutine call
+  // table, group number → {flags, node}, with 0 mapping to the whole pattern. The first
+  // definition wins for numbers repeated in branch reset groups.
   //
-  // The flags are the i, m, s and U options in effect where the group is written.
-  // A call matches with them, not with the ones in effect at the call: the call in
-  // (a)(?i:(?1)) matches "a" only.
+  // The flags are the i, m, s and U options and the ASCII option letters in effect
+  // where the group is written. A call matches with them, not with the ones in effect
+  // at the call: the call in (a)(?i:(?1)) matches "a" only.
+  //
+  // maxLookbehind is what PCRE2 works out under that name: the most characters that
+  // a branch of any lookbehind goes back, also in a part of the pattern that never runs,
+  // and at least 1 with a \b, \B or \A. looksBehindInLookbehind tells whether
+  // a lookbehind has another one, a \b or a \B inside, so that together they can look
+  // back further than that. See RegexEngine.checkStart().
   static buildPatternData(ast, opts = {}) {
     const patternFlags = {
+      ascii: [],
       caseless: opts.caseless === true,
       dotall: opts.dotall === true,
       multiline: opts.multiline === true,
@@ -118,7 +145,11 @@ export default class RegexInterpreter {
     };
 
     const subroutines = new Map([[0, {flags: patternFlags, node: ast}]]);
+    let hasSubroutine = false;
     let hasThen = false;
+    let isInLookbehind = false;
+    let looksBehindInLookbehind = false;
+    let maxLookbehind = 0;
 
     // Returns the flags in effect after the node. An option setting changes them up
     // to the end of its group, the branches after it included.
@@ -126,6 +157,16 @@ export default class RegexInterpreter {
       switch (node.type) {
         case "alternation":
           return node.branches.reduce(visit, flags);
+
+        case "anchor":
+          if (node.kind === "wordBoundary" || node.kind === "nonWordBoundary") {
+            looksBehindInLookbehind ||= isInLookbehind;
+            maxLookbehind = Math.max(maxLookbehind, 1);
+          } else if (node.kind === "subjectStart") {
+            maxLookbehind = Math.max(maxLookbehind, 1);
+          }
+
+          return flags;
 
         case "concatenation":
           return node.items.reduce(visit, flags);
@@ -147,6 +188,27 @@ export default class RegexInterpreter {
           }
           break;
 
+        case "lookaround": {
+          const wasInLookbehind = isInLookbehind;
+
+          if (node.direction === "behind") {
+            looksBehindInLookbehind ||= isInLookbehind;
+            isInLookbehind = true;
+
+            // A lookbehind that PCRE2 doesn't measure has no lengths, see
+            // #matchLookbehind()
+            for (const length of node.lengths ?? []) {
+              const max = Array.isArray(length) ? length[1] : length;
+              maxLookbehind = Math.max(maxLookbehind, max);
+            }
+          }
+
+          visit(flags, node.content);
+          isInLookbehind = wasInLookbehind;
+
+          return flags;
+        }
+
         case "optionGroup":
           visit(applyOptionSetting(flags, node), node.content);
           return flags;
@@ -156,6 +218,10 @@ export default class RegexInterpreter {
 
         case "quantifier":
           visit(flags, node.item);
+          return flags;
+
+        case "subroutine":
+          hasSubroutine = true;
           return flags;
 
         case "verb":
@@ -170,7 +236,13 @@ export default class RegexInterpreter {
 
     visit(patternFlags, ast);
 
-    return {hasThen, subroutines};
+    return {
+      hasSubroutine,
+      hasThen,
+      looksBehindInLookbehind,
+      maxLookbehind,
+      subroutines,
+    };
   }
 
   // Matches a parsed pattern against a subject string, scanning forward from
@@ -184,9 +256,14 @@ export default class RegexInterpreter {
   // (everywhere or at the start position only) during backtracking, so a
   // longer match at the same position can still be found.
   //
+  // opts.checkStart is the position that lookbehinds, \b, \B and \X can't look back
+  // past, 0 when not given, see RegexEngine.checkStart(). ^ and \A still go by the
+  // subject's real start.
+  //
   // opts.subjectCache holds data derived from the subject alone, so calls on
   // the same subject can share it instead of each deriving it again. It is
-  // {graphemeSegments: null} to start, filled in when first needed.
+  // {graphemeSegments: null} to start, filled in when first needed. A match with
+  // a check start doesn't use it, as its segments begin there.
   //
   // opts.groupMap, opts.patternData and opts.startOptionSettings hold data
   // derived from the pattern alone, built here when not given, so a caller
@@ -216,6 +293,7 @@ export default class RegexInterpreter {
     const patternData = opts.patternData ?? $.buildPatternData(ast, opts);
     const settings = opts.startOptionSettings ?? startOptionSettings(ast);
     const startPosition = opts.startPosition ?? 0;
+    const checkStart = opts.checkStart ?? 0;
 
     const maxStartPosition = Math.min(
       subject.length,
@@ -268,10 +346,13 @@ export default class RegexInterpreter {
 
         return null;
       },
+      // What the ASCII option letters keep from ucp, see applyOptionSetting()
+      ascii: [],
       // The innermost open assertion
       assertion: null,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
+      checkStart: checkStart,
       dollarEndonly: opts.dollar_endonly === true,
       dotall: opts.dotall === true,
       groupNames: groupMap.names,
@@ -292,24 +373,32 @@ export default class RegexInterpreter {
       shared: shared,
       startOffset: startPosition,
       subject: subject,
-      subjectCache: opts.subjectCache ?? {graphemeSegments: null},
+      subjectCache:
+        checkStart === 0 && opts.subjectCache
+          ? opts.subjectCache
+          : {graphemeSegments: null},
       subroutines: patternData.subroutines,
       ucp: opts.ucp === true || settings.ucp === true,
       ungreedy: opts.ungreedy === true,
       unicode: opts.unicode === true || settings.unicode === true,
     };
 
-    // PCRE2 passes over the starts where no match can begin before it counts any step,
-    // which shows only when a limit is given. With firstline it does that only in a text
-    // without a newline, where maxStartPosition is infinite.
+    // PCRE2 passes over the starts where no match can begin before it counts any step or
+    // runs any call. That shows only when a limit is given, or when a call at such a start
+    // would end the search with a recursion loop, like the one of (?=(a|(?1)c))a on "ba".
+    // With firstline it does that only up to the first newline, which is always tried.
     const skipsStarts =
-      (opts.matchLimit ??
-        opts.matchLimitRecursion ??
-        settings.matchLimit ??
-        settings.matchLimitRecursion) !== undefined &&
+      (patternData.hasSubroutine ||
+        (opts.matchLimit ??
+          opts.matchLimitRecursion ??
+          settings.matchLimit ??
+          settings.matchLimitRecursion) !== undefined) &&
       opts.no_start_optimize !== true &&
-      settings.noStartOptimize !== true &&
-      (opts.maxStartPosition ?? Infinity) === Infinity;
+      settings.noStartOptimize !== true;
+
+    // maxStartPosition is the first newline with firstline, which anchored matching ignores
+    const skippedStartsEnd =
+      opts.anchored === true ? Infinity : (opts.maxStartPosition ?? Infinity);
 
     const noCaptures = new Array(groupCount + 1).fill(null);
 
@@ -361,7 +450,10 @@ export default class RegexInterpreter {
       // PCRE2 applies match_limit to each start position on its own
       shared.steps = 0;
 
-      const isSkipped = skipsStarts && !$.#canStart(ast, state, start);
+      const isSkipped =
+        skipsStarts &&
+        start < skippedStartsEnd &&
+        !$.#canStart(ast, state, start);
 
       try {
         if (!isSkipped) {
@@ -494,7 +586,9 @@ export default class RegexInterpreter {
   // Returns false when PCRE2 passes over the start at the position, because no match of the
   // whole pattern can begin there. A start that it tries is never passed over here, but
   // some that it passes over are tried, like the ones of (^b) or (*COMMIT)a. That shows
-  // only with a very low limit.
+  // only with a very low limit, or when such a start ends the search, by a recursion loop
+  // like the first one of b|(?=(?R))b on "ab", or by a verb like the first one of
+  // (*COMMIT)a on "ba".
   static #canStart(ast, state, position) {
     const items = ast.type === "concatenation" ? ast.items : [ast];
     let isFirst = true;
@@ -573,9 +667,22 @@ export default class RegexInterpreter {
       case "graphemeCluster": {
         if (isTorn(position)) return $.#tornClusterEnd(subject, position);
 
-        const segment = $.#graphemeSegments(state).containing(position);
+        const {checkStart} = state;
 
-        return segment.index + segment.segment.length;
+        const segment = $.#graphemeSegments(state).containing(
+          position - checkStart,
+        );
+
+        const segmentStart = checkStart + segment.index;
+
+        // Inside a cluster PCRE2 reads on from the position, without looking at what's
+        // before it: after the woman in a woman scientist emoji \X matches only the
+        // joiner. Only for a flag half it counts the halves before it.
+        if (segmentStart !== position && !isFlagHalf(codePoint)) {
+          return $.#clusterEnd(subject, position);
+        }
+
+        return segmentStart + segment.segment.length;
       }
 
       case "literal":
@@ -602,9 +709,7 @@ export default class RegexInterpreter {
         break;
 
       case "shorthand":
-        matches =
-          codePointInRanges(SHORTHAND_SETS[node.letter], codePoint) !==
-          node.negated;
+        matches = $.#shorthandHas(node, codePoint, state) !== node.negated;
         break;
 
       // \C matches one byte, which is a part of a character in unicode mode
@@ -628,8 +733,6 @@ export default class RegexInterpreter {
   }
 
   static #classItemsMatch(items, codePoint, state) {
-    const {caseless, ucp} = state;
-
     for (const item of items) {
       switch (item.type) {
         case "literal":
@@ -637,12 +740,7 @@ export default class RegexInterpreter {
           break;
 
         case "posixClass":
-          if (
-            codePointInRanges(
-              posixSet(item.name, caseless && !ucp),
-              codePoint,
-            ) !== item.negated
-          ) {
+          if ($.#posixClassHas(item, codePoint, state) !== item.negated) {
             return true;
           }
           break;
@@ -652,17 +750,14 @@ export default class RegexInterpreter {
           break;
 
         case "shorthand":
-          if (
-            codePointInRanges(SHORTHAND_SETS[item.letter], codePoint) !==
-            item.negated
-          ) {
+          if ($.#shorthandHas(item, codePoint, state) !== item.negated) {
             return true;
           }
           break;
 
         case "unicodeProperty":
           if (
-            $.#unicodePropertyMatches(item.name, codePoint, caseless) !==
+            $.#unicodePropertyMatches(item.name, codePoint, state.caseless) !==
             item.negated
           ) {
             return true;
@@ -718,14 +813,7 @@ export default class RegexInterpreter {
 
     const listed = items.filter(
       (item) =>
-        item.type !== "unicodeProperty" &&
-        !(
-          state.ucp &&
-          (["d", "s", "w"].includes(item.letter) ||
-            (item.type === "posixClass" &&
-              item.name !== "ascii" &&
-              item.name !== "blank"))
-        ),
+        item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
     );
 
     const ranges = listed.flatMap((item) => {
@@ -735,7 +823,7 @@ export default class RegexInterpreter {
       const set =
         item.type === "shorthand"
           ? SHORTHAND_SETS[item.letter]
-          : POSIX_SETS[item.name];
+          : $.#posixRanges(item, state);
 
       // A negated set covers what is before, between and after its ranges
       return item.negated
@@ -760,6 +848,26 @@ export default class RegexInterpreter {
     }
 
     return true;
+  }
+
+  // Returns the end of the extended grapheme cluster that starts at the position,
+  // or with the given character put in front of the text there.
+  static #clusterEnd(subject, position, firstChar = "") {
+    // Only the start of the rest is read, since a global run can come here for
+    // each character. The last two units can be cut from what follows them.
+    for (let length = 32; ; length *= 2) {
+      const text = firstChar + subject.slice(position, position + length);
+
+      const clusterLength = ERTS.graphemeSegmenter.segment(text).containing(0)
+        .segment.length;
+
+      if (
+        clusterLength < text.length - 2 ||
+        position + length >= subject.length
+      ) {
+        return position + clusterLength - firstChar.length;
+      }
+    }
   }
 
   // Caseless equality follows Unicode simple case folding, which matches
@@ -907,12 +1015,12 @@ export default class RegexInterpreter {
     );
   }
 
-  // Returns the grapheme segments of the subject, kept per subject, since
-  // finding the segment at a position in a fresh split walks the subject from
-  // the start.
+  // Returns the grapheme segments of the subject from the check start on, kept per
+  // subject, since finding the segment at a position in a fresh split walks the
+  // subject from the start.
   static #graphemeSegments(state) {
     state.subjectCache.graphemeSegments ??= ERTS.graphemeSegmenter.segment(
-      state.subject,
+      state.subject.slice(state.checkStart),
     );
 
     return state.subjectCache.graphemeSegments;
@@ -961,6 +1069,20 @@ export default class RegexInterpreter {
         kind === "subjectStart" ||
         (kind === "lineStart" && !state.multiline))
     );
+  }
+
+  // Returns true for a shorthand or a POSIX class that PCRE2 compiles to a property,
+  // because ucp gives it other characters than the ones in the tables. \h, \v and the
+  // ascii and blank classes never are.
+  static #isUcpProperty(item, state) {
+    const {letter, name, type} = item;
+
+    const isChanged =
+      type === "shorthand"
+        ? UCP_SHORTHAND_CLASSES[letter] !== undefined
+        : type === "posixClass" && UCP_POSIX_SETS[name] !== undefined;
+
+    return isChanged && isReadWithUcp(item, state);
   }
 
   // Leaves an atomic group, an assertion or a call for good: drops the choices made
@@ -1044,11 +1166,18 @@ export default class RegexInterpreter {
       case "nonWordBoundary":
       case "wordBoundary": {
         const beforeIsWord =
-          position > 0 &&
-          isWordCodePoint(state.subject.charCodeAt(Math.ceil(position) - 1));
+          position > state.checkStart &&
+          $.#shorthandHas(
+            WORD_SHORTHAND,
+            $.#subjectCodePointAt(state, $.#previousStart(state, position)),
+            state,
+          );
 
         const atCodePoint = $.#subjectCodePointAt(state, position);
-        const atIsWord = atCodePoint !== null && isWordCodePoint(atCodePoint);
+
+        const atIsWord =
+          atCodePoint !== null &&
+          $.#shorthandHas(WORD_SHORTHAND, atCodePoint, state);
 
         // PCRE2 looks at the character after the position, if there is one
         if (atCodePoint !== null) {
@@ -1285,19 +1414,23 @@ export default class RegexInterpreter {
       return matchBranch($.#conditionHolds(condition, state));
     }
 
+    // PCRE2 runs a negated assertion like a positive one here, so a match keeps its
+    // captures, and only the branches swap
+    const {negated} = condition.assertion;
+    const assertion = {...condition.assertion, negated: false};
     const {depth, reportedStart} = shared;
     const entry = $.#markEntry(state);
 
-    $.#pushChoice(state, position, () => matchBranch(false));
+    $.#pushChoice(state, position, () => matchBranch(negated));
 
-    return $.#matchNode(condition.assertion, state, position, () => {
+    return $.#matchNode(assertion, state, position, () => {
       $.#leave(state, entry);
 
       // An assertion condition retains its captures, but no \K start
       shared.depth = depth;
       shared.reportedStart = reportedStart;
 
-      return matchBranch(true);
+      return matchBranch(!negated);
     });
   }
 
@@ -1399,9 +1532,10 @@ export default class RegexInterpreter {
 
   // Matches the content of a lookbehind. Each of its top-level branches goes
   // back by its own number of whole characters, and one of variable length tries
-  // the longest first.
+  // the longest first. A branch that would go back past the check start fails, see
+  // RegexEngine.checkStart().
   static #matchLookbehind(node, state, position, continuation) {
-    const {subject, unicode} = state;
+    const {checkStart, subject, unicode} = state;
 
     const branches =
       node.content.type === "alternation"
@@ -1422,7 +1556,7 @@ export default class RegexInterpreter {
       let count = unicode ? 0 : Math.min(max, position);
       let from = position - count;
 
-      if (unicode && max > 0 && position > 0) {
+      if (unicode && max > 0 && position > checkStart) {
         const last = state.lookbehindStarts.get(branch);
 
         from = previousCharacterStart(subject, position);
@@ -1432,10 +1566,11 @@ export default class RegexInterpreter {
         // back all the way at every position is slow for a long lookbehind.
         if (last?.position === from) {
           count = Math.min(last.count + 1, max);
-          from = last.count < max ? 0 : characterEnd(subject, last.from);
+          from =
+            last.count < max ? checkStart : characterEnd(subject, last.from);
         }
 
-        while (count < max && from > 0) {
+        while (count < max && from > checkStart) {
           from = previousCharacterStart(subject, from);
           count++;
         }
@@ -1702,8 +1837,8 @@ export default class RegexInterpreter {
         $.#leave(state, entry);
         shared.depth = depth;
 
-        // An empty round would repeat forever, so it ends the repeat, but unlike in
-        // other repeats it counts and keeps its captures
+        // An empty round would repeat forever, so it ends the repeat, but it counts
+        // and keeps its captures
         return end === start
           ? $.#continueAt(state, end, continuation)
           : matchRound(end, true);
@@ -1829,18 +1964,28 @@ export default class RegexInterpreter {
     return stopAtLast();
   }
 
+  // Matches the rounds of a greedy or lazy repeat, from the one after the given count on.
   static #matchRepetitions(node, state, position, count, isLazy, continuation) {
-    const canStop = count >= node.min;
-    const canContinue = node.max === null || count < node.max;
+    const {item, min} = node;
+
+    // A lookaround always matches nothing, so PCRE2 runs it at most once more than
+    // required when there's no maximum
+    const max =
+      node.max === null && item.type === "lookaround" ? min + 1 : node.max;
+
+    const canStop = count >= min;
+    const canContinue = max === null || count < max;
 
     if (!canContinue) return $.#continueAt(state, position, continuation);
 
     const matchItem = () =>
-      $.#matchNode(node.item, state, position, (nextPosition) => {
-        // An empty iteration beyond the required minimum would repeat
-        // forever, so it stops the repetition, matching PCRE2 behavior
-        if (nextPosition === position && canStop) {
-          return $.#failAt(state, position);
+      $.#matchNode(item, state, position, (nextPosition) => {
+        // Without a maximum PCRE2 loops over the last required round, or over an optional
+        // one when none is required. An empty round would repeat forever there, so it ends
+        // the repeat, but it counts and keeps its captures. With a maximum an empty round
+        // is like any other.
+        if (max === null && nextPosition === position && count + 1 >= min) {
+          return $.#continueAt(state, position, continuation);
         }
 
         return $.#matchRepetitions(
@@ -2114,8 +2259,8 @@ export default class RegexInterpreter {
       case "shorthand":
         if (
           kind === "required" &&
-          !ucp &&
           ["d", "s", "w"].includes(item.letter) &&
+          !$.#isUcpProperty(item, state) &&
           !(item.letter === "d" && item.negated && unicode)
         ) {
           return position;
@@ -2136,15 +2281,31 @@ export default class RegexInterpreter {
       : characterEnd(state.subject, position);
   }
 
+  // Returns true when a POSIX class has the character, before any negation.
+  static #posixClassHas(item, codePoint, state) {
+    return codePoint > 0x7f && state.ucp && $.#isUcpProperty(item, state)
+      ? $.#ucpClassMatches(item.name, codePoint)
+      : codePointInRanges($.#posixRanges(item, state), codePoint);
+  }
+
+  // Returns the ranges of a POSIX class. For one that ucp makes a property they have
+  // only its ASCII characters.
+  static #posixRanges(item, state) {
+    // Only for speed
+    if (!state.ucp) return posixSet(item.name, state.caseless);
+
+    if (item.name === "blank" && isReadWithUcp(item, state)) {
+      return SHORTHAND_SETS.h;
+    }
+
+    return posixSet(item.name, state.caseless && !isReadWithUcp(item, state));
+  }
+
   // Returns the position that a greedy repeat of the item goes back to from the
   // given one: the start of the character, cluster or CRLF pair before it.
   static #previousPosition(item, state, position, start) {
     const {subject} = state;
-
-    const previous = (from) =>
-      state.unicode ? previousCharacterStart(subject, from) : from - 1;
-
-    let index = previous(position);
+    let index = $.#previousStart(state, position);
 
     if (
       item.type === "newlineSequence" &&
@@ -2160,7 +2321,7 @@ export default class RegexInterpreter {
       // \X*\X on two flags matches only the first one, as all four characters of
       // the flags join.
       while (index > start) {
-        const before = previous(index);
+        const before = $.#previousStart(state, index);
 
         if (!$.#areJoined(subject, before, index)) break;
 
@@ -2169,6 +2330,12 @@ export default class RegexInterpreter {
     }
 
     return index;
+  }
+
+  // Returns the start of the character before the position, or of the one that the
+  // position is inside of.
+  static #previousStart({subject, unicode}, position) {
+    return unicode ? previousCharacterStart(subject, position) : position - 1;
   }
 
   // Keeps a choice to go back to when what's tried first fails: the function to run
@@ -2230,7 +2397,7 @@ export default class RegexInterpreter {
       item.type === "shorthand" &&
       item.negated &&
       (item.letter === "s" || item.letter === "w") &&
-      !state.ucp;
+      !$.#isUcpProperty(item, state);
 
     return takesRest ? characterEnd(state.subject, position) : end;
   }
@@ -2252,6 +2419,14 @@ export default class RegexInterpreter {
   static #setCapture({shared}, number, start, end) {
     shared.captures = shared.captures.slice();
     shared.captures[number] = {start, end};
+  }
+
+  // Returns true when a shorthand has the character, before any negation.
+  static #shorthandHas(item, codePoint, state) {
+    // The tables are right for ASCII characters with ucp too, and faster
+    return codePoint > 0x7f && state.ucp && $.#isUcpProperty(item, state)
+      ? $.#ucpClassMatches(UCP_SHORTHAND_CLASSES[item.letter], codePoint)
+      : codePointInRanges(SHORTHAND_SETS[item.letter], codePoint);
   }
 
   // Returns the character of a literal, or of a class that PCRE2 compiles like one, or
@@ -2362,29 +2537,36 @@ export default class RegexInterpreter {
       );
     }
 
+    const onlyCodePoint = $.#onlyCodePoint(node);
+
+    if (onlyCodePoint !== null) {
+      // With ucp in byte mode PCRE2 also tries some starts that can't match when the
+      // character has a case variant above U+00FF, like the byte 0xff for a caseless "k"
+      return !(
+        state.caseless &&
+        state.ucp &&
+        !state.unicode &&
+        caseVariants(onlyCodePoint).some((variant) => variant > 0xff)
+      );
+    }
+
     switch (node.type) {
       case "class":
         return (
-          !state.ucp &&
           !node.negated &&
-          node.items.every((item) => item.type !== "unicodeProperty")
-        );
-
-      case "literal":
-        // With ucp in byte mode PCRE2 also tries some starts that can't match when the
-        // character has a case variant above U+00FF, like the byte 0xff for a caseless "k"
-        return !(
-          state.caseless &&
-          state.ucp &&
-          !state.unicode &&
-          caseVariants(node.codePoint).some((variant) => variant > 0xff)
+          node.items.every(
+            (item) =>
+              item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
+          )
         );
 
       case "newlineSequence":
         return true;
 
       case "shorthand":
-        return ["h", "v"].includes(node.letter) ? !node.negated : !state.ucp;
+        return ["h", "v"].includes(node.letter)
+          ? !node.negated
+          : !$.#isUcpProperty(node, state);
 
       default:
         return false;
@@ -2443,35 +2625,52 @@ export default class RegexInterpreter {
     // The next byte's value never extends a cluster
     if (isTorn(end)) return end;
 
-    // Only the start of the rest is read, since a global run can come here for
-    // each character. The last two units can be cut from what follows them.
-    for (let length = 32; ; length *= 2) {
-      const text =
-        String.fromCharCode(byteAt(subject, position)) +
-        subject.slice(end, end + length);
+    const char = String.fromCharCode(byteAt(subject, position));
 
-      const clusterLength = ERTS.graphemeSegmenter.segment(text).containing(0)
-        .segment.length;
+    return $.#clusterEnd(subject, end, char);
+  }
 
-      if (clusterLength < text.length - 2 || end + length >= subject.length) {
-        return end + clusterLength - 1;
-      }
+  // Returns true when a POSIX class that ucp makes a property has the character.
+  static #ucpClassMatches(name, codePoint) {
+    const {ucpClasses} = $.#unicodeMatchers();
+    let matcher = ucpClasses.get(name);
+
+    if (matcher === undefined) {
+      const {names, extra = "", negated = false} = UCP_POSIX_SETS[name];
+
+      matcher = new RegExp(unicodeSetSource(names, extra, negated), "u");
+      ucpClasses.set(name, matcher);
     }
+
+    return matcher.test(String.fromCodePoint(codePoint));
+  }
+
+  // Returns the caches of regexes, emptied when the Unicode data has changed.
+  static #unicodeMatchers() {
+    const data = ERTS.loadedRegexUnicode;
+
+    // Another script with data can load after the first match
+    if (data !== unicodeMatchersData) {
+      for (const matchers of Object.values(unicodeMatchers)) matchers.clear();
+
+      unicodeMatchersData = data;
+    }
+
+    return unicodeMatchers;
   }
 
   static #unicodePropertyMatches(name, codePoint, caseless) {
-    const matchers = caseless
-      ? propertyMatchers.caseless
-      : propertyMatchers.caseSensitive;
+    const matchers =
+      $.#unicodeMatchers()[caseless ? "caseless" : "caseSensitive"];
 
-    if (!matchers.has(name)) {
-      const content = unicodePropertyAtoms(name, caseless).join("");
-      const regex = new RegExp(`[${content}]`, "u");
+    let matcher = matchers.get(name);
 
-      matchers.set(name, (char) => regex.test(char));
+    if (matcher === undefined) {
+      matcher = new RegExp(unicodePropertySource(name, false, caseless), "u");
+      matchers.set(name, matcher);
     }
 
-    return matchers.get(name)(String.fromCodePoint(codePoint));
+    return matcher.test(String.fromCodePoint(codePoint));
   }
 
   // Goes back to the last choice that the verb signal ends at. Without one the

@@ -4,8 +4,7 @@ defmodule Hologram.Conformance.Elixir.VersionTest do
   test "version_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "version_test"}, tmp_dir,
       failing: [
-        {"captures IO, which starts a process, and the client can't do that yet (#2304)",
-         [:"test !="]}
+        {"calls ExUnit's capture server, which the page doesn't start", [:"test !="]}
       ]
     )
   end

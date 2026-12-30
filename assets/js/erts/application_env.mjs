@@ -5,70 +5,41 @@
 import Type from "../type.mjs";
 
 export default class ApplicationEnv {
-  // Nested Map: app_string -> key_string -> value
+  // Encoded app -> Map of encoded key -> [key, value], null until first used.
+  static #dataValue = null;
+
   // Public for easier testing
-  static data = new Map();
-
-  // The env the :elixir application starts with, taken from elixir.app - the same in every
-  // supported Elixir version. The other two keys defined there, :check_endianness and
-  // :dbg_callback, are left out, since they are read only when the VM boots or code compiles.
   // Lazy getter to avoid circular dependency with Type.
-  static #defaultsValue = null;
-  static get #DEFAULTS() {
-    if (!$.#defaultsValue) {
-      const syntaxColors = [
-        ["atom", "cyan"],
-        ["binary", "default_color"],
-        ["boolean", "magenta"],
-        ["charlist", "yellow"],
-        ["list", "default_color"],
-        ["map", "default_color"],
-        ["nil", "magenta"],
-        ["number", "yellow"],
-        ["string", "green"],
-        ["tuple", "default_color"],
-        ["variable", "light_cyan"],
-        ["call", "default_color"],
-        ["operator", "default_color"],
-      ].map(([name, color]) => [Type.atom(name), Type.atom(color)]);
+  static get data() {
+    $.#dataValue ??= new Map([
+      [Type.encodeMapKey(Type.atom("elixir")), $.#buildElixirEnv()],
+    ]);
 
-      const elixirEnv = new Map([
-        [
-          Type.encodeMapKey(Type.atom("ansi_syntax_colors")),
-          Type.keywordList(syntaxColors),
-        ],
-        [
-          Type.encodeMapKey(Type.atom("time_zone_database")),
-          Type.alias("Calendar.UTCOnlyTimeZoneDatabase"),
-        ],
-      ]);
-
-      $.#defaultsValue = new Map([
-        [Type.encodeMapKey(Type.atom("elixir")), elixirEnv],
-      ]);
-    }
-
-    return $.#defaultsValue;
+    return $.#dataValue;
   }
 
-  // Drops only what was put - the defaults stay.
+  // Goes back to the env the client starts with.
   static clear() {
-    $.data = new Map();
+    $.#dataValue = null;
+  }
+
+  static delete(app, key) {
+    $.data.get(Type.encodeMapKey(app))?.delete(Type.encodeMapKey(key));
   }
 
   static get(app, key, defaultValue) {
-    const encodedApp = Type.encodeMapKey(app);
-    const encodedKey = Type.encodeMapKey(key);
+    const entry = $.data
+      .get(Type.encodeMapKey(app))
+      ?.get(Type.encodeMapKey(key));
 
-    for (const env of [$.data, $.#DEFAULTS]) {
-      const appData = env.get(encodedApp);
+    return entry ? entry[1] : defaultValue;
+  }
 
-      if (appData?.has(encodedKey)) {
-        return appData.get(encodedKey);
-      }
-    }
+  // The order is the one the keys were put in, whereas on the BEAM it's unspecified.
+  static getAll(app) {
+    const entries = $.data.get(Type.encodeMapKey(app))?.values() ?? [];
 
-    return defaultValue;
+    return Type.list(Array.from(entries, (entry) => Type.tuple(entry)));
   }
 
   static put(app, key, value) {
@@ -78,8 +49,46 @@ export default class ApplicationEnv {
       $.data.set(encodedApp, new Map());
     }
 
-    const encodedKey = Type.encodeMapKey(key);
-    $.data.get(encodedApp).set(encodedKey, value);
+    $.data.get(encodedApp).set(Type.encodeMapKey(key), [key, value]);
+  }
+
+  // The env the :elixir application starts with, taken from elixir.app - the same in every
+  // supported Elixir version. A running node also has :ansi_enabled, which it sets at boot. It's
+  // left out, since its value would change what IO.ANSI.enabled?/0 returns.
+  static #buildElixirEnv() {
+    const syntaxColors = [
+      ["atom", "cyan"],
+      ["binary", "default_color"],
+      ["boolean", "magenta"],
+      ["charlist", "yellow"],
+      ["list", "default_color"],
+      ["map", "default_color"],
+      ["nil", "magenta"],
+      ["number", "yellow"],
+      ["string", "green"],
+      ["tuple", "default_color"],
+      ["variable", "light_cyan"],
+      ["call", "default_color"],
+      ["operator", "default_color"],
+    ].map(([name, color]) => [Type.atom(name), Type.atom(color)]);
+
+    const dbgCallback = Type.tuple([
+      Type.alias("Macro"),
+      Type.atom("dbg"),
+      Type.list(),
+    ]);
+
+    const entries = [
+      ["ansi_syntax_colors", Type.keywordList(syntaxColors)],
+      ["check_endianness", Type.boolean(true)],
+      ["dbg_callback", dbgCallback],
+      ["time_zone_database", Type.alias("Calendar.UTCOnlyTimeZoneDatabase")],
+    ].map(([name, value]) => {
+      const key = Type.atom(name);
+      return [Type.encodeMapKey(key), [key, value]];
+    });
+
+    return new Map(entries);
   }
 }
 

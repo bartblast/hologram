@@ -45,6 +45,16 @@ defmodule HologramFeatureTests.EntityTest do
     |> refute_regex_compiler()
   end
 
+  # The page has no regex compiler, so the property's data comes from the script with only the
+  # properties of the app's fixed regexes.
+  feature "judges changes against a declared pattern with a Unicode property", %{session: session} do
+    session
+    |> visit(EntityPage)
+    |> click(button("Check a property"))
+    |> assert_text(css("#result"), "property_:ok")
+    |> refute_regex_compiler()
+  end
+
   feature "accepts changes that satisfy every declaration", %{session: session} do
     session
     |> visit(EntityPage)

@@ -58,6 +58,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     )
   end
 
+  # f/1 with the given body, located in m.erl, and g/1, which returns its arg, with :aaa.bbb/1 as the
+  # only server-only function unless opts give other ones.
+  defp compile_server_only(body, opts \\ []) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, {~c"m.erl", 9}), function(:g, 1, 4, [:return])])
+    |> Bytecode.compile(
+      @families,
+      Keyword.merge([server_only_mfas: MapSet.new([{:aaa, :bbb, 1}])], opts)
+    )
+  end
+
   defp guard_bif?({:bif, name, {:f, label}, _args, _dst}, name), do: label > 0
 
   defp guard_bif?({:gc_bif, name, {:f, label}, _live, _args, _dst}, name), do: label > 0
@@ -413,6 +424,43 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert context.calls == MapSet.new([{DB, :sql, 1}])
       end
+    end
+
+    test "a call to a function of the given server-only set raises an error naming the caller" do
+      for {instruction, result_js} <- [
+            {{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, "x0 ="},
+            {{:call_ext_last, 1, {:extfunc, :aaa, :bbb, 1}, 2}, "return"},
+            {{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}, "return"}
+          ] do
+        assert compile_server_only([instruction, :return]) =~
+                 ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   ~s/#{result_js} Interpreter.raiseServerOnlyCallError(c0, "bbb", [x0], ":m.f\/1");\n/
+      end
+    end
+
+    test "a call to a function of the module that is skipped and in the given server-only set raises" do
+      for {instruction, result_js} <- [
+            {{:call, 1, {:m, :g, 1}}, "x0 ="},
+            {{:call_last, 1, {:m, :g, 1}, 2}, "return"},
+            {{:call_only, 1, {:m, :g, 1}}, "return"}
+          ] do
+        js =
+          compile_server_only([instruction, :return],
+            server_only_mfas: MapSet.new([{:m, :g, 1}]),
+            skip: MapSet.new([{:g, 1}])
+          )
+
+        assert js =~
+                 ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
+                   ~s/#{result_js} Interpreter.raiseServerOnlyCallError(c0, "g", [x0], ":m.f\/1");\n/
+      end
+    end
+
+    test "the given server-only set replaces the default one" do
+      js = compile_server_only([{:call_ext, 1, {:extfunc, DB, :sql, 1}}, :return])
+
+      refute js =~ "raiseServerOnlyCallError"
+      assert js =~ ~s/["sql\/1"](x0)/
     end
 
     test "an external call to erlang:apply/3 raises for a promise" do
@@ -1075,8 +1123,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "awaits the async port of an Erlang function" do
-      assert compile_waiting([{:call_ext, 2, {:extfunc, :lists, :map, 2}}, :return]) =~
-               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["map@async\/2"](x0, x1));\n/
+      assert compile_waiting([{:call_ext, 3, {:extfunc, :lists, :foldr, 3}}, :return]) =~
+               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["foldr@async\/3"](x0, x1, x2));\n/
     end
 
     test "awaits an Erlang function's waiting version, looked up at run time" do
@@ -1087,6 +1135,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a call to a server-only function raises in place, with nothing to await" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, DB, :sql, 1}}, :return]) =~
                ~s/\nreturn Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1");\n/
+    end
+
+    test "a call to a function of the given server-only set raises in place" do
+      raise_js = ~s/return Interpreter.raiseServerOnlyCallError(c0, "bbb", [x0], ":m.f\/1");\n/
+      opts = [server_only_mfas: MapSet.new([{:aaa, :bbb, 1}])]
+
+      for instruction <- [
+            {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
+            {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}
+          ],
+          async_mfas <- [[], [{:aaa, :bbb, 1}]] do
+        assert compile_waiting([instruction, :return], async_mfas, opts) =~
+                 "async (x0) => {\n" <> raise_js
+      end
     end
 
     test "calls an :erlang function the plain way" do
@@ -1389,6 +1451,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert compile_pausable([{:call_ext_only, 1, {:extfunc, DB, :sql, 1}}], pausable_mfas) =~
                  "\nX[0] = #{raise_js}; return S.pop();\n"
+      end
+    end
+
+    test "a call to a function of the given server-only set raises in place, even when it's in both sets" do
+      raise_js = ~s/Interpreter.raiseServerOnlyCallError(c0, "bbb", [x0], ":m.f\/1")/
+
+      for pausable_mfas <- [[], [{:aaa, :bbb, 1}]] do
+        opts = [pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas])]
+
+        call_js =
+          compile_server_only(
+            [{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, {:call, 1, {:m, :g, 1}}, :return],
+            opts
+          )
+
+        assert call_js =~ ~s/Interpreter.setFrameLocation("m.erl", 9);\nx0 = #{raise_js};\n/
+
+        tail_call_js =
+          compile_server_only([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], opts)
+
+        assert tail_call_js =~
+                 ~s/Interpreter.setFrameLocation("m.erl", 9);\nX[0] = #{raise_js}; return S.pop();\n/
       end
     end
 

@@ -95,6 +95,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
       assert :application.get_env(:elixir, :time_zone_database) ==
                {:ok, Calendar.UTCOnlyTimeZoneDatabase}
     end
+
+    # The JS side is the getAll() test "returns the default env of :elixir" in
+    # test/javascript/erts/application_env_test.mjs. The env is read from elixir.app, since the one
+    # of the running node also holds what was set at boot, like :ansi_enabled.
+    test "default env of :elixir" do
+      app_file = Application.app_dir(:elixir, "ebin/elixir.app")
+      {:ok, [{:application, :elixir, spec}]} = :file.consult(app_file)
+
+      assert Enum.sort(spec[:env]) == [
+               ansi_syntax_colors: [
+                 atom: :cyan,
+                 binary: :default_color,
+                 boolean: :magenta,
+                 charlist: :yellow,
+                 list: :default_color,
+                 map: :default_color,
+                 nil: :magenta,
+                 number: :yellow,
+                 string: :green,
+                 tuple: :default_color,
+                 variable: :light_cyan,
+                 call: :default_color,
+                 operator: :default_color
+               ],
+               check_endianness: true,
+               dbg_callback: {Macro, :dbg, []},
+               time_zone_database: Calendar.UTCOnlyTimeZoneDatabase
+             ]
+    end
   end
 
   describe "get_env/3" do

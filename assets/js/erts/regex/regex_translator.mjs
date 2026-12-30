@@ -6,7 +6,10 @@ import {patternCaseless} from "./regex_analyzer.mjs";
 import {casedCodePoints, caseVariants} from "./regex_case_folding.mjs";
 import {posixSet, SHORTHAND_SETS} from "./regex_char_sets.mjs";
 import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
-import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
+import {
+  unicodePropertyClassContent,
+  unicodePropertySource,
+} from "./regex_unicode_properties.mjs";
 
 // Chars that must be escaped inside a character class.
 const CLASS_METACHARS = new Set([..."\\]^-"]);
@@ -189,6 +192,12 @@ export default class RegexTranslator {
     return $.#escapeCharCommon(codePoint, char);
   }
 
+  // The browser can lack a letter the server takes in names, so a name with
+  // letters past ASCII isn't given to it.
+  static #isJsGroupName(name) {
+    return /^\w+$/.test(name);
+  }
+
   static #quantifierBounds({min, max}) {
     if (min === 0 && max === null) return "*";
     if (min === 1 && max === null) return "+";
@@ -227,17 +236,12 @@ export default class RegexTranslator {
   static #splitQuantifier(node, firstSource, lazySuffix, context) {
     const {groupMapping, splitGroups} = context.state;
     const jsGroupCount = context.state.jsGroupCount;
-    const secondSource = $.#translateNode(node.item, context);
+    const secondSource = $.#translateRepeatedItem(node.item, context);
 
     // The groups in the item are the ones that just got new JS numbers
     for (const [number, jsNumber] of groupMapping) {
       if (jsNumber > jsGroupCount) splitGroups.add(number);
     }
-
-    // The translation of an atomic group is two items in JS
-    const [first, second] = [firstSource, secondSource].map((source) =>
-      node.item.type === "atomicGroup" ? `(?:${source})` : source,
-    );
 
     const requiredBounds =
       node.min === 1 ? "" : $.#quantifierBounds({min: node.min, max: node.min});
@@ -249,8 +253,8 @@ export default class RegexTranslator {
       }) + lazySuffix;
 
     return context.isBackward
-      ? `${first}${optionalBounds}${second}${requiredBounds}`
-      : `${first}${requiredBounds}${second}${optionalBounds}`;
+      ? `${firstSource}${optionalBounds}${secondSource}${requiredBounds}`
+      : `${firstSource}${requiredBounds}${secondSource}${optionalBounds}`;
   }
 
   // Safari's engine drops match starts of patterns with a ^ in some places, so
@@ -309,13 +313,13 @@ export default class RegexTranslator {
   // the captured text. The synthetic group is numbered before the content
   // is translated, because its parenthesis opens first. The group wrapped
   // around the backreference keeps a following literal digit from being
-  // absorbed into its number.
+  // absorbed into its number. Native routing guarantees that JS doesn't read
+  // it backward, where it would check the backreference first.
   static #translateAtomic(context, translateContent) {
     const jsNumber = ++context.state.jsGroupCount;
 
     const source = translateContent({
       ...context,
-      isBackward: false,
       isInLookahead: true,
       isRiskyStart: true,
     });
@@ -332,7 +336,11 @@ export default class RegexTranslator {
   static #translateBackreference(node, context) {
     const {groupMapping, groupNumbers, splitGroups} = context.state;
 
-    if (node.number === null && !context.isSafe) {
+    if (
+      node.number === null &&
+      !context.isSafe &&
+      $.#isJsGroupName(node.name)
+    ) {
       return `(?:\\k<${node.name}>)`;
     }
 
@@ -345,7 +353,10 @@ export default class RegexTranslator {
     return `(?:\\${groupMapping.get(number)})`;
   }
 
+  // A property that isn't class content is matched by a source of its own, next to
+  // the class of the other members.
   static #translateClass(node, context) {
+    const alternatives = [];
     let members = "";
 
     for (const item of node.items) {
@@ -378,9 +389,19 @@ export default class RegexTranslator {
           );
           break;
 
-        case "unicodeProperty":
-          members += $.#translateUnicodePropertyMember(item);
+        // Native routing guarantees the u flag and no caseless scope
+        case "unicodeProperty": {
+          const content = unicodePropertyClassContent(item.name, item.negated);
+
+          if (content === null) {
+            alternatives.push(
+              unicodePropertySource(item.name, item.negated, false),
+            );
+          } else {
+            members += content;
+          }
           break;
+        }
 
         default:
           // TODO: shrink as remaining translator rewrites are implemented
@@ -390,7 +411,18 @@ export default class RegexTranslator {
       }
     }
 
-    return `[${node.negated ? "^" : ""}${members}]`;
+    if (alternatives.length === 0) {
+      return `[${node.negated ? "^" : ""}${members}]`;
+    }
+
+    if (members !== "") alternatives.unshift(`[${members}]`);
+
+    if (alternatives.length === 1 && !node.negated) return alternatives[0];
+
+    // A character can be in more than one alternative. A repeat must not try each of
+    // them, which takes exponential time, so they're in a lookahead, where JS doesn't
+    // go back to the others.
+    return `(?:(?${node.negated ? "!" : "="}${alternatives.join("|")})[^])`;
   }
 
   static #translateClassRange(from, to, context) {
@@ -451,7 +483,7 @@ export default class RegexTranslator {
     );
 
     // A copied group can't have a name, since JS allows a name only once
-    return node.name !== null && !context.isSafe
+    return node.name !== null && !context.isSafe && $.#isJsGroupName(node.name)
       ? `(?<${node.name}>${content})`
       : `(${content})`;
   }
@@ -562,7 +594,8 @@ export default class RegexTranslator {
         return "";
 
       case "unicodeProperty":
-        return $.#translateUnicodeProperty(node);
+        // Native routing guarantees the u flag and no caseless scope
+        return unicodePropertySource(node.name, node.negated, false);
 
       default:
         // TODO: shrink as remaining translator rewrites are implemented
@@ -676,7 +709,7 @@ export default class RegexTranslator {
     state.repeatDepth = 0;
 
     const itemContext = {...context, isRiskyStart: true};
-    const itemSource = $.#translateNode(node.item, itemContext);
+    const itemSource = $.#translateRepeatedItem(node.item, itemContext);
 
     // The translated item is checked, since the translator adds groups of its
     // own, like the dot under the crlf newline
@@ -708,6 +741,14 @@ export default class RegexTranslator {
       : `${itemSource}${$.#quantifierBounds(node)}${lazySuffix}`;
   }
 
+  // The translation of an atomic group is two items in JS, and a quantifier has to
+  // cover both.
+  static #translateRepeatedItem(item, context) {
+    const source = $.#translateNode(item, context);
+
+    return item.type === "atomicGroup" ? `(?:${source})` : source;
+  }
+
   static #translateShorthand(node) {
     // \d and \w match their JS counterparts exactly
     if (node.letter === "d" || node.letter === "w") {
@@ -719,22 +760,6 @@ export default class RegexTranslator {
     const content = $.#rangesToClassContent(SHORTHAND_SETS[node.letter]);
 
     return node.negated ? `[^${content}]` : `[${content}]`;
-  }
-
-  // Native routing guarantees the u flag and no caseless scope, so the
-  // property atoms need no case handling.
-  static #translateUnicodeProperty(node) {
-    const content = unicodePropertyAtoms(node.name, false).join("");
-
-    return `[${node.negated ? "^" : ""}${content}]`;
-  }
-
-  // Native routing guarantees a negated member is a single escape, which
-  // negates by its letter case.
-  static #translateUnicodePropertyMember(item) {
-    const atoms = unicodePropertyAtoms(item.name, false);
-
-    return item.negated ? atoms[0].replace("\\p", "\\P") : atoms.join("");
   }
 
   // Returns the context for a place where a ^ is risky in Safari only when the

@@ -1781,9 +1781,9 @@ export default class Interpreter {
     Erlang["error/1"](errorStruct);
   }
 
-  // Raises a throw or an exit from throw/1 or exit/1, whose kind is also the
-  // function's name. The BEAM shows no frame of theirs, so the trace starts at
-  // their caller.
+  // Raises a throw or an exit. When it comes from throw/1 or exit/1, whose name
+  // is also the kind, the trace starts at their caller, since the BEAM shows no
+  // frame of theirs.
   static raiseFromCaller(kind, value) {
     const error = new HologramBoxedError(value, Type.atom(kind));
     const frames = error.stacktrace;
@@ -1868,7 +1868,7 @@ export default class Interpreter {
   // call's args in the raising frame), or the bare arity when the server-side
   // args are not representable on the client. It stands in place of the port
   // function's own dispatch frame, which also lets it carry a different
-  // identity (e.g. :lists.map/2 reporting :lists.map_1/2). A capitalized module
+  // identity (e.g. :lists.foldr/3 reporting :lists.foldr_1/3). A capitalized module
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
@@ -1943,7 +1943,7 @@ export default class Interpreter {
   // For compiled receive: called when no message matches and the process would have to wait for one
   // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
   // its process wait instead of running a wait, so only plain code and waiting copies call it for one.
-  // TODO: in #2304, remove this with the waiting copies.
+  // TODO: in #2996, remove this with the waiting copies.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
     Interpreter.receiveReset();
@@ -1954,7 +1954,7 @@ export default class Interpreter {
   }
 
   // Raises in place of a call to a function that runs only on the server, which
-  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
+  // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/1). The
   // caller is the Module.function/arity text of the function making the call,
   // named in the message because client stacktraces may be off.
   static raiseServerOnlyCallError(module, functionName, args, caller) {
@@ -2046,7 +2046,7 @@ export default class Interpreter {
   // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
   // the timeout instruction, runs the after clause. A pausable function makes its process wait
   // instead, so only plain code and waiting copies call it.
-  // TODO: in #2304, remove this with the waiting copies.
+  // TODO: in #2996, remove this with the waiting copies.
   static receiveWaitTimeout(term) {
     if (Interpreter.receiveTimeout(term) !== 0) {
       Interpreter.raiseReceiveWouldWait();

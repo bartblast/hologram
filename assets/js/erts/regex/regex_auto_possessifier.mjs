@@ -77,39 +77,10 @@ const TYPE_EXCLUSIONS = {
   w: "sWRhvZz$m",
 };
 
-// Contents of the JS u-mode classes that match the POSIX classes with ucp, where
-// PCRE2 reads them as Unicode properties. The blank class is \h instead, and the
-// ascii one stays as it is.
-const UCP_POSIX_CONTENTS = {
-  alnum: "\\p{L}\\p{N}",
-  alpha: "\\p{L}",
-  cntrl: "\\p{Cc}",
-  digit: "\\p{Nd}",
-  graph: "^\\p{Z}\\p{Cc}\\p{Cn}\\p{Co}\\p{Cs}\\u061c\\u180e\\u2066-\\u2069",
-  lower: "\\p{Ll}",
-  print: "^\\p{Zl}\\p{Zp}\\p{Cc}\\p{Cn}\\p{Co}\\p{Cs}\\u061c\\u2066-\\u2069",
-  punct: "\\p{P}$+<=>^`|~",
-  space: "\\p{White_Space}\\u180e",
-  upper: "\\p{Lu}",
-  word: "\\p{L}\\p{N}\\p{Mn}\\p{Pc}",
-  xdigit: "0-9A-Fa-f\\uff10-\\uff19\\uff21-\\uff26\\uff41-\\uff46",
-};
-
-// The POSIX classes with the same characters as the shorthands that ucp changes.
-const UCP_SHORTHAND_CLASSES = {d: "digit", s: "space", w: "word"};
-
 // The pairs in TYPE_EXCLUSIONS that do share a character: a dot matches a CR when the
 // newline is LF, \R a CR like the dot and \s do, and \S matches spaces and newlines
 // past ASCII, like U+00A0 and U+0085.
 const MISJUDGED_TYPES = {".": "R", R: ".s", S: "Rhv", h: "S", v: "S"};
-
-// What the ASCII option letters keep from ucp, as their second letters: the
-// shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
-const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
-
-// The first character of each script looked up so far, by name, since finding a high
-// one takes milliseconds.
-const firstsOfScripts = new Map();
 
 // Makes repeats possessive that PCRE2 makes possessive on its own, because it finds
 // that what follows can't match what they repeat, or nothing follows. Changes the
@@ -159,7 +130,7 @@ export function autoPossessify(ast, opts) {
         return node.items.forEach(write);
 
       case "optionSetting":
-        flags = applyOptionSetting(flags, node);
+        flags = ERTS.regex.applyOptionSetting(flags, node);
         return;
 
       case "quantifier":
@@ -196,7 +167,7 @@ export function autoPossessify(ast, opts) {
     steps.push({group, position: "open"});
 
     if (group.setting !== undefined) {
-      flags = applyOptionSetting(flags, group.setting);
+      flags = ERTS.regex.applyOptionSetting(flags, group.setting);
     }
 
     if (group.condition?.kind === "assertion") write(group.condition.assertion);
@@ -494,20 +465,6 @@ export function autoPossessify(ast, opts) {
   }
 }
 
-// Tracks the ASCII option letters too, which elsewhere only affect parsing
-export function applyOptionSetting(flags, node) {
-  const [set, unset] = [node.set, node.unset].map((letters) =>
-    (letters.match(/a[DPSTW]?/g) ?? []).flatMap((option) => [
-      ...(ASCII_OPTION_KINDS[option] ?? option[1]),
-    ]),
-  );
-
-  return {
-    ...ERTS.regex.applyOptionSetting(flags, node),
-    ascii: [...flags.ascii, ...set].filter((kind) => !unset.includes(kind)),
-  };
-}
-
 // Returns true when PCRE2 finds that no character matches both items. False
 // doesn't mean that there is one, only that PCRE2 has no rule for the pair.
 function areDisjoint(base, next) {
@@ -625,16 +582,7 @@ function complement(ranges) {
   ]);
 }
 
-// Returns a function that tells whether a JS u-mode class with the given content
-// matches a code point
-function contentMatcher(content) {
-  const regex = new RegExp(`[${content}]`, "u");
-
-  return (codePoint) => regex.test(String.fromCodePoint(codePoint));
-}
-
-// Describes a class the way PCRE2 compiles it. Returns null when it has a property
-// that JS doesn't know.
+// Describes a class the way PCRE2 compiles it
 function describeClass({items, negated}, flags) {
   const {caseless, unicode} = flags;
 
@@ -662,8 +610,6 @@ function describeClass({items, negated}, flags) {
   }
 
   const members = items.map((item) => describeClassMember(item, flags));
-
-  if (members.includes(null)) return null;
 
   const isListed = (codePoint) =>
     members.some(
@@ -757,7 +703,14 @@ function describeClass({items, negated}, flags) {
 // The ranges are the ones PCRE2 keeps for a member past the low characters, left
 // out for a property
 function describeClassMember(item, flags) {
-  const {posixSet, SHORTHAND_SETS} = ERTS.regex;
+  const {
+    isReadWithUcp,
+    posixSet,
+    SHORTHAND_SETS,
+    UCP_POSIX_SETS,
+    UCP_SHORTHAND_CLASSES,
+  } = ERTS.regex;
+
   const {negated} = item;
 
   if (item.type === "literal" || item.type === "range") {
@@ -778,22 +731,17 @@ function describeClassMember(item, flags) {
       };
     }
 
-    const atoms = propertyAtoms(item.name, flags.caseless);
-    if (atoms === null) return null;
-
-    const matches = contentMatcher(atoms.join(""));
-
-    return {matches: (codePoint) => matches(codePoint) !== negated};
+    return {matches: propertyMatcher(item.name, negated, flags.caseless)};
   }
 
   const {name} = item;
   let {letter} = item;
 
   if (isReadWithUcp(item, flags)) {
-    const content = UCP_POSIX_CONTENTS[name ?? UCP_SHORTHAND_CLASSES[letter]];
+    const set = UCP_POSIX_SETS[name ?? UCP_SHORTHAND_CLASSES[letter]];
 
-    if (content !== undefined) {
-      const matches = contentMatcher(content);
+    if (set !== undefined) {
+      const matches = setMatcher(set);
 
       return {matches: (codePoint) => matches(codePoint) !== negated};
     }
@@ -849,6 +797,7 @@ export function describeItem(node, flags) {
       return {type: "."};
 
     case "shorthand": {
+      const {isReadWithUcp, UCP_SHORTHAND_CLASSES} = ERTS.regex;
       const {letter, negated} = node;
 
       if (
@@ -891,46 +840,27 @@ function describeProperty(name, negated, caseless) {
       : {type: "a"};
   }
 
-  const atoms = propertyAtoms(name, caseless);
-  if (atoms === null) return null;
-
-  const script = /^\\p{(?:sc|Script).*=(.*)}/.exec(atoms[0])?.[1];
-
-  const property =
-    (atoms[0] === "\\p{LC}" ? "cased" : SPECIAL_PROPERTIES[name]) ??
-    (script !== undefined
-      ? "script"
-      : /^[CLMNPSZ][a-z]?$/.test(name)
-        ? "category"
-        : "other");
+  const property = propertyKind(name, caseless);
+  let matches;
 
   // PCRE2's check has no rules for the characters of other properties, and only
   // knows the underscore among the word characters that aren't alphanumeric
-  const matches = ["other", "universal"].includes(property)
-    ? () => !negated
-    : contentMatcher(property === "word" ? "\\p{L}\\p{N}_" : atoms.join(""));
+  if (property === "other" || property === "universal") {
+    matches = () => !negated;
+  } else if (property === "word") {
+    matches = setMatcher({names: ["L", "N"], extra: "_"});
+  } else {
+    matches = propertyMatcher(name, false, caseless);
+  }
 
   return {
     matches: (codePoint) => matches(codePoint) !== negated,
     negated,
     property,
-    value: script === undefined ? name : firstOfScript(script),
+    // PCRE2 compares scripts by their value only, so it takes sc=Grek and scx=Grek
+    // for one property, though the second one has more characters
+    value: name.replace(/^scx?=/, ""),
   };
-}
-
-// A script has two names in PCRE2 and JS alike, like Greek and Grek. No character
-// is of two scripts, so the first one of a script tells it from the others.
-function firstOfScript(name) {
-  if (!firstsOfScripts.has(name)) {
-    const matches = contentMatcher(`\\p{Script=${name}}`);
-
-    let codePoint = 0;
-    while (codePoint < MAX_CODE_POINT && !matches(codePoint)) codePoint++;
-
-    firstsOfScripts.set(name, codePoint);
-  }
-
-  return firstsOfScripts.get(name);
 }
 
 function isInRanges(ranges, codePoint) {
@@ -971,13 +901,6 @@ function isMisjudged(base, next, newlineType) {
   }
 
   return MISJUDGED_TYPES[base.type]?.includes(next.type) === true;
-}
-
-function isReadWithUcp({letter, name}, {ascii, ucp}) {
-  let kinds = letter?.toUpperCase() ?? "P";
-  if (name === "digit" || name === "xdigit") kinds = "PT";
-
-  return ucp && !ascii.some((kind) => kinds.includes(kind));
 }
 
 // True also when PCRE2 can't tell
@@ -1050,10 +973,31 @@ export function isNeverEntered({condition, no, type}) {
   );
 }
 
-function propertyAtoms(name, caseless) {
-  try {
-    return ERTS.regex.unicodePropertyAtoms(name, caseless);
-  } catch {
-    return null;
-  }
+function propertyMatcher(name, negated, caseless) {
+  return sourceMatcher(
+    ERTS.regex.unicodePropertySource(name, negated, caseless),
+  );
+}
+
+// Reads the kind from the name that stands for the property, as the parser gives it
+function propertyKind(name, caseless) {
+  if (Object.hasOwn(SPECIAL_PROPERTIES, name)) return SPECIAL_PROPERTIES[name];
+  if (caseless && /^L[ltu]$/.test(name)) return "cased";
+  if (/^scx?=/.test(name)) return "script";
+
+  return /^[CLMNPSZ][a-z]?$/.test(name) ? "category" : "other";
+}
+
+// Returns a function that tells whether a set in the form of UCP_POSIX_SETS has a
+// code point
+function setMatcher({names, extra = "", negated = false}) {
+  return sourceMatcher(ERTS.regex.unicodeSetSource(names, extra, negated));
+}
+
+// Returns a function that tells whether a JS u-mode regex for one character matches a
+// code point
+function sourceMatcher(source) {
+  const regex = new RegExp(source, "u");
+
+  return (codePoint) => regex.test(String.fromCodePoint(codePoint));
 }

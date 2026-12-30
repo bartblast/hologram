@@ -3422,7 +3422,6 @@ describe("BackForward", () => {
         sinon.stub(Renderer, "renderPage").returns(pageRender);
         sinon.stub(EventListenerRegistry, "reconcile");
         sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(LiveReload, "removePhoenixReloader");
         sinon.stub(Vdom, "patchVirtualDocument").returns(pageRender);
 
         const mirrorStub = sinon.stub(Vdom, "mirror").returns(pageRender);

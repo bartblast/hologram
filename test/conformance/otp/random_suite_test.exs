@@ -4,7 +4,8 @@ defmodule Hologram.Conformance.OTP.RandomSuiteTest do
   test "random_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "random_SUITE"}, tmp_dir,
       failing: [
-        {"spawns a process, which the client can't do yet (#2304)", [:seed, :seed0]}
+        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
+         [:seed, :seed0]}
       ]
     )
   end

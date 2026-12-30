@@ -1,8 +1,8 @@
 "use strict";
 
 import GlobalRegistry from "./global_registry.mjs";
+import Hologram from "./hologram.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
-import UncaughtErrorOverlay from "./uncaught_error_overlay.mjs";
 
 export default class UncaughtErrors {
   // Records an uncaught boxed error and puts it in the page.
@@ -28,7 +28,7 @@ export default class UncaughtErrors {
     });
 
     if (globalThis.Hologram.config.errorOverlay) {
-      UncaughtErrorOverlay.show(error);
+      Hologram.devTools?.showUncaughtError(error);
     }
   }
 }

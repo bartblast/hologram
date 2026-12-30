@@ -19,6 +19,7 @@ defmodule Hologram.Assets.ChunkRegistryTest do
     {:page, :module_b} => [],
     {:type, Date} => ["BBBBBBBB", "CCCCCCCC"],
     {:type, KeyError} => ["GGGGGGGG"],
+    {:type, Regex} => ["IIIIIIII"],
     {:type, Time} => ["AAAAAAAA", "CCCCCCCC"]
   }
 
@@ -76,6 +77,12 @@ defmodule Hologram.Assets.ChunkRegistryTest do
     setup do
       init(nil)
       :ok
+    end
+
+    test "term holding an exported regex" do
+      {:ok, exported} = :re.compile("a", [:export])
+
+      assert lookup_term(%{a: [exported]}) == ["IIIIIIII"]
     end
 
     test "term holding a map with a module under :__struct__ among other keys" do
@@ -203,6 +210,12 @@ defmodule Hologram.Assets.ChunkRegistryTest do
   describe "named_modules/1" do
     test "atom that is no module's name" do
       assert named_modules(:ok) == MapSet.new()
+    end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("a", [:export])
+
+      assert named_modules(exported) == MapSet.new([Regex])
     end
 
     test "improper list" do

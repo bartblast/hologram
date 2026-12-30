@@ -192,6 +192,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.OtpTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.JsCode
 
   @families [
@@ -236,6 +237,10 @@ defmodule Hologram.Compiler.Bytecode do
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
       (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
       set too.
+    * `:server_only_mfas` - the functions that only the server can run (default: the ones of
+      `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
+      the function and its caller. One that the module itself defines must be in `:skip` too, or
+      the module's own calls run its compiled version.
     * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
       the output holds no source file or line, and no statement that sets a frame's location.
 
@@ -251,6 +256,7 @@ defmodule Hologram.Compiler.Bytecode do
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(mfa),
+          server_only_mfas: MapSet.t(mfa),
           stacktraces?: boolean
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
@@ -366,7 +372,8 @@ defmodule Hologram.Compiler.Bytecode do
         beam_file,
         Keyword.get(opts, :async_mfas, MapSet.new()),
         Keyword.get(opts, :copy_mfas, MapSet.new()),
-        Keyword.get(opts, :pausable_mfas, MapSet.new())
+        Keyword.get(opts, :pausable_mfas, MapSet.new()),
+        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas()))
       )
 
     %{

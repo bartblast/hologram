@@ -26,6 +26,7 @@ import ManuallyPortedElixirInspectRegex from "./elixir/inspect/regex.mjs";
 import ManuallyPortedElixirInspectTuple from "./elixir/inspect/tuple.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
 import ManuallyPortedElixirMacro from "./elixir/macro.mjs";
+import ManuallyPortedElixirModuleParallelChecker from "./elixir/module/parallel_checker.mjs";
 import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
@@ -342,6 +343,13 @@ export default class PortedFunctions {
       "inspect_atom/3",
       "public",
       ManuallyPortedElixirMacro["inspect_atom/3"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Module.ParallelChecker",
+      "verify/1",
+      "public",
+      ManuallyPortedElixirModuleParallelChecker["verify/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(

@@ -10304,7 +10304,7 @@ describe("Interpreter", () => {
       it("prints an error for a regex with a part the engine lacks", () => {
         for (const [pattern, part] of [
           ["(*sr:a)", "scriptRun"],
-          ["\\p{greek}", "\\p{greek}"],
+          ["(*asr:a)", "scriptRun"],
         ]) {
           implementation = () =>
             Erlang_Re["run/3"](

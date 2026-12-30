@@ -6863,7 +6863,7 @@ A write in an action changes the browser's entities at once. Live reads show it 
 
 The browser validates the values before it writes them, with the same code as the server, and returns the same errors. Reasons that depend on other entities, like `:unique`, only the server can give, so the browser lets those writes through and the server decides. The browser can only change entities it holds, and updating or deleting one it doesn't hold returns `{:error, :entity_not_found}`. It can't set server-only attributes or claim `trust` either, since it acts for the logged-in user.
 
-Browser code writes only in actions. A write anywhere else in the browser, like a derived field or a template, raises a `Hologram.MisuseError`.
+Browser code writes only in actions. A write anywhere else in the browser, like a derived field or a template, raises a `Hologram.MisuseError`. Only the action's own code can write, so code shared with the server that writes from a process it spawned raises the same error in the browser.
 
 ##### One Action, One Batch
 
@@ -10138,7 +10138,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, up to two hold Unicode data for regexes, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
 
@@ -10151,6 +10151,8 @@ Anyone who can open your app can read this bundle, so don't write a secret into 
 It's a separate file so that a change to an entity type leaves the runtime bundle as it is. After such a deploy, browsers download the small data model bundle again and keep their cached copy of the runtime.
 
 An app with no entity types gets neither. It has no data model bundle, and the data layer's code is left out of its runtime bundle.
+
+Outside `dev` and `test`, the compiler also leaves the code of live reload and the error overlay out of the runtime bundle, unless `client_error_overlay` is on (see Configuration).
 
 #### Struct Types
 
@@ -10187,7 +10189,9 @@ In an app with a data layer, any entity the browser holds can reach client code,
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
-The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 69 KB, 21 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 82 KB, 26 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they don't need the compiler. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+
+Some regexes also need Unicode data in the browser. They are the ones with a Unicode property, like `~r/\p{L}/u`, and the ones with the `u` modifier, or with `(*UCP)` at the start, that use `\w`, `\d`, `\s`, `\b`, their uppercase forms or a POSIX class like `[[:alpha:]]`. Browsers differ in which characters have a property. With the data, such a regex matches the same characters as on the server. The data comes in two chunks. A page that loads the regex compiler, or gets a regex from the server, loads the data of all the properties, about 18 KB, 9 KB gzipped. Other pages with the engine load only the data that the regexes in the app's code need, usually about 9 KB, 4 KB gzipped. If those regexes need no data, that chunk doesn't exist.
 
 Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
@@ -10317,7 +10321,7 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
-An Elixir function the compiler can't compile yet, like `Process.sleep/1`, doesn't run in the browser. A function that calls it, directly or through other functions, isn't done either. In the progress of that function, the missing one counts like an Erlang function that isn't done.
+A function that waits for a message, like `Process.sleep/1`, counts as done, but it works only in a process your browser code spawned. Anywhere else, like in an action, it raises when it has to wait. An action can still await a JavaScript promise with `Task.await/1`.
 
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
@@ -10329,7 +10333,7 @@ Each Elixir and OTP pair has its own statuses and numbers, because the standard 
 
 #### Implementation Scope
 
-The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it. Processes, ports and nodes have the most left to do: most functions in the Process, Port and Node modules are still todo.
+The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it.
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
@@ -10344,6 +10348,23 @@ An `:ordered_set` table has its keys and objects in the same order in the browse
 A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
 
 In the browser, `:crypto` hashes with SHA-224, SHA-256, SHA-384 and SHA-512, and encrypts and decrypts with AES in CTR and ECB mode, with keys of 128, 192 or 256 bits. ECB mode can't pad data there yet, so give it whole blocks of 16 bytes, and leave out the `:padding` option or set it to `:none`. Other hashes and ciphers, like `:sha` or `:aes_256_gcm`, raise an error that says they aren't ported yet. JavaScript can't guarantee that encryption takes the same time for every key, and that time can give away parts of a key. For real secrets, the browser's own Web Crypto API is the safer choice.
+
+#### Functions That Run Only on the Server
+
+Some functions can do their work only on the server, because they need a network socket or a database connection. Hologram leaves them, and the code that only they need, out of the browser's bundles:
+
+- The functions of `:gen_tcp`, `:gen_udp`, `:gen_sctp`, `:socket` and `:ssl`
+- The database functions of an Ecto repo, like `MyApp.Repo.all/2` and `MyApp.Repo.insert/2`
+- The functions of `DBConnection`, `Postgrex`, `Postgrex.Notifications`, `Postgrex.ReplicationConnection` and `Postgrex.SimpleConnection`
+- The functions of the HTTP server modules `Bandit`, `ThousandIsland`, `:cowboy` and `:ranch`
+
+Code that runs in the browser can still contain a call to one of them, and the app builds. The call raises an `UndefinedFunctionError` when the browser gets to it, with a message that names the caller and the function, like `MyApp.HomePage.action/3 calls MyApp.Repo.all/1, which runs only on the server`. A call through a capture or `apply/3` raises too, but its message doesn't name the caller.
+
+Call these functions from a command instead, and send the browser what it needs with `put_action`. See Commands.
+
+A few helpers in these modules work in the browser, because they only return a fixed value or turn one value into another, like `:ssl.format_error/1`. In a repo module, only the database functions raise. Hologram compiles the functions you add there like any other code.
+
+`DB.sql` is stricter. A page whose browser code reaches it fails the build. See Reading Data.
 
 #### Existing Atoms
 
@@ -10386,7 +10407,37 @@ Two cases differ from the server, and both can show fields that `@derive` hides:
 - When structs are nested too deeply for the browser's call stack, every struct in the value prints as a plain map. With a custom `inspect_fun`, the call raises the browser's own stack error instead.
 - When an implementation calls a function the browser doesn't have, the struct prints as `#Inspect.Error<...>`, with the function's name and the struct's fields as a map.
 
-`DateTime` functions that look up a time zone only support `Etc/UTC` in the browser, even when your app configures another time zone database on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected. Convert to other zones on the server, in `init/3` or a command.
+#### Time Zones
+
+In the browser, `DateTime` starts with a time zone database that only knows `Etc/UTC`, whatever database your app configures on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected.
+
+If a few conversions are all you need, do them on the server, in `init/3` or a command. To look up other zones in the browser, set a database there with `Calendar.put_time_zone_database/1`:
+
+```elixir
+def init(_params, component, _server) do
+  put_action(component, :set_time_zone_database)
+end
+
+def action(:set_time_zone_database, _params, component) do
+  Calendar.put_time_zone_database(MyApp.TimeZoneDatabase)
+
+  component
+end
+```
+
+The database stays set when the user navigates to another page of the app, and is gone after a full page load. So every page a visitor can enter the app on has to set it. A layout or component those pages share can do it for all of them.
+
+The page's first render in the browser comes before the action, so a template can't count on the database yet. Convert in an action that runs after it, or pass the database to the call, as in `DateTime.shift_zone(datetime, "Europe/Warsaw", MyApp.TimeZoneDatabase)`. A call that gets the database this way doesn't need it set.
+
+The database has to be plain Elixir code that works in the browser. One that reads files or needs a process running on the server doesn't work there.
+
+Name the module in browser code, like an action or a template. Hologram then puts it in the page's bundle with all its data, so a database with every zone compiled into its functions can make the page much larger. A module that only arrives from the server, for example in the state `init/3` sets, comes without its functions, and lookups with it raise an `UndefinedFunctionError`.
+
+#### Application Environment
+
+The browser doesn't get your app's configuration from the server. For a key you set in `config/runtime.exs`, `Application.get_env/2` returns `nil` there. To use a server value in the browser, put it in the state in `init/3`, unless it's a secret.
+
+Browser code can keep values of its own with `Application.put_env/3`, and read, delete and list them with `Application.get_env/2`, `Application.delete_env/2` and `Application.get_all_env/1`. They stay when the user navigates to another page of the app, and are gone after a full page load. The server never sees them.
 
 ### Features
 

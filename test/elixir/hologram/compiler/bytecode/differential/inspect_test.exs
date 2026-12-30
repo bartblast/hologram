@@ -6,10 +6,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Query
   alias Hologram.Test.BytecodeRunner
-  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module5
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module6
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module7
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module8
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module9
   alias Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module6, as: RaisingModule
 
   @moduletag :tmp_dir
@@ -23,14 +23,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     Inspect.Error,
     Inspect.Inspect.Error,
     Inspect.Version,
-    Module.concat(Inspect, Module5),
     Module.concat(Inspect, Module6),
     Module.concat(Inspect, Module7),
+    Module.concat(Inspect, Module9),
     Module.concat(Inspect, RaisingModule),
-    Module5,
     Module6,
     Module7,
     Module8,
+    Module9,
     RaisingModule,
     RuntimeError,
     Version
@@ -135,8 +135,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       other_modules:
         prepare_other_modules(
           elixir_modules(Kernel) ++ @struct_modules,
-          BytecodeRunner.families(),
-          CallGraph.manually_ported_elixir_mfas()
+          ported: CallGraph.manually_ported_elixir_mfas()
         )
     ]
   end
@@ -394,7 +393,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
       %RuntimeError{},
       %ArgumentError{message: "a\nb"},
       %KeyError{key: 1..2, term: %{a: 1}},
-      %Module5{b: 255, c: [1, 2]},
+      %Module9{b: 255, c: [1, 2]},
       %Module6{b: 1, c: 1..2},
       %Module6{b: 2},
       %Module7{},
@@ -766,7 +765,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
             marked,
             [1, marked],
             %{marked => 1..2},
-            %Module5{b: marked},
+            %Module9{b: marked},
             %Module8{a: marked}
           ],
           opts <- [[], [limit: 1], [structs: false]],

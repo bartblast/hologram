@@ -20,6 +20,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   Elixir modules are compiled the same way. Their hand-written functions are the ones in
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0` (see `info/3`).
 
+  The functions that only the server can run (see `Hologram.Compiler.ServerOnlyFunctions`) have no JS
+  either, and a call to one raises an error that says so.
+
   The functions are compiled from the module's BEAM with the defaults and the validation options of
   server-only attributes hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
   """
@@ -36,6 +39,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.MFARunners
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.RegexUnicode
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -95,6 +100,9 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex.TornStarts,
     OtpBehaviours,
     Policy,
+    RegexUnicode,
+    RegexUnicode.Names,
+    ServerOnlyFunctions,
     StringUnicode,
     UnicodeDifferences,
     UnicodeRuns
@@ -102,7 +110,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # The ports that stand in for functions that wait for a message, which only a build with pausable
   # execution can do. Such a build compiles the functions instead.
-  # TODO: in #2304, remove these ports once pausable execution is always on.
+  # TODO: in #2305, remove these ports once pausable execution is always on.
   @ports_without_pausable_execution [{:io, :execute_request, 3}]
 
   # How many seconds before the clock a BEAM file's times must be for its stamp to be kept (see
@@ -136,7 +144,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   # otp_callbacks lists the exported functions OTP calls when the module runs as a server, which the
   # module doesn't have to declare (see otp_callbacks/1), and named_types lists the struct types
   # its BEAM file names, which its digest is worked out from (see digest/4). A manually ported function
-  # of an Elixir module is in both compiled and skipped, and not in pause_targets (see info/3).
+  # of an Elixir module and a function that only the server can run are in both compiled and skipped,
+  # and not in pause_targets (see info/3).
   @type info :: %{
           beam_md5: binary | nil,
           beam_path: charlist | nil,
@@ -220,7 +229,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns true if the function is compiled, according to its module's info (see `info/3`).
 
-  It's true for a manually ported function of an Elixir module too, whose compiled code isn't used.
+  It's true for a manually ported function of an Elixir module and for a function that only the server
+  can run too, whose compiled code isn't used.
   """
   @spec compiled?(info, {atom, arity}) :: boolean
   def compiled?(info, function), do: Map.has_key?(info.compiled, function)
@@ -336,6 +346,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   are removed from it. Its JS is never compiled, so it's skipped, which also sends the module's own
   calls of it to the hand-written version, and it can't pause.
 
+  A function that only the server can run (see `Hologram.Compiler.ServerOnlyFunctions`) is listed the
+  same way. Its calls are kept for the walks of server code, and the module's own calls of it raise, as
+  the calls from other modules do.
+
   A module with no BEAM file has no functions and names no types, its digest is `:missing`, and its
   MD5 and stamp are nil. The stamp is nil too when it can't tell that the file is still the same one:
   the file was written a moment ago, or on Windows.
@@ -351,6 +365,12 @@ defmodule Hologram.Compiler.CompiledErlang do
       beam_file = beam_file(binary)
       beam_md5 = beam_md5(binary)
       named_types = ServerOnlyDefaults.list_named_types(binary)
+
+      # The functions whose compiled code isn't used.
+      unused =
+        beam_file
+        |> server_only_functions()
+        |> MapSet.union(manually_ported)
 
       digest =
         build_digest(
@@ -373,12 +393,12 @@ defmodule Hologram.Compiler.CompiledErlang do
         beam_file
         |> PauseTargets.list()
         |> Map.take(Map.keys(compiled))
-        |> Map.drop(MapSet.to_list(manually_ported))
+        |> Map.drop(MapSet.to_list(unused))
 
       skipped =
         for %{name: name, arity: arity} <- beam_file.functions,
             function = {name, arity},
-            not Map.has_key?(compiled, function) or MapSet.member?(manually_ported, function),
+            not Map.has_key?(compiled, function) or MapSet.member?(unused, function),
             into: MapSet.new(),
             do: function
 
@@ -703,6 +723,15 @@ defmodule Hologram.Compiler.CompiledErlang do
       {:ok, binary} -> {binary, trusted_stamp(stat, clock)}
       {:error, _reason} -> nil
     end
+  end
+
+  # The functions of the module that only the server can run.
+  defp server_only_functions(%BeamFile{} = beam_file) do
+    exports = MapSet.to_list(beam_file.exports)
+
+    beam_file.module
+    |> ServerOnlyFunctions.list_module_functions(exports, beam_file.attributes)
+    |> MapSet.new()
   end
 
   # The mtime and the size alone would miss an edit that keeps the size and has its mtime set back, as

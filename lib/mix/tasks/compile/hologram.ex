@@ -145,6 +145,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.DataModelInputs
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
@@ -494,8 +495,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       Tracer.forget(compiled_records)
 
       # Everything a bundle depends on besides its modules. Kept bundles built with other inputs
-      # (another Hologram build, another esbuild, another PCRE2, a setting changed) are forgotten
-      # before anything reads them, so every page and the runtime are built again (see
+      # (another Hologram build, another esbuild, another PCRE2, a setting changed, an Erlang package
+      # whose functions only the server can run added or removed) are forgotten before anything reads
+      # them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
       cache = keep_bundle_inputs(cache, bundle_inputs)
@@ -517,11 +519,13 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.fingerprint_js_inputs(nil)
 
       # The graph answers module questions from the module info PLT of the compile at hand. Its Erlang
-      # info PLT is the cache's, kept and dumped with it.
+      # info PLT is the cache's, kept and dumped with it. The server-only functions come from the module
+      # info PLT, since a module can become or stop being an Ecto repo.
       call_graph = %{
         cache.call_graph
         | module_info_plt: new_module_info_plt,
-          erlang_js_dir: Path.join(opts[:js_dir], "erlang")
+          erlang_js_dir: Path.join(opts[:js_dir], "erlang"),
+          server_only_functions: ServerOnlyFunctions.list(new_module_info_plt)
       }
 
       changed_modules =
@@ -562,8 +566,17 @@ defmodule Mix.Tasks.Compile.Hologram do
       # hold are patched. On a build into an empty build dir those are the pages and the broadcast
       # callers, from which the walk grows the graph, and the struct types. Narrowed before the patch,
       # since it reads the vertices that code calling an added module already has, and before the walk
-      # below, since it reads what the last compile's walk reached.
-      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
+      # below, since it reads what the last compile's walk reached. A module that lost a server-only
+      # function can be one the graph doesn't hold though client code calls it.
+      unlisted_modules =
+        list_unlisted_modules(
+          module_digests_diff.edited_modules,
+          new_module_info_plt,
+          old_module_info_plt,
+          previous_infos
+        )
+
+      graph_diff = CallGraph.narrow_diff(call_graph, ir_diff, unlisted_modules)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
@@ -721,7 +734,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       mfa_sets = %{
         async_mfas: async_mfas,
         copy_mfas: async_copy_mfas,
-        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas)
+        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas),
+        server_only_mfas: CallGraph.server_only_mfas(call_graph)
       }
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
@@ -1103,7 +1117,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           # theirs.
           runtime_mfas
           |> Compiler.list_ir_modules(new_module_info_plt)
-          |> then(&Compiler.build_missing_ir!(ir_plt, &1))
+          |> then(&Compiler.build_missing_module_defs!(ir_plt, &1, new_module_info_plt))
 
           runtime_entry_file_path =
             Compiler.create_runtime_entry_file(
@@ -1118,14 +1132,18 @@ defmodule Mix.Tasks.Compile.Hologram do
            Compiler.list_runtime_body_atoms(runtime_entry_file_path, opts[:js_dir])}
         end
 
+      # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
+      pattern_makers = CallGraph.list_pattern_makers(call_graph)
+
+      used_regex_properties =
+        used_regex_properties(chunk_analysis_kept?, cache.chunks, pattern_makers, entity_types)
+
       chunk_entry_file_opts =
         Keyword.merge(entry_file_opts,
           runtime_body_atoms: runtime_body_atoms,
-          runtime_js_binding_modules: runtime_js_binding_modules
+          runtime_js_binding_modules: runtime_js_binding_modules,
+          used_regex_properties: used_regex_properties
         )
-
-      # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
-      pattern_makers = CallGraph.list_pattern_makers(call_graph)
 
       # The chunks as bundled, by signature, with their sizes: the kept state's when the analysis is
       # kept, else folded from the listing (see Hologram.Compiler.fold_chunks/4).
@@ -1150,7 +1168,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       chunks =
         chunks
-        |> Compiler.put_regex_chunks()
+        |> Compiler.put_regex_chunks(used_regex_properties)
         |> Compiler.put_runtime_atoms_chunk(runtime_mfas)
 
       kept_chunk_bundles_info =
@@ -1159,7 +1177,9 @@ defmodule Mix.Tasks.Compile.Hologram do
             runtime_js_bindings_changed?(cache.runtime, runtime_js_binding_modules),
           js_fingerprints: js_fingerprints,
           runtime_atoms_changed?: runtime_atoms_changed?(cache.runtime, runtime_body_atoms),
-          static_dir: opts[:static_dir]
+          static_dir: opts[:static_dir],
+          used_regex_properties_changed?:
+            used_regex_properties_changed?(cache.chunks, used_regex_properties)
         )
 
       chunks_to_build = Map.drop(chunks, Map.keys(kept_chunk_bundles_info))
@@ -1185,7 +1205,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         held_types: held_types,
         impl_types: impl_types,
         off_rules: off_rules,
-        own_types: own_types
+        own_types: own_types,
+        used_regex_properties: used_regex_properties
       }
 
       keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
@@ -1769,7 +1790,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     chunks
     |> chunk_mfas()
     |> Compiler.list_ir_modules(module_info_plt)
-    |> then(&Compiler.build_missing_ir!(ir_plt, &1))
+    |> then(&Compiler.build_missing_module_defs!(ir_plt, &1, module_info_plt))
   end
 
   defp chunk_built_modules(nil), do: []
@@ -1928,8 +1949,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # chunks each struct type and each exception callback needs, and the chunks each page a compile has
   # built preloads, the ones the types its client code names need, the ones the types the runtime's
   # code names need, the one with the implementations of the types synced rows can hold, the regex
-  # engine's and the regex compiler's when the page or every page needs them, and the one with the
-  # runtime's atoms when the page looks up atoms.
+  # engine's and the regex compiler's when the page or every page needs them, with the one that holds
+  # the Unicode data they read, and the one with the runtime's atoms when the page looks up atoms.
   defp dump_chunk_registry_plt(bundles, context) do
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
@@ -2390,7 +2411,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.js_inputs_changed?/2) and whose bundle can be served from the static dir (see
   # Hologram.Compiler.usable_bundle?/2), unless the JS imports the runtime registers changed: a
   # chunk leaves those out, as a page does. The chunk with the runtime's atoms has no functions and
-  # reads no files, so it's rebuilt when the names of those atoms changed. Every struct type has a
+  # reads no files, so it's rebuilt when the names of those atoms changed. The one with the Unicode
+  # data of the used regex properties is rebuilt when those changed too. Every struct type has a
   # chunk, and an exception's callbacks have their own, so an edit of a struct module that changes no
   # waiting rebuilds the chunks that carry it and no other. None without a state.
   defp keep_chunk_bundles(nil, _chunks, _reaching_modules, _inputs), do: %{}
@@ -2400,6 +2422,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       %{}
     else
       runtime_atoms_signature = MapSet.new([:runtime_atoms])
+      used_unicode_signature = MapSet.new([:regex_used_unicode])
 
       for {signature, mfas} <- chunks,
           bundle_info = kept_chunks.bundle_infos[signature],
@@ -2408,6 +2431,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           modules = page_state_modules(mfas),
           MapSet.disjoint?(modules, reaching_modules),
           not (inputs[:runtime_atoms_changed?] and signature == runtime_atoms_signature),
+          not (inputs[:used_regex_properties_changed?] and signature == used_unicode_signature),
           not Compiler.js_inputs_changed?(bundle_info.js_inputs, inputs[:js_fingerprints]),
           Compiler.usable_bundle?(bundle_info, inputs[:static_dir]),
           into: %{} do
@@ -2505,7 +2529,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # What every page's walk of the implementations starts with (see
-  # Hologram.Compiler.CallGraph.page_impl_seeds/2). A walk of the graph, so a compile that left the
+  # Hologram.Compiler.CallGraph.page_impl_seeds/1). A walk of the graph, so a compile that left the
   # graph as it was finds the ones the kept data layer was derived with.
   defp impl_seeds(%{impl_seeds: impl_seeds}, _call_graph, true), do: impl_seeds
 
@@ -2590,6 +2614,30 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp info_protocol({:ok, %{implemented_protocol: protocol}}), do: protocol
 
   defp info_protocol(_module_info), do: nil
+
+  # The edited modules that had a server-only function (see Hologram.Compiler.ServerOnlyFunctions) before
+  # this compile and lack it now, like one that stopped being an Ecto repo.
+  defp list_unlisted_modules(
+         edited_modules,
+         module_info_plt,
+         old_module_info_plt,
+         previous_infos
+       ) do
+    Enum.filter(edited_modules, fn module ->
+      functions = info_server_only_functions(PLT.get(module_info_plt, module))
+
+      previous_functions =
+        module
+        |> previous_info(old_module_info_plt, previous_infos)
+        |> info_server_only_functions()
+
+      previous_functions -- functions != []
+    end)
+  end
+
+  defp info_server_only_functions({:ok, %{server_only_functions: functions}}), do: functions
+
+  defp info_server_only_functions(_module_info), do: []
 
   # What a changed module was before this compile: the entry a warm compile replaced, or the one in
   # the dump a cold compile diffed against.
@@ -2720,7 +2768,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       off_rules: chunk_analysis.off_rules,
       own_types: chunk_analysis.own_types,
-      sizes: chunk_sizes
+      sizes: chunk_sizes,
+      used_regex_properties: chunk_analysis.used_regex_properties
     })
   end
 
@@ -3124,14 +3173,20 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.optional_runtime_subsystems/0), one predicate per subsystem: the data layer
   # when the application declares an entity type, the same fact that gates the database children,
   # the sync handshake and the sync constants statement, and decides whether the build serves a
-  # data model bundle (see Hologram.Compiler.data_model_bundle/3), and the scheduler when pausable
-  # execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so
-  # that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or
+  # the client error overlay is on (see Hologram.Compiler.live_reload?/0 and
+  # Hologram.client_error_overlay?/0), since nothing calls them with both off, and the scheduler when
+  # pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry,
+  # so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
   defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
+
+    dev_tools =
+      if Compiler.live_reload?() or Hologram.client_error_overlay?(), do: [:dev_tools], else: []
+
     scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-    data_layer ++ scheduler
+    data_layer ++ dev_tools ++ scheduler
   end
 
   defp compiler_enabled? do
@@ -3242,7 +3297,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.read_graph,
         context.analyses,
         context.module_info_plt,
-        gate: context.gate
+        gate: context.gate,
+        server_only_functions: context.call_graph.server_only_functions
       )
       |> Enum.concat(listed_reach_by_page)
 
@@ -3251,7 +3307,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Enum.flat_map(fn {_page_module, reach} -> reach.mfas end)
       |> Compiler.list_ir_modules(context.module_info_plt)
 
-    Compiler.build_missing_ir!(context.ir_plt, ir_modules)
+    Compiler.build_missing_module_defs!(context.ir_plt, ir_modules, context.module_info_plt)
 
     reach_by_page
   end
@@ -3762,6 +3818,21 @@ defmodule Mix.Tasks.Compile.Hologram do
         :code.delete(module)
       end
     end)
+  end
+
+  # The names of the Unicode properties the app's fixed regexes use, the kept chunk state's when the
+  # chunk analysis is kept: they are read from modules in the graph, and from the entity types.
+  defp used_regex_properties(true, kept_chunks, _pattern_makers, _entity_types),
+    do: kept_chunks.used_regex_properties
+
+  defp used_regex_properties(false, _kept_chunks, pattern_makers, entity_types),
+    do: Compiler.list_used_regex_properties(pattern_makers, entity_types)
+
+  # Without a state there is no kept chunk either, so the properties count as changed.
+  defp used_regex_properties_changed?(nil, _used_regex_properties), do: true
+
+  defp used_regex_properties_changed?(kept_chunks, used_regex_properties) do
+    kept_chunks.used_regex_properties != used_regex_properties
   end
 
   # Writes the data model bundle of the build, or keeps it when it is on disk, and returns whether it

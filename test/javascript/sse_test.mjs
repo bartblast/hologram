@@ -7,6 +7,7 @@ import {
   initComponentRegistryEntry,
   registerWebApis,
   setDataLayer,
+  setDevTools,
   sinon,
 } from "./support/helpers.mjs";
 
@@ -19,19 +20,17 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
-import DatabaseNotice from "../../assets/js/database_notice.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import DevTools from "../../assets/js/dev_tools.mjs";
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
-import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
-import PageTransition from "../../assets/js/page_transition.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
@@ -192,6 +191,7 @@ describe("Sse", () => {
     delete globalThis.EventSource;
     globalThis.window = originalWindow;
     Hologram.dataLayer = null;
+    Hologram.devTools = null;
 
     App.instanceId = originalInstanceId;
     App.instanceToken = originalInstanceToken;
@@ -1028,7 +1028,7 @@ describe("Sse", () => {
       );
     });
 
-    it("ignores its sync, heartbeat and live reload events", async () => {
+    it("ignores its sync, heartbeat and dev tools events", async () => {
       const streamBeat = sinon.stub();
       const syncListener = sinon.stub();
 
@@ -1044,31 +1044,23 @@ describe("Sse", () => {
         source.addEventListener("sync_deltas", syncListener);
       });
 
-      const liveReload = [
-        sinon.stub(LiveReload, "showErrorOverlay"),
-        sinon.stub(LiveReload, "hideErrorOverlay"),
-        sinon.stub(LiveReload, "swapStylesheets"),
-        sinon.stub(LiveReload, "handleReload"),
-        sinon.stub(DatabaseNotice, "mount"),
-      ];
+      const devToolsListener = sinon.stub();
+
+      setDevTools();
+
+      sinon.stub(DevTools, "listenToStream").callsFake((source) => {
+        source.addEventListener("reload", devToolsListener);
+      });
 
       await Sse.reconnect();
       const {listeners} = streams[1];
-      const kinds = [
-        "compilation_error",
-        "compiled",
-        "css_changed",
-        "database_mismatch",
-        "heartbeat",
-        "reload",
-        "sync_deltas",
-      ];
+      const kinds = ["heartbeat", "reload", "sync_deltas"];
 
       const deliverAll = () =>
         kinds.forEach((kind) => listeners[kind]({data: "[]"}));
 
       deliverAll();
-      [...liveReload, streamBeat, syncListener].forEach((stub) => {
+      [devToolsListener, streamBeat, syncListener].forEach((stub) => {
         sinon.assert.called(stub);
         stub.resetHistory();
       });
@@ -1077,7 +1069,7 @@ describe("Sse", () => {
       Sse.reconnect();
       deliverAll();
 
-      [...liveReload, streamBeat, syncListener].forEach((stub) =>
+      [devToolsListener, streamBeat, syncListener].forEach((stub) =>
         sinon.assert.notCalled(stub),
       );
     });
@@ -3981,134 +3973,6 @@ describe("Sse", () => {
     });
   });
 
-  describe("compilation_error event", () => {
-    it("shows the overlay with the parsed lines", async () => {
-      stubHandshakeResponse();
-      const showStub = sinon.stub(LiveReload, "showErrorOverlay");
-
-      await Sse.connect();
-
-      Sse.eventSource.listeners.compilation_error({
-        data: '[[{"text":"boom","tone":"banner"}]]',
-      });
-
-      sinon.assert.calledOnceWithExactly(showStub, [
-        [{text: "boom", tone: "banner"}],
-      ]);
-    });
-  });
-
-  describe("compiled event", () => {
-    it("takes the compilation error overlay down", async () => {
-      stubHandshakeResponse();
-      const hideStub = sinon.stub(LiveReload, "hideErrorOverlay");
-
-      await Sse.connect();
-
-      Sse.eventSource.listeners.compiled({data: ""});
-
-      sinon.assert.calledOnceWithExactly(hideStub);
-    });
-  });
-
-  describe("database_mismatch event", () => {
-    it("shows the dev database notice over the page, with the page's token and seal as they are when read", async () => {
-      stubHandshakeResponse();
-      const mountStub = sinon.stub(DatabaseNotice, "mount");
-      sinon.stub(LiveReload, "hideErrorOverlay");
-
-      const originalCsrfToken = globalThis.Hologram.csrfToken;
-      const originalPageUserSeal = globalThis.Hologram.pageUserSeal;
-
-      globalThis.Hologram.csrfToken = "page-token";
-      globalThis.Hologram.pageUserSeal = "page-seal";
-
-      try {
-        await Sse.connect();
-
-        Sse.eventSource.listeners.database_mismatch({data: ""});
-
-        sinon.assert.calledOnce(mountStub);
-
-        const [doc, session] = mountStub.firstCall.args;
-
-        assert.strictEqual(doc, document);
-        assert.equal(session.csrfToken(), "page-token");
-        assert.equal(session.userSeal(), "page-seal");
-
-        globalThis.Hologram.csrfToken = "token-2";
-        globalThis.Hologram.pageUserSeal = "seal-2";
-
-        assert.equal(session.csrfToken(), "token-2");
-        assert.equal(session.userSeal(), "seal-2");
-      } finally {
-        globalThis.Hologram.csrfToken = originalCsrfToken;
-        globalThis.Hologram.pageUserSeal = originalPageUserSeal;
-      }
-    });
-
-    it("has the client take in a refusal of the notice's run", async () => {
-      stubHandshakeResponse();
-      const mountStub = sinon.stub(DatabaseNotice, "mount");
-      sinon.stub(LiveReload, "hideErrorOverlay");
-
-      const takeRefusalStub = sinon
-        .stub(Client, "takeRefusal")
-        .resolves("resend");
-
-      await Sse.connect();
-
-      Sse.eventSource.listeners.database_mismatch({data: ""});
-
-      const [, session] = mountStub.firstCall.args;
-      const response = new Response(null, {status: 403});
-
-      assert.equal(
-        await session.takeRefusal(response, "token-1", true, "seal-1"),
-        "resend",
-      );
-
-      sinon.assert.calledOnceWithExactly(
-        takeRefusalStub,
-        response,
-        "token-1",
-        true,
-        "seal-1",
-      );
-    });
-
-    // It comes in place of a compiled event, so a compilation error the code no longer has goes,
-    // rather than covering the notice.
-    it("takes the compilation error overlay down", async () => {
-      stubHandshakeResponse();
-      sinon.stub(DatabaseNotice, "mount");
-      const hideStub = sinon.stub(LiveReload, "hideErrorOverlay");
-
-      await Sse.connect();
-
-      Sse.eventSource.listeners.database_mismatch({data: ""});
-
-      sinon.assert.calledOnceWithExactly(hideStub);
-    });
-  });
-
-  describe("css_changed event", () => {
-    it("swaps the page's stylesheets with the app's asset paths it carries", async () => {
-      stubHandshakeResponse();
-      const swapStub = sinon.stub(LiveReload, "swapStylesheets");
-
-      await Sse.connect();
-
-      Sse.eventSource.listeners.css_changed({
-        data: '{"assets/app.css":"/assets/app.css"}',
-      });
-
-      sinon.assert.calledOnceWithExactly(swapStub, {
-        "assets/app.css": "/assets/app.css",
-      });
-    });
-  });
-
   describe("add_sub_receipts event", () => {
     it("inserts new entries and leaves non-matching entries intact", async () => {
       const adds = Type.list([receiptA]);
@@ -4378,52 +4242,33 @@ describe("Sse", () => {
     });
   });
 
-  describe("reload event", () => {
-    it("hands the parsed pages, the page shown, the requested page and the loading page to live reload", async () => {
+  describe("the dev tools' events", () => {
+    beforeEach(() => {
       stubHandshakeResponse();
-
-      const pageModule = Type.atom("Elixir.MyApp.Page1");
-      sinon.stub(MountedPage, "module").returns(pageModule);
-
-      const requestedPageModule = Type.atom("Elixir.MyApp.Page2");
-
-      sinon
-        .stub(MountedPage, "requestedPageModule")
-        .returns(requestedPageModule);
-
-      const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      sinon.stub(PageTransition, "loadingPageModule").value(loadingPageModule);
-
-      const handleReloadStub = sinon.stub(LiveReload, "handleReload");
-
-      await Sse.connect();
-
-      Sse.eventSource.listeners.reload({data: '["Elixir.MyApp.Page1"]'});
-
-      sinon.assert.calledOnceWithExactly(
-        handleReloadStub,
-        ["Elixir.MyApp.Page1"],
-        pageModule,
-        requestedPageModule,
-        loadingPageModule,
-      );
     });
 
-    it("hands over all when every tab must reload", async () => {
-      stubHandshakeResponse();
-
-      sinon
-        .stub(MountedPage, "module")
-        .returns(Type.atom("Elixir.MyApp.Page1"));
-      const handleReloadStub = sinon.stub(LiveReload, "handleReload");
+    it("are listened to by the dev tools", async () => {
+      setDevTools();
+      const listenStub = sinon.stub(DevTools, "listenToStream");
 
       await Sse.connect();
 
-      Sse.eventSource.listeners.reload({data: '"all"'});
+      sinon.assert.calledOnce(listenStub);
 
-      sinon.assert.calledOnce(handleReloadStub);
-      assert.strictEqual(handleReloadStub.firstCall.args[0], "all");
+      const source = listenStub.firstCall.args[0];
+      const listener = sinon.stub();
+      source.addEventListener("my_event", listener);
+      Sse.eventSource.listeners.my_event({data: ""});
+
+      sinon.assert.calledOnce(listener);
+    });
+
+    it("are not listened to in a build without the dev tools", async () => {
+      await Sse.connect();
+
+      // Set once every listener is, so a connect that failed on the way has none.
+      assert.isFunction(Sse.eventSource.onopen);
+      assert.notProperty(Sse.eventSource.listeners, "reload");
     });
   });
 });

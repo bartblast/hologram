@@ -2275,6 +2275,14 @@ defmodule Hologram.ComponentTest do
              }
     end
 
+    test "keyword with duplicate keys" do
+      component = %Component{state: %{a: 1}}
+
+      assert put_state(component, b: 2, c: 3, b: 4) == %Component{
+               state: %{a: 1, b: 4, c: 3}
+             }
+    end
+
     test "map" do
       component = %Component{state: %{a: 1}}
 

@@ -3568,6 +3568,375 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[1, 1]]);
     });
 
+    it("a lookbehind in another one sees only as far before the offset as the longest one goes back in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=ab)c)d", 3, [], null],
+        ["abcd", "(?<=(?<=ab)c)d", 3, ["anchored"], null],
+        ["écd", "(?<=(?<=\u00e9)c)d", 3, [], null],
+        ["acd", "(?<=\\bc)d", 2, [], [[2, 1]]],
+        ["acd", "(?<=\\Bc)d", 2, [], null],
+        ["acd", "(?<=(?<!a)c)d", 2, [], [[2, 1]]],
+        ["abcdabcd", "(?<=(?<=ab)c)d", 3, [], [[7, 1]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        if (expected === null) {
+          assert.deepEqual(result, Type.atom("nomatch"));
+        } else {
+          assertMatchResult(result, expected);
+        }
+      }
+
+      const compiled = compilePattern("(?<=(?<=ab)c)d", [Type.atom("unicode")]);
+
+      for (const pattern of [
+        compiled,
+        Type.bitstring("(*UTF)(?<=(?<=ab)c)d"),
+      ]) {
+        assert.deepEqual(
+          run(Type.bitstring("abcd"), pattern, [offsetOption(3)]),
+          Type.atom("nomatch"),
+        );
+      }
+
+      // Without unicode mode it sees the whole text
+      assertMatchResult(
+        run(Type.bitstring("abcd"), Type.bitstring("(?<=(?<=ab)c)d"), [
+          offsetOption(3),
+        ]),
+        [[3, 1]],
+      );
+
+      assert.deepEqual(
+        run(Type.bitstring("acd"), Type.bitstring("(?<=\\bc)d"), [
+          offsetOption(2),
+        ]),
+        Type.atom("nomatch"),
+      );
+    });
+
+    it("a lookbehind that never runs counts as the longest one in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=\\bb)c)d", 3, [], null],
+        ["abcd", "(?<=(?<=\\bb)c)d|(*F)(?<=xy)", 3, [], [[3, 1]]],
+        ["abcd", "(?<=(?<=\\bb)c)d(?:(?<=xy)){0}", 3, [], [[3, 1]]],
+        ["abcd", "(?<=(?<=\\bb)c)d(?(DEFINE)(?<=xy))", 3, [], [[3, 1]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        if (expected === null) {
+          assert.deepEqual(result, Type.atom("nomatch"));
+        } else {
+          assertMatchResult(result, expected);
+        }
+      }
+    });
+
+    it("\\X counts flag halves only as far before the offset as the longest lookbehind goes back in unicode mode", () => {
+      for (const [subject, pattern, offset, expected] of [
+        ["🇦🇧🇨🇩", "\\X", 4, [[4, 8]]],
+        ["🇦🇧🇨🇩", "\\X", 8, [[8, 8]]],
+        ["🇦🇧🇨🇩", "\\X|\\b", 4, [[4, 4]]],
+        ["🇦🇧🇨🇩", "(?<=..)\\X", 8, [[8, 8]]],
+        ["🇦🇧🇨🇩", "..\\X", 4, [[4, 12]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+        ]);
+
+        assertMatchResult(result, expected);
+      }
+
+      for (const [subject, pattern, offset, expected] of [
+        ["🇦🇧🇨🇩", "\\X", 4, [[[4, 8]], [[12, 4]]]],
+        ["🇦🇧🇨🇩", "\\X|\\bz", 8, [[[8, 4]], [[12, 4]]]],
+        ["🇦🇧🇨🇩", "\\X", 0, [[[0, 8]], [[8, 8]]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("global"),
+          Type.atom("unicode"),
+          offsetOption(offset),
+        ]);
+
+        assertGlobalMatchResult(result, expected);
+      }
+    });
+
+    it("\\X reads on from a position inside a cluster", () => {
+      for (const [subject, pattern, offset, expected] of [
+        ["👩\u200d🔬", "\\X", 4, [[4, 3]]],
+        ["👩\u200d🔬", "^\\X", 0, [[0, 11]]],
+        ["👩\u200d🔬", "^.\\X", 0, [[0, 7]]],
+        ["👩\u200d🔬", "^..\\X", 0, [[0, 11]]],
+        ["👩\u200d🔬", "(?<=.)\\X", 4, [[4, 3]]],
+        ["👩\u200d🔬", "\\X|\\bz", 4, [[4, 3]]],
+        ["👩🏽\u200d🔬", "^.\\X", 0, [[0, 11]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("unicode"),
+          offsetOption(offset),
+        ]);
+
+        assertMatchResult(result, expected);
+      }
+
+      const result = run(Type.bitstring("👩\u200d🔬"), Type.bitstring(".\\X"), [
+        Type.atom("global"),
+        Type.atom("unicode"),
+      ]);
+
+      assertGlobalMatchResult(result, [[[0, 7]]]);
+    });
+
+    it("accepts invalid UTF-8 that a run with an offset doesn't look back to in unicode mode", () => {
+      const multiline = Type.atom("multiline");
+
+      for (const [bytes, pattern, offset, opts, expected] of [
+        [[255, 98], "b", 1, [], [[1, 1]]],
+        [[255, 98], "^b|\\Zq|\\zq|\\Gb|$q", 1, [], [[1, 1]]],
+        [[255, 98], "^b", 1, [multiline], null],
+        [[255], "", 1, [], [[1, 0]]],
+        [[255, 97, 98], "(?<=a)b", 2, [], [[2, 1]]],
+        [[255, 0xc3, 0xa9, 98], "(?<=\u00e9)b", 3, [], [[3, 1]]],
+      ]) {
+        const result = run(
+          Bitstring.fromBytes(bytes),
+          Type.bitstring(pattern),
+          [Type.atom("unicode"), offsetOption(offset), ...opts],
+        );
+
+        if (expected === null) {
+          assert.deepEqual(result, Type.atom("nomatch"));
+        } else {
+          assertMatchResult(result, expected);
+        }
+      }
+
+      const subject = Bitstring.fromBytes([255, 98]);
+      const compiled = compilePattern("b", [Type.atom("unicode")]);
+
+      assertMatchResult(run(subject, compiled, [offsetOption(1)]), [[1, 1]]);
+    });
+
+    it("captures text after invalid UTF-8 that a run with an offset doesn't look back to in unicode mode", () => {
+      const all = Type.atom("all");
+      const global = Type.atom("global");
+      const subject = Bitstring.fromBytes([255, 98]);
+      const unicode = Type.atom("unicode");
+
+      assertBoxedStrictEqual(
+        run(subject, Type.bitstring("b"), [
+          unicode,
+          offsetOption(1),
+          captureOption(all, "binary"),
+        ]),
+        matchTuple([Type.bitstring("b")]),
+      );
+
+      const listOpts = [global, offsetOption(1), captureOption(all, "list")];
+      const expected = matchTuple([Type.list([Type.charlist("b")])]);
+
+      assertBoxedStrictEqual(
+        run(subject, Type.bitstring("b"), [unicode, ...listOpts]),
+        expected,
+      );
+
+      assertBoxedStrictEqual(
+        run(subject, compilePattern("b", [unicode]), listOpts),
+        expected,
+      );
+    });
+
+    it("global accepts invalid UTF-8 that the first attempt doesn't look back to in unicode mode", () => {
+      for (const [offset, expected] of [
+        [1, [[[1, 1]]]],
+        [2, null],
+        [3, null],
+      ]) {
+        const result = run(
+          Bitstring.fromBytes([255, 98]),
+          Type.bitstring("b"),
+          [Type.atom("global"), Type.atom("unicode"), offsetOption(offset)],
+        );
+
+        if (expected === null) {
+          assert.deepEqual(result, Type.atom("nomatch"));
+        } else {
+          assertGlobalMatchResult(result, expected);
+        }
+      }
+    });
+
+    it("accepts invalid UTF-8 that a run with an offset doesn't look back to with a UTF verb pattern", () => {
+      for (const [subject, pattern, offset, expected] of [
+        [
+          Type.list([Type.integer(0xc0), Type.integer(0x80)]),
+          "(*UTF)x*",
+          2,
+          [[2, 0]],
+        ],
+        [Bitstring.fromBytes([0xc0, 0x80]), "(*UTF)x*", 2, [[2, 0]]],
+        [
+          Type.list([Type.integer(255), Type.integer(98)]),
+          "(*UTF)b",
+          1,
+          [[1, 1]],
+        ],
+      ]) {
+        const opts = [offsetOption(offset)];
+
+        assertMatchResult(
+          run(subject, Type.bitstring(pattern), opts),
+          expected,
+        );
+
+        assertMatchResult(
+          run(subject, compilePattern(pattern), opts),
+          expected,
+        );
+      }
+    });
+
+    it("global looks back at invalid UTF-8 before the offset after the first attempt in unicode mode", () => {
+      for (const [bytes, pattern, offset, expected] of [
+        [
+          [255, 97, 98, 99, 100],
+          "(?<=(?<=ab)c)d|",
+          4,
+          [[[4, 0]], [[4, 1]], [[5, 0]]],
+        ],
+        [[255, 97, 98, 99, 100], "(?<=(?<=ab)c)d|$", 4, [[[5, 0]], [[4, 1]]]],
+        [
+          [255, 97, 98],
+          "(?<=(?<=(.))a)b|",
+          2,
+          [
+            [[2, 0]],
+            [
+              [2, 1],
+              [0, 1],
+            ],
+            [[3, 0]],
+          ],
+        ],
+      ]) {
+        const result = run(
+          Bitstring.fromBytes(bytes),
+          Type.bitstring(pattern),
+          [Type.atom("global"), Type.atom("unicode"), offsetOption(offset)],
+        );
+
+        assertGlobalMatchResult(result, expected);
+      }
+    });
+
+    it("global captures invalid UTF-8 before the offset in unicode mode", () => {
+      const invalidList = (reason, bytes) =>
+        Type.tuple([
+          Type.atom(reason),
+          Type.list(),
+          Bitstring.fromBytes(bytes),
+        ]);
+
+      const oneCharacter = "(?<=(?<=(.))a)b|";
+      const twoCharacters = "(?<=(?<=(..))a)b|";
+
+      // The bytes and the offset of the subject, the pattern, the capture type, and what
+      // the group in the lookbehind captures
+      for (const [bytes, offset, pattern, type, captured] of [
+        [[255, 97, 98], 2, oneCharacter, "binary", Bitstring.fromBytes([255])],
+        [[255, 97, 98], 2, oneCharacter, "list", invalidList("error", [255])],
+        [
+          [0xc3, 97, 98],
+          2,
+          oneCharacter,
+          "list",
+          invalidList("incomplete", [0xc3]),
+        ],
+        [
+          [0xc0, 97, 98],
+          2,
+          oneCharacter,
+          "list",
+          invalidList("incomplete", [0xc0]),
+        ],
+        [
+          [255, 0xc3, 0xa9, 97, 98],
+          4,
+          twoCharacters,
+          "binary",
+          Bitstring.fromBytes([255, 0xc3, 0xa9]),
+        ],
+        [
+          [255, 0xc3, 0xa9, 97, 98],
+          4,
+          twoCharacters,
+          "list",
+          invalidList("error", [255, 0xc3, 0xa9]),
+        ],
+      ]) {
+        const result = run(
+          Bitstring.fromBytes(bytes),
+          Type.bitstring(pattern),
+          [
+            Type.atom("global"),
+            Type.atom("unicode"),
+            offsetOption(offset),
+            captureOption(Type.atom("all"), type),
+          ],
+        );
+
+        const text = type === "binary" ? Type.bitstring : Type.charlist;
+
+        assertBoxedStrictEqual(
+          result,
+          matchTuple([
+            Type.list([text("")]),
+            Type.list([text("b"), captured]),
+            Type.list([text("")]),
+          ]),
+        );
+      }
+    });
+
+    it("global captures invalid UTF-8 before the offset with a UTF verb pattern", () => {
+      const pattern = Type.bitstring("(*UTF)(?<=(?<=(.))a)b|");
+
+      for (const subject of [
+        Type.list([Type.integer(255), Type.integer(97), Type.integer(98)]),
+        Bitstring.fromBytes([255, 97, 98]),
+      ]) {
+        for (const [type, text, captured] of [
+          ["binary", Type.bitstring, Bitstring.fromBytes([255])],
+          ["list", Type.charlist, Type.list([Type.integer(255)])],
+        ]) {
+          const result = run(subject, pattern, [
+            Type.atom("global"),
+            offsetOption(2),
+            captureOption(Type.atom("all"), type),
+          ]);
+
+          assertBoxedStrictEqual(
+            result,
+            matchTuple([
+              Type.list([text("")]),
+              Type.list([text("b"), captured]),
+              Type.list([text("")]),
+            ]),
+          );
+        }
+      }
+    });
+
     it("offset counts bytes in unicode mode", () => {
       const result = run(Type.bitstring("éb"), Type.bitstring("b"), [
         Type.atom("unicode"),
@@ -4626,6 +4995,70 @@ describe("Erlang_Re", () => {
       ]);
 
       assertGlobalMatchResult(result, [[[2, 1]]]);
+    });
+
+    it("global looks back to the subject start after the first match in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=ab)c)d|", 3, [], [[[3, 0]], [[3, 1]], [[4, 0]]]],
+        ["acdacd cd", "(?<=\\bc)d", 2, ["ucp"], [[[2, 1]], [[8, 1]]]],
+        ["abcd", "(?<=(?<=ab)c)d|abc", 0, [], [[[0, 3]], [[3, 1]]]],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("global"),
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        assertGlobalMatchResult(result, expected);
+      }
+    });
+
+    it("global retries at the offset after an empty match past it in unicode mode", () => {
+      for (const [subject, pattern, offset, opts, expected] of [
+        ["abcd", "(?<=(?<=ab)c)d|$", 3, [], [[[4, 0]], [[3, 1]]]],
+        [
+          "abcdxabcd",
+          "(?<=(?<=ab)c)d|(?=x)",
+          3,
+          [],
+          [[[4, 0]], [[3, 1]], [[8, 1]]],
+        ],
+        ["acd", "(?<=\\Bc)d|$", 2, ["ucp"], [[[3, 0]], [[2, 1]]]],
+        [
+          "abcd",
+          "(?<=(?<=(?<=a)b)c)()|(?=d)",
+          2,
+          [],
+          [
+            [[3, 0]],
+            [
+              [3, 0],
+              [3, 0],
+            ],
+          ],
+        ],
+        ["abcdé", "(?<=(?<=ab)c)d\u00e9|$", 3, [], [[[6, 0]], [[3, 3]]]],
+        ["abcdefgh", "(?<=(?<=ab)c)de|(?=f)", 3, [], [[[5, 0]], [[3, 2]]]],
+        ["xab", "(?<=a)b\\K", 2, [], [[[3, 0]]]],
+        ["abcdy", "(?<=(?<=ab)c)d\\K|$", 3, [], [[[5, 0]], [[4, 0]]]],
+        [
+          "abcdyx",
+          "(?<=(?<=ab)c)d\\K|(?=x)",
+          3,
+          [],
+          [[[5, 0]], [[4, 0]], [[5, 0]]],
+        ],
+      ]) {
+        const result = run(Type.bitstring(subject), Type.bitstring(pattern), [
+          Type.atom("global"),
+          Type.atom("unicode"),
+          offsetOption(offset),
+          ...opts.map(Type.atom),
+        ]);
+
+        assertGlobalMatchResult(result, expected);
+      }
     });
 
     it("global returns nomatch on offset beyond the subject", () => {
@@ -6330,6 +6763,59 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises plain ArgumentError on invalid UTF-8 that a run with an offset looks at in unicode mode", () => {
+      const global = Type.atom("global");
+      const listCapture = captureOption(Type.atom("all"), "list");
+      const unicode = Type.atom("unicode");
+
+      for (const [bytes, pattern, opts] of [
+        [[255, 98], "\\bb", [offsetOption(1)]],
+        [[255, 98], "\\Ab|b", [offsetOption(1)]],
+        [[255, 98], "b(?:\\b){0}", [offsetOption(1)]],
+        [[255, 98], "b", [offsetOption(1), listCapture]],
+        [[255, 98], "b", [global]],
+        [[255, 98], "b", [offsetOption(0)]],
+        [[255, 98], "b", [offsetOption(5)]],
+        [[98, 255], "b", [offsetOption(1)]],
+        [[255, 0xa9, 98], "b", [offsetOption(1)]],
+        [[255, 97, 98], "(?<=..)b", [offsetOption(2)]],
+        [[255, 0xc3, 0xa9, 98], "b", [offsetOption(2)]],
+      ]) {
+        assertPlainRunError(() =>
+          run(Bitstring.fromBytes(bytes), Type.bitstring(pattern), [
+            unicode,
+            ...opts,
+          ]),
+        );
+      }
+
+      const subject = Bitstring.fromBytes([255, 98]);
+      const compiled = compilePattern("b", [unicode]);
+
+      assertPlainRunError(() =>
+        run(subject, compiled, [offsetOption(1), listCapture]),
+      );
+
+      // The server converts these before it runs them
+      assertPlainRunError(() =>
+        run(subject, Type.charlist("b"), [unicode, offsetOption(1)]),
+      );
+
+      const listSubject = Type.list([
+        Bitstring.fromBytes([255]),
+        Type.integer(98),
+      ]);
+
+      for (const [pattern, opts] of [
+        [Type.bitstring("b"), [unicode]],
+        [compiled, []],
+      ]) {
+        assertPlainRunError(() =>
+          run(listSubject, pattern, [offsetOption(1), ...opts]),
+        );
+      }
+    });
+
     it("raises plain ArgumentError on a list subject that isn't valid UTF-8 with a UTF verb pattern", () => {
       const subject = Type.list([Type.integer(0xe9)]);
 
@@ -7348,10 +7834,6 @@ describe("Erlang_Re", () => {
         for (const [pattern, part] of [
           ["(*sr:ab)", "scriptRun"],
           ["(*asr:ab)", "scriptRun"],
-          ["\\p{greek}", "\\p{greek}"],
-          ["[\\p{greek}]", "\\p{greek}"],
-          // The interpreted route
-          ["\\C\\p{greek}", "\\p{greek}"],
         ]) {
           let thrown;
 
