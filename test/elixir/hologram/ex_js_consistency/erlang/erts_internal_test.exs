@@ -12,10 +12,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   @moduletag :consistency
 
+  # The chunks of a small BEAM file.
+  @beam_tables [
+    {"AtU8", <<2::32, 1, "m", 1, "f">>},
+    {"Code", <<16::32, 0::32, 0::32, 2::32, 1::32, 3>>},
+    {"ImpT", <<1::32, 1::32, 2::32, 0::32>>},
+    {"ExpT", <<1::32, 2::32, 0::32, 1::32>>},
+    {"FunT", <<1::32, 2::32, 0::32, 1::32, 0::32, 0::32, 7::32>>},
+    {"LitT", <<0::32, 1::32, 2::32, 131, 106>>},
+    {"Line", <<0::32, 0::32, 0::32, 1::32, 1::32, 18, 81, 0, 1, "x">>},
+    {"Type", <<3::32, 1::32, 15, 255>>}
+  ]
+
   # The module whose old code the process code checks look for.
   @loaded_module :erts_internal_test_module
 
   @missing_program {:spawn_executable, "/nosuch_hologram"}
+
+  defp assert_bad(tables) do
+    beam = beam_file_with(tables)
+
+    assert :erts_internal.beamfile_module_md5(beam) == :undefined
+  end
 
   # Fails unless the function raises badarg, with its own name and args in the top frame.
   defp assert_counters_badarg(function, args) do
@@ -59,6 +77,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     assert :erts_internal.counters_get(ref, 1) == 5
   end
 
+  # A small BEAM file made of the given chunks.
+  defp beam_file(chunks) do
+    body =
+      for {name, bytes} <- chunks, into: "BEAM" do
+        padding = rem(4 - rem(byte_size(bytes), 4), 4)
+        <<name::binary, byte_size(bytes)::32, bytes::binary, 0::size(padding)-unit(8)>>
+      end
+
+    <<"FOR1", byte_size(body)::32, body::binary>>
+  end
+
+  # The small BEAM file with some of its chunks replaced, or left out when nil is given.
+  defp beam_file_with(tables) do
+    @beam_tables
+    |> Map.new()
+    |> Map.merge(tables)
+    |> Enum.reject(fn {_name, bytes} -> is_nil(bytes) end)
+    |> beam_file()
+  end
+
   # Returns what the given function gives when old code of the loaded module calls it.
   defp call_from_old_code(fun) do
     load_module()
@@ -89,6 +127,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     pid
   end
 
+  defp ints(values), do: for(value <- values, into: "", do: <<value::32>>)
+
   # The module's wait/0 waits, and its call/1 calls the given fun, but not as a tail call.
   defp load_module do
     binary =
@@ -106,6 +146,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end)
 
     {:module, @loaded_module} = :erlang.load_module(@loaded_module, binary)
+  end
+
+  defp md5_hex(tables) do
+    tables
+    |> beam_file_with()
+    |> :erts_internal.beamfile_module_md5()
+    |> Base.encode16(case: :lower)
   end
 
   # A PID of another node
@@ -215,6 +262,326 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert top_frame ==
                {:erts_internal, :atomics_new, [0, 1], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "beamfile_chunk/2" do
+    setup do
+      [beam: beam_file([{"Abcd", <<1, 2, 3, 4, 5>>}, {"Efgh", ""}, {"Ijkl", <<6>>}])]
+    end
+
+    test "chunk of the file", %{beam: beam} do
+      assert :erts_internal.beamfile_chunk(beam, ~c"Abcd") == <<1, 2, 3, 4, 5>>
+    end
+
+    test "last chunk of the file", %{beam: beam} do
+      assert :erts_internal.beamfile_chunk(beam, ~c"Ijkl") == <<6>>
+    end
+
+    test "the last one of the chunks with the same name" do
+      twice = beam_file([{"Abcd", <<1>>}, {"Abcd", <<2>>}])
+
+      assert :erts_internal.beamfile_chunk(twice, ~c"Abcd") == <<2>>
+    end
+
+    test "missing chunk", %{beam: beam} do
+      assert :erts_internal.beamfile_chunk(beam, ~c"Nope") == :undefined
+    end
+
+    test "empty chunk", %{beam: beam} do
+      assert :erts_internal.beamfile_chunk(beam, ~c"Efgh") == :undefined
+    end
+
+    test "ignores bytes after the end of the file", %{beam: beam} do
+      assert :erts_internal.beamfile_chunk(beam <> <<1, 2, 3>>, ~c"Ijkl") == <<6>>
+    end
+
+    test "file whose bytes aren't aligned", %{beam: beam} do
+      <<_bit::1, unaligned::binary>> = <<1::1, beam::binary>>
+
+      assert :erts_internal.beamfile_chunk(unaligned, ~c"Abcd") == <<1, 2, 3, 4, 5>>
+    end
+
+    test "file cut at any point", %{beam: beam} do
+      for size <- 0..(byte_size(beam) - 1) do
+        cut = binary_part(beam, 0, size)
+
+        assert :erts_internal.beamfile_chunk(cut, ~c"Abcd") == :undefined
+      end
+    end
+
+    test "chunk without its padding", %{beam: beam} do
+      <<"FOR1", size::32, body::binary-size(size - 3), _padding::binary>> = beam
+      unpadded = <<"FOR1", size - 3::32, body::binary>>
+
+      assert :erts_internal.beamfile_chunk(unpadded, ~c"Abcd") == :undefined
+    end
+
+    test "chunk header cut by the end of the file", %{beam: beam} do
+      <<"FOR1", size::32, body::binary>> = beam
+      longer = <<"FOR1", size + 4::32, body::binary, 0::32>>
+
+      assert :erts_internal.beamfile_chunk(longer, ~c"Abcd") == :undefined
+    end
+
+    test "chunk with a negative size", %{beam: beam} do
+      <<start::binary-size(16), _byte, rest::binary>> = beam
+
+      assert :erts_internal.beamfile_chunk(<<start::binary, 255, rest::binary>>, ~c"Abcd") ==
+               :undefined
+    end
+
+    test "file of another kind", %{beam: beam} do
+      for index <- [0, 8] do
+        <<start::binary-size(^index), _byte, rest::binary>> = beam
+
+        assert :erts_internal.beamfile_chunk(<<start::binary, 88, rest::binary>>, ~c"Abcd") ==
+                 :undefined
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not a binary", %{beam: beam} do
+      for term <- [:abc, <<1::1, 0::1, 1::1>>, [beam]] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erts_internal, :beamfile_chunk, [term, ~c"Abcd"]}
+      end
+    end
+
+    test "raises ArgumentError if the chunk name is not a list of four bytes", %{beam: beam} do
+      for name <- [
+            :Abcd,
+            "Abcd",
+            ~c"Abc",
+            ~c"Abcde",
+            [65, 98, 99, 256],
+            [65, 98, 99, -1],
+            [65, 98, 99 | 100]
+          ] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erts_internal, :beamfile_chunk, [beam, name]}
+      end
+    end
+  end
+
+  describe "beamfile_module_md5/1" do
+    test "file with all the tables" do
+      assert md5_hex(%{}) == "a1da64bb3d53c743e8bd3521b3d30698"
+    end
+
+    test "file with only the required tables" do
+      assert md5_hex(%{"FunT" => nil, "LitT" => nil, "Line" => nil, "Type" => nil}) ==
+               "f28c2538c69269e3b7b5bf70789ff96f"
+    end
+
+    test "file with the optional tables that count" do
+      assert md5_hex(%{"StrT" => <<1, 2, 3>>, "Meta" => <<131, 106>>}) ==
+               "aff6f4d18006030627b625b58d58a509"
+    end
+
+    test "the order of the tables doesn't matter" do
+      beam = beam_file_with(%{})
+
+      reversed =
+        @beam_tables
+        |> Enum.reverse()
+        |> beam_file()
+
+      assert :erts_internal.beamfile_module_md5(reversed) ==
+               :erts_internal.beamfile_module_md5(beam)
+    end
+
+    test "ignores the hashes of the funs" do
+      assert md5_hex(%{"FunT" => ints([1, 2, 0, 1, 0, 0, 8])}) == md5_hex(%{})
+    end
+
+    test "ignores the lines, the types and other chunks" do
+      tables = %{
+        "Line" => nil,
+        "Type" => nil,
+        "Attr" => <<1>>,
+        "CInf" => <<2>>,
+        "Docs" => <<3>>
+      }
+
+      assert md5_hex(tables) == md5_hex(%{})
+    end
+
+    # The client-only test "doesn't change the given binary" has no counterpart here.
+
+    test "atom lengths in the compact format" do
+      atoms = ints([-2]) <> <<41, 44>> <> String.duplicate("x", 300) <> <<16, 109>>
+
+      assert md5_hex(%{"AtU8" => atoms}) == "454b4c59d57764ecddbae7ad659e4d95"
+
+      # The same length in its own two bytes
+      two_byte_atoms = ints([-2]) <> <<25, 1, 44>> <> String.duplicate("x", 300) <> <<16, 109>>
+
+      assert md5_hex(%{"AtU8" => two_byte_atoms}) == "a72e56a030320f499e9a9a563a842ea9"
+    end
+
+    test "indexes, arities and labels at their limits" do
+      tables = %{
+        "Code" => ints([16, 0, 0, -1, 1]) <> <<3>>,
+        "ImpT" => ints([2, 0, 0, 255, 2, 2, 0]),
+        "ExpT" => ints([1, 0, 255, 0]),
+        "FunT" => ints([1, 0, 0, 0x7FFFFFFF, 0, 0, 7])
+      }
+
+      assert md5_hex(tables) == "ce3d2d30f05e626a7acf9095bccb19f5"
+    end
+
+    test "compressed literals" do
+      literals =
+        ints([10]) <>
+          <<120, 156, 99, 96, 96, 96, 100, 96, 96, 96, 106, 206, 2, 0, 1, 135, 0, 241>>
+
+      assert md5_hex(%{"LitT" => literals}) == "cedf0a51180580015e6b18e147f0a05f"
+    end
+
+    test "line with a file index that's one too high" do
+      lines = ints([0, 0, 0, 1, 1]) <> <<34, 81, 0, 1, 120>>
+
+      assert md5_hex(%{"Line" => lines}) == md5_hex(%{})
+    end
+
+    test "the highest line of two bytes" do
+      lines = ints([0, 0, 0, 1, 0]) <> <<25, 127, 255>>
+
+      assert md5_hex(%{"Line" => lines}) == md5_hex(%{})
+    end
+
+    test "the highest line" do
+      lines = ints([0, 0, 0, 1, 0]) <> <<217, 7, 255, 255, 255, 255, 255, 255, 255>>
+
+      assert md5_hex(%{"Line" => lines}) == md5_hex(%{})
+    end
+
+    test "first type with a bound that leaves no integers" do
+      with_min = ints([3, 1]) <> <<0x1F, 255>> <> ints([0xF8000000, 0])
+      with_max = ints([3, 1]) <> <<0x2F, 255>> <> ints([0x07FFFFFF, -1])
+
+      assert md5_hex(%{"Type" => with_min}) == md5_hex(%{})
+      assert md5_hex(%{"Type" => with_max}) == md5_hex(%{})
+    end
+
+    test "types of version 4" do
+      assert md5_hex(%{"Type" => ints([4, 1]) <> <<0x1F, 255>>}) == md5_hex(%{})
+    end
+
+    test "lines and types of a version the BEAM doesn't read" do
+      assert md5_hex(%{"Line" => ints([1]), "Type" => ints([2])}) == md5_hex(%{})
+    end
+
+    test "types with bounds and units" do
+      types =
+        ints([3, 4, 0x0FFF1020]) <> <<0::64, 0x30, 0x28, 0::128, 0x40, 0x02, 7, 0, 1>>
+
+      assert md5_hex(%{"Type" => types}) == md5_hex(%{})
+    end
+
+    test "file without a required table" do
+      for name <- ["AtU8", "Code", "ImpT", "ExpT"] do
+        assert_bad(%{name => nil})
+        assert_bad(%{name => ""})
+      end
+    end
+
+    test "table cut before its end" do
+      for name <- ["AtU8", "ImpT", "ExpT", "FunT", "LitT", "Line", "Type"] do
+        {^name, table} = List.keyfind(@beam_tables, name, 0)
+
+        for size <- 1..(byte_size(table) - 1) do
+          assert_bad(%{name => binary_part(table, 0, size)})
+        end
+      end
+    end
+
+    for {description, name, table} <- [
+          {"code header that ends before its numbers", "Code", quote(do: ints([12, 0, 0, 2, 1]))},
+          {"code header longer than the table", "Code", quote(do: ints([100, 0, 0, 2, 1]))},
+          {"code header with a negative size", "Code", quote(do: ints([-1, 0, 0, 2, 1]))},
+          {"code of another version", "Code", quote(do: ints([16, 1, 0, 2, 1]))},
+          {"no atoms", "AtU8", quote(do: ints([0]))},
+          {"atom that isn't valid UTF-8", "AtU8", quote(do: ints([2]) <> <<1, 255, 1, 102>>)},
+          {"negative count of imports", "ImpT", quote(do: ints([-1]))},
+          {"import with a module index that's too high", "ImpT", quote(do: ints([1, 3, 2, 0]))},
+          {"import with a negative module index", "ImpT", quote(do: ints([1, -1, 2, 0]))},
+          {"import with a function index that's too high", "ImpT", quote(do: ints([1, 1, 3, 0]))},
+          {"import with an arity that's too high", "ImpT", quote(do: ints([1, 1, 2, 256]))},
+          {"import with a negative arity", "ImpT", quote(do: ints([1, 1, 2, -1]))},
+          {"negative count of exports", "ExpT", quote(do: ints([-1]))},
+          {"export with a function index that's too high", "ExpT", quote(do: ints([1, 3, 0, 1]))},
+          {"export with an arity that's too high", "ExpT", quote(do: ints([1, 2, 256, 1]))},
+          {"export with a negative label", "ExpT", quote(do: ints([1, 2, 0, -1]))},
+          {"negative count of funs", "FunT", quote(do: ints([-1]))},
+          {"fun with a function index that's too high", "FunT",
+           quote(do: ints([1, 3, 0, 1, 0, 0, 7]))},
+          {"fun without a label", "FunT", quote(do: ints([1, 2, 0, 0, 0, 0, 7]))},
+          {"fun with a label that's too high", "FunT", quote(do: ints([1, 2, 0, 2, 0, 0, 7]))},
+          {"bytes after the funs", "FunT", quote(do: ints([1, 2, 0, 1, 0, 0, 7, 0]))},
+          {"negative count of literals", "LitT", quote(do: ints([0, -1]))},
+          {"literal with a negative size", "LitT", quote(do: ints([0, 1, -1]) <> <<131, 106>>)},
+          {"empty literal", "LitT", quote(do: ints([0, 1, 0]))},
+          {"literal of another version of the format", "LitT",
+           quote(do: ints([0, 1, 2]) <> <<130, 106>>)},
+          {"negative count of lines", "Line", quote(do: ints([0, 0, 0, -1, 0]))},
+          {"negative count of files", "Line", quote(do: ints([0, 0, 0, 0, -1]))},
+          {"line with a wrong tag", "Line", quote(do: ints([0, 0, 0, 1, 0]) <> <<16>>)},
+          {"negative line", "Line", quote(do: ints([0, 0, 0, 1, 0]) <> <<25, 128, 0>>)},
+          {"line that's too high", "Line",
+           quote(do: ints([0, 0, 0, 1, 0]) <> <<217, 8, 0, 0, 0, 0, 0, 0, 0>>)},
+          {"line of more than 8 bytes", "Line",
+           quote(do: ints([0, 0, 0, 1, 0]) <> <<249, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5>>)},
+          {"line with a file index that's too high", "Line",
+           quote(do: ints([0, 0, 0, 1, 1]) <> <<50, 81, 0, 1, 120>>)},
+          {"file name that isn't valid UTF-8", "Line",
+           quote(do: ints([0, 0, 0, 0, 1]) <> <<0, 1, 255>>)},
+          {"no types", "Type", quote(do: ints([3, 0]))},
+          {"empty type", "Type", quote(do: ints([3, 1]) <> <<0, 0>>)},
+          {"first type that isn't any term", "Type", quote(do: ints([3, 1]) <> <<0, 1>>)},
+          {"first type with a lower bound that's too low", "Type",
+           quote(do: ints([3, 1]) <> <<0x1F, 255>> <> ints([0xF7FFFFFF, -1]))},
+          {"first type with an upper bound that's too high", "Type",
+           quote(do: ints([3, 1]) <> <<0x2F, 255>> <> ints([0x08000000, 0]))},
+          {"first type with both bounds", "Type",
+           quote(do: ints([3, 1]) <> <<0x3F, 255>> <> ints([0, 0, 0, 0]))},
+          {"lower bound of a type without numbers", "Type",
+           quote(do: ints([3, 2]) <> <<15, 255, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0>>)},
+          {"upper bound of a type without numbers", "Type",
+           quote(do: ints([3, 2]) <> <<15, 255, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0>>)},
+          {"unit of a type without bitstrings", "Type",
+           quote(do: ints([3, 2]) <> <<15, 255, 64, 1, 0>>)}
+        ] do
+      test "bad table: #{description}" do
+        assert_bad(%{unquote(name) => unquote(table)})
+      end
+    end
+
+    # OTP 28 has no record table, doesn't count the debug table and ignores types of version 4.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "record and debug tables" do
+        tables = %{"Recs" => ints([0, 0, 0]), "DbgB" => ints([1, 0, 0])}
+
+        assert md5_hex(tables) == "9c2a36596838fee604478f761fbcbcca"
+      end
+
+      test "record table of another version" do
+        assert_bad(%{"Recs" => ints([1, 0, 0])})
+      end
+
+      test "first type of version 4 that isn't any term" do
+        assert_bad(%{"Type" => ints([4, 1]) <> <<0x0F, 255>>})
+      end
+    end
+
+    test "raises ArgumentError if the argument is not a binary" do
+      for term <- [:abc, <<1::1, 0::1, 1::1>>, [beam_file_with(%{})]] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erts_internal, :beamfile_module_md5, [term]}
+      end
     end
   end
 

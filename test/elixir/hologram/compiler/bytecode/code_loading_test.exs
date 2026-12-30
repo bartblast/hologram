@@ -177,6 +177,75 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
     assert_runs_like_beam(source, calls, tmp_dir, opts)
   end
 
+  test "the functions that read a BEAM file run like on the BEAM", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(code_loading_test_beam_file).
+    -export([chunk/2, get_chunk/2, gunzip/1, md5/1, module_md5/1]).
+    chunk(Binary, Name) -> erts_internal:beamfile_chunk(Binary, Name).
+    get_chunk(Binary, Name) -> code:get_chunk(Binary, Name).
+    gunzip(Data) -> zlib:gunzip(Data).
+    md5(Binary) -> erts_internal:beamfile_module_md5(Binary).
+    module_md5(Binary) -> code:module_md5(Binary).
+    """
+
+    main = compile_erlang(source)
+    with_debug_info = compile_erlang(source, [:debug_info])
+    {:lists, lists, _path} = :code.get_object_code(:lists)
+    {Access, access, _path} = :code.get_object_code(Access)
+    {:code, code, _path} = :code.get_object_code(:code)
+
+    # OTP 28 doesn't count the debug table in the MD5.
+    with_debug_table =
+      if String.to_integer(System.otp_release()) >= 29,
+        do: [compile_erlang(source, [:beam_debug_info])],
+        else: []
+
+    files = [main, with_debug_info, lists, access] ++ with_debug_table
+
+    truncated =
+      for size <- [0, 4, 11, 12, 20, div(byte_size(main), 2), byte_size(main) - 1],
+          do: binary_part(main, 0, size)
+
+    non_binaries = [:abc, 1, [main], <<main::binary, 1::1>>]
+
+    # Starts like a gzip file, but is too short for one.
+    cut_gzip = binary_part(:zlib.gzip(main), 0, 19)
+
+    garbage = ["garbage that isn't a BEAM file", cut_gzip]
+    binaries = [main <> "abc" | files ++ truncated ++ garbage]
+    names = [~c"AtU8", ~c"Code", ~c"Dbgi", ~c"Type", ~c"Nope"]
+
+    calls =
+      for(binary <- binaries, function <- [:md5, :module_md5], do: {function, [binary]}) ++
+        for binary <- binaries,
+            function <- [:chunk, :get_chunk],
+            name <- names,
+            do: {function, [binary, name]}
+
+    error_calls =
+      for(term <- non_binaries, function <- [:md5, :module_md5], do: {function, [term]}) ++
+        for(
+          term <- non_binaries,
+          function <- [:chunk, :get_chunk],
+          do: {function, [term, ~c"Code"]}
+        ) ++
+        for(data <- ["", ["ab", 1], :abc, [256] | garbage], do: {:gunzip, [data]}) ++
+        for name <- [:Code, "Code", ~c"Cod", ~c"Codes", [67, 111, 100, 256], [67, 111, 100 | 101]],
+            function <- [:chunk, :get_chunk],
+            do: {function, [main, name]}
+
+    assert_runs_like_beam(source, calls ++ error_calls, tmp_dir, other_modules: [code])
+
+    # Client-only: the BEAM unpacks the file. code catches what gunzip/1 raises, but not this error.
+    gzipped = :zlib.gzip(main)
+    gzip_calls = [get_chunk: [gzipped, ~c"Code"], module_md5: [gzipped]]
+
+    for result <- run_js(main, gzip_calls, tmp_dir, other_modules: [code]) do
+      assert {:crash, message} = result
+      assert message =~ "Function :zlib.gunzip/1 is not yet ported for gzip data."
+    end
+  end
+
   test "purging old code and checking processes for it run like on the BEAM", %{tmp_dir: tmp_dir} do
     loaded =
       compile_erlang("""

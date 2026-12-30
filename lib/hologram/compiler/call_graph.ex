@@ -763,6 +763,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_debug, :_term_words, 2}, {:erlang, :_fun_identity, 1}},
     {{:erts_debug, :flat_size, 1}, {:erts_debug, :_term_words, 2}},
     {{:erts_debug, :size, 1}, {:erts_debug, :_term_words, 2}},
+    {{:erts_internal, :beamfile_chunk, 2}, {:erts_internal, :_beam_chunks, 1}},
+    {{:erts_internal, :beamfile_module_md5, 1}, {:erlang, :md5, 1}},
+    {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_beam_chunks, 1}},
+    {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_has_valid_beam_tables, 1}},
     {{:erts_internal, :check_process_code, 3}, {:erlang, :self, 0}},
     {{:erts_internal, :check_process_code, 3}, {:erts_internal, :check_process_code, 1}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_atomic, 3}},
@@ -933,7 +937,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 2}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
-    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}}
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}},
+    {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}}
   ]
 
   # The private port that explains why a call of a function of :io that takes a format failed. The

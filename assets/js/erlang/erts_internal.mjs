@@ -12,6 +12,290 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erts_Internal = {
+  // The chunks of a BEAM file as Uint8Array views on the binary's bytes, in a Map keyed by their
+  // four-character names, or null when the binary isn't a well-formed BEAM file. The last of the
+  // chunks with the same name wins. Bytes after the end that the header gives are ignored.
+  // Start _beam_chunks/1
+  "_beam_chunks/1": (binary) => {
+    const bytes = Bitstring.toBytes(binary);
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    const nameAt = (offset) =>
+      String.fromCharCode(...bytes.subarray(offset, offset + 4));
+
+    if (bytes.length < 12 || nameAt(0) !== "FOR1" || nameAt(8) !== "BEAM") {
+      return null;
+    }
+
+    const end = 8 + view.getInt32(4);
+
+    if (end > bytes.length) {
+      return null;
+    }
+
+    const chunks = new Map();
+    let offset = 12;
+
+    while (offset < end) {
+      const start = offset + 8;
+
+      if (start > end) {
+        return null;
+      }
+
+      const size = view.getInt32(offset + 4);
+      const name = nameAt(offset);
+
+      // Chunks are padded to 4 bytes, the last one too.
+      offset = start + Math.ceil(size / 4) * 4;
+
+      if (size < 0 || offset > end) {
+        return null;
+      }
+
+      chunks.set(name, bytes.subarray(start, start + size));
+    }
+
+    return chunks;
+  },
+  // End _beam_chunks/1
+  // Deps: []
+
+  // Whether the BEAM would accept the tables in the given chunks of a BEAM file. The terms in the
+  // literal table aren't decoded, and the entries of the debug and the record table aren't read,
+  // since that would bring the external term decoder and an instruction reader to the page.
+  // Start _has_valid_beam_tables/1
+  "_has_valid_beam_tables/1": (chunks) => {
+    const TAG_I = 1;
+    const TAG_A = 2;
+
+    // Reading past the end of a table throws a RangeError, like DataView does.
+    const check = (condition) => {
+      if (!condition) {
+        throw new RangeError();
+      }
+    };
+
+    const openTable = (name) => {
+      const bytes = chunks.get(name) ?? new Uint8Array(0);
+
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength,
+      );
+
+      let offset = 0;
+
+      const table = {
+        isEmpty: bytes.length === 0,
+        view,
+
+        readBytes(size) {
+          check(size >= 0 && offset + size <= bytes.length);
+          offset += size;
+
+          return bytes.subarray(offset - size, offset);
+        },
+
+        readByte: () => view.getUint8(offset++),
+
+        readInt() {
+          offset += 4;
+          return view.getInt32(offset - 4);
+        },
+
+        // A number in the compact format of the code chunk, with its tag. No table allows a negative
+        // number, or one of 2^59 or more.
+        readTagged() {
+          const first = table.readByte();
+          const tag = first & 7;
+
+          if ((first & 8) === 0) {
+            return {tag, number: first >> 4};
+          }
+
+          if ((first & 16) === 0) {
+            return {tag, number: ((first >> 5) << 8) | table.readByte()};
+          }
+
+          const size = (first >> 5) + 2;
+          const digits = table.readBytes(size);
+
+          check(
+            size < 8
+              ? tag !== TAG_I || digits[0] < 128
+              : size === 8 && digits[0] < 8,
+          );
+
+          return {
+            tag,
+            number: digits.reduce((value, digit) => value * 256 + digit, 0),
+          };
+        },
+
+        readText(size) {
+          check(Bitstring.isText(Bitstring.fromBytes(table.readBytes(size))));
+        },
+      };
+
+      return table;
+    };
+
+    const readTables = () => {
+      const code = openTable("Code");
+      const header = code.readBytes(code.readInt());
+      check(header.length >= 16 && code.view.getInt32(4) === 0);
+
+      // Unsigned, as the BEAM compares it with labels
+      const labelCount = code.view.getUint32(12);
+
+      const atoms = openTable("AtU8");
+      const signedAtomCount = atoms.readInt();
+      const atomCount = Math.abs(signedAtomCount);
+      check(atomCount > 0);
+
+      // A negative count says that the lengths are in the compact format.
+      for (let i = 0; i < atomCount; ++i) {
+        atoms.readText(
+          signedAtomCount < 0 ? atoms.readTagged().number : atoms.readByte(),
+        );
+      }
+
+      // Index 0 stands for the empty list.
+      const checkAtom = (index) => check(index >= 0 && index <= atomCount);
+      const checkArity = (arity) => check(arity >= 0 && arity <= 255);
+
+      const readEntries = (table, readEntry) => {
+        const count = table.readInt();
+        check(count >= 0);
+
+        for (let i = 0; i < count; ++i) {
+          readEntry(table);
+        }
+      };
+
+      readEntries(openTable("ImpT"), (imports) => {
+        checkAtom(imports.readInt());
+        checkAtom(imports.readInt());
+        checkArity(imports.readInt());
+      });
+
+      readEntries(openTable("ExpT"), (exports) => {
+        checkAtom(exports.readInt());
+        checkArity(exports.readInt());
+        check(exports.readInt() >= 0);
+      });
+
+      const funs = openTable("FunT");
+
+      if (!funs.isEmpty) {
+        readEntries(funs, () => {
+          checkAtom(funs.readInt());
+          funs.readInt();
+          const label = funs.readInt();
+          check(label > 0 && label < labelCount);
+          funs.readBytes(12);
+        });
+      }
+
+      const literals = openTable("LitT");
+
+      // A size other than 0 says that the table is compressed, as before OTP 28.
+      if (!literals.isEmpty && literals.readInt() === 0) {
+        readEntries(literals, () => {
+          check(literals.readBytes(literals.readInt())[0] === 131);
+        });
+      }
+
+      const lines = openTable("Line");
+
+      if (!lines.isEmpty && lines.readInt() === 0) {
+        lines.readBytes(8);
+        const itemCount = lines.readInt();
+        const nameCount = lines.readInt();
+        check(itemCount >= 0 && nameCount >= 0);
+
+        for (let i = 0; i < itemCount;) {
+          const {tag, number} = lines.readTagged();
+
+          // The BEAM lets a file's index be one too high.
+          check(tag === TAG_I || (tag === TAG_A && number <= nameCount + 1));
+
+          if (tag === TAG_I) {
+            ++i;
+          }
+        }
+
+        for (let i = 0; i < nameCount; ++i) {
+          lines.readText((lines.readByte() << 8) | lines.readByte());
+        }
+      }
+
+      const types = openTable("Type");
+      const typesVersion = types.isEmpty ? null : types.readInt();
+
+      if (typesVersion === 3 || typesVersion === 4) {
+        const typeCount = types.readInt();
+        check(typeCount > 0);
+
+        for (let i = 0; i < typeCount; ++i) {
+          let high = types.readByte();
+
+          // Version 3 has no bit for native records.
+          if (typesVersion === 3) {
+            const union = high & 0x0f;
+            high = ((high << 1) & 0xe0) | (union === 0x0f ? 0x1f : union);
+          }
+
+          const flags = (high << 8) | types.readByte();
+          const hasMin = (flags & 0x2000) !== 0;
+          const hasMax = (flags & 0x4000) !== 0;
+          const hasUnit = (flags & 0x8000) !== 0;
+
+          // Only floats and integers have bounds, and only bitstrings a unit.
+          check(
+            flags !== 0 &&
+              (!(hasMin || hasMax) || (flags & 0x28) !== 0) &&
+              (!hasUnit || (flags & 2) !== 0),
+          );
+
+          const bound = () => {
+            const high = types.readInt();
+            return (BigInt(high) << 32n) | BigInt(types.readInt() >>> 0);
+          };
+
+          const min = hasMin ? bound() : 2n ** 59n;
+          const max = hasMax ? bound() : -(2n ** 59n) - 1n;
+
+          if (hasUnit) {
+            types.readByte();
+          }
+
+          // The first type must be the one of any term.
+          check(i > 0 || ((flags & 0x1fff) === 0x1fff && min > max));
+        }
+      }
+
+      const records = openTable("Recs");
+      check(records.isEmpty || records.readInt() === 0);
+    };
+
+    try {
+      readTables();
+      return true;
+    } catch (error) {
+      if (error instanceof RangeError) {
+        return false;
+      }
+
+      throw error;
+    }
+  },
+  // End _has_valid_beam_tables/1
+  // Deps: []
+
   // Start atomics_new/2
   "atomics_new/2": (size, opts) => {
     const raise = (reason) =>
@@ -59,6 +343,96 @@ const Erlang_Erts_Internal = {
   },
   // End atomics_new/2
   // Deps: []
+
+  // Start beamfile_chunk/2
+  "beamfile_chunk/2": (binary, name) => {
+    const nameBytes =
+      Type.isProperList(name) && Type.listLength(name) === 4
+        ? Type.listToArray(name)
+        : null;
+
+    const isName =
+      nameBytes !== null &&
+      nameBytes.every(
+        (byte) => Type.isInteger(byte) && byte >= 0 && byte <= 255,
+      );
+
+    if (!isName || !Type.isBinary(binary)) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "beamfile_chunk", [
+        binary,
+        name,
+      ]);
+    }
+
+    const chunk = Erlang_Erts_Internal["_beam_chunks/1"](binary)?.get(
+      String.fromCharCode(...nameBytes),
+    );
+
+    return chunk?.length > 0
+      ? Bitstring.fromBytes(chunk)
+      : Type.atom("undefined");
+  },
+  // End beamfile_chunk/2
+  // Deps: [:erts_internal._beam_chunks/1]
+
+  // Start beamfile_module_md5/1
+  "beamfile_module_md5/1": (binary) => {
+    if (!Type.isBinary(binary)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "beamfile_module_md5",
+        [binary],
+      );
+    }
+
+    const chunks = Erlang_Erts_Internal["_beam_chunks/1"](binary);
+
+    if (
+      chunks === null ||
+      !Erlang_Erts_Internal["_has_valid_beam_tables/1"](chunks)
+    ) {
+      return Type.atom("undefined");
+    }
+
+    // The last 4 of the 24 bytes of each fun hold a part of this MD5, filled in after it was
+    // computed, so they count as zeros.
+    if (chunks.get("FunT")?.length > 0) {
+      const funs = chunks.get("FunT").slice();
+
+      if (funs.length % 24 !== 4) {
+        return Type.atom("undefined");
+      }
+
+      for (let end = 28; end <= funs.length; end += 24) {
+        funs.fill(0, end - 4, end);
+      }
+
+      chunks.set("FunT", funs);
+    }
+
+    // OTP 28 doesn't count the last two.
+    const hashedChunks = [
+      "AtU8",
+      "Code",
+      "StrT",
+      "ImpT",
+      "ExpT",
+      "FunT",
+      "LitT",
+      "Meta",
+      "Recs",
+      "DbgB",
+    ].filter((name) => chunks.has(name));
+
+    return Erlang["md5/1"](
+      Type.list(
+        hashedChunks.map((name) => Bitstring.fromBytes(chunks.get(name))),
+      ),
+    );
+  },
+  // End beamfile_module_md5/1
+  // Deps: [:erlang.md5/1, :erts_internal._beam_chunks/1, :erts_internal._has_valid_beam_tables/1]
 
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {

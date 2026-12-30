@@ -9480,7 +9480,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       for info <- [cache_state().runtime.bundle_info, runtime_atoms_info] do
         refute File.read!(info.static_bundle_path) =~
-                 ~r/check_old_code|check_process_code|delete_module|module_loaded|purge/
+                 ~r/beamfile|check_old_code|check_process_code|delete_module|module_loaded|purge/
       end
 
       # The scheduler compares exit reasons with "kill", so only the list can be checked for it.

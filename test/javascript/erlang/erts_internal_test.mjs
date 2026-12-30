@@ -40,6 +40,51 @@ describe("Erlang_Erts_Internal", () => {
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
 
+  // The numbers as big-endian 32-bit integers.
+  const ints = (...values) =>
+    values.flatMap((value) => [
+      (value >>> 24) & 255,
+      (value >>> 16) & 255,
+      (value >>> 8) & 255,
+      value & 255,
+    ]);
+
+  // A small BEAM file made of the given chunks, as [name, bytes] pairs.
+  const beamFile = (chunks) => {
+    const body = chunks.flatMap(([name, bytes]) => [
+      ...Buffer.from(name),
+      ...ints(bytes.length),
+      ...bytes,
+      ...new Array((4 - (bytes.length % 4)) % 4).fill(0),
+    ]);
+
+    return Bitstring.fromBytes([
+      ...Buffer.from("FOR1"),
+      ...ints(body.length + 4),
+      ...Buffer.from("BEAM"),
+      ...body,
+    ]);
+  };
+
+  const beamTables = {
+    AtU8: [...ints(2), 1, 109, 1, 102],
+    Code: [...ints(16, 0, 0, 2, 1), 3],
+    ImpT: ints(1, 1, 2, 0),
+    ExpT: ints(1, 2, 0, 1),
+    FunT: ints(1, 2, 0, 1, 0, 0, 7),
+    LitT: [...ints(0, 1, 2), 131, 106],
+    Line: [...ints(0, 0, 0, 1, 1), 18, 81, 0, 1, 120],
+    Type: [...ints(3, 1), 15, 255],
+  };
+
+  // The small BEAM file with some of its chunks replaced, or left out when null is given.
+  const beamFileWith = (tables) =>
+    beamFile(
+      Object.entries({...beamTables, ...tables}).filter(
+        ([_name, bytes]) => bytes !== null,
+      ),
+    );
+
   describe("atomics_new/2", () => {
     const atomicsNew = Erlang_Erts_Internal["atomics_new/2"];
     const info = Erlang_Atomics["info/1"];
@@ -137,6 +182,506 @@ describe("Erlang_Erts_Internal", () => {
           ]),
         },
       ]);
+    });
+  });
+
+  describe("beamfile_chunk/2", () => {
+    const beamfileChunk = Erlang_Erts_Internal["beamfile_chunk/2"];
+    const undefinedAtom = Type.atom("undefined");
+
+    const file = beamFile([
+      ["Abcd", [1, 2, 3, 4, 5]],
+      ["Efgh", []],
+      ["Ijkl", [6]],
+    ]);
+
+    const bytesOf = (bitstring) => [...Bitstring.toBytes(bitstring)];
+
+    it("chunk of the file", () => {
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(file, Type.charlist("Abcd"))),
+        [1, 2, 3, 4, 5],
+      );
+    });
+
+    it("last chunk of the file", () => {
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(file, Type.charlist("Ijkl"))),
+        [6],
+      );
+    });
+
+    it("the last one of the chunks with the same name", () => {
+      const twice = beamFile([
+        ["Abcd", [1]],
+        ["Abcd", [2]],
+      ]);
+
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(twice, Type.charlist("Abcd"))),
+        [2],
+      );
+    });
+
+    it("missing chunk", () => {
+      assert.deepStrictEqual(
+        beamfileChunk(file, Type.charlist("Nope")),
+        undefinedAtom,
+      );
+    });
+
+    it("empty chunk", () => {
+      assert.deepStrictEqual(
+        beamfileChunk(file, Type.charlist("Efgh")),
+        undefinedAtom,
+      );
+    });
+
+    it("ignores bytes after the end of the file", () => {
+      const longer = Bitstring.fromBytes([...bytesOf(file), 1, 2, 3]);
+
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(longer, Type.charlist("Ijkl"))),
+        [6],
+      );
+    });
+
+    it("file whose bytes aren't aligned", () => {
+      const bits = Bitstring.fromSegments([
+        Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.integer(1),
+        }),
+        Type.bitstringSegment(file, {type: "binary"}),
+      ]);
+
+      const unaligned = Bitstring.takeChunk(
+        bits,
+        1,
+        Bitstring.calculateBitCount(file),
+      );
+
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(unaligned, Type.charlist("Abcd"))),
+        [1, 2, 3, 4, 5],
+      );
+    });
+
+    it("file cut at any point", () => {
+      const bytes = bytesOf(file);
+
+      for (let size = 0; size < bytes.length; ++size) {
+        assert.deepStrictEqual(
+          beamfileChunk(
+            Bitstring.fromBytes(bytes.slice(0, size)),
+            Type.charlist("Abcd"),
+          ),
+          undefinedAtom,
+        );
+      }
+    });
+
+    it("chunk without its padding", () => {
+      const bytes = bytesOf(file).slice(0, -3);
+      bytes[7] -= 3;
+
+      assert.deepStrictEqual(
+        beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+        undefinedAtom,
+      );
+    });
+
+    it("chunk header cut by the end of the file", () => {
+      const bytes = [...bytesOf(file), 0, 0, 0, 0];
+      bytes[7] += 4;
+
+      assert.deepStrictEqual(
+        beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+        undefinedAtom,
+      );
+    });
+
+    it("chunk with a negative size", () => {
+      const bytes = bytesOf(file);
+      bytes[16] = 255;
+
+      assert.deepStrictEqual(
+        beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+        undefinedAtom,
+      );
+    });
+
+    it("file of another kind", () => {
+      for (const index of [0, 8]) {
+        const bytes = bytesOf(file);
+        bytes[index] = 88;
+
+        assert.deepStrictEqual(
+          beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+          undefinedAtom,
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not a binary", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([file]),
+      ]) {
+        assertBoxedError(
+          () => beamfileChunk(term, Type.charlist("Abcd")),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises ArgumentError if the chunk name is not a list of four bytes", () => {
+      for (const name of [
+        Type.atom("Abcd"),
+        Type.bitstring("Abcd"),
+        Type.charlist("Abc"),
+        Type.charlist("Abcde"),
+        Type.list([65, 98, 99, 256].map((byte) => Type.integer(byte))),
+        Type.list([65, 98, 99, -1].map((byte) => Type.integer(byte))),
+        Type.improperList([65, 98, 99, 100].map((byte) => Type.integer(byte))),
+      ]) {
+        assertBoxedError(
+          () => beamfileChunk(file, name),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+  });
+
+  describe("beamfile_module_md5/1", () => {
+    const beamfileModuleMd5 = Erlang_Erts_Internal["beamfile_module_md5/1"];
+
+    const md5Hex = (tables) =>
+      Buffer.from(
+        Bitstring.toBytes(beamfileModuleMd5(beamFileWith(tables))),
+      ).toString("hex");
+
+    const assertBad = (tables) =>
+      assert.deepStrictEqual(
+        beamfileModuleMd5(beamFileWith(tables)),
+        Type.atom("undefined"),
+      );
+
+    it("file with all the tables", () => {
+      assert.equal(md5Hex({}), "a1da64bb3d53c743e8bd3521b3d30698");
+    });
+
+    it("file with only the required tables", () => {
+      assert.equal(
+        md5Hex({FunT: null, LitT: null, Line: null, Type: null}),
+        "f28c2538c69269e3b7b5bf70789ff96f",
+      );
+    });
+
+    it("file with the optional tables that count", () => {
+      assert.equal(
+        md5Hex({StrT: [1, 2, 3], Meta: [131, 106]}),
+        "aff6f4d18006030627b625b58d58a509",
+      );
+    });
+
+    it("the order of the tables doesn't matter", () => {
+      const reversed = beamFile(Object.entries(beamTables).reverse());
+
+      assert.deepStrictEqual(
+        beamfileModuleMd5(reversed),
+        beamfileModuleMd5(beamFileWith({})),
+      );
+    });
+
+    it("ignores the hashes of the funs", () => {
+      assert.equal(md5Hex({FunT: ints(1, 2, 0, 1, 0, 0, 8)}), md5Hex({}));
+    });
+
+    it("ignores the lines, the types and other chunks", () => {
+      assert.equal(
+        md5Hex({Line: null, Type: null, Attr: [1], CInf: [2], Docs: [3]}),
+        md5Hex({}),
+      );
+    });
+
+    it("doesn't change the given binary", () => {
+      const file = beamFileWith({});
+      const bytes = [...Bitstring.toBytes(file)];
+      beamfileModuleMd5(file);
+
+      assert.deepStrictEqual([...Bitstring.toBytes(file)], bytes);
+    });
+
+    it("atom lengths in the compact format", () => {
+      assert.equal(
+        md5Hex({
+          AtU8: [...ints(-2), 41, 44, ...new Array(300).fill(120), 16, 109],
+        }),
+        "454b4c59d57764ecddbae7ad659e4d95",
+      );
+
+      // The same length in its own two bytes
+      assert.equal(
+        md5Hex({
+          AtU8: [...ints(-2), 25, 1, 44, ...new Array(300).fill(120), 16, 109],
+        }),
+        "a72e56a030320f499e9a9a563a842ea9",
+      );
+    });
+
+    it("indexes, arities and labels at their limits", () => {
+      assert.equal(
+        md5Hex({
+          Code: [...ints(16, 0, 0, -1, 1), 3],
+          ImpT: ints(2, 0, 0, 255, 2, 2, 0),
+          ExpT: ints(1, 0, 255, 0),
+          FunT: ints(1, 0, 0, 0x7fffffff, 0, 0, 7),
+        }),
+        "ce3d2d30f05e626a7acf9095bccb19f5",
+      );
+    });
+
+    it("compressed literals", () => {
+      assert.equal(
+        md5Hex({
+          LitT: [
+            ...ints(10),
+            120,
+            156,
+            99,
+            96,
+            96,
+            96,
+            100,
+            96,
+            96,
+            96,
+            106,
+            206,
+            2,
+            0,
+            1,
+            135,
+            0,
+            241,
+          ],
+        }),
+        "cedf0a51180580015e6b18e147f0a05f",
+      );
+    });
+
+    it("line with a file index that's one too high", () => {
+      const lines = [...ints(0, 0, 0, 1, 1), 34, 81, 0, 1, 120];
+
+      assert.equal(md5Hex({Line: lines}), md5Hex({}));
+    });
+
+    it("the highest line of two bytes", () => {
+      const lines = [...ints(0, 0, 0, 1, 0), 25, 127, 255];
+
+      assert.equal(md5Hex({Line: lines}), md5Hex({}));
+    });
+
+    it("the highest line", () => {
+      const lines = [
+        ...ints(0, 0, 0, 1, 0),
+        ...[217, 7, 255, 255, 255, 255, 255, 255, 255],
+      ];
+
+      assert.equal(md5Hex({Line: lines}), md5Hex({}));
+    });
+
+    it("first type with a bound that leaves no integers", () => {
+      const withMin = [...ints(3, 1), 0x1f, 255, ...ints(0xf8000000, 0)];
+      const withMax = [...ints(3, 1), 0x2f, 255, ...ints(0x07ffffff, -1)];
+
+      assert.equal(md5Hex({Type: withMin}), md5Hex({}));
+      assert.equal(md5Hex({Type: withMax}), md5Hex({}));
+    });
+
+    it("types of version 4", () => {
+      assert.equal(md5Hex({Type: [...ints(4, 1), 0x1f, 255]}), md5Hex({}));
+    });
+
+    it("lines and types of a version the BEAM doesn't read", () => {
+      assert.equal(md5Hex({Line: ints(1), Type: ints(2)}), md5Hex({}));
+    });
+
+    it("types with bounds and units", () => {
+      const types = [
+        ...ints(3, 4, 0x0fff1020),
+        ...new Array(8).fill(0),
+        ...[0x30, 0x28],
+        ...new Array(16).fill(0),
+        ...[0x40, 0x02, 7, 0, 1],
+      ];
+
+      assert.equal(md5Hex({Type: types}), md5Hex({}));
+    });
+
+    it("file without a required table", () => {
+      for (const name of ["AtU8", "Code", "ImpT", "ExpT"]) {
+        assertBad({[name]: null});
+        assertBad({[name]: []});
+      }
+    });
+
+    it("table cut before its end", () => {
+      for (const name of [
+        "AtU8",
+        "ImpT",
+        "ExpT",
+        "FunT",
+        "LitT",
+        "Line",
+        "Type",
+      ]) {
+        for (let size = 1; size < beamTables[name].length; ++size) {
+          assertBad({[name]: beamTables[name].slice(0, size)});
+        }
+      }
+    });
+
+    for (const [description, name, table] of [
+      [
+        "code header that ends before its numbers",
+        "Code",
+        ints(12, 0, 0, 2, 1),
+      ],
+      ["code header longer than the table", "Code", ints(100, 0, 0, 2, 1)],
+      ["code header with a negative size", "Code", ints(-1, 0, 0, 2, 1)],
+      ["code of another version", "Code", ints(16, 1, 0, 2, 1)],
+      ["no atoms", "AtU8", ints(0)],
+      ["atom that isn't valid UTF-8", "AtU8", [...ints(2), 1, 255, 1, 102]],
+      ["negative count of imports", "ImpT", ints(-1)],
+      ["import with a module index that's too high", "ImpT", ints(1, 3, 2, 0)],
+      ["import with a negative module index", "ImpT", ints(1, -1, 2, 0)],
+      [
+        "import with a function index that's too high",
+        "ImpT",
+        ints(1, 1, 3, 0),
+      ],
+      ["import with an arity that's too high", "ImpT", ints(1, 1, 2, 256)],
+      ["import with a negative arity", "ImpT", ints(1, 1, 2, -1)],
+      ["negative count of exports", "ExpT", ints(-1)],
+      [
+        "export with a function index that's too high",
+        "ExpT",
+        ints(1, 3, 0, 1),
+      ],
+      ["export with an arity that's too high", "ExpT", ints(1, 2, 256, 1)],
+      ["export with a negative label", "ExpT", ints(1, 2, 0, -1)],
+      ["negative count of funs", "FunT", ints(-1)],
+      [
+        "fun with a function index that's too high",
+        "FunT",
+        ints(1, 3, 0, 1, 0, 0, 7),
+      ],
+      ["fun without a label", "FunT", ints(1, 2, 0, 0, 0, 0, 7)],
+      ["fun with a label that's too high", "FunT", ints(1, 2, 0, 2, 0, 0, 7)],
+      ["bytes after the funs", "FunT", ints(1, 2, 0, 1, 0, 0, 7, 0)],
+      ["negative count of literals", "LitT", ints(0, -1)],
+      ["literal with a negative size", "LitT", [...ints(0, 1, -1), 131, 106]],
+      ["empty literal", "LitT", ints(0, 1, 0)],
+      [
+        "literal of another version of the format",
+        "LitT",
+        [...ints(0, 1, 2), 130, 106],
+      ],
+      ["negative count of lines", "Line", ints(0, 0, 0, -1, 0)],
+      ["negative count of files", "Line", ints(0, 0, 0, 0, -1)],
+      ["line with a wrong tag", "Line", [...ints(0, 0, 0, 1, 0), 16]],
+      ["negative line", "Line", [...ints(0, 0, 0, 1, 0), 25, 128, 0]],
+      [
+        "line that's too high",
+        "Line",
+        [...ints(0, 0, 0, 1, 0), 217, 8, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      [
+        "line of more than 8 bytes",
+        "Line",
+        [...ints(0, 0, 0, 1, 0), 249, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+      ],
+      [
+        "line with a file index that's too high",
+        "Line",
+        [...ints(0, 0, 0, 1, 1), 50, 81, 0, 1, 120],
+      ],
+      [
+        "file name that isn't valid UTF-8",
+        "Line",
+        [...ints(0, 0, 0, 0, 1), 0, 1, 255],
+      ],
+      ["no types", "Type", ints(3, 0)],
+      ["empty type", "Type", [...ints(3, 1), 0, 0]],
+      ["first type that isn't any term", "Type", [...ints(3, 1), 0, 1]],
+      [
+        "first type with a lower bound that's too low",
+        "Type",
+        [...ints(3, 1), 0x1f, 255, ...ints(0xf7ffffff, -1)],
+      ],
+      [
+        "first type with an upper bound that's too high",
+        "Type",
+        [...ints(3, 1), 0x2f, 255, ...ints(0x08000000, 0)],
+      ],
+      [
+        "first type with both bounds",
+        "Type",
+        [...ints(3, 1), 0x3f, 255, ...ints(0, 0, 0, 0)],
+      ],
+      [
+        "lower bound of a type without numbers",
+        "Type",
+        [...ints(3, 2), 15, 255, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      [
+        "upper bound of a type without numbers",
+        "Type",
+        [...ints(3, 2), 15, 255, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      [
+        "unit of a type without bitstrings",
+        "Type",
+        [...ints(3, 2), 15, 255, 64, 1, 0],
+      ],
+    ]) {
+      it(`bad table: ${description}`, () => {
+        assertBad({[name]: table});
+      });
+    }
+
+    it("record and debug tables", () => {
+      assert.equal(
+        md5Hex({Recs: ints(0, 0, 0), DbgB: ints(1, 0, 0)}),
+        "9c2a36596838fee604478f761fbcbcca",
+      );
+    });
+
+    it("record table of another version", () => {
+      assertBad({Recs: ints(1, 0, 0)});
+    });
+
+    it("first type of version 4 that isn't any term", () => {
+      assertBad({Type: [...ints(4, 1), 0x0f, 255]});
+    });
+
+    it("raises ArgumentError if the argument is not a binary", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([beamFileWith({})]),
+      ]) {
+        assertBoxedError(
+          () => beamfileModuleMd5(term),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
   });
 
