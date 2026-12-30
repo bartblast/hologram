@@ -620,14 +620,15 @@ describe("HologramBoxedError", () => {
           [Type.atom("a"), Type.integer(1)],
         ]);
 
-        // Normalized to a KeyError with the struct as its term.
+        // Normalized to a CaseClauseError with the struct as its term. Its other keys print in the same
+        // order with every Elixir version, unlike the ones of a KeyError.
         const error = new HologramBoxedError(
-          Type.tuple([Type.atom("badkey"), Type.atom("b"), struct]),
+          Type.tuple([Type.atom("case_clause"), struct]),
         );
 
         assert.equal(
           boxedErrorMessage(error),
-          "(KeyError) %{__struct__: KeyError, __exception__: true, term: %{__struct__: MyApp.Faulty, a: 1}, message: nil, key: :b} (message derivation failed: my fault)",
+          "(CaseClauseError) %{__struct__: CaseClauseError, __exception__: true, term: %{__struct__: MyApp.Faulty, a: 1}} (message derivation failed: my fault)",
         );
       } finally {
         undefineInspectFixture();

@@ -7631,11 +7631,14 @@ defmodule Hologram.CompilerTest do
       assert defined_erlang_functions(js, Module22) == ["my_fun/0"]
       assert "map/2" in defined_erlang_functions(js, :lists)
 
-      assert String.ends_with?(js, """
-             ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
-             ErrorPorts.define();
-             };\
-             """)
+      expected_end =
+        normalize_newlines("""
+        ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+        ErrorPorts.define();
+        };\
+        """)
+
+      assert String.ends_with?(js, expected_end)
     end
 
     # The runtime can run it as an inline script too.
