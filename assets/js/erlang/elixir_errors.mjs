@@ -9,6 +9,14 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Elixir_Errors = {
+  // Ported because the compiled version opens the file, which the client can't do, so it would raise
+  // an error in place of printing the one in the evaluated code. nil is what the compiled version
+  // returns for a file it can't open. The server also prints the source line when it can read the file.
+  // Start get_file_line/2
+  "get_file_line/2": (_file, _lineNumber) => Type.nil(),
+  // End get_file_line/2
+  // Deps: []
+
   // Ported because the compiled version takes the tail of a stacktrace, which is empty with client
   // stacktraces off, so it would raise badarg in place of every compile and syntax error.
   // Start raise/3

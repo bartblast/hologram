@@ -29,8 +29,7 @@ defmodule Hologram.Conformance.Elixir.Calendar.DateTimeTest do
            :"doctest DateTime.truncate/2 (87)",
            :"doctest DateTime.truncate/2 (88)",
            :"test inspect/1"
-         ]},
-        {"evaluates code, which the client can't do yet (#2330)", [:"test sigil_U"]}
+         ]}
       ]
     )
   end

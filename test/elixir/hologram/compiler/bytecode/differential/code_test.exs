@@ -25,6 +25,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
     {Code, :eval_quoted_with_env, 3},
     {Code, :eval_string, 1},
     {Code, :eval_string, 2},
+    {Code, :eval_string, 3},
     {CompileError, :message, 1},
     {Exception, :normalize, 3},
     {Regex, :match?, 2},
@@ -33,7 +34,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
 
   @source """
   -module(code_test_eval).
-  -export([printed/0, quoted/1, quoted_with_env/2, regex/2, string/1, string/2]).
+  -export([printed/0, quoted/1, quoted_with_env/2, regex/2, string/1, string/2, string/3]).
   printed() -> bytecode_runner_js:printed().
   quoted(Quoted) -> result(fun() -> 'Elixir.Code':eval_quoted(Quoted) end).
   quoted_with_env(Quoted, Binding) ->
@@ -49,6 +50,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
     end).
   string(Code) -> result(fun() -> 'Elixir.Code':eval_string(Code) end).
   string(Code, Binding) -> result(fun() -> 'Elixir.Code':eval_string(Code, Binding) end).
+  string(Code, Binding, OptsOrEnv) ->
+    result(fun() -> 'Elixir.Code':eval_string(Code, Binding, OptsOrEnv) end).
   result(Fun) ->
     try Fun()
     catch error:Reason:Stacktrace ->
@@ -241,6 +244,27 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
 
     assert {{:ok, {UndefinedFunctionError, "function Foo.bar/0 is undefined" <> _rest}}, ""} =
              List.last(results)
+  end
+
+  # The file doesn't exist on the server either, so the BEAM doesn't print the source line, which the
+  # client can't read.
+  test "code with errors and warnings that has a file name", context do
+    opts = [file: "typed.ex", line: 7]
+
+    calls = [
+      string: ["y + 1", [x: 3], opts],
+      string: ["x; 2", [x: 3], opts],
+      string: ["y + 1", [x: 3], %{__ENV__ | file: "typed.ex", line: 7}]
+    ]
+
+    assert [
+             {{:ok, {CompileError, _opts_message}},
+              "error: undefined variable \"y\"" <> opts_rest},
+             {{:ok, {2, [x: 3]}}, "warning: " <> warning_rest},
+             {{:ok, {CompileError, _env_message}}, "error: undefined variable \"y\"" <> env_rest}
+           ] = assert_evaluates_like_beam(calls, context)
+
+    for text <- [opts_rest, warning_rest, env_rest], do: assert(text =~ "typed.ex:7")
   end
 
   # Client stacktraces are off in the other tests.

@@ -7,8 +7,9 @@ defmodule Hologram.Conformance.Elixir.RegexTest do
     {"defines a module, which waits for a message, and a case can't do that until it runs " <>
        "in its own process (#2996), and past that loads the module's code, which the client " <>
        "can't do yet either (#2318)", [:"test module attribute"]},
-    {"evaluates code, which the client can't do yet (#2330), and the code defines a module, " <>
-       "which it can't do yet either (#2318)", [:"test module attribute in match context"]}
+    {"evaluates code that defines a module, which the client can't do yet (#2318), and which waits for " <>
+       "a message first, and a case can't do that until it runs in its own process (#2996)",
+     [:"test module attribute in match context"]}
   ]
 
   # The test file of Elixir 1.19 doesn't have this test.

@@ -8,8 +8,7 @@ defmodule Hologram.Conformance.Elixir.Calendar.DateTest do
       called: [Calendar.Holocene, Calendar.ISO, FakeCalendar],
       failing: [
         {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [:"test convert/2", :"test inspect/1"]},
-        {"evaluates code, which the client can't do yet (#2330)", [:"test sigil_D"]}
+         [:"test convert/2", :"test inspect/1"]}
       ]
     )
   end
