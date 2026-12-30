@@ -4,8 +4,11 @@ defmodule HologramEcosystemTests.Ecto.ReflectionTest do
   alias Hologram.Reflection
   alias HologramEcosystemTests.Bundles
   alias HologramEcosystemTests.Ecto.ClosedPage
+  alias HologramEcosystemTests.Ecto.Comment
   alias HologramEcosystemTests.Ecto.OpenPage
   alias HologramEcosystemTests.Ecto.ParamPage
+  alias HologramEcosystemTests.Ecto.Post
+  alias HologramEcosystemTests.Ecto.QueryPage
   alias HologramEcosystemTests.Ecto.Tag
 
   defp read_bundles(page) do
@@ -48,5 +51,24 @@ defmodule HologramEcosystemTests.Ecto.ReflectionTest do
     |> visit(ParamPage, schema: Tag)
     |> click(button("Reflect"))
     |> assert_text(css("#fields"), "id,name")
+  end
+
+  test "a page that prints a query holds none of its schemas' reflection functions, their chunks do" do
+    bundle = read_bundles(QueryPage)
+
+    refute Bundles.defines?(bundle, {Post, :__schema__, 1})
+    refute Bundles.defines?(bundle, {Comment, :__schema__, 1})
+
+    chunk_digests = Bundles.chunk_digests()
+
+    assert Enum.any?(chunk_digests, &Bundles.chunk_defines?(&1, {Post, :__schema__, 1}))
+    assert Enum.any?(chunk_digests, &Bundles.chunk_defines?(&1, {Comment, :__schema__, 1}))
+  end
+
+  feature "a query is printed the way the server prints it", %{session: session} do
+    session
+    |> visit(QueryPage)
+    |> click(button("Print"))
+    |> assert_text(css("#text"), inspect(QueryPage.query()))
   end
 end
