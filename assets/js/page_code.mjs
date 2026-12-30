@@ -1,20 +1,14 @@
 "use strict";
 
 import BackForward from "./back_forward.mjs";
-import Bitstring from "./bitstring.mjs";
-import ERTS from "./erts.mjs";
-import ElementRefRegistry from "./element_ref_registry.mjs";
-import HologramBoxedError from "./errors/boxed_error.mjs";
-import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
-import MemoryStorage from "./memory_storage.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
-import Utils from "./utils.mjs";
+import scriptDeps from "./script_deps.mjs";
 
 // The code a page runs on besides the runtime: page bundles, chunks and the data model bundle. Where
 // each is fetched from, which build it is of, and how what it announces is defined.
@@ -22,21 +16,6 @@ export default class PageCode {
   // The digests of the chunks this document was told of: the ones the document the server sent
   // carries and the ones requested since. A snapshot saves the loaded ones.
   static chunkDigests = new Set();
-
-  // The runtime's classes every script is defined with (see @script_deps in
-  // lib/hologram/compiler.ex). Read while this module loads, so none of them may import this module
-  // or hologram.mjs, not even through another one.
-  static #deps = {
-    Bitstring: Bitstring,
-    ERTS: ERTS,
-    ElementRefRegistry: ElementRefRegistry,
-    HologramBoxedError: HologramBoxedError,
-    HologramInterpreterError: HologramInterpreterError,
-    Interpreter: Interpreter,
-    MemoryStorage: MemoryStorage,
-    Type: Type,
-    Utils: Utils,
-  };
 
   // The modules of the pages mounted so far, whose code the tab holds.
   static #registeredPageModules = new Set();
@@ -88,7 +67,7 @@ export default class PageCode {
         delete globalThis.Hologram.pendingDataModel;
 
         try {
-          define($.#deps);
+          define(scriptDeps());
           resolve();
         } catch (error) {
           reject(error);
@@ -113,7 +92,7 @@ export default class PageCode {
     let defineError = null;
 
     try {
-      ScriptRegistry.defineLoaded($.#deps);
+      ScriptRegistry.defineLoaded(scriptDeps());
     } catch (error) {
       defineError = error;
     }

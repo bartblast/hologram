@@ -21,7 +21,7 @@ import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
 import {callRaw, encodeOutcome, resultJson} from "./bytecode_runner.mjs";
 
-// The classes a script's define function takes, the ones PageCode hands to it (see PageCode.#deps).
+// The classes a script's define function takes, the ones PageCode hands to it (see scriptDeps()).
 export const deps = {
   Bitstring,
   ERTS,

@@ -1,0 +1,714 @@
+"use strict";
+
+import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+
+import App from "../../assets/js/app.mjs";
+import Bitstring from "../../assets/js/bitstring.mjs";
+import CallStack from "../../assets/js/erts/call_stack.mjs";
+import ERTS from "../../assets/js/erts.mjs";
+import ErrorCode from "../../assets/js/error_code.mjs";
+import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
+import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
+import ProcessExit from "../../assets/js/errors/process_exit.mjs";
+import ScriptEvaluator from "../../assets/js/script_evaluator.mjs";
+import TrustedTypes from "../../assets/js/trusted_types.mjs";
+import Type from "../../assets/js/type.mjs";
+import scriptDeps from "../../assets/js/script_deps.mjs";
+
+defineRuntimeGlobals();
+
+const PATH = "/hologram/runtime-errors-my_digest.js";
+const SCRIPT = "my error bundle";
+
+const WARNING =
+  "Hologram: the code for error messages couldn't be loaded, so they can be less detailed than on the server";
+
+describe("ErrorCode", () => {
+  // Global module proxies, which the tests define themselves.
+  const PROXY_NAMES = [
+    "Elixir_Exception",
+    "Elixir_MyException",
+    "Elixir_MyModule",
+    "Erlang_My_Module",
+  ];
+
+  let nonce, originalDocument, originalManifest, proxies, requests, response;
+  let scripts, warn;
+
+  // Stands for the error bundle's definitions.
+  let defineFunctions;
+
+  const answerWith = (status, responseText) => {
+    response = {status, responseText};
+  };
+
+  const failedLoad = () => {
+    answerWith(500, "");
+    ErrorCode.define();
+  };
+
+  const cantCall = (functionStr) =>
+    `${functionStr} can't be called, because the code for error messages couldn't be loaded`;
+
+  beforeEach(() => {
+    proxies = new Map(PROXY_NAMES.map((name) => [name, globalThis[name]]));
+    PROXY_NAMES.forEach((name) => delete globalThis[name]);
+
+    nonce = App.cspNonce;
+    originalDocument = globalThis.document;
+    originalManifest = globalThis.Hologram.assetManifest;
+
+    globalThis.Hologram.assetManifest = {"hologram/runtime-errors.js": PATH};
+
+    ErrorCode.isPreloading = false;
+    ErrorCode.isRequested = false;
+    ErrorCode.status = null;
+
+    defineFunctions = sinon.stub();
+    requests = [];
+    answerWith(200, SCRIPT);
+
+    globalThis.XMLHttpRequest = class {
+      open(...args) {
+        requests.push(args);
+      }
+
+      send() {
+        if (response === null) throw new Error("network error");
+
+        Object.assign(this, response);
+      }
+    };
+
+    // Runs the bundle's script, and fails on any other text, as a browser does on an HTML page.
+    sinon.stub(ScriptEvaluator, "run").callsFake((code) => {
+      if (code !== SCRIPT) throw new SyntaxError("Unexpected token '<'");
+
+      globalThis.Hologram.pendingErrorCode = defineFunctions;
+    });
+
+    scripts = [];
+
+    globalThis.document = {
+      createElement: (tagName) => ({tagName}),
+      head: {appendChild: (script) => scripts.push(script)},
+    };
+
+    warn = sinon.stub(console, "warn");
+  });
+
+  afterEach(() => {
+    sinon.restore();
+
+    delete globalThis.XMLHttpRequest;
+    delete globalThis.Hologram.pendingErrorCode;
+
+    globalThis.document = originalDocument;
+    App.cspNonce = nonce;
+
+    if (originalManifest === undefined) {
+      delete globalThis.Hologram.assetManifest;
+    } else {
+      globalThis.Hologram.assetManifest = originalManifest;
+    }
+
+    ErrorCode.isPreloading = false;
+    ErrorCode.isRequested = false;
+    ErrorCode.status = null;
+
+    for (const [name, proxy] of proxies) {
+      if (proxy === undefined) {
+        delete globalThis[name];
+      } else {
+        globalThis[name] = proxy;
+      }
+    }
+  });
+
+  describe("define()", () => {
+    it("runs the definitions that are there, with the runtime's classes, and clears the slot", () => {
+      globalThis.Hologram.pendingErrorCode = defineFunctions;
+
+      assert.isTrue(ErrorCode.define());
+
+      sinon.assert.calledOnceWithExactly(defineFunctions, scriptDeps());
+      assert.notProperty(globalThis.Hologram, "pendingErrorCode");
+      assert.equal(ErrorCode.status, "defined");
+      assert.isEmpty(requests);
+    });
+
+    it("loads the script with a blocking request when it isn't there", () => {
+      assert.isTrue(ErrorCode.define());
+
+      assert.deepStrictEqual(requests, [["GET", PATH, false]]);
+      sinon.assert.calledOnce(defineFunctions);
+      sinon.assert.notCalled(warn);
+    });
+
+    it("does nothing once the functions are defined", () => {
+      ErrorCode.define();
+
+      assert.isTrue(ErrorCode.define());
+
+      assert.equal(requests.length, 1);
+      sinon.assert.calledOnce(defineFunctions);
+    });
+
+    const failures = {
+      "a failed request": () => {
+        response = null;
+      },
+      "an error status": () => answerWith(404, SCRIPT),
+      "an HTML answer with status 200": () => answerWith(200, "<html></html>"),
+      "a script the document refuses to run": () =>
+        ScriptEvaluator.run.callsFake(() => {}),
+      "a manifest without the script": () => {
+        globalThis.Hologram.assetManifest = {};
+      },
+      "no manifest": () => {
+        delete globalThis.Hologram.assetManifest;
+      },
+    };
+
+    for (const [name, fail] of Object.entries(failures)) {
+      it(`warns and tells that the functions aren't defined after ${name}`, () => {
+        fail();
+
+        assert.isFalse(ErrorCode.define());
+
+        assert.equal(ErrorCode.status, "failed");
+        sinon.assert.calledOnceWithExactly(warn, WARNING);
+        sinon.assert.notCalled(defineFunctions);
+      });
+    }
+
+    it("sends no second request and gives no second warning after a failure", () => {
+      failedLoad();
+
+      assert.isFalse(ErrorCode.define());
+
+      assert.equal(requests.length, 1);
+      sinon.assert.calledOnce(warn);
+    });
+
+    it("sends the request once the path is known, after an error raised before that", () => {
+      const {assetManifest} = globalThis.Hologram;
+
+      delete globalThis.Hologram.assetManifest;
+      ErrorCode.define();
+      ErrorCode.define();
+
+      sinon.assert.calledOnce(warn);
+      assert.isEmpty(requests);
+
+      globalThis.Hologram.assetManifest = assetManifest;
+
+      assert.isTrue(ErrorCode.define());
+      assert.equal(requests.length, 1);
+    });
+
+    const overflows = {
+      "a RangeError": new RangeError("my overflow"),
+      "Firefox's InternalError": Object.assign(new Error("my overflow"), {
+        name: "InternalError",
+      }),
+    };
+
+    for (const [name, overflow] of Object.entries(overflows)) {
+      it(`loads the script again after the load overflowed the stack with ${name}`, () => {
+        ScriptEvaluator.run.onFirstCall().throws(overflow);
+
+        assert.throws(() => ErrorCode.define(), "my overflow");
+        assert.isNull(ErrorCode.status);
+        sinon.assert.notCalled(warn);
+
+        assert.isTrue(ErrorCode.define());
+        assert.equal(requests.length, 2);
+      });
+    }
+
+    it("uses a script that arrives after a failure", () => {
+      failedLoad();
+      globalThis.Hologram.pendingErrorCode = defineFunctions;
+
+      assert.isTrue(ErrorCode.define());
+
+      assert.equal(ErrorCode.status, "defined");
+      sinon.assert.calledOnce(defineFunctions);
+    });
+
+    it("runs the definitions again after they overflowed the stack", () => {
+      defineFunctions.onFirstCall().throws(new RangeError("my overflow"));
+
+      assert.throws(() => ErrorCode.define(), RangeError, "my overflow");
+      assert.isTrue(ErrorCode.define());
+
+      assert.equal(requests.length, 1);
+      sinon.assert.calledTwice(defineFunctions);
+    });
+  });
+
+  describe("defineStubs()", () => {
+    it("exports the functions, but not the waiting copies", () => {
+      ErrorCode.defineStubs({
+        "Elixir.MyModule": ["my_fun/1"],
+        my_module: ["my_fun/2", "my_fun@async/2"],
+      });
+
+      const {Elixir_MyModule, Erlang_My_Module} = globalThis;
+
+      assert.deepStrictEqual(
+        Elixir_MyModule.__exModule__,
+        Type.alias("MyModule"),
+      );
+      assert.deepStrictEqual([...Elixir_MyModule.__exports__], ["my_fun/1"]);
+      assert.isTrue(Object.hasOwn(Elixir_MyModule, "my_fun@async/1"));
+
+      assert.deepStrictEqual(
+        Erlang_My_Module.__exModule__,
+        Type.atom("my_module"),
+      );
+      assert.deepStrictEqual([...Erlang_My_Module.__exports__], ["my_fun/2"]);
+      assert.isTrue(Object.hasOwn(Erlang_My_Module, "my_fun@async/2"));
+    });
+
+    it("loads nothing by itself", () => {
+      ErrorCode.defineStubs({my_module: ["my_fun/1"]});
+
+      assert.isEmpty(requests);
+      assert.isNull(ErrorCode.status);
+    });
+
+    it("keeps the other functions of the module", () => {
+      const fun = Interpreter.defineErlangFunction(
+        "my_module",
+        "my_other_fun",
+        0,
+        () => Type.nil(),
+      );
+
+      ErrorCode.defineStubs({my_module: ["my_fun/1"]});
+
+      assert.strictEqual(globalThis.Erlang_My_Module["my_other_fun/0"], fun);
+    });
+
+    it("takes a function name with a slash", () => {
+      ErrorCode.defineStubs({my_module: ["//2"]});
+
+      defineFunctions.callsFake(() =>
+        Interpreter.defineErlangFunction("my_module", "/", 2, (a, b) => [a, b]),
+      );
+
+      assert.deepStrictEqual(globalThis.Erlang_My_Module["//2"](1, 2), [1, 2]);
+    });
+  });
+
+  describe("a stub", () => {
+    it("defines the functions and calls the one that replaced it", () => {
+      ErrorCode.defineStubs({my_module: ["my_fun/2"]});
+      const stub = globalThis.Erlang_My_Module["my_fun/2"];
+
+      defineFunctions.callsFake(() =>
+        Interpreter.defineErlangFunction("my_module", "my_fun", 2, (a, b) => [
+          b,
+          a,
+        ]),
+      );
+
+      assert.deepStrictEqual(stub(1, 2), [2, 1]);
+      assert.notStrictEqual(globalThis.Erlang_My_Module["my_fun/2"], stub);
+
+      // Code that took the stub before still gets the function.
+      assert.deepStrictEqual(stub(3, 4), [4, 3]);
+      sinon.assert.calledOnce(defineFunctions);
+    });
+
+    it("calls the waiting version of an Elixir module's function under the waiting key", async () => {
+      ErrorCode.defineStubs({"Elixir.MyModule": ["my_fun/1"]});
+      const stub = globalThis.Elixir_MyModule["my_fun@async/1"];
+
+      defineFunctions.callsFake(() =>
+        Interpreter.defineErlangFunction(
+          "Elixir.MyModule",
+          "my_fun",
+          1,
+          (term) => [term],
+        ),
+      );
+
+      assert.deepStrictEqual(await stub(1), [1]);
+    });
+
+    it("raises when the script doesn't define its function", () => {
+      ErrorCode.defineStubs({my_module: ["my_fun/1"]});
+
+      assert.throws(
+        () => globalThis.Erlang_My_Module["my_fun/1"](1),
+        HologramRuntimeError,
+        cantCall("my_module.my_fun/1"),
+      );
+    });
+
+    describe("without the script", () => {
+      const message = (stubbedModule, struct) =>
+        Bitstring.toText(globalThis[stubbedModule]["message/1"](struct));
+
+      const struct = Type.errorStruct("MyException", "my field");
+
+      beforeEach(() => {
+        failedLoad();
+
+        ErrorCode.defineStubs({
+          "Elixir.Exception": ["blame/3", "message/1", "normalize/3"],
+          "Elixir.MyModule": ["message/1", "my_fun/1"],
+        });
+      });
+
+      it("gives the raw form of an error for Exception.normalize/3", () => {
+        const reason = Type.atom("badarg");
+        const stacktrace = Type.list();
+
+        const normalize = globalThis.Elixir_Exception["normalize/3"];
+
+        assert.deepStrictEqual(
+          normalize(Type.atom("error"), reason, stacktrace),
+          HologramBoxedError.rawStruct(reason, stacktrace),
+        );
+
+        assert.strictEqual(
+          normalize(Type.atom("exit"), reason, stacktrace),
+          reason,
+        );
+      });
+
+      it("gives what normalize/3 gives, with the stacktrace, for Exception.blame/3", () => {
+        const reason = Type.atom("badarg");
+        const stacktrace = Type.list([Type.atom("my_frame")]);
+
+        const blame = globalThis.Elixir_Exception["blame/3"];
+
+        assert.deepStrictEqual(
+          blame(Type.atom("error"), reason, stacktrace),
+          Type.tuple([
+            HologramBoxedError.rawStruct(reason, stacktrace),
+            stacktrace,
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          blame(Type.atom("exit"), reason, stacktrace),
+          Type.tuple([reason, stacktrace]),
+        );
+      });
+
+      it("gives the raw message for message/1 of an exception's module", () => {
+        assert.equal(message("Elixir_MyModule", struct), "my field");
+      });
+
+      it("gives the message of the exception's own message/1 for Exception.message/1", () => {
+        Interpreter.defineErlangFunction(
+          "Elixir.MyException",
+          "message",
+          1,
+          () => Type.bitstring("my own message"),
+        );
+
+        assert.equal(message("Elixir_Exception", struct), "my own message");
+      });
+
+      const unusable = {
+        "isn't on the page": () => {},
+        "is a stub": () =>
+          ErrorCode.defineStubs({"Elixir.MyException": ["message/1"]}),
+        raises: () =>
+          Interpreter.defineErlangFunction(
+            "Elixir.MyException",
+            "message",
+            1,
+            () => {
+              throw new HologramBoxedError(Type.atom("badarg"));
+            },
+          ),
+        "returns no string": () =>
+          Interpreter.defineErlangFunction(
+            "Elixir.MyException",
+            "message",
+            1,
+            () => Type.atom("abc"),
+          ),
+      };
+
+      for (const [name, define] of Object.entries(unusable)) {
+        it(`gives the raw message for Exception.message/1 when the exception's own message/1 ${name}`, () => {
+          define();
+
+          assert.equal(message("Elixir_Exception", struct), "my field");
+        });
+      }
+
+      describe("the report of an error", () => {
+        const report = (value) => new HologramBoxedError(value).message;
+
+        const reportOf = (type, text) =>
+          `\n\n** (${type}) ${text}\nJavaScript stacktrace:`;
+
+        const defineMessage = (fun) =>
+          Interpreter.defineErlangFunction(
+            "Elixir.MyException",
+            "message",
+            1,
+            fun,
+          );
+
+        beforeEach(() => CallStack.reset());
+
+        // The load failed once, before the report.
+        afterEach(() => {
+          sinon.assert.calledOnceWithExactly(warn, WARNING);
+          assert.equal(requests.length, 1);
+        });
+
+        it("has the message of the exception's own message/1", () => {
+          defineMessage(() => Type.bitstring("my own message"));
+
+          assert.equal(
+            report(struct),
+            reportOf("MyException", "my own message"),
+          );
+        });
+
+        it("has the raw message of a reason that isn't an exception", () => {
+          assert.equal(
+            report(Type.atom("badarg")),
+            reportOf("ArgumentError", "argument error"),
+          );
+        });
+
+        it("has the raw message when the exception's own message/1 raises", () => {
+          defineMessage(() => {
+            throw new HologramBoxedError(Type.atom("badarg"));
+          });
+
+          assert.equal(report(struct), reportOf("MyException", "my field"));
+        });
+
+        it("has the raw message when the exception's own message/1 overflows the stack", () => {
+          const overflow = (term) => [overflow(term)];
+
+          defineMessage(overflow);
+
+          assert.equal(report(struct), reportOf("MyException", "my field"));
+        });
+      });
+
+      it("lets an exit signal in the exception's own message/1 end the process", () => {
+        const processExit = new ProcessExit(Type.atom("my_reason"));
+
+        Interpreter.defineErlangFunction(
+          "Elixir.MyException",
+          "message",
+          1,
+          () => {
+            throw processExit;
+          },
+        );
+
+        let thrown = null;
+
+        try {
+          globalThis.Elixir_Exception["message/1"](struct);
+        } catch (error) {
+          thrown = error;
+        }
+
+        assert.strictEqual(thrown, processExit);
+      });
+
+      it("calls the page's copy of an Erlang function, also for its waiting copy", () => {
+        ErrorCode.defineStubs({my_module: ["my_fun/1", "my_fun@async/1"]});
+
+        Interpreter.defineErlangFunction("my_module", "my_fun", 1, (term) => [
+          term,
+        ]);
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_My_Module["my_fun@async/1"](1),
+          [1],
+        );
+      });
+
+      it("raises for message/1 of a term that isn't an exception", () => {
+        assert.throws(
+          () => globalThis.Elixir_MyModule["message/1"](Type.integer(1)),
+          HologramRuntimeError,
+          cantCall("MyModule.message/1"),
+        );
+      });
+
+      it("raises for any other function, under both of its keys", () => {
+        for (const key of ["my_fun/1", "my_fun@async/1"]) {
+          assert.throws(
+            () => globalThis.Elixir_MyModule[key](struct),
+            HologramRuntimeError,
+            cantCall("MyModule.my_fun/1"),
+          );
+        }
+      });
+    });
+
+    describe("called from pausable code", () => {
+      const nextBlock = () => null;
+      let originalScheduler, state;
+
+      beforeEach(() => {
+        originalScheduler = ERTS.scheduler;
+        state = {stack: ["below", nextBlock], x: [1, 2, 3]};
+        ERTS.scheduler = {state};
+
+        ErrorCode.defineStubs({my_module: ["my_fun/2"]});
+      });
+
+      afterEach(() => {
+        ERTS.scheduler = originalScheduler;
+      });
+
+      const enter = () => globalThis.Erlang_My_Module["my_fun/2"].entry();
+
+      it("goes on to the entry block of a pausable function, with its args in place", () => {
+        const entry = () => null;
+
+        defineFunctions.callsFake(() => {
+          state.x.fill(0);
+
+          Interpreter.definePausableFunction("my_module", "my_fun", 2, entry);
+        });
+
+        assert.strictEqual(enter(), entry);
+        assert.deepStrictEqual(state.x.slice(0, 2), [1, 2]);
+        assert.deepStrictEqual(state.stack, ["below", nextBlock]);
+      });
+
+      it("returns the result of a plain function to the calling block", () => {
+        defineFunctions.callsFake(() =>
+          Interpreter.defineErlangFunction("my_module", "my_fun", 2, (a, b) => [
+            a,
+            b,
+          ]),
+        );
+
+        assert.strictEqual(enter(), nextBlock);
+        assert.deepStrictEqual(state.x[0], [1, 2]);
+        assert.deepStrictEqual(state.stack, ["below"]);
+      });
+
+      it("returns the answer it gives without the script to the calling block", () => {
+        failedLoad();
+        ErrorCode.defineStubs({"Elixir.Exception": ["message/1"]});
+        state.x[0] = Type.errorStruct("MyException", "my field");
+
+        assert.strictEqual(
+          globalThis.Elixir_Exception["message/1"].entry(),
+          nextBlock,
+        );
+
+        assert.equal(Bitstring.toText(state.x[0]), "my field");
+      });
+    });
+  });
+
+  describe("preload()", () => {
+    it("fetches the script at low priority", () => {
+      App.cspNonce = "my_nonce";
+      ErrorCode.preload();
+
+      assert.equal(scripts.length, 1);
+
+      const [{onerror: _onerror, onload: _onload, ...attrs}] = scripts;
+
+      assert.deepStrictEqual(attrs, {
+        async: true,
+        fetchPriority: "low",
+        nonce: "my_nonce",
+        src: PATH,
+        tagName: "script",
+      });
+
+      assert.isTrue(ErrorCode.isPreloading);
+      assert.isEmpty(requests);
+    });
+
+    it("sets no nonce when the document has none", () => {
+      App.cspNonce = null;
+      ErrorCode.preload();
+
+      assert.notProperty(scripts[0], "nonce");
+    });
+
+    it("sets the URL through the Trusted Types policy", () => {
+      sinon
+        .stub(TrustedTypes, "scriptUrl")
+        .callsFake((url) => `trusted ${url}`);
+      ErrorCode.preload();
+
+      assert.equal(scripts[0].src, `trusted ${PATH}`);
+    });
+
+    const needless = {
+      "the functions are defined": () => ErrorCode.define(),
+      "the script is on its way": () => {
+        ErrorCode.isPreloading = true;
+      },
+      "the script is there": () => {
+        globalThis.Hologram.pendingErrorCode = defineFunctions;
+      },
+      "the manifest has no script": () => {
+        globalThis.Hologram.assetManifest = {};
+      },
+    };
+
+    for (const [name, prepare] of Object.entries(needless)) {
+      it(`does nothing when ${name}`, () => {
+        prepare();
+        ErrorCode.preload();
+
+        assert.isEmpty(scripts);
+      });
+    }
+
+    it("is silent about a failure, and can fetch again after it", () => {
+      ErrorCode.preload();
+      scripts[0].onerror();
+
+      assert.isFalse(ErrorCode.isPreloading);
+      assert.isNull(ErrorCode.status);
+      sinon.assert.notCalled(warn);
+
+      ErrorCode.preload();
+      assert.equal(scripts.length, 2);
+    });
+
+    it("leaves the loaded script for the first error", () => {
+      ErrorCode.preload();
+      globalThis.Hologram.pendingErrorCode = defineFunctions;
+      scripts[0].onload();
+
+      assert.isFalse(ErrorCode.isPreloading);
+      sinon.assert.notCalled(defineFunctions);
+
+      ErrorCode.define();
+      sinon.assert.calledOnce(defineFunctions);
+      assert.isEmpty(requests);
+    });
+
+    it("clears the slot that a script slower than the blocking request filled again", () => {
+      ErrorCode.preload();
+      ErrorCode.define();
+
+      globalThis.Hologram.pendingErrorCode = defineFunctions;
+      scripts[0].onload();
+
+      assert.notProperty(globalThis.Hologram, "pendingErrorCode");
+    });
+  });
+});

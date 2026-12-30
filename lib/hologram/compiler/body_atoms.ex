@@ -41,29 +41,26 @@ defmodule Hologram.Compiler.BodyAtoms do
   """
   @spec list(String.t()) :: [String.t()]
   def list(js) do
-    # The line a compiled module declares its constants on.
-    constants_regex = ~r/^const c0 = .*$/m
+    made_on_load =
+      js
+      |> made_on_load()
+      |> MapSet.new()
 
-    constants_js =
-      constants_regex
-      |> Regex.scan(js)
-      |> Enum.join("\n")
-
-    bodies_js = Regex.replace(constants_regex, js, "")
-
-    made_on_load = MapSet.new(atoms_and_aliases(constants_js) ++ defined_names(js))
-
-    [
-      atoms_and_aliases(bodies_js),
-      strings("\\bcase (#{@string}):", bodies_js),
-      strings("#{@type_class}isRecordTuple\\(\\s*[\\w$]+,\\s*(#{@string})", bodies_js),
-      native_record_names(bodies_js),
-      call_target_names(bodies_js),
-      port_words(bodies_js)
-    ]
-    |> Enum.concat()
+    js
+    |> body_atoms()
     |> MapSet.new()
     |> MapSet.difference(made_on_load)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns the sorted texts of the atoms that the function bodies in the given JS name and of the ones
+  that the JS makes as it loads (see `list/1`). For JS whose atoms must be known before it loads.
+  """
+  @spec list_all(String.t()) :: [String.t()]
+  def list_all(js) do
+    (body_atoms(js) ++ made_on_load(js))
+    |> Enum.uniq()
     |> Enum.sort()
   end
 
@@ -92,6 +89,22 @@ defmodule Hologram.Compiler.BodyAtoms do
     atoms ++ Enum.map(aliases, &"Elixir.#{&1}")
   end
 
+  defp body_atoms(js) do
+    bodies_js = Regex.replace(constants_regex(), js, "")
+
+    Enum.concat([
+      atoms_and_aliases(bodies_js),
+      strings("\\bcase (#{@string}):", bodies_js),
+      strings("#{@type_class}isRecordTuple\\(\\s*[\\w$]+,\\s*(#{@string})", bodies_js),
+      native_record_names(bodies_js),
+      call_target_names(bodies_js),
+      port_words(bodies_js)
+    ])
+  end
+
+  # The line a compiled module declares its constants on.
+  defp constants_regex, do: ~r/^const c0 = .*$/m
+
   # The names of the modules and functions that the JS defines. The code of a compiled module has its
   # name in the variable m.
   defp defined_names(js) do
@@ -100,6 +113,16 @@ defmodule Hologram.Compiler.BodyAtoms do
     functions = strings("#{@define_erlang}(?:m|#{@string}),\\s*(#{@string})", js)
 
     erlang_modules ++ compiled_modules ++ functions
+  end
+
+  # The atoms in the constants of compiled modules, and the names of the modules and functions.
+  defp made_on_load(js) do
+    constants_js =
+      constants_regex()
+      |> Regex.scan(js)
+      |> Enum.join("\n")
+
+    atoms_and_aliases(constants_js) ++ defined_names(js)
   end
 
   # The module, record and field names in the native record calls. The fields are the first array of a

@@ -411,6 +411,13 @@ defmodule Hologram.CompilerTest do
     Enum.map(field_infos, &Atom.to_string(&1.field))
   end
 
+  # The stubs of the error functions that the given runtime script defines, as they're rendered.
+  defp rendered_error_stubs(js) do
+    [[_call, stubs]] = Regex.scan(~r/ErrorCode\.defineStubs\((.*)\);/, js)
+
+    Jason.decode!(stubs)
+  end
+
   # The names the given script registers as atoms.
   defp registered_atoms(js) do
     [[_call, names]] = Regex.scan(~r/Type\.registerAtoms\((.*)\);/, js)
@@ -7458,6 +7465,138 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_error_bundle_js/4" do
+    setup %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      # Renders an error bundle of the given functions, with the infos of their modules.
+      render = fn mfas ->
+        modules =
+          mfas
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.uniq()
+
+        opts = [
+          erlang_info_plt: erlang_info_plt(modules),
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        ]
+
+        build_error_bundle_js(mfas, ir_plt, @mfa_sets, opts)
+      end
+
+      [render: render]
+    end
+
+    test "leaves the functions and the hand ports for the runtime to define", %{render: render} do
+      js =
+        [{Module22, :my_fun, 0}, {:lists, :map, 2}]
+        |> render.()
+        |> normalize_newlines()
+
+      assert js =~ ~s'import ErrorPorts from "#{@js_dir}/elixir/error_ports.mjs";'
+      assert js =~ "\nglobalThis.Hologram.pendingErrorCode = (deps) => {\n"
+
+      assert defined_erlang_functions(js, Module22) == ["my_fun/0"]
+      assert "map/2" in defined_erlang_functions(js, :lists)
+
+      assert String.ends_with?(js, """
+             ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+             ErrorPorts.define();
+             };\
+             """)
+    end
+
+    # The runtime can run it as an inline script too.
+    test "tells nobody that it's loaded and doesn't read its own element", %{render: render} do
+      js = render.([{Module22, :my_fun, 0}])
+
+      refute js =~ "document."
+      refute js =~ "pendingScripts"
+    end
+
+    test "leaves the field names of its structs to the runtime script", %{render: render} do
+      refute render.([{Hologram.Component, :__struct__, 0}]) =~ "registerStructFields"
+    end
+
+    test "its bundle holds the hand ports only, with no second copy of the runtime's classes", %{
+      render: render
+    } do
+      opts = bundling_opts("build_error_bundle_js_4_bundle")
+      entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
+      File.write!(entry_file_path, render.([{ArithmeticError, :message, 1}]))
+
+      [%{static_source_map_path: source_map_path}] =
+        bundle_chunks([{"00000001", entry_file_path}], opts)
+
+      sources =
+        source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+        |> Enum.map(&Path.basename/1)
+        |> Enum.sort()
+
+      assert sources == [
+               "chunk-00000001.entry.js",
+               "erlang_error.mjs",
+               "error_deps.mjs",
+               "error_ports.mjs",
+               "function_clause_error.mjs",
+               "undefined_error.mjs"
+             ]
+    end
+
+    @tag :tmp_dir
+    test "its functions replace the stubs that the runtime script has for them", %{
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      error_mfas = [{ArithmeticError, :message, 1}, {Exception, :message, 1}]
+      error_js = render.(error_mfas)
+
+      runtime_js =
+        build_runtime_js([{Module22, :my_fun, 0}], ir_plt, @mfa_sets, [],
+          erlang_info_plt: erlang_info_plt([ArithmeticError, Exception, Module22]),
+          error_bundle: %{js: error_js, mfas: error_mfas},
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt,
+          subsystems: []
+        )
+
+      [stubs_js] = Regex.run(~r/^ErrorCode\.defineStubs\(.*\);$/m, runtime_js)
+
+      # The import isn't at the top level of the runner's script.
+      pending_js =
+        String.replace(
+          error_js,
+          ~r/^import (\w+) from "[^"]+";$/m,
+          ~s/const {default: \\1} = await import("#{import_url("assets/js/elixir/error_ports.mjs")}");/
+        )
+
+      setup_js = """
+      const {default: ErrorCode} = await import("#{import_url("assets/js/error_code.mjs")}");
+      #{stubs_js}
+      #{pending_js}
+      """
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_error_caller).
+        -export([exported/0, run/1]).
+        exported() -> erlang:function_exported('Elixir.Exception', message, 1).
+        run(X) -> 'Elixir.Exception':message(X).
+        """)
+
+      error = %ArithmeticError{}
+
+      assert run_js(caller, [exported: [], run: [error]], tmp_dir, setup_js: setup_js) == [
+               {:ok, true},
+               {:ok, Exception.message(error)}
+             ]
+    end
+  end
+
   describe "build_ir_plt/1" do
     test "module has BEAM path" do
       assert %PLT{} = ir_plt = build_ir_plt()
@@ -9157,6 +9296,73 @@ defmodule Hologram.CompilerTest do
       File.write!(entry_file_path, with_lookup)
 
       assert list_runtime_body_atoms(entry_file_path, @js_dir) == names
+    end
+
+    test "holds a stub for each function of the error bundle, before its own functions", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module22, :my_fun, 0}]
+      error_mfas = [{ArithmeticError, :message, 1}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: []]
+
+      js =
+        build_runtime_js(
+          mfas,
+          ir_plt,
+          @mfa_sets,
+          [],
+          [error_bundle: %{js: "", mfas: error_mfas}] ++ opts
+        )
+
+      assert js =~ ~s'import ErrorCode from "#{@js_dir}/error_code.mjs";'
+      assert defined_erlang_functions(js, ArithmeticError) == []
+
+      assert rendered_error_stubs(js) ==
+               error_mfas
+               |> list_error_stubs(@mfa_sets, opts)
+               |> Map.new()
+
+      [before_stubs, after_stubs] = String.split(js, "ErrorCode.defineStubs(")
+      refute before_stubs =~ "defineErlangFunction"
+      assert after_stubs =~ "defineErlangFunction"
+
+      refute build_runtime_js(mfas, ir_plt, @mfa_sets, [], opts) =~ "ErrorCode"
+    end
+
+    test "registers the field names of the error bundle's structs", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module22, :my_fun, 0}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: []]
+      error_bundle = %{js: "", mfas: [{URI.Error, :__struct__, 0}]}
+
+      refute build_runtime_js(mfas, ir_plt, @mfa_sets, [], opts) =~ ~s/"URI.Error"/
+
+      assert build_runtime_js(mfas, ir_plt, @mfa_sets, [], [error_bundle: error_bundle] ++ opts) =~
+               ~s/"URI.Error"/
+    end
+
+    test "registers the error bundle's atoms when its own code or the bundle's looks up atoms",
+         %{erlang_info_plt: erlang_info_plt, ir_plt: ir_plt} do
+      mfas = [{Module22, :my_fun, 0}]
+      lookup_mfa = {:erlang, :_existing_atom, 1}
+
+      render = fn mfas, error_mfas ->
+        error_bundle = %{js: ~s/Type.atom("my_error_atom")/, mfas: error_mfas}
+
+        build_runtime_js(mfas, ir_plt, @mfa_sets, [],
+          erlang_info_plt: erlang_info_plt,
+          error_bundle: error_bundle,
+          js_dir: @js_dir,
+          subsystems: []
+        )
+      end
+
+      refute render.(mfas, []) =~ "registerAtoms"
+      assert "my_error_atom" in registered_atoms(render.([lookup_mfa | mfas], []))
+      assert "my_error_atom" in registered_atoms(render.(mfas, [lookup_mfa]))
     end
 
     test "renders the port that styles ANSI codes only when it's reached", %{
@@ -15151,6 +15357,74 @@ defmodule Hologram.CompilerTest do
         PLT.start(items: [module_1: Map.put(entry_1, :records?, false), module_2: entry_2])
 
       assert list_erlang_digests(plt) == %{module_1: entry_1, module_2: entry_2}
+    end
+  end
+
+  describe "list_error_stubs/3" do
+    setup do
+      # The stubs of the given functions by module, without the ones every build has.
+      stubs = fn mfas, mfa_sets ->
+        modules =
+          mfas
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.uniq()
+
+        mfas
+        |> list_error_stubs(mfa_sets,
+          erlang_info_plt: erlang_info_plt(modules),
+          js_dir: @js_dir
+        )
+        |> Kernel.--(
+          list_error_stubs([], @mfa_sets, erlang_info_plt: PLT.start(), js_dir: @js_dir)
+        )
+      end
+
+      [stubs: stubs]
+    end
+
+    test "lists the hand ports that the bundle always has" do
+      stubs = list_error_stubs([], @mfa_sets, erlang_info_plt: PLT.start(), js_dir: @js_dir)
+
+      js =
+        @js_dir
+        |> Path.join("elixir/error_ports.mjs")
+        |> File.read!()
+
+      defined =
+        ~r/defineManuallyPortedFunction\(\s*"([^"]+)",\s*"([^"]+)"/
+        |> Regex.scan(js, capture: :all_but_first)
+        |> Enum.group_by(fn [module, _key] -> "Elixir.#{module}" end, &List.last/1)
+
+      assert Map.new(stubs) == defined
+    end
+
+    test "adds a module's functions to its hand ports" do
+      opts = [erlang_info_plt: erlang_info_plt([FunctionClauseError]), js_dir: @js_dir]
+      stubs = list_error_stubs([{FunctionClauseError, :exception, 1}], @mfa_sets, opts)
+
+      assert {"Elixir.FunctionClauseError", ["blame/2", "exception/1", "message/1"]} in stubs
+    end
+
+    test "lists the exported functions of compiled modules only", %{stubs: stubs} do
+      mfas = [{Enum, :map, 2}, {:lists, :foldl, 3}, {:lists, :foldl_1, 3}]
+
+      assert stubs.(mfas, @mfa_sets) == [{"Elixir.Enum", ["map/2"]}, {"lists", ["foldl/3"]}]
+    end
+
+    test "lists the hand ports of Erlang functions, but no function with no JS", %{stubs: stubs} do
+      mfas = [{:erlang, :+, 2}, {:erlang, :my_missing_fun, 0}]
+
+      assert stubs.(mfas, @mfa_sets) == [{"erlang", ["+/2"]}]
+    end
+
+    test "lists the waiting copies of Erlang functions only", %{stubs: stubs} do
+      mfas = [{Enum, :map, 2}, {:lists, :foldr, 3}, {:lists, :map, 2}]
+      mfa_sets = %{@mfa_sets | copy_mfas: MapSet.new([{Enum, :map, 2}, {:lists, :map, 2}])}
+
+      assert stubs.(mfas, mfa_sets) == [
+               {"Elixir.Enum", ["map/2"]},
+               {"lists", ["foldr/3", "foldr@async/3", "map/2", "map@async/2"]}
+             ]
     end
   end
 
