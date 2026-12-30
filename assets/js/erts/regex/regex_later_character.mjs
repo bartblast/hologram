@@ -2,7 +2,7 @@
 
 "use strict";
 
-import {describeItem, isMarkedEmptyRepeat} from "./regex_auto_possessifier.mjs";
+import {describeItem} from "./regex_auto_possessifier.mjs";
 
 import {
   compiledItem,
@@ -10,7 +10,6 @@ import {
   isPassedOver,
   isStartOptimized,
   isWordBoundary,
-  listItems,
   startFlags,
 } from "./regex_crlf_starts.mjs";
 
@@ -34,7 +33,7 @@ export const AFTER_REPEAT = 2;
 // it keeps the value of the last one it required, also when it finds that a match can go without it.
 // It's 0 when there was none, or when the pattern has no positive lookahead.
 export function knownCodeUnits(ast, opts, settings) {
-  if (!isStartOptimized(listItems(ast), opts)) {
+  if (!isStartOptimized(ERTS.regex.listItems(ast), opts)) {
     return {first: null, required: null, requiredByte: 0};
   }
 
@@ -74,7 +73,7 @@ export function knownCodeUnits(ast, opts, settings) {
 //
 // WARNING: must give the same tree as Hologram.Regex.LaterCharacter.put/3.
 export function putLaterCharacter(ast, opts, settings) {
-  const items = listItems(ast);
+  const items = ERTS.regex.listItems(ast);
   if (!isStartOptimized(items, opts)) return ast;
 
   const flags = startFlags(opts, settings);
@@ -144,7 +143,7 @@ function assertedItemLetter(node, flags, isInLookahead) {
       );
 
     case "quantifier":
-      return node.min === 0 || isMarkedEmptyRepeat(node)
+      return node.min === 0 || ERTS.regex.isMarkedEmptyRepeat(node)
         ? null
         : assertedItemLetter(node.item, flags, isInLookahead);
 
@@ -162,7 +161,7 @@ function assertedLetter(node, flags, isInLookahead) {
     let branchLetter;
 
     // An option setting in a branch also applies to the branches after it
-    for (const item of listItems(branch)) {
+    for (const item of ERTS.regex.listItems(branch)) {
       if (item.type === "optionSetting") {
         flags = ERTS.regex.applyOptionSetting(flags, item);
       } else if (branchLetter === undefined) {
@@ -201,7 +200,7 @@ function branchCodeUnits(branch, flags, context) {
     savedRequiredByte: 0,
   };
 
-  for (const item of listItems(branch)) {
+  for (const item of ERTS.regex.listItems(branch)) {
     readItem(state, item);
     if (isKnown(state.required)) state.requiredByte = state.required >> 2;
   }
@@ -313,7 +312,7 @@ function patternCodeUnits(ast, flags) {
   const {hasAccept, hasLookahead, sharedNames} = scanPattern(ast);
 
   // A pattern's branches are an item of their own after a start option
-  const lastItem = listItems(ast).at(-1);
+  const lastItem = ERTS.regex.listItems(ast).at(-1);
   const pattern = lastItem?.type === "alternation" ? lastItem : ast;
 
   const {first, required, requiredByte} = groupCodeUnits(pattern, flags, {
@@ -419,7 +418,10 @@ function readItem(state, node) {
       // PCRE2 puts the condition's lookaround in front of the yes branch
       const yes = {
         type: "concatenation",
-        items: [...(assertion ? [assertion] : []), ...listItems(node.yes)],
+        items: [
+          ...(assertion ? [assertion] : []),
+          ...ERTS.regex.listItems(node.yes),
+        ],
       };
 
       if (node.no !== null) {

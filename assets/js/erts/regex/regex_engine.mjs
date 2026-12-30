@@ -15,6 +15,18 @@ import {
   NEWLINE_VERBS,
 } from "./regex_newlines.mjs";
 
+import {
+  isEmptyNegativeLookahead,
+  isMarkedEmptyRepeat,
+  isNeverEntered,
+  lastCopyContent,
+  listBranches,
+  listItems,
+  looksBack,
+  mustConsume,
+  startLetters,
+} from "./regex_node_rules.mjs";
+
 import RegexOffsetMap from "./regex_offset_map.mjs";
 import {
   applyOptionSetting,
@@ -81,8 +93,8 @@ export default class RegexEngine {
   static runSteps = runSteps;
 
   // The compiler's auto-possessifier and parser read the character sets, the
-  // sources of the Unicode properties, the option letters and the version
-  // conditions here, for the same reason.
+  // sources of the Unicode properties and the option letters here, for the same
+  // reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
   static isReadWithUcp = isReadWithUcp;
@@ -92,7 +104,18 @@ export default class RegexEngine {
   static UCP_SHORTHAND_CLASSES = UCP_SHORTHAND_CLASSES;
   static unicodePropertySource = unicodePropertySource;
   static unicodeSetSource = unicodeSetSource;
-  static versionHolds = RegexInterpreter.versionHolds;
+
+  // The rules about the tree's nodes that the compiler's files share with the
+  // interpreter, for the same reason.
+  static isEmptyNegativeLookahead = isEmptyNegativeLookahead;
+  static isMarkedEmptyRepeat = isMarkedEmptyRepeat;
+  static isNeverEntered = isNeverEntered;
+  static lastCopyContent = lastCopyContent;
+  static listBranches = listBranches;
+  static listItems = listItems;
+  static looksBack = looksBack;
+  static mustConsume = mustConsume;
+  static startLetters = startLetters;
 
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
   // binary holds the same text itself. Each text lives as long as its binary.

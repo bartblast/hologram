@@ -10,8 +10,6 @@ import {
   isAtomicRepeat,
   isPassedOver,
   isReferenced,
-  listBranches,
-  listItems,
   startFlags,
   startsLines,
 } from "./regex_crlf_starts.mjs";
@@ -227,7 +225,7 @@ function isAnchored(node, flags) {
 
       // PCRE2 passes only over the first branch of a group repeated 0 times, and judges by
       // the second. Copied on purpose to match the server.
-      const [first, second] = listBranches(item);
+      const [first, second] = ERTS.regex.listBranches(item);
 
       const groupFlags =
         item.type === "optionGroup"
@@ -284,7 +282,8 @@ function matchesAny(item, flags) {
 // Returns the flags in effect after the branch, since an option setting in a branch also
 // applies to the branches after it.
 function nextBranchFlags(branch, flags) {
-  return listItems(branch)
+  return ERTS.regex
+    .listItems(branch)
     .filter(({type}) => type === "optionSetting")
     .reduce(ERTS.regex.applyOptionSetting, flags);
 }
@@ -330,7 +329,7 @@ function nextBranchFlags(branch, flags) {
 //
 // WARNING: must give the same tree as Hologram.Regex.NeededCharacter.put/3.
 export function putNeededCharacter(ast, opts, settings) {
-  const items = listItems(ast);
+  const items = ERTS.regex.listItems(ast);
   const found = findCharacter(ast, opts);
 
   const hasAnyVerb = hasVerb(ast);

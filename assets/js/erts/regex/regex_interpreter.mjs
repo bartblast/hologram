@@ -7,11 +7,6 @@ import RegexAnalyzer, {
   walkAst,
 } from "./regex_analyzer.mjs";
 
-import {
-  isMarkedEmptyRepeat,
-  isNeverEntered,
-} from "./regex_auto_possessifier.mjs";
-
 import {caseVariants} from "./regex_case_folding.mjs";
 
 import {
@@ -19,13 +14,6 @@ import {
   posixSet,
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
-
-import {
-  isEmptyNegativeLookahead,
-  lastCopyContent,
-  looksBack,
-  startLetters,
-} from "./regex_crlf_starts.mjs";
 
 import {ERTS, Interpreter} from "./regex_deps.mjs";
 
@@ -35,6 +23,17 @@ import {
   NEWLINE_SEQUENCE_SINGLES,
   NEWLINE_SINGLES,
 } from "./regex_newlines.mjs";
+
+import {
+  isEmptyNegativeLookahead,
+  isMarkedEmptyRepeat,
+  isNeverEntered,
+  lastCopyContent,
+  listItems,
+  looksBack,
+  startLetters,
+  versionHolds,
+} from "./regex_node_rules.mjs";
 
 import {
   applyOptionSetting,
@@ -212,9 +211,6 @@ const isThen = (signal) => signal instanceof ThenSignal;
 
 const isWordBoundary = ({kind}) =>
   kind === "wordBoundary" || kind === "nonWordBoundary";
-
-const listItems = (node) =>
-  node.type === "concatenation" ? node.items : [node];
 
 // Returns the content of a conditional that PCRE2 looks into to find what a match can start with,
 // or null for any other node. It does that only for one repeated with ? or *, whose condition is
@@ -694,23 +690,6 @@ export default class RegexInterpreter {
     }
 
     return null;
-  }
-
-  // Returns true when the server's PCRE2 version meets a VERSION condition
-  static versionHolds(condition) {
-    // The server's version, like "10.48 2026-08-31".
-    const [major, minor] = ERTS.pcre2Version
-      .split(".", 2)
-      .map((part) => parseInt(part, 10));
-
-    if (condition.gte) {
-      return (
-        major > condition.major ||
-        (major === condition.major && minor >= condition.minor)
-      );
-    }
-
-    return major === condition.major && minor === condition.minor;
   }
 
   // Ends an assertion at an (*ACCEPT) written in one. PCRE2 decides that when it compiles the
@@ -1340,7 +1319,7 @@ export default class RegexInterpreter {
       }
 
       case "version":
-        return $.versionHolds(condition);
+        return versionHolds(condition);
 
       default:
         throw new Error(

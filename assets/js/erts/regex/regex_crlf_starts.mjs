@@ -2,11 +2,7 @@
 
 "use strict";
 
-import {
-  describeItem,
-  isNeverEntered,
-  mustConsume,
-} from "./regex_auto_possessifier.mjs";
+import {describeItem} from "./regex_auto_possessifier.mjs";
 import {ERTS} from "./regex_deps.mjs";
 
 // PCRE2 stops looking for what a match can start with after this many groups, where each
@@ -19,7 +15,7 @@ const MAX_VISITED_GROUPS = 1000;
 // PCRE2 also makes (?!) a (*FAIL), unless it's repeated.
 export function compiledItem(node, flags) {
   if (node.type !== "quantifier") {
-    return isEmptyNegativeLookahead(node, flags)
+    return ERTS.regex.isEmptyNegativeLookahead(node, flags)
       ? {type: "verb", verb: "fail", name: null}
       : node;
   }
@@ -34,7 +30,7 @@ export function compiledItem(node, flags) {
       : node;
   }
 
-  if (isNeverEntered(item)) return item;
+  if (ERTS.regex.isNeverEntered(item)) return item;
   if (node.max === 0) return node;
 
   const max =
@@ -162,32 +158,6 @@ export function isAtomicRepeat({max, min, mode}) {
   return mode === "possessive" && !(min === 1 && max === null);
 }
 
-// Returns true for (?!), also with option settings inside. PCRE2 leaves out a setting that
-// changes no option, so (?!(?-i)) is empty where i is off, but (?!(?i)) isn't. Copied on
-// purpose to match the server.
-export function isEmptyNegativeLookahead(
-  {content, direction, negated, type},
-  flags,
-) {
-  const {letters} = flags;
-
-  return (
-    type === "lookaround" &&
-    direction === "ahead" &&
-    negated &&
-    listItems(content).every((item) => {
-      if (item.type !== "optionSetting") return false;
-
-      const next = ERTS.regex.applyOptionSetting(flags, item);
-
-      return (
-        next.letters.length === letters.length &&
-        next.letters.every((letter) => letters.includes(letter))
-      );
-    })
-  );
-}
-
 // Returns true for an item that PCRE2 repeats as a group.
 export function isGroup({content, type}) {
   return (
@@ -209,7 +179,7 @@ export function isLookaround({item, max, min, type}) {
 export function isPassedOver(node) {
   switch (node.type) {
     case "conditional":
-      return isNeverEntered(node);
+      return ERTS.regex.isNeverEntered(node);
 
     case "optionSetting":
     case "startOption":
@@ -217,8 +187,8 @@ export function isPassedOver(node) {
 
     case "quantifier":
       return (
-        isNeverEntered(node.item) ||
-        (node.max === 0 && listBranches(node.item).length === 1)
+        ERTS.regex.isNeverEntered(node.item) ||
+        (node.max === 0 && ERTS.regex.listBranches(node.item).length === 1)
       );
 
     // One with a name starts with an item that holds the name, except for these
@@ -281,7 +251,7 @@ export function knownStarts(ast, startFlags) {
       const steps = [];
 
       // An option setting in a branch also applies to the branches after it
-      for (const item of listItems(branch)) {
+      for (const item of ERTS.regex.listItems(branch)) {
         if (item.type === "optionSetting") {
           flags = ERTS.regex.applyOptionSetting(flags, item);
         } else if (item.type !== "startOption") {
@@ -408,7 +378,7 @@ export function knownStarts(ast, startFlags) {
     const {item} = node;
 
     if (item.type !== "conditional") {
-      return item.content === undefined || looksBack(item)
+      return item.content === undefined || ERTS.regex.looksBack(item)
         ? null
         : visitItem(
             item.type === "lookaround"
@@ -418,55 +388,12 @@ export function knownStarts(ast, startFlags) {
           );
     }
 
-    const content = lastCopyContent(node);
+    const content = ERTS.regex.lastCopyContent(node);
 
     return content === null ? null : visit(content, flags);
   };
 
   return visit(ast, startFlags) === true ? {hasCr, hasLf} : null;
-}
-
-// Returns what PCRE2 looks into for the last optional copy of a repeated condition: its branches,
-// with the assertion as the first item of the first one. Returns null when it gives up there,
-// at a condition that isn't an assertion, or at one repeated with *+, which is in another group.
-export function lastCopyContent({item, max, mode}) {
-  const {assertion} = item.condition;
-
-  if (assertion === undefined || (max === null && mode === "possessive")) {
-    return null;
-  }
-
-  const [yes, ...rest] = listBranches(item);
-
-  return {
-    type: "alternation",
-    branches: [
-      {type: "concatenation", items: [assertion, ...listItems(yes)]},
-      ...rest,
-    ],
-  };
-}
-
-// Returns the branches of a group. Any other item counts as one branch, and so does
-// an atomic script run, whose branches PCRE2 puts in an atomic group inside it.
-export function listBranches(node) {
-  if (node.type === "scriptRun" && node.atomic) return [node.content];
-
-  if (node.type === "conditional") {
-    return node.no === null ? [node.yes] : [node.yes, node.no];
-  }
-
-  return node.content?.branches ?? [node.content];
-}
-
-export function listItems(node) {
-  return node.type === "concatenation" ? node.items : [node];
-}
-
-// Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
-// lookahead.
-export function looksBack({direction, lengths}) {
-  return direction === "behind" && !lengths?.every((length) => length === 0);
 }
 
 // Returns the given tree, with a start option in front when a match can't start
@@ -487,7 +414,10 @@ export function putCrlfStarts(ast, opts, settings) {
 
   return {
     type: "concatenation",
-    items: [{type: "startOption", name, value: null}, ...listItems(ast)],
+    items: [
+      {type: "startOption", name, value: null},
+      ...ERTS.regex.listItems(ast),
+    ],
   };
 }
 
@@ -497,24 +427,11 @@ export function startFlags(opts, {ucp, unicode}) {
   return {
     ascii: [],
     caseless: opts.caseless === true,
-    letters: startLetters(opts),
+    letters: ERTS.regex.startLetters(opts),
     multiline: opts.multiline === true,
     ucp,
     unicode,
   };
-}
-
-// Returns the letters of the options that are set at the start of a pattern.
-export function startLetters(opts) {
-  return Object.entries({
-    i: opts.caseless,
-    J: opts.dupnames,
-    m: opts.multiline,
-    n: opts.no_auto_capture,
-    s: opts.dotall,
-    U: opts.ungreedy,
-    x: opts.extended,
-  }).flatMap(([letter, isSet]) => (isSet === true ? letter : []));
 }
 
 // Returns true when every branch of the pattern starts with ^ or .* the way PCRE2 sees it, so
@@ -682,7 +599,8 @@ function listsNewline(items) {
 // Returns the flags in effect after a branch. An option setting in it also applies
 // to the branches after it.
 function nextBranchFlags(branch, flags) {
-  return listItems(branch)
+  return ERTS.regex
+    .listItems(branch)
     .filter((item) => item.type === "optionSetting")
     .reduce(ERTS.regex.applyOptionSetting, flags);
 }
@@ -792,11 +710,13 @@ function startsAtLineStart(node, flags, referencedBits) {
     // lookahead. Copied on purpose to match the server.
     case "conditional": {
       const {assertion} = node.condition;
-      const first = listItems(node.yes).find((item) => !isPassedOver(item));
+      const first = ERTS.regex
+        .listItems(node.yes)
+        .find((item) => !isPassedOver(item));
 
       return (
         assertion !== undefined &&
-        !looksBack(assertion) &&
+        !ERTS.regex.looksBack(assertion) &&
         first !== undefined &&
         !isConditional(first) &&
         check(assertion.content, withoutDotStar) &&
@@ -825,7 +745,7 @@ function startsAtLineStart(node, flags, referencedBits) {
       // judges by the second: (?:x|y){0}^\n doesn't count as starting with ^, but
       // (?:x|^y){0}\n does. Copied on purpose to match the server.
       if (node.max === 0) {
-        const [first, second] = listBranches(node.item);
+        const [first, second] = ERTS.regex.listBranches(node.item);
 
         const groupFlags =
           node.item.type === "optionGroup"
@@ -845,7 +765,7 @@ function startsAtLineStart(node, flags, referencedBits) {
           node.item.type === "conditional" &&
           node.min === 1 &&
           node.max === null &&
-          !mustConsume(node.item)
+          !ERTS.regex.mustConsume(node.item)
         ) {
           return false;
         }
