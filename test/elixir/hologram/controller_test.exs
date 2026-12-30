@@ -7300,6 +7300,19 @@ defmodule Hologram.ControllerTest do
       assert LiveReload.open_pages() == %{instance_id => ErrorPage1}
     end
 
+    test "in dev, tells live reload the page the error page was rendered in place of" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+
+      conn = request_page(Module63, "/hologram-test-fixtures-controller-module63/404")
+
+      instance_id = extract_instance_id(conn.resp_body)
+
+      assert :sys.get_state(pid).open_page_versions == %{
+               instance_id => %{ErrorPage1 => 0, Module63 => 0}
+             }
+    end
+
     test "in dev, renders an error page whose bundle a live reload is building once it is built" do
       put_hologram_env("dev")
       pid = start_live_reload()
@@ -8279,6 +8292,28 @@ defmodule Hologram.ControllerTest do
       LiveReload.replay_asset_change(self(), "test-instance-id")
 
       assert_receive {:reload, :all}
+    end
+
+    test "in dev, has a tab whose navigation rendered during a live reload batch sent the reload it missed" do
+      put_hologram_env("dev")
+      pid = start_live_reload()
+      pass_ref = start_pass(pid, [])
+
+      request_subscribing_page(fn server ->
+        :ok = GenServer.call(LiveReload, {:bundles_built, [Module115]})
+
+        # The batch reloads the registries from their dumps, which hold no test page.
+        ETS.put(PageDigestRegistryStub.ets_table_name(), Module115, :dummy_module_115_digest)
+        ETS.put(ChunkRegistryStub.ets_table_name(), {:page, Module115}, [])
+
+        server
+      end)
+
+      send(pid, {pass_ref, :ok})
+
+      LiveReload.replay_asset_change(self(), "test-instance-id")
+
+      assert_receive {:reload, [Module115]}
     end
 
     test "in dev, does not tell live reload of a document on a later page" do

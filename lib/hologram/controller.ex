@@ -1405,7 +1405,7 @@ defmodule Hologram.Controller do
 
     # Read before the render: a render that read the registries before a live reload batch and ended
     # after it names the old bundles, and must not count as current.
-    asset_versions = maybe_read_asset_versions(renderer_opts[:initial_page?])
+    asset_versions = maybe_read_asset_versions()
 
     # A save during the wait can leave the dev database out of step after the router checked it, so
     # the page waits behind the notice then too (see Hologram.Migrator.DevNotice).
@@ -2010,11 +2010,7 @@ defmodule Hologram.Controller do
     ensure_no_content_type!(rendered_server_struct)
     ensure_valid_user_id!(rendered_server_struct)
 
-    maybe_note_page_rendered(
-      renderer_opts[:instance_id],
-      page_module,
-      renderer_opts[:asset_versions]
-    )
+    maybe_note_page_rendered(renderer_opts[:instance_id], page_module, renderer_opts)
 
     {subscriptions, sub_receipt_adds, sub_receipt_drops} =
       diff_subscriptions(
@@ -2543,26 +2539,37 @@ defmodule Hologram.Controller do
 
   defp maybe_mint_replica(response, _payload, _session_id, _user_id), do: response
 
-  # In dev a live reload builds the pages open in tabs first, and the page a tab shows is the page
-  # it rendered last. A first page also renders the tab's document, which loads the app's assets and
-  # Hologram's bundles, so live reload can tell the tab about a change to them it missed. It is noted
-  # with the versions read before the render, which only a first page has (see
-  # maybe_read_asset_versions/1), and after the page: live reload keeps a tab's document only while it
-  # keeps the tab's page.
-  defp maybe_note_page_rendered(nil, _page_module, _asset_versions), do: :ok
+  # In dev a live reload builds first the page each tab rendered last, which is most often the page it
+  # shows. The page is noted with the versions read before its render (see maybe_read_asset_versions/0),
+  # so live reload can tell the tab about a rebuild of the page it missed, and an error page with the
+  # page it is shown in place of, whose rebuild can bring that page back.
+  #
+  # A first page also renders the tab's document, which loads the app's assets and Hologram's bundles,
+  # so it is noted for a change to them the tab missed. A later page leaves the tab's document as it is.
+  # The document is noted after the page: live reload keeps a tab's document only while it keeps the
+  # tab's page.
+  defp maybe_note_page_rendered(nil, _page_module, _renderer_opts), do: :ok
 
-  defp maybe_note_page_rendered(instance_id, page_module, asset_versions) do
+  defp maybe_note_page_rendered(instance_id, page_module, renderer_opts) do
     if Hologram.env() == :dev do
-      LiveReload.page_rendered(instance_id, page_module)
+      asset_versions = renderer_opts[:asset_versions]
 
-      LiveReload.document_rendered(instance_id, asset_versions)
+      LiveReload.page_rendered(
+        instance_id,
+        page_module,
+        asset_versions,
+        renderer_opts[:requested_page_module]
+      )
+
+      if renderer_opts[:initial_page?],
+        do: LiveReload.document_rendered(instance_id, asset_versions)
     end
   end
 
-  # The versions of the app's assets and Hologram's bundles the tab's document is noted with (see
-  # maybe_note_page_rendered/3), nil outside dev and for a page that renders no document.
-  defp maybe_read_asset_versions(initial_page?) do
-    if initial_page? && Hologram.env() == :dev, do: LiveReload.asset_versions()
+  # The versions of the app's assets, Hologram's bundles and the pages that the tab's page is noted
+  # with (see maybe_note_page_rendered/3), nil outside dev.
+  defp maybe_read_asset_versions do
+    if Hologram.env() == :dev, do: LiveReload.asset_versions()
   end
 
   # Stamped ahead of the announcement, so that the streams hearing of a change and the response
@@ -3057,7 +3064,7 @@ defmodule Hologram.Controller do
             server_struct,
             rendered_page,
             client_claimed_sub_keys,
-            renderer_opts
+            Keyword.put(renderer_opts, :requested_page_module, page_module)
           )
 
         requested_page = %{module: page_module, params: server_struct.params}
