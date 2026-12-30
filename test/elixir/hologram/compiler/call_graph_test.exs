@@ -241,6 +241,19 @@ defmodule Hologram.Compiler.CallGraphTest do
     Enum.each(built_modules, &build(call_graph, reach_ir(modules, &1)))
   end
 
+  # What Function.capture/3 compiles to, which a middleware declaration uses.
+  defp reach_callee_ir({:capture, {module, function, arity}}) do
+    %IR.RemoteFunctionCall{
+      module: %IR.AtomType{value: :erlang},
+      function: :make_fun,
+      args: [
+        %IR.AtomType{value: module},
+        %IR.AtomType{value: function},
+        %IR.IntegerType{value: arity}
+      ]
+    }
+  end
+
   defp reach_callee_ir({module, function, arity}) do
     %IR.RemoteFunctionCall{
       module: %IR.AtomType{value: module},
@@ -301,7 +314,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   # The IR of a module of reach_modules/0: a function definition per given function, whose body
-  # calls the given functions and names the given modules.
+  # calls the given functions, captures the ones given as {:capture, mfa} and names the given modules.
   defp reach_ir(modules, module) do
     {_info, functions} = Map.fetch!(modules, module)
 
@@ -419,6 +432,26 @@ defmodule Hologram.Compiler.CallGraphTest do
          }, [{:__impl__, 1, []}, {:fun, 1, [{ReachTest.ImplHelper, :fun, 0}]}]},
       ReachTest.TypeC => {%{struct?: true}, [{:__struct__, 0, []}, {:__struct__, 1, []}]}
     })
+  end
+
+  # reach_modules/0 with the given functions added to the page, and with a middleware that calls a
+  # helper, which calls a function of another module.
+  defp reach_modules_with_middleware(page_functions) do
+    modules = reach_modules()
+    {page_info, functions} = modules[ReachTest.Page]
+
+    Map.merge(modules, %{
+      ReachTest.Middleware => {%{}, [{:call, 2, [{ReachTest.MiddlewareHelper, :fun, 0}]}]},
+      ReachTest.MiddlewareHelper => {%{}, [{:fun, 0, [{ReachTest.Late, :fun, 0}]}]},
+      ReachTest.Page => {page_info, page_functions ++ functions}
+    })
+  end
+
+  # reach_modules_with_middleware/1 with the middleware attached to the page.
+  defp reach_modules_with_page_middleware do
+    reach_modules_with_middleware([
+      {:__middleware__, 0, [{:capture, {ReachTest.Middleware, :call, 2}}]}
+    ])
   end
 
   # reach_modules/0 with an exception no code names, whose message/1 calls a helper.
@@ -1480,6 +1513,46 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "remote function call using :erlang.make_fun/3 with literal args, in __middleware__/0",
+         %{
+           empty_call_graph: call_graph
+         } do
+      ir = reach_callee_ir({:capture, {Module5, :call, 2}})
+
+      result = build(call_graph, ir, {Module1, :__middleware__, 0})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Module5,
+               {Module1, :__middleware__, 0},
+               {Module5, :call, 2},
+               {:erlang, :make_fun, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :__middleware__, 0}, Module5},
+               {{Module1, :__middleware__, 0}, {Module5, :call, 2}},
+               {{Module1, :__middleware__, 0}, {:erlang, :make_fun, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.make_fun/3 with literal args, in any other function",
+         %{
+           empty_call_graph: call_graph
+         } do
+      ir = reach_callee_ir({:capture, {Module5, :call, 2}})
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Module5},
+               {{Module1, :my_fun_1, 4}, {:erlang, :make_fun, 3}}
+             ]
+    end
+
     # :erlang.apply/3 is not added to the call graph because the encoder
     # translates it to Interpreter.callNamedFunction() instead of Erlang["apply/3"]().
     test "remote function call using Kernel.apply/3, module and function fields are both atoms",
@@ -2296,6 +2369,71 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute ReachTest.Unreached in modules(call_graph)
     end
 
+    test "builds a page's middleware and what it calls" do
+      {_call_graph, built_modules} =
+        reach_cold(reach_modules_with_page_middleware(), [ReachTest.Page])
+
+      assert ReachTest.Middleware in built_modules
+      assert ReachTest.MiddlewareHelper in built_modules
+    end
+
+    test "builds what a page's middleware calls through another module" do
+      {_call_graph, built_modules} =
+        reach_cold(reach_modules_with_page_middleware(), [ReachTest.Page])
+
+      assert ReachTest.Late in built_modules
+    end
+
+    test "builds a middleware nested in a page's composite middleware" do
+      modules =
+        [{:__middleware__, 0, [{:capture, {ReachTest.Composite, :call, 2}}]}]
+        |> reach_modules_with_middleware()
+        |> Map.put(
+          ReachTest.Composite,
+          {%{},
+           [
+             {:__middleware__, 0, [{:capture, {ReachTest.Middleware, :call, 2}}]},
+             {:call, 2, [{ReachTest.Composite, :__middleware__, 0}]}
+           ]}
+        )
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert ReachTest.Middleware in built_modules
+      assert ReachTest.MiddlewareHelper in built_modules
+    end
+
+    test "builds what a page's inline middleware calls" do
+      modules =
+        reach_modules_with_middleware([
+          {:__middleware__, 0, [{:capture, {ReachTest.Page, :my_middleware, 2}}]},
+          {:my_middleware, 2, [{ReachTest.MiddlewareHelper, :fun, 0}]}
+        ])
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert ReachTest.MiddlewareHelper in built_modules
+    end
+
+    test "builds what a reached component's middleware calls" do
+      modules =
+        []
+        |> reach_modules_with_middleware()
+        |> Map.put(
+          ReachTest.Named,
+          {%{component?: true},
+           [
+             {:__middleware__, 0, [{:capture, {ReachTest.Middleware, :call, 2}}]},
+             {:template, 0, []}
+           ]}
+        )
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert ReachTest.Middleware in built_modules
+      assert ReachTest.MiddlewareHelper in built_modules
+    end
+
     test "builds nothing on a walk with an empty diff" do
       modules = reach_modules()
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
@@ -2681,7 +2819,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {6, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
+      assert {7, %{graph: ^graph, modules: modules, reach: reach}} = deserialized_state
       assert modules == MapSet.new()
       assert reach == reach_state(call_graph)
     end
@@ -2694,7 +2832,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {6, %{modules: modules}} =
+      {7, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -2714,7 +2852,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {6, _state} =
+      assert {7, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -3857,6 +3995,27 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert MapSet.member?(reaching_modules, :caller_module)
     end
 
+    test "includes a page whose middleware calls the given module" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules_with_page_middleware(), [ReachTest.Page])
+
+      assert list_modules_reaching(call_graph, [ReachTest.MiddlewareHelper]) ==
+               MapSet.new([ReachTest.Middleware, ReachTest.MiddlewareHelper, ReachTest.Page])
+    end
+
+    test "includes a page whose middleware calls the given module through another module" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules_with_page_middleware(), [ReachTest.Page])
+
+      assert list_modules_reaching(call_graph, [ReachTest.Late]) ==
+               MapSet.new([
+                 ReachTest.Late,
+                 ReachTest.Middleware,
+                 ReachTest.MiddlewareHelper,
+                 ReachTest.Page
+               ])
+    end
+
     test "empty modules list", %{empty_call_graph: call_graph} do
       assert list_modules_reaching(call_graph, []) == MapSet.new()
     end
@@ -4076,6 +4235,19 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_analysis(Module22)
 
       [page_module_22_mfas: page_module_22_mfas]
+    end
+
+    test "leaves out a page's middleware and what it calls" do
+      {call_graph, _built_modules} =
+        reach_cold(reach_modules_with_page_middleware(), [ReachTest.Page])
+
+      mfas = list_page_mfas_with_analysis(call_graph, ReachTest.Page)
+
+      assert {ReachTest.Page, :template, 0} in mfas
+
+      refute {ReachTest.Page, :__middleware__, 0} in mfas
+      refute {ReachTest.Middleware, :call, 2} in mfas
+      refute {ReachTest.MiddlewareHelper, :fun, 0} in mfas
     end
 
     test "includes action/3, template/0 and other MFAs that should be included", %{

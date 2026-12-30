@@ -1518,6 +1518,27 @@ defmodule Hologram.CompilerTest do
       assert Enum.any?(asks, &match?(%{mfa: {PageModule10, :template, 0}, operation: :read}, &1))
       assert Enum.any?(asks, &match?(%{mfa: {PageModule11, :command, 3}, operation: :read}, &1))
     end
+
+    # The graph is grown from the page, as a compile grows it: the project's own graph holds every
+    # module, whether a page reaches it or not.
+    test "reads the ask of a middleware a page declares", %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
+      middleware = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+
+      call_graph = CallGraph.start(module_info_plt: module_info_plt)
+      ir_plt = build_missing_ir!(PLT.start(), [page])
+      CallGraph.build_for_module(call_graph, ir_plt, page)
+
+      build_reach!(call_graph, ir_plt, %{
+        added_modules: [page],
+        edited_modules: [],
+        removed_modules: []
+      })
+
+      asks = operation_asks(call_graph, ir_plt)
+
+      assert Enum.any?(asks, &match?(%{mfa: {^middleware, :call, 2}, operation: :read}, &1))
+    end
   end
 
   test "optional_runtime_subsystems/0" do
