@@ -24,7 +24,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.DynamicCallGate
-  alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.JsCode
@@ -2659,18 +2658,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the digest of what the given gate's reading of a page's protocol implementations starts from
-  besides the page's own reach: the struct implementations the runtime can dispatch to, and the
-  struct types any page can hold.
-  """
-  @spec impl_inputs_digest(DynamicCallGate.t()) :: String.t()
-  def impl_inputs_digest(gate) do
-    {gate.runtime.struct_impls, Enum.sort(gate.held_types)}
-    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
-    |> CryptographicUtils.digest(:sha256, :hex)
-  end
-
-  @doc """
   Whether a bundle's recorded inputs (see `bundle/4`) no longer match the files: any recorded file
   whose fingerprint differs from its fingerprint now in `js_fingerprints` (see
   `fingerprint_js_inputs/2`), or that `js_fingerprints` does not hold. Each bundle is compared on
@@ -3022,19 +3009,6 @@ defmodule Hologram.Compiler do
     build_missing_ir!(ir_plt, stage_callers)
 
     query_shapes_by_module(stage_callers, ir_plt)
-  end
-
-  @doc """
-  Returns the reflection functions among the given MFAs (see
-  `Hologram.Compiler.DynamicCallSites.reflection_functions/0`), in the order given.
-  """
-  @spec list_reflection_mfas([mfa]) :: [mfa]
-  def list_reflection_mfas(mfas) do
-    reflection_functions = DynamicCallSites.reflection_functions()
-
-    Enum.filter(mfas, fn {_module, function, arity} ->
-      {function, arity} in reflection_functions
-    end)
   end
 
   @doc """

@@ -1310,7 +1310,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         entry_file_opts: entry_file_opts,
         gate: gate,
         held_types: held_types,
-        impl_inputs_digest: Compiler.impl_inputs_digest(gate),
         ir_plt: ir_plt,
         kept_chunk_bundles_info: kept_chunk_bundles_info,
         links: links,
@@ -1750,10 +1749,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       component_modules_by_page:
         Map.new(batch_reach_by_page, fn {page_module, reach} ->
           {page_module, reach.component_modules}
-        end),
-      impl_modules_by_page:
-        Map.new(batch_reach_by_page, fn {page_module, reach} ->
-          {page_module, reach.impl_modules}
         end),
       mfas_by_page:
         Map.new(batch_reach_by_page, fn {page_module, reach} -> {page_module, reach.mfas} end)
@@ -2335,8 +2330,6 @@ defmodule Mix.Tasks.Compile.Hologram do
           bundle_info: bundle_info,
           chunk_types: batch.chunk_types_by_page[page_module],
           component_modules: batch.component_modules_by_page[page_module],
-          impl_inputs_digest: context.impl_inputs_digest,
-          impl_modules: batch.impl_modules_by_page[page_module],
           lists_atoms?: context.list_atoms? or looks_up_atoms?,
           looks_up_atoms?: looks_up_atoms?,
           modules: modules,
@@ -2347,7 +2340,6 @@ defmodule Mix.Tasks.Compile.Hologram do
               context.mfa_sets,
               context.waiting_graph
             ),
-          reflection_mfas: Compiler.list_reflection_mfas(mfas),
           waiting_mfas: waiting_mfas
         }
 

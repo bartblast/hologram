@@ -9410,13 +9410,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  :bundle_info,
                  :chunk_types,
                  :component_modules,
-                 :impl_inputs_digest,
-                 :impl_modules,
                  :lists_atoms?,
                  :looks_up_atoms?,
                  :modules,
                  :reached_copies,
-                 :reflection_mfas,
                  :waiting_mfas
                ]
       end)

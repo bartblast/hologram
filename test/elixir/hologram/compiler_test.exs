@@ -693,18 +693,12 @@ defmodule Hologram.CompilerTest do
 
   # Keeps the MFA list and the state of each page as a build with the given gate leaves them.
   defp put_gated_pages(page_modules, call_graph, gate, pages_plt, page_mfas_plt) do
-    digest = impl_inputs_digest(gate)
-
     page_modules
     |> list_bundle_reach_by_page(call_graph, gate: gate)
     |> Enum.each(fn {page_module, reach} ->
       PLT.put(page_mfas_plt, page_module, reach.mfas)
 
-      update_page_state(pages_plt, page_module, %{
-        component_modules: reach.component_modules,
-        impl_inputs_digest: digest,
-        reflection_mfas: list_reflection_mfas(reach.mfas)
-      })
+      update_page_state(pages_plt, page_module, %{component_modules: reach.component_modules})
     end)
   end
 
@@ -14593,30 +14587,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "impl_inputs_digest/1" do
-    test "is the same for equal gates" do
-      gate_1 = %{closed_gate() | held_types: MapSet.new([Module1, Module2])}
-      gate_2 = %{closed_gate() | held_types: MapSet.new([Module2, Module1])}
-
-      assert impl_inputs_digest(gate_1) == impl_inputs_digest(gate_2)
-    end
-
-    test "differs when the held types do" do
-      gate = closed_gate()
-
-      refute impl_inputs_digest(gate) ==
-               impl_inputs_digest(%{gate | held_types: MapSet.new([Module1])})
-    end
-
-    test "differs when the runtime's struct implementations do" do
-      gate = closed_gate()
-      struct_impls = [{String.Chars.Date, [{String.Chars.Date, :to_string, 1}]}]
-
-      refute impl_inputs_digest(gate) ==
-               impl_inputs_digest(put_in(gate.runtime.struct_impls, struct_impls))
-    end
-  end
-
   describe "js_inputs_changed?/2" do
     test "recorded inputs that match the files now" do
       refute js_inputs_changed?(
@@ -15745,23 +15715,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  test "list_reflection_mfas/1" do
-    mfas = [
-      {Module1, :__changeset__, 0},
-      {Module1, :__changeset__, 1},
-      {Module1, :__schema__, 1},
-      {Module1, :__schema__, 2},
-      {Module1, :__struct__, 0},
-      {Module1, :fun_1, 0}
-    ]
-
-    assert list_reflection_mfas(mfas) == [
-             {Module1, :__changeset__, 0},
-             {Module1, :__schema__, 1},
-             {Module1, :__schema__, 2}
-           ]
-  end
-
   test "list_pages/1" do
     info = fn page?, component? ->
       %{digest: 1, mtime: 1, size: 1, page?: page?, component?: component?}
@@ -16559,13 +16512,10 @@ defmodule Hologram.CompilerTest do
             static_source_map_path: bundle_path <> ".map"
           },
           component_modules: component_modules_by_page[page_module],
-          impl_inputs_digest: "",
-          impl_modules: MapSet.new(),
           lists_atoms?: false,
           looks_up_atoms?: false,
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
-          reflection_mfas: list_reflection_mfas(mfas),
           waiting_mfas: []
         })
 
