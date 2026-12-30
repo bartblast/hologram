@@ -734,7 +734,7 @@ defmodule Hologram.Framework do
   ## Example
 
       iex> list_ported_erlang_funs("assets/js/erlang")
-      [{:erlang, :*, 2}, {:lists, :flatten, 1}, {:maps, :get, 2}, ...]
+      [{:erlang, :*, 2}, {:lists, :keyfind, 3}, {:maps, :get, 2}, ...]
   """
   @spec list_ported_erlang_funs(Path.t()) :: [mfa]
   def list_ported_erlang_funs(erlang_js_dir) do

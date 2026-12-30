@@ -737,6 +737,7 @@ const Erlang = {
         default:
           throw new HologramInterpreterError(
             `encoding ${Interpreter.inspect(term)} in the external term format is not yet implemented in Hologram`,
+            {isUnported: true},
           );
       }
     };
@@ -4172,7 +4173,9 @@ const Erlang = {
   // Deps: []
 
   // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
-  // big. The OTP code combines the digits with a recursion too deep for the JS stack.
+  // big. The erts_internal port parses every integer that fits the size limit and returns big only
+  // past it, so the OTP code could only return system_limit too. Compiling it would add about 2 KB
+  // gzipped to every page that turns a text into an integer.
   // Start big_binary_to_int/2
   "big_binary_to_int/2": (binary, base) => {
     const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
@@ -8154,6 +8157,7 @@ const Erlang = {
 
       throw new HologramInterpreterError(
         "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+        {isUnported: true},
       );
     }
 
@@ -8571,6 +8575,31 @@ const Erlang = {
   },
   // End not/1
   // Deps: []
+
+  // Start now/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "now/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const systemMicroseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    // Each value must be above the one before, also when the clock stands still or goes back.
+    const microseconds =
+      systemMicroseconds > ERTS.lastNowMicroseconds
+        ? systemMicroseconds
+        : ERTS.lastNowMicroseconds + 1n;
+
+    ERTS.lastNowMicroseconds = microseconds;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End now/0
+  // Deps: [:os.system_time/0]
 
   // OTP's Erlang code waits for the new port with a receive. The client can't open a port, so there's
   // never one to wait for.
@@ -9262,7 +9291,7 @@ const Erlang = {
           "erlang",
           "process_info",
           2,
-          `the ${Interpreter.inspect(item)} item`,
+          `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} item`,
         );
       }
 
@@ -9791,6 +9820,9 @@ const Erlang = {
         case "context_reductions":
           return Type.integer(4000);
 
+        case "debug_compiled":
+          return Type.boolean(false);
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
@@ -9830,7 +9862,8 @@ const Erlang = {
       }
 
       throw new HologramInterpreterError(
-        `the ${Interpreter.inspect(item)} system info item is not yet implemented in Hologram`,
+        `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} system info item is not yet implemented in Hologram`,
+        {isUnported: true},
       );
     }
 
@@ -9981,9 +10014,20 @@ const Erlang = {
 
     const monotonicTime = Erlang["monotonic_time/0"]();
 
-    return Type.integer(
-      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime),
-    );
+    const currentOffset =
+      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime);
+
+    const drift =
+      ERTS.keptTimeOffset === null ? null : currentOffset - ERTS.keptTimeOffset;
+
+    // The clocks are read one after the other, and the system one moves in whole milliseconds, so their
+    // difference is never quite the same. A change of more than 10 ms is a real one, like after sleep
+    // or when the OS clock was set.
+    if (drift === null || drift > 10_000_000n || drift < -10_000_000n) {
+      ERTS.keptTimeOffset = currentOffset;
+    }
+
+    return Type.integer(ERTS.keptTimeOffset);
   },
   // End time_offset/0
   // Deps: [:erlang.monotonic_time/0, :os.system_time/0]

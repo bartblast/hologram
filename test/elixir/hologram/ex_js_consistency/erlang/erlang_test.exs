@@ -18322,6 +18322,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # The module is wrapped, since a direct call gives a deprecation warning.
+  describe "now/0" do
+    test "returns a 3-tuple of non-negative integers" do
+      assert {mega_secs, secs, micro_secs} = wrap_term(:erlang).now()
+
+      assert is_integer(mega_secs) and mega_secs >= 0
+      assert is_integer(secs) and secs in 0..999_999
+      assert is_integer(micro_secs) and micro_secs in 0..999_999
+    end
+
+    test "is close to the system time" do
+      before = :os.system_time(:second)
+      {mega_secs, secs, _micro_secs} = wrap_term(:erlang).now()
+      after_call = :os.system_time(:second)
+
+      # The value can be a bit ahead of the system time after many calls in a row.
+      assert (mega_secs * 1_000_000 + secs) in (before - 1)..(after_call + 1)
+    end
+
+    test "returns a value above the previous one each time it is called" do
+      values = Enum.map(1..1_000, fn _index -> wrap_term(:erlang).now() end)
+
+      sorted_unique_values =
+        values
+        |> Enum.sort()
+        |> Enum.uniq()
+
+      assert values == sorted_unique_values
+    end
+  end
+
   describe "open_port/2" do
     # A valid {:spawn, _} or {:fd, _, _} opens a port on the BEAM, so only the JavaScript tests have those.
 
@@ -23067,6 +23098,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:build_type) == :opt
     end
 
+    test "returns that the build isn't a debug one" do
+      assert :erlang.system_info(:debug_compiled) == false
+    end
+
     test "returns the context reductions" do
       assert :erlang.system_info(:context_reductions) == 4000
     end
@@ -23575,6 +23610,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       expected = system_time - monotonic_time
 
       assert abs(offset - expected) < 10_000_000
+    end
+
+    test "returns the same value each time it is called" do
+      offsets = Enum.map(1..1_000, fn _index -> :erlang.time_offset() end)
+
+      # The offset can change once in between, when the BEAM brings it back in line with the OS clock
+      assert length(Enum.uniq(offsets)) <= 2
     end
   end
 

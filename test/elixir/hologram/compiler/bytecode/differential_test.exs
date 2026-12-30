@@ -98,6 +98,83 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # As plain functions, all but keysort/2 on sorted pairs run out of the JS stack here, so only the
+  # pausable ones run.
+  test ":lists functions that recurse for each element, on 50,000 items", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(lists_recursive).
+    -export([flatten/1, flatten/2, flatten_nested/2, flatten_nested/3, keydelete/2, keyreplace/2,
+             keysort/1, keystore/2]).
+
+    flatten(List) -> lists:flatten(List).
+    flatten(List, Tail) -> lists:flatten(List, Tail).
+    flatten_nested(Depth, Leaf) -> lists:flatten(nested(Depth, Leaf)).
+    flatten_nested(Depth, Leaf, Tail) -> lists:flatten(nested(Depth, Leaf), Tail).
+    keydelete(Key, Pairs) -> lists:keydelete(Key, 1, Pairs).
+    keyreplace(Key, Pairs) -> lists:keyreplace(Key, 1, Pairs, {new, Key}).
+    keysort(Pairs) -> lists:keysort(1, Pairs).
+    keystore(Key, Pairs) -> lists:keystore(Key, 1, Pairs, {new, Key}).
+
+    nested(Depth, Leaf) -> lists:foldl(fun(X, Acc) -> [X, Acc, -X] end, Leaf, lists:seq(1, Depth)).
+    """
+
+    count = 50_000
+    pairs = Enum.map(1..count, &{&1, -&1})
+
+    # 7919 is coprime with the count, so each key comes up once, in a mixed order that's the same in
+    # each run.
+    shuffled_pairs = Enum.map(1..count, &{rem(&1 * 7919, count), &1})
+
+    calls =
+      [
+        flatten: [pairs],
+        flatten: [pairs, [:a, [:b]]],
+        flatten_nested: [count, []],
+        flatten_nested: [count, [1 | 2]],
+        flatten_nested: [count, [], [:a, [:b]]],
+        keysort: [pairs],
+        keysort: [shuffled_pairs]
+      ] ++
+        for(
+          function <- [:keydelete, :keyreplace, :keystore],
+          key <- [count, :missing],
+          do: {function, [key, pairs]}
+        )
+
+    assert_pausable_code_runs_like_beam(source, calls, [:lists], tmp_dir)
+  end
+
+  # The other tests compare only the frame that raised.
+  test ":lists.flatten/1 on an improper list gives the frames of the BEAM", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(lists_flatten_frames).
+    -export([frames/1]).
+
+    frames(List) ->
+        try lists:flatten(List)
+        catch error:function_clause:Stacktrace ->
+            [{Function, ArityOrArgs} || {lists, Function, ArityOrArgs, _} <- Stacktrace]
+        end.
+    """
+
+    binary = BytecodeRunner.compile_erlang(source)
+    calls = [frames: [[1 | 2]], frames: [[1, [2, 3 | 4]]], frames: [[[1 | 2], 3 | 4]]]
+    beam_results = BytecodeRunner.run_beam(binary, calls)
+
+    assert hd(beam_results) == {:ok, [do_flatten: [2, []], do_flatten: 2]}
+
+    for pausable <- [nil, :listed] do
+      js_results =
+        BytecodeRunner.run_js(binary, calls, tmp_dir,
+          other_modules: [object_code(:lists)],
+          pausable: pausable,
+          stacktraces: true
+        )
+
+      assert js_results == beam_results
+    end
+  end
+
   test ":binary.replace/4, :maps.map/2 and :sets.filter/2", %{tmp_dir: tmp_dir} do
     many = Enum.to_list(1..60)
 
@@ -2724,14 +2801,77 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # Drawn tuples rarely all have the key position, and drawn lists are rarely of equal length, which
-  # zipwith/3 and zipwith3/4 need to return a value.
+  # Drawn tuples rarely all have the key position or equal keys, drawn keys are rarely in the list,
+  # and drawn lists are rarely of equal length, which zipwith/3 and zipwith3/4 need to return a value.
   defp lists_args do
     tuple_lists = [[{1, :a}], [{1, :a}, {2, :b}, {3, :c}], [{:a, 1, 2}, {:b, 3}]]
     equal_lists = [{[1], [:a], [2.5]}, {[1, 2, 3], [:a, :b, :c], ["x", "y", "z"]}]
 
+    # The key is first, in the middle, last, missing or equal only by ==, among tuples that are too
+    # short for the position and a term that isn't a tuple. The improper tail comes after a match, and
+    # the last positions aren't valid.
+    key_args =
+      for(
+        key <- [1, 2, 3, 4, 1.0, 3.0],
+        tuples <- [[], [{1, :a}, {2, :b}, {3, :c}], [{1, :a}, {2, :b}, {2, :c} | :d]],
+        do: [key, 1, tuples]
+      ) ++
+        for(
+          key <- [:a, :b, :c, :d],
+          do: [key, 2, [{:b}, {1, :a}, {}, :c, {2, :b}, {3}, {4, :c}]]
+        ) ++
+        for(position <- [0, 1.0], do: [1, position, [{1}]])
+
+    key_args_with_tuple =
+      [
+        [1, 1, [{1}], :not_a_tuple]
+        | Enum.map(key_args, fn [key, position, tuples] -> [key, position, tuples, {:new, 0}] end)
+      ]
+
+    many_pairs = Enum.map(1..60, &{rem(&1 * 37, 11), &1})
+
+    # The second items tell tuples with equal keys apart, which keep their order. 1 and 1.0 are equal
+    # keys too.
+    keysort_tuples = [
+      [],
+      [{1, :a}],
+      [:not_a_tuple],
+      [{1, :a}, {1, :b}],
+      [{1, :a}, {1.0, :b}, {1, :c}],
+      [{1.0, :a}, {1, :b}, {0, :c}, {1.0, :d}],
+      [{1, :a}, {2, :b}, {3, :c}, {4, :d}],
+      [{4, :a}, {3, :b}, {2, :c}, {1, :d}],
+      [{2, :a}, {1, :b}, {2, :c}, {1, :d}, {3, :e}, {2, :f}],
+      [{"b", 1}, {[1], 2}, {%{a: 1}, 3}, {{1}, 4}, {:b, 5}, {2.5, 6}, {2, 7}, {[], 8}, {:a, 9}],
+      many_pairs,
+      Enum.sort(many_pairs),
+      Enum.sort(many_pairs, :desc)
+    ]
+
+    keysort_args =
+      for(position <- [1, 2], tuples <- keysort_tuples, do: [position, tuples]) ++
+        [
+          [0, []],
+          [1.0, []],
+          [1, :a],
+          [1, [1 | 2]],
+          [1, [1, 2 | 3]],
+          [1, [{:a}, {:b} | {:c}]],
+          [1, [{:a}, :b]],
+          [1, [{:a}, {}]],
+          [3, [{:a}]]
+        ]
+
     %{
       {:concat, 1} => Enum.map(floats(), &[[&1]]),
+      {:flatten, 1} => [[[1, [2, [], [3, [4]]], [[]], 5]], [[1 | 2]], [[1, [2, 3 | 4], 5]]],
+      {:flatten, 2} => [
+        [[1, [2, [3]]], [4, [5]]],
+        [[], [1]],
+        [[1, [2]], [3 | 4]],
+        [[1 | 2], [3]]
+      ],
+      {:keydelete, 3} => key_args,
       {:keymap, 3} =>
         for(
           fun <- made_funs(1),
@@ -2739,6 +2879,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           tuples <- tuple_lists,
           do: [fun, position, tuples]
         ),
+      {:keyreplace, 4} => key_args_with_tuple,
+      {:keysort, 2} => keysort_args,
+      {:keystore, 4} => key_args_with_tuple,
       {:zipwith, 3} =>
         for(
           fun <- made_funs(2),

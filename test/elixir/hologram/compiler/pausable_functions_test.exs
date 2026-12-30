@@ -108,6 +108,11 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       assert list_pausable(functions) == [{:m, :a, 0}]
     end
 
+    # What a real build asks, as opposed to the runs of BytecodeRunner with every function pausable.
+    test "call of a hand port that has a block in the scheduler" do
+      assert list_pausable(%{{:m, :a, 0} => [{:file, :format_error, 1}]}) == [{:m, :a, 0}]
+    end
+
     test "call of a function of an Elixir-named module" do
       assert list_pausable(%{{:m, :a, 0} => [{Enum, :count, 1}]}) == [{:m, :a, 0}]
     end

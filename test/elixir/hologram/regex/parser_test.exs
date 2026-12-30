@@ -14,7 +14,11 @@ defmodule Hologram.Regex.ParserTest do
     mode
   end
 
+  defp min_length(length), do: {:start_option, "minLength", length}
+
   defp needed(code_point), do: {:start_option, "neededCharacter", code_point}
+
+  defp risky(length), do: {:start_option, "riskyLength", length}
 
   defp quantifier(min, max, mode, item), do: {:quantifier, min, max, mode, item}
 
@@ -116,6 +120,26 @@ defmodule Hologram.Regex.ParserTest do
                       ])
                     ]}}
                 ])}
+    end
+
+    test "in front with the risky length" do
+      ones = quantifier(1, nil, "greedy", lit(?1))
+      group = quantifier(1, nil, "greedy", {:group, 1, nil, ones})
+
+      assert parse("(1+)+$", []) ==
+               {:ok, concat([min_length(1), risky(16), group, {:anchor, "lineEnd"}])}
+    end
+
+    test "in front with the risky length only when no possessive repeat rules it out" do
+      source = "(?:\\w+\\s)+x"
+      opts = [:ucp, :unicode]
+
+      assert {:ok, {:concatenation, items}} = parse(source, opts)
+      refute List.keymember?(items, "riskyLength", 1)
+
+      # Without this verb PCRE2 makes the \w+ possessive
+      assert {:ok, {:concatenation, items}} = parse("(*NO_AUTO_POSSESS)" <> source, opts)
+      assert risky(9) in items
     end
 
     test "in front with the needed character" do
@@ -832,6 +856,256 @@ defmodule Hologram.Regex.ParserTest do
     end
   end
 
+  describe "extended character classes" do
+    @all_characters {:class, false, [{:range, 0, 0x10FFFF}]}
+
+    defp class(items, negated? \\ false), do: {:class, negated?, items}
+
+    defp class_of(char), do: class([lit(char)])
+
+    defp nested(depth, operand) do
+      "(?[" <> String.duplicate("(", depth) <> operand <> String.duplicate(")", depth) <> "])"
+    end
+
+    defp operation(operator, operands), do: {:class_operation, operator, operands}
+
+    test "each binary operator" do
+      operands = [class_of(?a), class_of(?b)]
+
+      assert parse("(?[ [a] + [b] ])", []) == {:ok, operation("or", operands)}
+      assert parse("(?[ [a] | [b] ])", []) == {:ok, operation("or", operands)}
+      assert parse("(?[ [a] & [b] ])", []) == {:ok, operation("and", operands)}
+      assert parse("(?[ [a] - [b] ])", []) == {:ok, operation("subtract", operands)}
+      assert parse("(?[ [a] ^ [b] ])", []) == {:ok, operation("xor", operands)}
+    end
+
+    test "!" do
+      negated = operation("not", [class_of(?a)])
+
+      assert parse("(?[ ![a] ])", []) == {:ok, negated}
+      assert parse("(?[ ! ! [a] ])", []) == {:ok, operation("not", [negated])}
+    end
+
+    test "at most two ! in a row" do
+      negated = operation("not", [class_of(?a)])
+
+      assert parse("(?[ !!![a] ])", []) == {:ok, negated}
+      assert parse("(?[ !!!![a] ])", []) == {:ok, operation("not", [negated])}
+    end
+
+    test "! binds tighter than &" do
+      assert parse("(?[ ![a] & [b] ])", []) ==
+               {:ok, operation("and", [operation("not", [class_of(?a)]), class_of(?b)])}
+    end
+
+    test "& binds tighter than the other binary operators" do
+      for {char, operator} <- [{"+", "or"}, {"|", "or"}, {"-", "subtract"}, {"^", "xor"}] do
+        assert parse("(?[ [a] #{char} [b] & [c] ])", []) ==
+                 {:ok,
+                  operation(operator, [
+                    class_of(?a),
+                    operation("and", [class_of(?b), class_of(?c)])
+                  ])}
+
+        assert parse("(?[ [a] & [b] #{char} [c] ])", []) ==
+                 {:ok,
+                  operation(operator, [
+                    operation("and", [class_of(?a), class_of(?b)]),
+                    class_of(?c)
+                  ])}
+      end
+    end
+
+    test "operators of one level group from the left" do
+      assert parse("(?[ [a] - [b] + [c] ])", []) ==
+               {:ok,
+                operation("or", [
+                  operation("subtract", [class_of(?a), class_of(?b)]),
+                  class_of(?c)
+                ])}
+
+      assert parse("(?[ [a] & [b] & [c] ])", []) ==
+               {:ok,
+                operation("and", [operation("and", [class_of(?a), class_of(?b)]), class_of(?c)])}
+    end
+
+    test "parentheses group operators and make no node" do
+      union = operation("or", [class_of(?b), class_of(?c)])
+
+      assert parse("(?[ [a] - ([b] + [c]) ])", []) ==
+               {:ok, operation("subtract", [class_of(?a), union])}
+
+      assert parse("(?[ ([b] + [c]) ])", []) == {:ok, union}
+      assert parse("(?[ [b] + ([c]) ])", []) == {:ok, union}
+    end
+
+    test "a single operand without brackets is an ordinary class" do
+      assert parse("(?[ \\d ])", []) == {:ok, class([{:shorthand, "d", false}])}
+      assert parse("(?[\\n])", []) == {:ok, class_of(?\n)}
+      assert parse("(?[ \\b ])", []) == {:ok, class_of(?\b)}
+      assert parse("(?[ \\] ])", []) == {:ok, class_of(?])}
+      assert parse("(?[ [:^digit:] ])", []) == {:ok, class([{:posix_class, "digit", true}])}
+      assert parse("(?[ \\P{Lu} ])", []) == {:ok, class([{:unicode_property, "Lu", true}])}
+    end
+
+    test "a single operand in brackets is a union of one operand" do
+      assert parse("(?[[a]])", []) == {:ok, operation("or", [class_of(?a)])}
+      assert parse("(?[ [^a] ])", []) == {:ok, operation("or", [class([lit(?a)], true)])}
+      assert parse("(?[ (([a])) ])", []) == {:ok, operation("or", [class_of(?a)])}
+
+      assert parse("(?[ \\Q\\E(\\d) ])", []) ==
+               {:ok, operation("or", [class([{:shorthand, "d", false}])])}
+
+      # Not a POSIX class
+      assert parse("(?[ [:a] ])", []) == {:ok, operation("or", [class([lit(?:), lit(?a)])])}
+    end
+
+    test "operands without brackets in an operation" do
+      assert parse("(?[ [:digit:] - \\n & \\d ])", []) ==
+               {:ok,
+                operation("subtract", [
+                  class([{:posix_class, "digit", false}]),
+                  operation("and", [class_of(?\n), class([{:shorthand, "d", false}])])
+                ])}
+    end
+
+    test "a ] first in a bracketed class" do
+      assert parse("(?[ [ ^ ]a] ])", []) ==
+               {:ok, operation("or", [class([lit(?]), lit(?a)], true)])}
+    end
+
+    test "spaces and tabs in it are skipped, unless they're quoted or escaped" do
+      assert parse("(?[\t [ a\t]\t+ [b - c] \t])", []) ==
+               {:ok, operation("or", [class_of(?a), class([{:range, ?b, ?c}])])}
+
+      assert parse("(?[ [\\Q \\E] + [\\\t] ])", []) ==
+               {:ok, operation("or", [class_of(?\s), class_of(?\t)])}
+    end
+
+    test "spaces in an ordinary class after it are kept" do
+      assert parse("(?[ [a b] ])[ c]", []) ==
+               {:ok,
+                concat([
+                  operation("or", [class([lit(?a), lit(?b)])]),
+                  class([lit(?\s), lit(?c)])
+                ])}
+    end
+
+    test "\\E and empty quotes in it are skipped" do
+      assert parse("(?[\\Q\\E[a]\\E+\\Q\\E\\E[b]\\E])", []) ==
+               {:ok, operation("or", [class_of(?a), class_of(?b)])}
+    end
+
+    test "a quantifier after it" do
+      assert parse("(?[ [a] ]){2,3}?", []) ==
+               {:ok, quantifier(2, 3, "lazy", operation("or", [class_of(?a)]))}
+    end
+
+    test "in the branches of a conditional" do
+      assert {:ok, {:concatenation, items}} = parse("(x)?(?(1)(?[ [a] ])|(?[ \\d ]))", [])
+
+      assert {:conditional, _condition, yes, no} = List.last(items)
+      assert yes == operation("or", [class_of(?a)])
+      assert no == class([{:shorthand, "d", false}])
+    end
+
+    test "in a lookbehind" do
+      union = operation("or", [class_of(?a), class_of(?b)])
+
+      assert parse("(?<=(?[ [a] + [b] ]))", []) ==
+               {:ok, {:lookaround, "behind", false, true, union, [1]}}
+    end
+
+    test "15 levels of nesting" do
+      assert parse(nested(13, "[a]"), []) == {:ok, operation("or", [class_of(?a)])}
+
+      assert parse(nested(14, "\\d"), []) ==
+               {:ok, operation("or", [class([{:shorthand, "d", false}])])}
+    end
+
+    # After \C on a 3-byte character such a class takes the rest of it
+    test "one that matches everything becomes a class of all characters" do
+      assert parse("\\C(?[ [^a] + [a] ])", [:unicode]) ==
+               {:ok, concat([{:single_byte}, @all_characters])}
+
+      assert parse("\\C(?[ [^a] + [a] ])", []) ==
+               {:ok, concat([{:single_byte}, class([{:range, 0, 0xFF}])])}
+
+      assert parse("(*NO_AUTO_POSSESS)\\C(?[ [^a] + [a] ])", [:unicode]) ==
+               {:ok,
+                concat([
+                  {:start_option, "NO_AUTO_POSSESS", nil},
+                  {:single_byte},
+                  @all_characters
+                ])}
+    end
+
+    test "one that doesn't match everything stays an operation" do
+      assert parse("\\C(?[ [^a] + [b] ])", [:unicode]) ==
+               {:ok,
+                concat([
+                  {:single_byte},
+                  operation("or", [class([lit(?a)], true), class_of(?b)])
+                ])}
+    end
+
+    test "the ucp and caseless options count for what matches everything" do
+      shorthands = "\\C(?[ [\\w] + [\\W] ])"
+      kept = "\\C(?[ [^k] + [k] ])"
+
+      assert parse(shorthands, [:unicode]) == {:ok, concat([{:single_byte}, @all_characters])}
+      assert {:ok, {:concatenation, [_byte, operation]}} = parse(shorthands, [:unicode, :ucp])
+      assert elem(operation, 0) == :class_operation
+
+      assert parse(kept, [:unicode]) == {:ok, concat([{:single_byte}, @all_characters])}
+      assert {:ok, {:concatenation, [_byte, operation]}} = parse(kept, [:unicode, :caseless])
+      assert elem(operation, 0) == :class_operation
+    end
+
+    test "a repeat that PCRE2 makes possessive" do
+      source = "c(?R)a|(?[ [a] + [b] ])*\\d?"
+      union = operation("or", [class_of(?a), class_of(?b)])
+
+      assert {:ok, {:concatenation, [_risky_length, {:alternation, [_call, branch]}]}} =
+               parse(source, [])
+
+      assert {:concatenation, [repeat, _digit]} = branch
+
+      assert repeat == quantifier(0, nil, "possessive", union)
+    end
+
+    test "invalid ones" do
+      for source <- [
+            "(?[",
+            "(?[]",
+            "(?[ ])",
+            "(?[a])",
+            "(?[\n[a]])",
+            "(?[ [a]",
+            "(?[ [a] ]",
+            "(?[ [a] ] )",
+            "(?[ [a] [b] ])",
+            "(?[ [a] \\d ])",
+            "(?[ [a] ![b] ])",
+            "(?[ [a] + ])",
+            "(?[ + [a] ])",
+            "(?[ [a] && [b] ])",
+            "(?[ ! ])",
+            "(?[ () ])",
+            "(?[ (",
+            "(?[ ([a] ])",
+            "(?[ [a]) ])",
+            "(?[ \\Qa\\E ])",
+            "(?[ \\B ])",
+            "(?[ \\N ])",
+            "(?[ [a] \\",
+            "(?[ [:alpha:] [:digit:] ])"
+          ] do
+        assert {source, parse(source, [:extended])} == {source, :error}
+      end
+    end
+  end
+
   describe "named groups" do
     test "angle brackets" do
       assert parse("(?<n>a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
@@ -1103,17 +1377,35 @@ defmodule Hologram.Regex.ParserTest do
 
     test "\\g with an angle-bracketed number" do
       assert parse("(a)\\g<1>", []) ==
-               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
 
     test "\\g with an angle-bracketed relative number" do
       assert parse("(a)\\g<-1>", []) ==
-               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
 
     test "\\g with a quoted name" do
       assert parse("(?<n>a)\\g'n'", []) ==
-               {:ok, concat([{:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, "n", lit(?a)},
+                  {:subroutine, nil, "n"}
+                ])}
     end
 
     test "\\k with an angle-bracketed name" do
@@ -1138,32 +1430,69 @@ defmodule Hologram.Regex.ParserTest do
 
     test "(?P>name)" do
       assert parse("(?P<n>a)(?P>n)", []) ==
-               {:ok, concat([{:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, "n", lit(?a)},
+                  {:subroutine, nil, "n"}
+                ])}
     end
 
     test "(?&name)" do
       assert parse("(?<n>a)(?&n)", []) ==
-               {:ok, concat([{:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, "n", lit(?a)},
+                  {:subroutine, nil, "n"}
+                ])}
     end
 
     test "(?R)" do
       assert parse("a(?R)?", []) ==
-               {:ok, concat([lit(?a), quantifier(0, 1, "greedy", {:subroutine, 0, nil})])}
+               {:ok,
+                concat([
+                  min_length(1),
+                  risky(20),
+                  lit(?a),
+                  quantifier(0, 1, "greedy", {:subroutine, 0, nil})
+                ])}
     end
 
     test "a numbered subroutine call" do
       assert parse("(a)(?1)", []) ==
-               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
 
     test "a forward relative subroutine call" do
       assert parse("(?+1)(a)", []) ==
-               {:ok, concat([needed(?a), {:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
+               {:ok,
+                concat([
+                  needed(?a),
+                  min_length(2),
+                  risky(20),
+                  {:subroutine, 1, nil},
+                  {:group, 1, nil, lit(?a)}
+                ])}
     end
 
     test "a backward relative subroutine call" do
       assert parse("(a)(?-1)", []) ==
-               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+               {:ok,
+                concat([
+                  min_length(2),
+                  risky(20),
+                  {:group, 1, nil, lit(?a)},
+                  {:subroutine, 1, nil}
+                ])}
     end
   end
 

@@ -23,8 +23,9 @@ defmodule Hologram.Regex.LaterCharacter do
   `regex_later_character.mjs`.
   """
 
-  # TODO: remove this module once an OTP release has the fix for
-  # https://github.com/PCRE2Project/pcre2/issues/1216.
+  # TODO: once an OTP release has the fix for https://github.com/PCRE2Project/pcre2/issues/1216, remove
+  # put/3 with the functions that only it uses, and move known_code_units/3 with its own to
+  # Hologram.Regex.NeededCharacter.
 
   alias Hologram.Regex.AutoPossessifier
   alias Hologram.Regex.CrlfStarts
@@ -32,6 +33,11 @@ defmodule Hologram.Regex.LaterCharacter do
   # Groups that PCRE2 marks when they can match nothing and are repeated with +. It turns an atomic
   # group repeated with ++ into a plain group first.
   @markable_group_types [:branch_reset_group, :non_capturing_group, :option_group]
+
+  @typedoc """
+  A byte, whether its case doesn't matter and whether a repeat with a variable count comes before it.
+  """
+  @type code_unit :: {byte, boolean, boolean}
 
   defguardp is_known(code_unit) when is_tuple(code_unit)
 
@@ -51,14 +57,36 @@ defmodule Hologram.Regex.LaterCharacter do
 
     with true <- CrlfStarts.start_optimized?(items, opts),
          asserted when is_known(asserted) <- asserted_letter(ast, options, false),
-         %{accept?: false} = names <- scan_pattern(ast),
-         context = %{after_repeat?: false, shared_names: names.shared},
-         {first, required, _context} when is_known(required) and not is_known(first) <-
-           group_code_units(ast, options, context),
+         {first, required} when is_known(required) and not is_known(first) <-
+           pattern_code_units(ast, options),
          true <- same_letter?(asserted, required) do
       {:concatenation, [start_option(required, :anchored in opts) | items]}
     else
       _no_match_missed -> ast
+    end
+  end
+
+  @doc """
+  Returns the first code unit that PCRE2 knows every match of the given tree to start with, and the last
+  one that it knows every match to have after it. Each is `nil` when PCRE2 knows of none.
+
+  They can be the first and the last byte of a character that takes more than one. Reads the same
+  options as `put/3`, except for `:anchored`.
+  """
+  @spec known_code_units(tuple, list, %{
+          optional(atom) => any,
+          ucp: boolean,
+          unicode: boolean
+        }) :: {code_unit | nil, code_unit | nil}
+  def known_code_units(ast, opts, settings) do
+    if ast
+       |> CrlfStarts.list_items()
+       |> CrlfStarts.start_optimized?(opts) do
+      {first, required} = pattern_code_units(ast, CrlfStarts.start_options(opts, settings))
+
+      {or_else(first, nil), or_else(required, nil)}
+    else
+      {nil, nil}
     end
   end
 
@@ -278,6 +306,20 @@ defmodule Hologram.Regex.LaterCharacter do
   defp or_else(code_unit, _default) when is_known(code_unit), do: code_unit
 
   defp or_else(_code_unit, default), do: default
+
+  # Returns the first and the required code unit of a pattern. After an (*ACCEPT) PCRE2 requires none.
+  defp pattern_code_units(ast, options) do
+    names = scan_pattern(ast)
+
+    if names.accept? do
+      {:none, :none}
+    else
+      context = %{after_repeat?: false, shared_names: names.shared}
+      {first, required, _context} = group_code_units(ast, options, context)
+
+      {first, required}
+    end
+  end
 
   defp positive_lookahead?({:quantifier, _min, _max, _mode, item}), do: positive_lookahead?(item)
 

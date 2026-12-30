@@ -21,10 +21,24 @@ import {ERTS} from "./regex_deps.mjs";
 // when PCRE2 knows of none, and undefined when no item has set it yet.
 
 // The case of the code unit doesn't matter.
-const CASELESS = 1;
+export const CASELESS = 1;
 
 // A repeat with a variable count comes before the code unit in the pattern.
-const AFTER_REPEAT = 2;
+export const AFTER_REPEAT = 2;
+
+// Returns the first code unit that PCRE2 knows every match of the tree to start with, and the last
+// one, required, that it knows every match to have after it. Each is null when PCRE2 knows of none.
+// They can be the first and the last byte of a character that takes more than one. The settings are
+// the ones in effect, after the pattern's start options.
+export function knownCodeUnits(ast, opts, settings) {
+  if (!isStartOptimized(listItems(ast), opts)) {
+    return {first: null, required: null};
+  }
+
+  const {first, required} = patternCodeUnits(ast, startFlags(opts, settings));
+
+  return {first: first ?? null, required};
+}
 
 // Returns the given tree, with a start option in front when PCRE2 misses the matches with no
 // second letter. The option holds that letter, and its name tells whether the letter's case
@@ -44,8 +58,9 @@ const AFTER_REPEAT = 2;
 // variable count comes before it. In (?=a)(?:|b)A there's none, but it still takes a and A for
 // two characters, so it only misses a match at the last character.
 //
-// TODO: remove once an OTP release has the fix for
-// https://github.com/PCRE2Project/pcre2/issues/1216.
+// TODO: once an OTP release has the fix for https://github.com/PCRE2Project/pcre2/issues/1216,
+// remove it with the functions that only it uses, and move knownCodeUnits() with its own to
+// regex_needed_character.mjs.
 //
 // WARNING: must give the same tree as Hologram.Regex.LaterCharacter.put/3.
 export function putLaterCharacter(ast, opts, settings) {
@@ -57,13 +72,7 @@ export function putLaterCharacter(ast, opts, settings) {
   const asserted = assertedLetter(ast, flags, false);
   if (asserted === null) return ast;
 
-  const {hasAccept, sharedNames} = scanPattern(ast);
-  if (hasAccept) return ast;
-
-  const {first, required} = groupCodeUnits(ast, flags, {
-    repeatFlag: 0,
-    sharedNames,
-  });
+  const {first, required} = patternCodeUnits(ast, flags);
 
   if (
     isKnown(first) ||
@@ -289,6 +298,16 @@ function isSkipped(node) {
 
 function listAlternatives(node) {
   return node.type === "alternation" ? node.branches : [node];
+}
+
+// Returns the first and the required code unit of a pattern. After an (*ACCEPT) PCRE2 requires
+// none.
+function patternCodeUnits(ast, flags) {
+  const {hasAccept, sharedNames} = scanPattern(ast);
+
+  return hasAccept
+    ? {first: null, required: null}
+    : groupCodeUnits(ast, flags, {repeatFlag: 0, sharedNames});
 }
 
 function readCharacter(state, node) {

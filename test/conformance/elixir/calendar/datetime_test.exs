@@ -5,32 +5,7 @@ defmodule Hologram.Conformance.Elixir.Calendar.DateTimeTest do
     assert_suite_passes({:elixir, "calendar/datetime_test"}, tmp_dir,
       # DateTime calls the functions of a datetime's calendar, like Calendar.Holocene, on a module held
       # in a variable, and a page doesn't bundle those on its own yet (#1305).
-      called: [Calendar.Holocene, Calendar.ISO, FakeCalendar],
-      failing: [
-        {"the client doesn't print structs through their own Inspect implementation yet (#2972)",
-         [
-           :"doctest DateTime.add/4 (78)",
-           :"doctest DateTime.add/4 (80)",
-           :"doctest DateTime.add/4 (81)",
-           :"doctest DateTime.from_naive!/3 (31)",
-           :"doctest DateTime.from_naive/3 (26)",
-           :"doctest DateTime.from_naive/3 (27)",
-           :"doctest DateTime.from_naive/3 (28)",
-           :"doctest DateTime.new!/4 (11)",
-           :"doctest DateTime.new!/4 (12)",
-           :"doctest DateTime.new!/4 (13)",
-           :"doctest DateTime.new/4 (7)",
-           :"doctest DateTime.new/4 (8)",
-           :"doctest DateTime.new/4 (9)",
-           :"doctest DateTime.shift_zone!/3 (34)",
-           :"doctest DateTime.shift_zone!/3 (35)",
-           :"doctest DateTime.shift_zone/3 (32)",
-           :"doctest DateTime.truncate/2 (86)",
-           :"doctest DateTime.truncate/2 (87)",
-           :"doctest DateTime.truncate/2 (88)",
-           :"test inspect/1"
-         ]}
-      ]
+      called: [Calendar.Holocene, Calendar.ISO, FakeCalendar]
     )
   end
 end

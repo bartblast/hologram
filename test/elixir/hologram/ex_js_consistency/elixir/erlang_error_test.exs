@@ -382,6 +382,43 @@ defmodule Hologram.ExJsConsistency.Elixir.ErlangErrorTest do
              }
     end
 
+    test "with options that are not a list" do
+      opts = %{error_info: %{module: Formatter}}
+
+      expected_msg =
+        build_function_clause_error_msg(
+          "Keyword.put/3",
+          [opts, :error_info, %{module: Formatter, pretty_printer: &inspect/1}],
+          ["def put(keywords, key, value) when -is_list(keywords)- and is_atom(key)"]
+        )
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        normalize(:my_reason, [{:my_module, :my_fun, [1], opts}])
+      end
+    end
+
+    test "with options that are not all pairs" do
+      error_info_opt = {:error_info, %{module: Formatter}}
+
+      for {opts, rest} <- [
+            {[{:line, 2}, :x, error_info_opt], [:x, error_info_opt]},
+            {[error_info_opt, {:line, 2}, :x, {:a, 1}], [:x, {:a, 1}]},
+            {[error_info_opt, {:a, 1, 2}], [{:a, 1, 2}]},
+            {[error_info_opt, {:line, 2} | :x], :x}
+          ] do
+        expected_msg =
+          build_function_clause_error_msg("Keyword.delete_key/2", [rest, :error_info], [
+            "defp delete_key(-[{key, _} | tail]-, key)",
+            "defp delete_key(-[{_, _} = pair | tail]-, key)",
+            "defp delete_key(-[]-, _key)"
+          ])
+
+        assert_error FunctionClauseError, expected_msg, fn ->
+          normalize(:my_reason, [{:my_module, :my_fun, [1], opts}])
+        end
+      end
+    end
+
     test "not defined" do
       stacktrace = [{:my_module, :my_fun, [1], [error_info: %{}]}]
 

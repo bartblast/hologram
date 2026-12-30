@@ -49,6 +49,7 @@ import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
@@ -549,10 +550,12 @@ export function defineRuntimeGlobals() {
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";
 
-  // The regex engine's script does this in a browser.
-  RegexEngine.provideDeps({Bitstring, ERTS, Type});
+  // The scripts of the regex engine and the regex compiler do this in a browser. There each has its own
+  // copy of the module that keeps the classes, here they share it.
+  const regexDeps = {Bitstring, ERTS, Inspector, Interpreter, Type};
+  RegexEngine.provideDeps(regexDeps);
   ERTS.regex = RegexEngine;
-  RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+  RegexCompiler.provideDeps(regexDeps);
   RegexCompiler.providePropertyNames(PROPERTY_NAMES);
   ERTS.regexCompiler = RegexCompiler;
 

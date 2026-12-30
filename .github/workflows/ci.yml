@@ -85,15 +85,16 @@ jobs:
       #   JavaScript tests and the apps that import npm packages still use it. Floor rationale:
       #   the Web Crypto API requires Node 19+, and a few JS libs used by the JavaScript tests
       #   require Node 20+.
-      # - unicode_nodes marks the tier that also runs the Unicode differences tests on other Node.js
-      #   versions: the Ubuntu one with the highest Elixir and OTP.
+      # - unicode_nodes marks the one job that also runs the Unicode differences tests on other
+      #   Node.js versions: partition 2 of the Ubuntu tier with the highest Elixir and OTP, since
+      #   partition 1 runs the JavaScript tests.
       # - Windows only smoke-tests the newest Elixir on the newest OTP: Windows failures are
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
       #   TODO: change windows-2022 back to windows-latest when erlef/setup-beam supports win25.
       #
-      # Only the Windows tier is split across runners, because it is the slower one, and every
-      # job takes a slot of the 40-job limit.
+      # Each tier is split across two runners, because the whole suite takes too long on one. Add
+      # a partition only when a tier needs it, since every job takes a slot of the 40-job limit.
       #
       # Every tier must list each partition from 1 to its partitions value: a missing one
       # silently skips its files.
@@ -103,17 +104,32 @@ jobs:
             elixir: "1.19.7"
             otp: "28.5"
             partition: 1
-            partitions: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.19.7"
+            otp: "28.5"
+            partition: 2
+            partitions: 2
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
             partition: 1
-            partitions: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.5"
+            otp: "28.5"
+            partition: 2
+            partitions: 2
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
             partition: 1
-            partitions: 1
+            partitions: 2
+          - os: ubuntu-latest
+            elixir: "1.20.5"
+            otp: "29.2"
+            partition: 2
+            partitions: 2
             unicode_nodes: true
           - os: windows-2022
             elixir: "1.20.5"
@@ -205,7 +221,7 @@ jobs:
       # backlog has passed 700 MB, crashing the VM with literal_alloc at the default cap
       # (issue #2223). Windows has never crashed this way and the flag isn't verified there.
       # Mix sorts the test files and deals them out in turn across the partitions, selecting
-      # this runner's share with MIX_TEST_PARTITION. With 1 partition it runs every file.
+      # this runner's share with MIX_TEST_PARTITION.
       - name: Run lib Elixir tests
         env:
           ELIXIR_ERL_OPTIONS: ${{ runner.os == 'Linux' && '+MIscs 4096' || '' }}
@@ -224,7 +240,7 @@ jobs:
       # and assets/js/elixir/string/unicode.mjs with the Unicode data of the Node.js they run on:
       # - 20.1.0 has Unicode 15.0
       # - 22.3.0 has Unicode 15.1
-      # - 24.13.0, the .tool-versions one, has Unicode 16.0, and the lib Elixir tests above cover it
+      # - 24.13.0, the .tool-versions one, has Unicode 16.0, and the lib Elixir tests cover it
       # - 24.22.2 has Unicode 17.0
       # When the list moves to a newer Unicode version, add a Node.js that has it here and in
       # unicode-check.yml, which updates the list every week.

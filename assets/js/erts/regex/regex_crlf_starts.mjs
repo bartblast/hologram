@@ -3,7 +3,6 @@
 "use strict";
 
 import {
-  applyOptionSetting,
   describeItem,
   isNeverEntered,
   mustConsume,
@@ -24,7 +23,7 @@ const OPTIONS_OF_LETTERS = {
 // Returns a copy of the flags updated by an option setting, see startFlags().
 export function applyAllOptions(flags, node) {
   return {
-    ...applyOptionSetting(flags, node),
+    ...ERTS.regex.applyOptionSetting(flags, node),
     letters: applyOptionLetters(flags.letters, node),
   };
 }
@@ -62,6 +61,13 @@ export function compiledItem(node, flags) {
   return node.mode === "possessive" && (max !== null || min > 1)
     ? atomicGreedyRepeat(repeat)
     : repeat;
+}
+
+// Returns whether PCRE2 looks at a .* that a branch of the pattern starts with to tell where
+// a match can start, and the bits of the groups that a backreference points to, in which it
+// doesn't. See isReferenced().
+export function dotStarRules(ast) {
+  return listDotStarRules(scanPattern(ast));
 }
 
 // Returns the first byte that PCRE2 knows every match to start with, twice its value and one
@@ -160,6 +166,12 @@ export function firstCodeUnit(node, flags) {
   }
 }
 
+// Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
+// opcode of its own for ++.
+export function isAtomicRepeat({max, min, mode}) {
+  return mode === "possessive" && !(min === 1 && max === null);
+}
+
 // Returns true for an item that PCRE2 repeats as a group.
 export function isGroup({content, type}) {
   return (
@@ -200,6 +212,12 @@ export function isPassedOver(node) {
     default:
       return false;
   }
+}
+
+// Returns whether PCRE2 takes the group for one that a backreference points to. The bits come
+// from dotStarRules().
+export function isReferenced({number}, referencedBits) {
+  return referencedBits.has(groupBit(number));
 }
 
 // Returns whether PCRE2 skips starts that can't match. The items are the pattern's.
@@ -406,6 +424,18 @@ export function knownStarts(ast, startFlags) {
   return visit(ast, startFlags) === true ? {hasCr, hasLf} : null;
 }
 
+// Returns the branches of a group. Any other item counts as one branch, and so does
+// an atomic script run, whose branches PCRE2 puts in an atomic group inside it.
+export function listBranches(node) {
+  if (node.type === "scriptRun" && node.atomic) return [node.content];
+
+  if (node.type === "conditional") {
+    return node.no === null ? [node.yes] : [node.yes, node.no];
+  }
+
+  return node.content?.branches ?? [node.content];
+}
+
 export function listItems(node) {
   return node.type === "concatenation" ? node.items : [node];
 }
@@ -518,12 +548,15 @@ function groupBit(number) {
 // a range only the ends count, and a negated class of one character, like [^\n],
 // doesn't count.
 function hasExplicitNewline({items, negated}) {
-  return (
-    !(negated && isOneCharacter(items)) &&
-    items.some(({codePoint, from, to}) =>
-      [codePoint, from, to].some(isNewlineCodePoint),
-    )
-  );
+  return !(negated && isOneCharacter(items)) && listsNewline(items);
+}
+
+// Returns true for an operand of an extended class with a CR or LF that PCRE2 takes for an
+// explicit one. A negated class of one character counts here.
+function hasExplicitNewlineOperand({items, operands}) {
+  return operands === undefined
+    ? listsNewline(items)
+    : operands.some(hasExplicitNewlineOperand);
 }
 
 // Returns true for a possessive repeat of a single character that PCRE2 puts in an atomic
@@ -534,15 +567,9 @@ function isAtomicCharacterRepeat({item, max, min, mode}, flags) {
     return false;
   }
 
-  const {chars, low} = describeItem(item, flags) ?? {};
+  const {chars, isNarrow} = describeItem(item, flags) ?? {};
 
-  return low === undefined && !(chars?.length < 3);
-}
-
-// Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
-// opcode of its own for ++.
-function isAtomicRepeat({max, min, mode}) {
-  return mode === "possessive" && !(min === 1 && max === null);
+  return isNarrow === undefined && !(chars?.length < 3);
 }
 
 // Returns true for a condition, also a repeated one, unless it's in an atomic group.
@@ -594,16 +621,23 @@ function isOneCharacter(items) {
   );
 }
 
-// Returns the branches of a group. Any other item counts as one branch, and so does
-// an atomic script run, whose branches PCRE2 puts in an atomic group inside it.
-function listBranches(node) {
-  if (node.type === "scriptRun" && node.atomic) return [node.content];
+function listDotStarRules({groupNumbers, names, references}) {
+  return {
+    dotStarCounts: !["NO_DOTSTAR_ANCHOR", "prune", "skip"].some((name) =>
+      names.has(name),
+    ),
+    referencedBits: new Set(
+      references
+        .flatMap(({name, number}) => number ?? groupNumbers.get(name))
+        .map(groupBit),
+    ),
+  };
+}
 
-  if (node.type === "conditional") {
-    return node.no === null ? [node.yes] : [node.yes, node.no];
-  }
-
-  return node.content?.branches ?? [node.content];
+function listsNewline(items) {
+  return items.some(({codePoint, from, to}) =>
+    [codePoint, from, to].some(isNewlineCodePoint),
+  );
 }
 
 // Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
@@ -620,18 +654,9 @@ function nextBranchFlags(branch, flags) {
     .reduce(ERTS.regex.applyOptionSetting, flags);
 }
 
-// When the newline can be CR LF, PCRE2 moves a start inside a pair past the LF,
-// unless the pattern has an explicit CR or LF. A pattern whose every branch starts
-// with ^ or .* is tried only after a newline and never inside a pair, so with
-// multiline ^\n finds nothing in "a\r\nb", also when the newline is any and ^ itself
-// matches between CR and LF. That's one of PCRE2's start optimizations, copied on
-// purpose to match the server.
-//
-// Another one makes an exception. PCRE2 jumps to the first character that a match can
-// start with, so when that can be LF but not CR, it jumps over the CR and does start at
-// the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. One case isn't: after a
-// (*SKIP) to the LF, PCRE2 moves the start past it anyway.
-function skipsStartInsideCrlf(ast, opts, settings) {
+// Returns what skipsStartInsideCrlf() and dotStarRules() have to know about the items of the
+// pattern, wherever they are in it.
+function scanPattern(ast) {
   const groupNumbers = new Map();
   const names = new Set();
   const references = [];
@@ -647,6 +672,10 @@ function skipsStartInsideCrlf(ast, opts, settings) {
 
       case "class":
         hasNewline ||= hasExplicitNewline(node);
+        return;
+
+      case "classOperation":
+        hasNewline ||= hasExplicitNewlineOperand(node);
         return;
 
       case "group":
@@ -676,6 +705,24 @@ function skipsStartInsideCrlf(ast, opts, settings) {
 
   visit(ast);
 
+  return {groupNumbers, hasNewline, names, references};
+}
+
+// When the newline can be CR LF, PCRE2 moves a start inside a pair past the LF,
+// unless the pattern has an explicit CR or LF. A pattern whose every branch starts
+// with ^ or .* is tried only after a newline and never inside a pair, so with
+// multiline ^\n finds nothing in "a\r\nb", also when the newline is any and ^ itself
+// matches between CR and LF. That's one of PCRE2's start optimizations, copied on
+// purpose to match the server.
+//
+// Another one makes an exception. PCRE2 jumps to the first character that a match can
+// start with, so when that can be LF but not CR, it jumps over the CR and does start at
+// the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. One case isn't: after a
+// (*SKIP) to the LF, PCRE2 moves the start past it anyway.
+function skipsStartInsideCrlf(ast, opts, settings) {
+  const scan = scanPattern(ast);
+  const {hasNewline, names} = scan;
+
   const isOptimized =
     opts.no_start_optimize !== true && !names.has("NO_START_OPT");
 
@@ -692,20 +739,11 @@ function skipsStartInsideCrlf(ast, opts, settings) {
     if (starts === null || starts.hasCr || !starts.hasLf) return true;
   }
 
-  const referencedBits = new Set(
-    references
-      .flatMap(({name, number}) => number ?? groupNumbers.get(name))
-      .map(groupBit),
-  );
+  const {dotStarCounts, referencedBits} = listDotStarRules(scan);
 
   return startsAtLineStart(
     ast,
-    {
-      dotall: opts.dotall === true,
-      dotStarCounts: !["NO_DOTSTAR_ANCHOR", "prune", "skip"].some((name) =>
-        names.has(name),
-      ),
-    },
+    {dotall: opts.dotall === true, dotStarCounts},
     referencedBits,
   );
 }
@@ -774,7 +812,7 @@ function startsAtLineStart(node, flags, referencedBits) {
     case "group":
       return check(
         node.content,
-        referencedBits.has(groupBit(node.number)) ? withoutDotStar : flags,
+        isReferenced(node, referencedBits) ? withoutDotStar : flags,
       );
 
     case "lookaround":

@@ -420,12 +420,12 @@ defmodule Hologram.Test.BytecodeRunner do
     {other_js, other_names, other_body_atoms, other_struct_fields_js} =
       case opts[:prepared_other_modules] do
         nil ->
-          {js, names} =
+          {js, names, body_atoms} =
             other_beam_files
-            |> compile_other_modules(families, ported, other_opts)
-            |> extract_shared_names()
+            |> Enum.map(&other_module_js(&1, families, ported, other_opts))
+            |> join_other_modules()
 
-          {js, names, body_atoms(js, names), struct_fields_js(other_beam_files)}
+          {js, names, body_atoms, struct_fields_js(other_beam_files)}
 
         prepared ->
           {prepared.js, prepared.names, prepared.body_atoms, prepared.struct_fields_js}
@@ -474,6 +474,95 @@ defmodule Hologram.Test.BytecodeRunner do
     Enum.map(beam_files, fn beam_file ->
       Bytecode.compile(beam_file, families, [{:skip, ported_functions(ported, beam_file)} | opts])
     end)
+  end
+
+  # The JS of one of the other modules with short names for what it uses from the runtime, those names,
+  # and the atoms that only its function bodies name. Most runs have the same OTP modules, so it's
+  # kept for the later runs of the VM. An entry is never replaced with another value, since that
+  # starts a garbage collection of every process: what's kept depends only on the key, so processes
+  # that compile a module at the same time put equal values.
+  defp other_module_js(%BeamFile{md5: nil} = beam_file, families, ported, opts),
+    do: compile_other_module(beam_file, families, ported, opts)
+
+  defp other_module_js(beam_file, families, ported, opts) do
+    module_opts = Keyword.update!(opts, :pausable_mfas, &named_pausable_mfas(&1, beam_file))
+    key = other_module_key(beam_file, families, ported_functions(ported, beam_file), module_opts)
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        result = compile_other_module(beam_file, families, ported, module_opts)
+        :persistent_term.put(key, result)
+        result
+
+      result ->
+        result
+    end
+  end
+
+  defp compile_other_module(beam_file, families, ported, opts) do
+    {js, names} =
+      [beam_file]
+      |> compile_other_modules(families, ported, opts)
+      |> extract_shared_names()
+
+    {js, names, body_atoms(js, names)}
+  end
+
+  # The BEAM file is hashed as given, since one whose functions were cut out, as OtpModules does, has
+  # the MD5 of the whole module. Only tells BEAM files apart, it isn't used for security.
+  # sobelow_skip ["Crypto.WeakHash"]
+  defp other_module_key(beam_file, families, skip, opts) do
+    beam_file_hash =
+      beam_file
+      |> :erlang.term_to_binary([:deterministic])
+      |> :erlang.md5()
+
+    {__MODULE__, :other_module_js, beam_file.module, beam_file.md5, beam_file_hash, families,
+     skip, Enum.sort(opts), Hologram.pausable_execution?()}
+  end
+
+  # The functions of the pausable set that the module defines or refers to, the only ones its JS
+  # depends on. The whole set differs from run to run.
+  defp named_pausable_mfas(pausable_mfas, beam_file) do
+    if MapSet.size(pausable_mfas) == 0 do
+      pausable_mfas
+    else
+      own_mfas = Enum.map(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
+
+      beam_file.functions
+      |> Enum.reduce(own_mfas ++ beam_file.imports, &named_mfas(&1.body, &2))
+      |> Enum.filter(&MapSet.member?(pausable_mfas, &1))
+      |> MapSet.new()
+    end
+  end
+
+  # Every {module, name, arity} in the instructions, also in a literal, where it may be only data: one
+  # too many only makes a run compile the module again.
+  defp named_mfas({:extfunc, module, name, arity}, acc), do: [{module, name, arity} | acc]
+
+  defp named_mfas({module, name, arity} = mfa, acc)
+       when is_atom(module) and is_atom(name) and is_integer(arity),
+       do: [mfa | acc]
+
+  defp named_mfas(term, acc) when is_tuple(term), do: named_mfas(Tuple.to_list(term), acc)
+
+  defp named_mfas([head | tail], acc), do: named_mfas(tail, named_mfas(head, acc))
+
+  defp named_mfas(_term, acc), do: acc
+
+  defp join_other_modules(results) do
+    names =
+      Enum.reduce(results, MapSet.new(), fn {_js, names, _atoms}, acc ->
+        MapSet.union(acc, names)
+      end)
+
+    body_atoms =
+      results
+      |> Enum.flat_map(fn {_js, _names, body_atoms} -> body_atoms end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    {Enum.flat_map(results, fn {js, _names, _body_atoms} -> js end), names, body_atoms}
   end
 
   defp ported_functions(ported, %BeamFile{module: module}) do

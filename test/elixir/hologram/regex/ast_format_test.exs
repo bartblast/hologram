@@ -161,6 +161,17 @@ defmodule Hologram.Regex.AstFormatTest do
     test "version_condition" do
       assert encode(conditional({:version_condition, true, 10, 4})) == ~s([23,[32,1,10,4],"a"])
     end
+
+    test "class_operation" do
+      ast =
+        {:class_operation, "subtract",
+         [
+           {:class, false, [{:range, 97, 122}]},
+           {:class_operation, "not", [{:class, true, [lit("m")]}]}
+         ]}
+
+      assert encode(ast) == ~s([33,2,[[3,0,[[4,97,122]]],[33,4,[[3,1,["m"]]]]]])
+    end
   end
 
   describe "literals" do
@@ -297,6 +308,13 @@ defmodule Hologram.Regex.AstFormatTest do
           Enum.with_index(["accept", "commit", "fail", "mark", "prune", "skip", "then"]) do
       test "verb #{verb}" do
         assert encode({:verb, unquote(verb), "x"}) == ~s([24,#{unquote(index)},"x"])
+      end
+    end
+
+    for {operator, index} <- Enum.with_index(["and", "or", "subtract", "xor", "not"]) do
+      test "class operator #{operator}" do
+        ast = {:class_operation, unquote(operator), [{:class, false, [lit("a")]}]}
+        assert encode(ast) == ~s([33,#{unquote(index)},[[3,0,["a"]]]])
       end
     end
   end

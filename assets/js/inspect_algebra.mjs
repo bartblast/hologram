@@ -55,6 +55,15 @@ const TUPLE_TAGS = new Set([
 //
 // Documents nest as deep as the terms they print, so nothing here recurses into them.
 export default class InspectAlgebra {
+  // The mode is "flex" or "strict".
+  static breakDoc(text, mode) {
+    return Type.tuple([
+      Type.atom("doc_break"),
+      Type.bitstring(text),
+      Type.atom(mode),
+    ]);
+  }
+
   static concat(left, right) {
     return Type.cons(left, right);
   }
@@ -80,7 +89,7 @@ export default class InspectAlgebra {
   // Returns what Inspect.Algebra.format/2 does: a binary, or a list of binaries for a document with
   // collapses.
   static formatToIodata(doc, width) {
-    if (!isDoc(doc)) raiseNoFormatClause(doc, width);
+    if (!InspectAlgebra.isDoc(doc)) raiseNoFormatClause(doc, width);
 
     const binaries = InspectAlgebra.#formatToPieces(doc, width).map(
       pieceToBinary,
@@ -97,6 +106,16 @@ export default class InspectAlgebra {
 
   static group(doc) {
     return Type.tuple([Type.atom("doc_group"), doc, Type.atom("normal")]);
+  }
+
+  // Whether the term passes for a document at the top.
+  // Based on is_doc/1
+  static isDoc(term) {
+    if (Type.isList(term) || Type.isBinary(term)) return true;
+
+    return Type.isTuple(term)
+      ? TUPLE_TAGS.has(tagOf(term))
+      : tagOf(term) === "doc_line";
   }
 
   // Whether the document is made only of texts.
@@ -300,11 +319,7 @@ export default class InspectAlgebra {
   }
 
   static #join(left, breakText, breakMode, right) {
-    const breakDoc = Type.tuple([
-      Type.atom("doc_break"),
-      Type.bitstring(breakText),
-      Type.atom(breakMode),
-    ]);
+    const breakDoc = InspectAlgebra.breakDoc(breakText, breakMode);
 
     return Type.cons(left, Type.cons(breakDoc, right));
   }
@@ -555,16 +570,6 @@ function isEscapedByte(text, index) {
 
   // Any other high surrogate is followed by a low one. NaN at the end of the text.
   return !(nextUnit >= 0xdc00 && nextUnit <= 0xdfff);
-}
-
-// Whether the term passes for a document at the top.
-// Based on is_doc/1
-function isDoc(term) {
-  if (Type.isList(term) || Type.isBinary(term)) return true;
-
-  return Type.isTuple(term)
-    ? TUPLE_TAGS.has(tagOf(term))
-    : tagOf(term) === "doc_line";
 }
 
 // Based on is_width/1

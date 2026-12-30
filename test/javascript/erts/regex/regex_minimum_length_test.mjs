@@ -179,10 +179,10 @@ describe("RegexMinimumLength", () => {
       assert.equal(minLength("(?2)(x|(bbbb|c(?1)))(z)\\3", {}), 7);
     });
 
-    it("gives none when a group is only in itself through calls", () => {
-      assert.isUndefined(minLength("(aaa|b(?1))", {}));
-      assert.isUndefined(minLength("(aaa|b(?1)?)(c)\\2", {}));
-      assert.isUndefined(minLength("(aaa|b(?1))(c)\\2", {}));
+    it("counts a group that is only in itself through calls", () => {
+      assert.equal(minLength("(aaa|b(?1))", {}), 3);
+      assert.equal(minLength("(aaa|b(?1)?)(c)\\2", {}), 3);
+      assert.equal(minLength("(aaa|b(?1))(c)\\2", {}), 5);
     });
 
     it("gives none for a backreference outside the group that it points to", () => {
@@ -198,6 +198,39 @@ describe("RegexMinimumLength", () => {
       assert.isUndefined(minLength("(aa|b\\1?)\\C{1,2}"));
     });
 
+    it("gives it for a risky pattern", () => {
+      assert.equal(minLength("(?:a|aa){30}", {}), 30);
+      assert.equal(minLength("(?:a|aa){30}"), 30);
+      assert.equal(minLength("(ab)(?1)", {}), 4);
+      assert.equal(minLength("(aa|b\\1?)(a+)+$", {}), 3);
+      assert.equal(minLength("(?:a|aa){30}\\C+"), 31);
+    });
+
+    it("gives a least number of characters of 1 for a risky pattern", () => {
+      assert.equal(minLength("(a+)+$", {}), 1);
+      assert.isUndefined(minLength("(a|a)*$", {}));
+    });
+
+    it("gives the same for a risky pattern with and without auto-possessification", () => {
+      const cases = [
+        ["(a+)+b+c", 3],
+        ["(a|a)*b{2,}c?d", 3],
+        ["(?:a|aa){30}\\d+x*", 31],
+        ["(a+b*)+$", 1],
+        ["(\\w+\\s*)+(\\d{3,}-)\\2", 9],
+      ];
+
+      for (const [source, length] of cases) {
+        assert.equal(minLength(source, {}), length, source);
+
+        assert.equal(
+          minLength(`(*NO_AUTO_POSSESS)${source}`, {}),
+          length,
+          source,
+        );
+      }
+    });
+
     it("puts nothing without start optimizations", () => {
       const opts = {no_start_optimize: true};
 
@@ -205,6 +238,8 @@ describe("RegexMinimumLength", () => {
       assert.isUndefined(minLength("(*NO_START_OPT)ab\\C+"));
       assert.isUndefined(minLength("(aa|b\\1?)", opts));
       assert.isUndefined(minLength("(*NO_START_OPT)(aa|b\\1?)", {}));
+      assert.isUndefined(minLength("(?:a|aa){30}", opts));
+      assert.isUndefined(minLength("(*NO_START_OPT)(?:a|aa){30}", {}));
     });
 
     it("puts nothing without unicode or \\C", () => {

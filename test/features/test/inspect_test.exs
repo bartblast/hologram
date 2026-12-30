@@ -3,7 +3,15 @@ defmodule HologramFeatureTests.InspectTest do
 
   import Hologram.Query, only: [filter: 2, include: 2, sort: 2, take: 2]
 
+  alias Hologram.DB
+  alias Hologram.Entity.ServerOnly
+  alias HologramFeatureTests.Entities.Album
+  alias HologramFeatureTests.Entities.Event
   alias HologramFeatureTests.Entities.Track
+  alias HologramFeatureTests.InspectFixtures.DerivedStruct
+  alias HologramFeatureTests.InspectFixtures.ImplementedStruct
+  alias HologramFeatureTests.InspectFixtures.PlainStruct
+  alias HologramFeatureTests.InspectFixtures.RaisingStruct
   alias HologramFeatureTests.InspectPage
 
   feature "a keyword list with a nil key", %{session: session} do
@@ -56,6 +64,111 @@ defmodule HologramFeatureTests.InspectTest do
     |> await_result(expected_text)
   end
 
+  feature "a query with a date in its filter", %{session: session} do
+    expected_text =
+      Event
+      |> filter(held_on: ^~D[2026-03-01])
+      |> inspect()
+
+    assert expected_text =~ "~D[2026-03-01]"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Date query"))
+    |> await_result(expected_text)
+  end
+
+  feature "a struct with its own implementation", %{session: session} do
+    expected_text = inspect([%ImplementedStruct{amount: 5, currency: "EUR"}])
+
+    assert expected_text == "[#Price<5 EUR>]"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Own implementation"))
+    |> await_result(expected_text)
+  end
+
+  feature "a struct with a derived implementation that hides a field", %{session: session} do
+    expected_text = inspect(%DerivedStruct{name: "abc", secret: "my_secret"})
+
+    assert expected_text ==
+             ~s(#HologramFeatureTests.InspectFixtures.DerivedStruct<name: "abc", ...>)
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Derived implementation"))
+    |> await_result(expected_text)
+  end
+
+  feature "a struct without an implementation", %{session: session} do
+    expected_text = inspect(%PlainStruct{size: 1, label: "abc", held_on: ~D[2026-03-01]})
+
+    assert expected_text ==
+             ~s(%HologramFeatureTests.InspectFixtures.PlainStruct{size: 1, label: "abc", held_on: ~D[2026-03-01]})
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Without implementation"))
+    |> await_result(expected_text)
+  end
+
+  feature "a struct built in the browser", %{session: session} do
+    expected_text = inspect(MapSet.new([3, 1, 2]))
+
+    assert expected_text == "MapSet.new([1, 2, 3])"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Map set"))
+    |> await_result(expected_text)
+  end
+
+  feature "a struct whose implementation raises", %{session: session} do
+    # The order of a map's atom keys on the server depends on the VM. The stack frames of the browser
+    # and the server differ, so both texts are cut before them.
+    [expected_text, _stacktrace] =
+      %RaisingStruct{value: 1}
+      |> inspect(custom_options: [sort_maps: true])
+      |> String.split("\n\n  Stacktrace:")
+
+    assert expected_text =~ "#Inspect.Error<"
+    assert expected_text =~ "my message"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Raising implementation"))
+    |> await_script_result(
+      "return document.querySelector('#result').textContent.split('\\n\\n  Stacktrace:')[0];",
+      expected_text
+    )
+  end
+
+  feature "a synced entity with a relationship that isn't included", %{session: session} do
+    album =
+      [name: "my_album"]
+      |> Album.new()
+      |> DB.create!()
+
+    [album_id: album.id, tag: "my_tag", title: "abc"]
+    |> Track.new()
+    |> DB.create!()
+
+    [track] = DB.read(Track)
+
+    expected_text =
+      track
+      |> browser_copy()
+      |> inspect()
+
+    assert expected_text =~ "album: %Hologram.Entity.NotIncluded{"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Entity"))
+    |> await_result(expected_text)
+  end
+
   feature "the base option", %{session: session} do
     expected_text = inspect({255, -10, 1..20, <<1, 171>>}, base: :hex)
 
@@ -86,6 +199,21 @@ defmodule HologramFeatureTests.InspectTest do
     session
     |> visit(InspectPage)
     |> click(button("Charlists"))
+    |> await_result(expected_text)
+  end
+
+  feature "the inspect_fun option", %{session: session} do
+    struct = %PlainStruct{size: 1, label: "abc", held_on: ~D[2026-03-01]}
+
+    expected_text =
+      inspect({1, [2, "abc"], struct}, inspect_fun: &InspectPage.mark_integers/2)
+
+    assert expected_text =~ ~s({<1>, [<2>, "abc"])
+    assert expected_text =~ "size: <1>"
+
+    session
+    |> visit(InspectPage)
+    |> click(button("Custom function"))
     |> await_result(expected_text)
   end
 
@@ -143,5 +271,19 @@ defmodule HologramFeatureTests.InspectTest do
       "return document.querySelector('#result').textContent;",
       expected_text
     )
+  end
+
+  # The row as the browser gets it: with the sequence numbers a server read leaves waiting, and
+  # without the value and the revision of the server-only attribute.
+  defp browser_copy(track) do
+    {waiting, metadata} = Map.get_and_update!(track.__meta__, :waiting, &{&1, %{}})
+    revisions = Map.delete(metadata.revisions, :tag)
+
+    track
+    |> Map.merge(waiting)
+    |> Map.merge(%{
+      __meta__: %{metadata | revisions: revisions},
+      tag: %ServerOnly{__meta__: %{field: :tag}}
+    })
   end
 end

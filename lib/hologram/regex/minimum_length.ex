@@ -13,6 +13,9 @@ defmodule Hologram.Regex.MinimumLength do
   least and doesn't match `"cxx"`, since the first call ignores the branch with the `c`. Copied on
   purpose to match the server.
 
+  A risky pattern, see `Hologram.Regex.RiskyLength`, gets the number in any case. On a text that is too
+  short PCRE2 gives no match at once, where the client's engine could reach the match limit first.
+
   WARNING: must give the same tree as the client's `putMinimumLength()` in
   `regex_minimum_length.mjs`.
   """
@@ -36,16 +39,16 @@ defmodule Hologram.Regex.MinimumLength do
 
   No verb has the option's name, which is the setting that the engine reads it into. Reads the
   `:no_start_optimize` option and ignores the others. The unicode setting is the one in effect, after
-  the pattern's start options, and `torn_starts?` tells whether a match can start inside a character.
+  the pattern's start options, `torn_starts?` tells whether a match can start inside a character, and
+  `risky?` whether the pattern is a risky one.
   """
-  @spec put(tuple, list, %{torn_starts?: boolean, unicode: boolean}) :: tuple
+  @spec put(tuple, list, %{risky?: boolean, torn_starts?: boolean, unicode: boolean}) :: tuple
   def put(ast, opts, settings) do
     items = CrlfStarts.list_items(ast)
 
     with true <- CrlfStarts.start_optimized?(items, opts),
          {length, can_be_too_long?} = measure_minimum_length(ast, settings.unicode),
-         # Any start but the one at the end has a byte left
-         true <- length > 1 and (can_be_too_long? or settings.torn_starts?) do
+         true <- needed?(length, can_be_too_long?, settings) do
       {:concatenation, [{:start_option, "minLength", length} | items]}
     else
       false -> ast
@@ -364,6 +367,13 @@ defmodule Hologram.Regex.MinimumLength do
 
       {length || 0, end_state.can_be_too_long?}
     end
+  end
+
+  defp needed?(length, _can_be_too_long?, %{risky?: true}), do: length > 0
+
+  # Any start but the one at the end has a byte left
+  defp needed?(length, can_be_too_long?, settings) do
+    length > 1 and (can_be_too_long? or settings.torn_starts?)
   end
 
   defp numbers_of(nil, name, state), do: Enum.reverse(state.names[name])

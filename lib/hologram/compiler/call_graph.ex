@@ -502,7 +502,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:application_controller, :call, 1}, {:application_controller, :_call, 2}},
     {{:application_controller, :call, 2}, {:application_controller, :_call, 2}},
     {{:application_controller, :check_conf_data, 1}, {:io_lib, :write, 2}},
-    {{:application_controller, :check_conf_data, 1}, {:lists, :flatten, 1}},
     {{:application_controller, :check_conf_data, 1}, {:lists, :keymember, 3}},
     {{:atomics, :_get_atomic, 3}, {:atomics, :_get_array, 2}},
     {{:atomics, :add, 3}, {:atomics, :_get_atomic, 3}},
@@ -750,6 +749,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :nodes, 1}, {:erlang, :_select_nodes, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_is_valid_node_info_opts, 1}},
     {{:erlang, :nodes, 2}, {:erlang, :_select_nodes, 1}},
+    {{:erlang, :now, 0}, {:os, :system_time, 0}},
     {{:erlang, :open_port, 2}, {:erts_internal, :open_port, 2}},
     {{:erlang, :phash, 2}, {:erlang, :_make_hash, 1}},
     {{:erlang, :phash2, 1}, {:erlang, :_make_hash2, 1}},
@@ -913,19 +913,18 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
+    {{:file, :_join_line, 2}, {:file, :_text_to_chars, 1}},
+    {{:file, :_join_line, 2}, {:file, :_write_term, 1}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
-    {{:file, :format_error, 1}, {:file, :_text_to_chars, 1}},
+    {{:file, :format_error, 1}, {:file, :_join_line, 2}},
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
-    {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
-    {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:lists, :keysort, 2}, {:erlang, :element, 2}},
     {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
     {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
     {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
@@ -984,7 +983,8 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # :file.format_error/1 calls a callback too, but has no async version.
+  # :file.format_error/1 calls a callback too, but has no async version (see
+  # @pausable_ported_erlang_mfas).
   @async_ported_erlang_mfas [
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
@@ -996,6 +996,11 @@ defmodule Hologram.Compiler.CallGraph do
     {:lists, :foldr, 3}
   ]
 
+  # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback can
+  # wait for a message. The ones without an async version have a block in the scheduler, which lets the
+  # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
+  @pausable_ported_erlang_mfas [{:file, :format_error, 1} | @async_ported_erlang_mfas]
+
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
   # waiting version in its JS file, keyed "<fun>@async/<arity>", which awaits what it calls. Waiting
   # code calls it, so a callback that awaits a task is waited for, and it's registered together with
@@ -1006,7 +1011,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The vertex a function has an edge to when it can call a callback itself: its body calls an
   # anonymous function or makes a remote call it can pass a callback to on a module only known at
-  # runtime, or it's one of @async_ported_erlang_mfas. A function that reaches it can end up calling
+  # runtime, or it's one of @pausable_ported_erlang_mfas. A function that reaches it can end up calling
   # a callback, so it's the only kind that needs a waiting copy (see list_async_copy_mfas/2). It's
   # shaped like an MFA so walks that skip module vertices (opaque_vertex?: &is_atom/1) still reach
   # it, and of a module that doesn't exist, so no listing of the functions to bundle keeps it.
@@ -1144,7 +1149,24 @@ defmodule Hologram.Compiler.CallGraph do
     {IO, :warn, 1},
     {IO, :warn, 2},
     {IO, :warn_once, 3},
+    {Inspect.Algebra, :color_doc, 3},
     {Inspect.Algebra, :format, 2},
+    {Inspect.Algebra, :to_doc, 2},
+    {Inspect.Algebra, :to_doc_with_opts, 2},
+    {Inspect.Any, :inspect, 2},
+    {Inspect.Atom, :inspect, 2},
+    {Inspect.BitString, :inspect, 2},
+    {Inspect.Float, :inspect, 2},
+    {Inspect.Function, :inspect, 2},
+    {Inspect.Hologram.Query, :inspect, 2},
+    {Inspect.Integer, :inspect, 2},
+    {Inspect.List, :inspect, 2},
+    {Inspect.Map, :inspect, 2},
+    {Inspect.PID, :inspect, 2},
+    {Inspect.Port, :inspect, 2},
+    {Inspect.Reference, :inspect, 2},
+    {Inspect.Regex, :inspect, 2},
+    {Inspect.Tuple, :inspect, 2},
     {Kernel, :inspect, 1},
     {Kernel, :inspect, 2},
     {Macro, :inspect_atom, 3},
@@ -1233,11 +1255,30 @@ defmodule Hologram.Compiler.CallGraph do
       {:erlang, :float_to_binary, 2}
     ],
     inspector_class: [
+      # A page can hold a value of these types without its code naming them, so their Inspect
+      # implementations, which come with the types, are in the runtime.
+      {Hologram.Component.NotComputed, :__struct__, 0},
       {IO, :warn, 1},
+      {Inspect, :impl_for, 1},
+      {Inspect, :inspect, 2},
+      # Wrappers of container_doc_with_opts/6, which the runtime holds. A chunk or page that calls one
+      # the runtime lacks would hold a second copy of everything it calls in Inspect.Algebra.
+      {Inspect.Algebra, :container_doc, 5},
+      {Inspect.Algebra, :container_doc, 6},
+      {Inspect.Algebra, :container_doc_with_opts, 5},
+      {Inspect.Error, :exception, 1},
+      {Inspect.Map, :inspect_as_struct, 4},
+      {MapSet, :__struct__, 0},
+      {Range, :__struct__, 0},
+      {Regex, :__struct__, 0},
+      # The inspector builds this by name for a JS error of an Inspect implementation, so no
+      # client-reachable code has to name it.
+      {RuntimeError, :message, 1},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
       {:lists, :keyfind, 3},
-      {:lists, :sort, 1}
+      {:lists, :sort, 1},
+      {:persistent_term, :get, 2}
     ],
     interpreter_class: [
       # Interpreter.raiseMisuseError raises this by name, for the reason given at
@@ -1295,7 +1336,6 @@ defmodule Hologram.Compiler.CallGraph do
         {:erl_stdlib_errors, :format_error, 2},
         {:erlang, :error, 1},
         {:erlang, :length, 1},
-        {:lists, :keydelete, 3},
         {:lists, :keyfind, 3}
       ] ++
         for(
@@ -1343,7 +1383,6 @@ defmodule Hologram.Compiler.CallGraph do
       {String.Chars, :to_string, 1},
       {:erlang, :binary_to_atom, 2},
       {:erlang, :float_to_binary, 2},
-      {:lists, :flatten, 1},
       {:lists, :keyfind, 3},
       {:lists, :keymember, 3},
       {:lists, :member, 2},
@@ -1570,7 +1609,7 @@ defmodule Hologram.Compiler.CallGraph do
     client_runtime_edges =
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
-    callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
+    callback_call_edges = Enum.map(@pausable_ported_erlang_mfas, &{&1, @callback_call_vertex})
     otp_server_edges = if call_graph.pausable_execution?, do: @otp_server_edges, else: []
 
     pausable_execution_edges =
@@ -1787,10 +1826,9 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one:
-    # its port prints every value itself and dispatches no protocol, so Inspect is no client protocol
-    # on its account. A port that dispatches a protocol names the protocol's function among its
-    # dependencies, which makes the protocol a client protocol.
+    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. A port that dispatches a
+    # protocol names the protocol's function there, which makes the protocol a client protocol.
+    # Kernel.inspect/2 is one: its port prints structs through Inspect.inspect/2.
     client_protocols =
       Agent.get(
         pid,
@@ -2793,7 +2831,7 @@ defmodule Hologram.Compiler.CallGraph do
   Returns the vertex a function has an edge to when it can call a callback itself: when its body
   calls an anonymous function or makes a remote call with arguments on a module only known at
   runtime (other than a protocol's dispatch, which has edges to the implementations), and when it's
-  one of `async_ported_erlang_mfas/0`. It's shaped like an MFA, of a module that doesn't exist.
+  one of `pausable_ported_erlang_mfas/0`. It's shaped like an MFA, of a module that doesn't exist.
   """
   @spec callback_call_vertex :: mfa
   def callback_call_vertex, do: @callback_call_vertex
@@ -3069,6 +3107,14 @@ defmodule Hologram.Compiler.CallGraph do
       PLT.stop(analyses)
     end
   end
+
+  @doc """
+  Returns the list of ported Erlang MFAs that call callbacks, so that a function that calls one can
+  pause: the ones of `async_ported_erlang_mfas/0`, and the ones with no async version, which have a
+  block in the scheduler.
+  """
+  @spec pausable_ported_erlang_mfas :: [mfa]
+  def pausable_ported_erlang_mfas, do: @pausable_ported_erlang_mfas
 
   @doc """
   Given a diff of changes, deletes the graph paths of the modules that have been removed and brings

@@ -25,13 +25,10 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
   @requirements ["app.config"]
 
   @doc false
-  @impl Mix.Task
-  def run([page_module_arg, dest_mfa_arg]) do
-    page_module = String.to_existing_atom("Elixir." <> page_module_arg)
-    {dest_mfa, _binding} = Code.eval_string(dest_mfa_arg)
-
-    {call_graph, _gate} = Compiler.build_bundle_pages_graph!(PLT.start())
-
+  # Prints the paths from the given page's entry MFAs to the destination MFA, on the graph that
+  # Hologram.Compiler.build_bundle_pages_graph!/1 returns.
+  @spec print_paths(module, mfa, CallGraph.t()) :: :ok
+  def print_paths(page_module, dest_mfa, call_graph) do
     graph = CallGraph.get_graph(call_graph)
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
@@ -53,6 +50,16 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
     end
 
     :ok
+  end
+
+  @doc false
+  @impl Mix.Task
+  def run([page_module_arg, dest_mfa_arg]) do
+    page_module = String.to_existing_atom("Elixir." <> page_module_arg)
+    {dest_mfa, _binding} = Code.eval_string(dest_mfa_arg)
+    {call_graph, _gate} = Compiler.build_bundle_pages_graph!(PLT.start())
+
+    print_paths(page_module, dest_mfa, call_graph)
   end
 
   defp print_shortest_path(graph, entry_mfa, dest_mfa) do
