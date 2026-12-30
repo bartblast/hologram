@@ -1103,8 +1103,8 @@ defmodule Hologram.Migration.Generator do
   # A change making an attribute optional and nothing else, or a to-one, whatever else it changes
   # but its type. A create above it would have to give the member. An attribute changing something
   # else in the same line stays in its block, unless a suggested create needs it lifted, which
-  # lift_requirements/3 finds. A retarget isn't one, an optional one included: a backfill can read
-  # through the old target.
+  # lift_requirements/3 finds. The same goes for a retarget, an optional one included, as a backfill
+  # can read through the old target.
   defp relaxes?(%{op: :update_attribute, changes: [optional: true]}), do: true
 
   defp relaxes?(%{op: :update_relationship, changes: changes}) do
@@ -1165,13 +1165,12 @@ defmodule Hologram.Migration.Generator do
   # or gives it a nil. When the target's block comes below the block asking for the create, what
   # the final model lets the create leave out, or give a nil, is written above it: the whole line,
   # or an added optional: true, with the rest of the change staying in place, so any backfill
-  # still reads the old values. A to-one the create gives needs its new target above it, so there a
-  # retarget making it optional goes whole. So does the delete of a key, as the rows the create makes
-  # can repeat it, and a nil they hold counts as a value there. An attribute the create gives a value
-  # of its new type needs the type above it, and an enum the values it gains. The ops to go above are
-  # put in the plan's :lifted_ops. Lifting can empty a block, which can change the order of the
-  # others, and it can make a create below give a nil, so it repeats until there's nothing more to
-  # lift.
+  # still reads the old values. The delete of a key goes whole, as the rows the create makes can
+  # repeat it, and a nil they hold counts as a value there. What the create gives needs its change
+  # above it: a to-one its new target, an attribute its new type, and an enum the values it gains.
+  # The ops to go above are put in the plan's :lifted_ops. Lifting can empty a block, which can
+  # change the order of the others, and it can make a create below give a nil, so it repeats until
+  # there's nothing more to lift.
   defp lift_requirements(plan, replayed, current_model) do
     models = {replayed, current_model}
 
@@ -1182,12 +1181,12 @@ defmodule Hologram.Migration.Generator do
     path_reads = path_reads(plan)
 
     lifts =
-      for {ops, creates, asks_fill?} <- blocks_below_creates(plan),
+      for {ops, creates} <- blocks_below_creates(plan),
           op <- ops,
           lift =
             find_value_lift(op, creates, path_reads, replayed) ||
               ({op.entity_type, op[:name]} not in lifted_members &&
-                 find_lift(op, creates, asks_fill?, nil_members, models)),
+                 find_lift(op, creates, nil_members, models)),
           do: lift
 
     if lifts == [] do
@@ -1206,29 +1205,26 @@ defmodule Hologram.Migration.Generator do
         do: {op.entity_type, op.name}
   end
 
-  # The op with what lifting it makes of it and why, or nil when it stays in place. A key delete or a
-  # retarget going up whole gets no reason, as no line is added for it. In a block asking a fill a
-  # retarget isn't lifted for a create giving its to-one, since the block's own backfill can read
-  # through the old target.
-  defp find_lift(%{op: :delete_unique}, [], _asks_fill?, _nil_members, _models), do: nil
+  # The op with what lifting it makes of it and why, or nil when it stays in place. A key delete gets
+  # no reason, as no line is added for it.
+  defp find_lift(%{op: :delete_unique}, [], _nil_members, _models), do: nil
 
-  defp find_lift(%{op: :delete_unique} = op, _creates, _asks_fill?, _nil_members, _models) do
+  defp find_lift(%{op: :delete_unique} = op, _creates, _nil_members, _models) do
     {op, {op, []}, nil}
   end
 
-  defp find_lift(op, creates, asks_fill?, nil_members, models) do
-    if not asks_fill? and retargets_to_optional?(op) and Enum.any?(creates, &gives?(&1, op)) do
-      {op, {op, []}, nil}
-    else
-      reason = lift_reason(op, creates, nil_members, models)
+  defp find_lift(op, creates, nil_members, models) do
+    reason = lift_reason(op, creates, nil_members, models)
 
-      reason && {op, lift(op, models), reason}
-    end
+    reason && {op, lift(op, models), reason}
   end
 
-  # The lift of what an attribute needs above a create to take the value it's given: its new type, or
-  # the values its enum gains. A suggested path reading the attribute takes its old type and values,
-  # and goes above the target's block where it can, so the op stays there then.
+  # The lift of what a member needs above a create to take the value it's given: an attribute its new
+  # type or the values its enum gains, and a to-one the source as its target. A suggested path reading
+  # the attribute takes its old type and values, and goes above the target's block where it can, so
+  # the op stays there then. None goes through a to-one that stays, so a retarget goes up in a block
+  # asking a fill too: a backfill the developer writes there is refused where it reads what only the
+  # old target has.
   defp find_value_lift(%{op: :update_attribute} = op, creates, path_reads, replayed) do
     if Keyword.has_key?(op.changes, :type) and {op.entity_type, op.name} not in path_reads and
          Enum.any?(creates, &gives?(&1, op)),
@@ -1241,6 +1237,15 @@ defmodule Hologram.Migration.Generator do
        do: {op, {op, []}, :new_values}
   end
 
+  # A to-many narrowing to a to-one is refused wherever it stands, and a job's actor is never given.
+  defp find_value_lift(%{op: :update_relationship} = op, creates, _path_reads, replayed) do
+    {_name, old_type, _opts} = member(replayed, op, op.name)
+
+    if Keyword.has_key?(op.changes, :type) and not is_list(old_type) and
+         Enum.any?(creates, &gives?(&1, op)),
+       do: {op, {op, []}, :new_target}
+  end
+
   defp find_value_lift(_op, _creates, _path_reads, _replayed), do: nil
 
   # The attributes the suggested paths read, each with the type it's on.
@@ -1250,14 +1255,8 @@ defmodule Hologram.Migration.Generator do
         do: {target, name}
   end
 
-  defp retargets_to_optional?(%{op: :update_relationship, changes: changes}) do
-    changes[:optional] == true and Keyword.has_key?(changes, :type)
-  end
-
-  defp retargets_to_optional?(_op), do: false
-
   # The ops of each block written with the fills, with the creates suggested above it that add rows
-  # of its type, each as the type asking for it and the move, and whether the block asks a fill.
+  # of its type, each as the type asking for it and the move.
   defp blocks_below_creates(plan) do
     # A question about a delete is written in place of its op, so it takes no part in the order.
     questions = Enum.reject(plan.questions, &(&1.kind == :delete))
@@ -1272,7 +1271,7 @@ defmodule Hologram.Migration.Generator do
 
         above = Enum.filter(creates, fn {_source, move} -> move.target == entity_type end)
 
-        {{ops, above, asks_fill?(questions)}, own_creates ++ creates}
+        {{ops, above}, own_creates ++ creates}
       end)
 
     blocks
@@ -1474,6 +1473,9 @@ defmodule Hologram.Migration.Generator do
             do: noted,
             else: Map.update(noted, op, [lift_line(op, reason)], &[lift_line(op, reason) | &1])
 
+        reason == :new_target ->
+          Map.update(noted, op, [lift_line(op, reason)], &[lift_line(op, reason) | &1])
+
         rest == [] ->
           noted
 
@@ -1513,6 +1515,11 @@ defmodule Hologram.Migration.Generator do
   defp lift_line(%{attribute: attribute}, :new_values) do
     "The create(...) suggested below gives #{inspect(attribute)} values it doesn't have yet, so " <>
       "they're added above it."
+  end
+
+  defp lift_line(%{name: name, changes: changes}, :new_target) do
+    "The create(...) suggested below gives #{inspect(name)} the row it's made from, so " <>
+      "#{inspect(name)} points to #{inspect(changes[:type])} above it."
   end
 
   # The rows a create makes without a member lifted to optional hold nil in it. A backfill of their
@@ -1659,9 +1666,11 @@ defmodule Hologram.Migration.Generator do
   # What the given draft created is skipped, since the draft's add takes the new target. A job's
   # actor, which follows the user entity type, gets a note of its own: the jobs keep the user they
   # act as until the app deletes them. A to-many turned to-one is refused whatever the rows hold,
-  # which its own refusal says.
+  # which its own refusal says. A retarget lift_requirements/3 lifted says first why it's there, which
+  # is all its other lines say, as old tabs miss nothing when the new target was there before.
   defp note_kept_ids(plan, replayed, current_model, born) do
     models = {replayed, current_model}
+    lifted_ops = Map.get(plan, :lifted_ops, [])
 
     op_lines =
       for op <- plan.ops,
@@ -1670,8 +1679,10 @@ defmodule Hologram.Migration.Generator do
           do: {op, lines}
 
     noted =
-      Map.merge(op_lines, Map.get(plan, :old_tab_lines, %{}), fn _op, kept_lines, old_tab_lines ->
-        kept_lines ++ old_tab_lines
+      Map.merge(op_lines, Map.get(plan, :old_tab_lines, %{}), fn op, kept_lines, old_tab_lines ->
+        if op in lifted_ops,
+          do: old_tab_lines ++ kept_lines,
+          else: kept_lines ++ old_tab_lines
       end)
 
     questions = Enum.map(plan.questions, &put_kept_id_lines(&1, models, born))

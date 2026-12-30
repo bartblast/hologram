@@ -1278,6 +1278,86 @@ defmodule Hologram.Migration.GeneratorTest do
          | both_ways
        ]}
 
+    # Trip gives Zone's :boss the row it's made from, which it only points to in this file.
+    gives_new_target = fn source ->
+      "    # The create(...) suggested below gives :boss the row it's made from, so :boss points to\n" <>
+        "    # #{source} above it.\n"
+    end
+
+    both_ways_linked =
+      Enum.map(both_ways, fn {from, to} ->
+        {from, String.replace(to, "create(city: city)", "create(city: city, boss_id: id)")}
+      end)
+
+    lifted_retarget_cases =
+      for {label, dir, old_opts, opts, changes} <- [
+            {"that stays required", "required", "", [], "type: MyApp.Trip"},
+            {"that was optional already", "optional", ", optional: true", [optional: true],
+             "type: MyApp.Trip"},
+            {"that turns optional", "relaxed", "", [optional: true],
+             "optional: true, type: MyApp.Trip"}
+          ] do
+        {"an extract into a target pointing a to-one #{label} back at the source, with one the other way",
+         "extract_lifted_retarget_#{dir}",
+         [create_city_trip, both_ways_zone.("add_relationship :boss, MyApp.Order#{old_opts}")],
+         both_ways_current.([city], [{:boss, MyApp.Trip, opts}]),
+         [
+           "  update_entity_type MyApp.Zone do\n" <>
+             gives_new_target.("MyApp.Trip") <>
+             "    update_relationship :boss, #{changes}\n  end\n\n" <>
+             "  update_entity_type MyApp.Trip do\n"
+         ], both_ways_linked}
+      end
+
+    # Neither type gains a to-one, so both creates stand on temporary ones.
+    lifted_retarget_each_other_case =
+      {"extracts of two types whose to-ones are pointed at each other",
+       "extract_lifted_retarget_each_other",
+       [
+         """
+         create_entity_type MyApp.Order
+
+         create_entity_type MyApp.Trip do
+           add_attribute :city, :string
+           add_attribute :m, :string, optional: true
+           add_relationship :place, MyApp.Order, optional: true
+         end
+
+         create_entity_type MyApp.Zone do
+           add_attribute :city, :string
+           add_attribute :m, :string, optional: true
+           add_relationship :boss, MyApp.Order
+         end
+         """
+       ],
+       %{
+         MyApp.Order => %{},
+         MyApp.Trip => %{
+           attributes: [{:m, :string, [optional: true]}],
+           relationships: [{:place, MyApp.Zone, [optional: true]}]
+         },
+         MyApp.Zone => %{
+           attributes: [city],
+           relationships: [{:boss, MyApp.Trip, []}]
+         }
+       },
+       [
+         "  update_entity_type MyApp.Zone do\n" <>
+           gives_new_target.("MyApp.Trip") <>
+           "    update_relationship :boss, type: MyApp.Trip\n  end\n\n" <>
+           "  update_entity_type MyApp.Trip do\n"
+       ],
+       [
+         {"resolve! :move, attributes: [:city], to: MyApp.Zone\n",
+          "add_relationship :tmp_zone, MyApp.Zone, optional: true, " <>
+            "backfill: create(city: city, boss_id: id)\n" <>
+            "    delete_relationship :tmp_zone\n"},
+         {"resolve! :move, attributes: [:m], to: MyApp.Trip\n",
+          "add_relationship :tmp_trip, MyApp.Trip, optional: true, " <>
+            "backfill: create(m: m, place_id: id)\n" <>
+            "    delete_relationship :tmp_trip\n"}
+       ]}
+
     # Trip gives Zone's members values that can be nil, beside one that makes the row anyway.
     lifted_nil_cases = [
       {"an extract giving nils to attributes its target turns optional, with one the other way",
@@ -1916,7 +1996,39 @@ defmodule Hologram.Migration.GeneratorTest do
            }),
            [
              "  update_entity_type MyApp.Zone do\n" <>
+               gives_new_target.("MyApp.Carrier") <>
                "    update_relationship :boss, optional: true, type: MyApp.Carrier\n  end\n\n" <>
+               "  update_entity_type MyApp.Carrier do\n"
+           ], linked_ring_edits},
+          {"an extract into a target whose to-one stays required pointing back at the source, in a ring with a merge from it",
+           "extract_ring_retarget_required", [create_ring],
+           Map.put(ring, MyApp.Zone, %{
+             attributes: zone_fields,
+             relationships: [{:boss, MyApp.Carrier, []}]
+           }),
+           [
+             "  update_entity_type MyApp.Zone do\n" <>
+               gives_new_target.("MyApp.Carrier") <>
+               "    update_relationship :boss, type: MyApp.Carrier\n  end\n\n" <>
+               "  update_entity_type MyApp.Carrier do\n"
+           ], linked_ring_edits},
+          {"an extract into a target whose optional to-one is pointed back at the source, in a ring with a merge from it",
+           "extract_ring_retarget_optional",
+           [
+             String.replace(
+               create_ring,
+               "add_relationship :boss, MyApp.Order\n",
+               "add_relationship :boss, MyApp.Order, optional: true\n"
+             )
+           ],
+           Map.put(ring, MyApp.Zone, %{
+             attributes: zone_fields,
+             relationships: [{:boss, MyApp.Carrier, [optional: true]}]
+           }),
+           [
+             "  update_entity_type MyApp.Zone do\n" <>
+               gives_new_target.("MyApp.Carrier") <>
+               "    update_relationship :boss, type: MyApp.Carrier\n  end\n\n" <>
                "  update_entity_type MyApp.Carrier do\n"
            ], linked_ring_edits},
           {"an extract into a target whose to-one turns optional pointing back at the source, written above it, with a merge reading through the old one",
@@ -1943,7 +2055,9 @@ defmodule Hologram.Migration.GeneratorTest do
           | lifted_cases ++
               lifted_type_cases ++
               lifted_value_cases ++
-              [lifted_two_creates_case] ++ lifted_nil_cases ++ lifted_ring_cases
+              [lifted_two_creates_case] ++
+              lifted_retarget_cases ++
+              [lifted_retarget_each_other_case] ++ lifted_nil_cases ++ lifted_ring_cases
         ] do
       @tag :database
       test "writes a draft whose answer stands: #{label}" do
@@ -2700,6 +2814,37 @@ defmodule Hologram.Migration.GeneratorTest do
                    # MyApp.Team, optional: true in place of this line.
                    update_relationship :boss, type: MyApp.Team
                """)
+    end
+
+    test "writes why a change of target goes above a create before the way out of it" do
+      opts = opts!("lifted_retarget_reason")
+
+      {migrations, current} =
+        both_ways_case(
+          "add_relationship :boss, MyApp.User",
+          [],
+          [{:boss, MyApp.Trip, [optional: true]}]
+        )
+
+      assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+      [above, below] =
+        path
+        |> File.read!()
+        |> String.split("update_entity_type MyApp.Trip do", parts: 2)
+
+      assert above =~
+               normalize_newlines("""
+                   # The create(...) suggested below gives :boss the row it's made from, so :boss points to
+                   # MyApp.Trip above it.
+                   # The rows keep the ids they hold in :boss, so this works only when :boss is empty or each id
+                   # is also a MyApp.Trip's - otherwise the migration is refused.
+                   # To drop the values instead, write delete_relationship :boss and add_relationship :boss,
+                   # MyApp.Trip, optional: true in place of this line.
+                   update_relationship :boss, optional: true, type: MyApp.Trip
+               """)
+
+      refute below =~ "update_relationship :boss"
     end
 
     test "writes what old tabs miss above the line turning a to-one optional when its type may be renamed" do
