@@ -121,7 +121,13 @@ class SkipArgSignal extends VerbSignal {
 
 class SkipSignal extends VerbSignal {}
 
-class ThenSignal extends VerbSignal {}
+// The address tells which branches the (*THEN) is in, see #numberNodes()
+class ThenSignal extends VerbSignal {
+  constructor(call, address) {
+    super(call);
+    this.address = address;
+  }
+}
 
 // The Regional Indicators, two of which make a flag
 const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
@@ -135,6 +141,9 @@ const isSameVerbName = (name1, name2) =>
 const isDeciding = (signal) => !(signal instanceof SkipArgSignal);
 
 const isThen = (signal) => signal instanceof ThenSignal;
+
+// The branches of an assertion end every (*THEN), wherever it is, see #matchBranches()
+const catchAnyThen = () => isThen;
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
@@ -151,6 +160,8 @@ export default class RegexInterpreter {
   // and at least 1 with a \b, \B or \A. looksBehindInLookbehind tells whether
   // a lookbehind has another one, a \b or a \B inside, so that together they can look
   // back further than that. See RegexEngine.checkStart().
+  //
+  // addresses is null without a (*THEN), see #numberNodes().
   static buildPatternData(ast, opts = {}) {
     const patternFlags = {
       ascii: [],
@@ -253,6 +264,7 @@ export default class RegexInterpreter {
     visit(patternFlags, ast);
 
     return {
+      addresses: hasThen ? $.#numberNodes(ast) : null,
       hasSubroutine,
       hasThen,
       looksBehindInLookbehind,
@@ -360,6 +372,10 @@ export default class RegexInterpreter {
     const state = {
       // Runs at an (*ACCEPT), set by the innermost open call or assertion
       accept: finish,
+      // Where each node is in PCRE2's compiled pattern, see #numberNodes()
+      addresses: patternData.addresses,
+      // How far the copies of repeated items that run now are from the first ones
+      addressShift: 0,
       // What the ASCII option letters keep from ucp, see applyOptionSetting()
       ascii: [],
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
@@ -996,6 +1012,30 @@ export default class RegexInterpreter {
     return $.#continueAt(state, position, continuation);
   }
 
+  // Returns how many copies of the item PCRE2 writes out for a repeat. Without a maximum
+  // the last one loops. One that never runs is still there, since it can be called.
+  static #copyCount({item, max, min}) {
+    if (max !== null) return Math.max(max, 1);
+
+    return item.type === "lookaround" ? min + 1 : Math.max(min, 1);
+  }
+
+  // Returns the state for the copy of a repeated item that a round runs, from the number
+  // of rounds before it.
+  static #copyState(node, state, count) {
+    if (!state.hasThen) return state;
+
+    const index = Math.min(count, $.#copyCount(node) - 1);
+    if (index === 0) return state;
+
+    const {end, start} = state.addresses.get(node.item);
+
+    return {
+      ...state,
+      addressShift: state.addressShift + index * (end - start),
+    };
+  }
+
   // Returns the lower of a run limit and a start limit verb's value, either
   // possibly undefined, or the default limit when neither is set.
   static #effectiveLimit(runLimit, verbLimit) {
@@ -1288,8 +1328,9 @@ export default class RegexInterpreter {
   }
 
   // Tries the branches of an alternation in order. The matcher receives a branch,
-  // the state it runs with and its index.
-  static #matchBranches(branches, state, position, matcher) {
+  // the state it runs with and its index. The catcher returns the function that tells
+  // which signals of a (*THEN) end at the branch it receives.
+  static #matchBranches(branches, state, position, catcher, matcher) {
     let branchState = state;
     let index = -1;
 
@@ -1302,15 +1343,22 @@ export default class RegexInterpreter {
 
       index++;
 
-      // (*THEN) skips to the next branch of the innermost alternation
+      const branch = branches[index];
+
+      // (*THEN) skips to the next branch of the innermost alternation it's in
       if (index < branches.length - 1) {
-        $.#pushChoice(state, position, matchNext, isThen);
+        $.#pushChoice(state, position, matchNext, catcher(branch));
       } else if (state.hasThen) {
         // After the last branch the alternation fails
-        $.#pushChoice(state, position, () => $.#backtrack(state), isThen);
+        $.#pushChoice(
+          state,
+          position,
+          () => $.#backtrack(state),
+          catcher(branch),
+        );
       }
 
-      return matcher(branches[index], branchState, index);
+      return matcher(branch, branchState, index);
     };
 
     return matchNext();
@@ -1502,13 +1550,15 @@ export default class RegexInterpreter {
 
   // Matches the content of a group, a subroutine call or the whole pattern. PCRE2
   // starts a frame for each branch, but without a (*THEN) in the pattern the last
-  // branch of a non-capturing group runs in the frame around it.
+  // branch of a non-capturing group runs in the frame around it. See #matchBranches()
+  // for the catcher.
   static #matchGroupContent(
     content,
     state,
     position,
     continuation,
     isLastFramed = true,
+    catcher = (branch) => $.#thenCatcher(content, branch, state),
   ) {
     if (content.type !== "alternation") {
       // After start options the branches of the pattern are an item of their own
@@ -1525,6 +1575,7 @@ export default class RegexInterpreter {
       branches,
       state,
       position,
+      catcher,
       (branch, branchState, index) => {
         if (isLastFramed || index < branches.length - 1) $.#enterFrame(state);
 
@@ -1595,7 +1646,14 @@ export default class RegexInterpreter {
     };
 
     return node.direction === "ahead"
-      ? $.#matchGroupContent(node.content, assertionState, position, succeed)
+      ? $.#matchGroupContent(
+          node.content,
+          assertionState,
+          position,
+          succeed,
+          true,
+          catchAnyThen,
+        )
       : $.#matchLookbehind(node, assertionState, position, succeed);
   }
 
@@ -1687,6 +1745,7 @@ export default class RegexInterpreter {
       branches,
       state,
       position,
+      catchAnyThen,
       (branch, branchState, index) => {
         $.#enterFrame(state);
 
@@ -1716,7 +1775,22 @@ export default class RegexInterpreter {
               matcherContinuation,
             ),
           state,
-          continuation,
+          (endPosition) => {
+            const {content} = node;
+
+            // The end of the last branch still catches a (*THEN) after the group has ended.
+            // That matters in a repeat, where an earlier part of the pattern can run later.
+            if (state.hasThen && content.type === "alternation") {
+              $.#pushChoice(
+                state,
+                endPosition,
+                () => $.#backtrack(state),
+                $.#thenCatcher(content, content.branches.at(-1), state),
+              );
+            }
+
+            return $.#continueAt(state, endPosition, continuation);
+          },
         );
 
       case "backreference": {
@@ -1888,9 +1962,12 @@ export default class RegexInterpreter {
     const {item} = node;
     const {depth} = shared;
     const entry = $.#markEntry(state);
+    const itemState = $.#copyState(node, state, Infinity);
 
     const roundState =
-      item.type === "optionGroup" ? applyOptionSetting(state, item) : state;
+      item.type === "optionGroup"
+        ? applyOptionSetting(itemState, item)
+        : itemState;
 
     const matchRound = (start, canStopAtStart) => {
       if (canStopAtStart) $.#pushChoice(state, start, continuation);
@@ -1913,7 +1990,7 @@ export default class RegexInterpreter {
       if (!GROUP_TYPES.has(item.type)) {
         $.#enterFrame(state);
 
-        return $.#matchNode(item, state, start, endRound);
+        return $.#matchNode(item, itemState, start, endRound);
       }
 
       // Track the open group so (*ACCEPT) can capture it mid-content
@@ -2044,8 +2121,10 @@ export default class RegexInterpreter {
 
     if (!canContinue) return $.#continueAt(state, position, continuation);
 
-    const matchItem = () =>
-      $.#matchNode(item, state, position, (nextPosition) => {
+    const matchItem = () => {
+      const itemState = $.#copyState(node, state, count);
+
+      return $.#matchNode(item, itemState, position, (nextPosition) => {
         // Without a maximum PCRE2 loops over the last required round, or over an optional
         // one when none is required. An empty round would repeat forever there, so it ends
         // the repeat, but it counts and keeps its captures. With a maximum an empty round
@@ -2063,6 +2142,7 @@ export default class RegexInterpreter {
           continuation,
         );
       });
+    };
 
     if (!canStop) return matchItem();
 
@@ -2143,6 +2223,14 @@ export default class RegexInterpreter {
       return $.#continueAt(state, endPosition, continuation);
     };
 
+    let {content} = target;
+
+    if (number === 0) {
+      // After start options the branches of the pattern are an item of their own
+      const lastItem = target.items?.at(-1);
+      content = lastItem?.type === "alternation" ? lastItem : target;
+    }
+
     const callState = {
       ...state,
       ...flags,
@@ -2153,7 +2241,10 @@ export default class RegexInterpreter {
 
         return finishCall(endPosition);
       },
+      // PCRE2 calls the first copy of a repeated group
+      addressShift: 0,
       openCall: {
+        content: content,
         furthestPosition: furthestPosition,
         number: number,
         outerCall: state.openCall,
@@ -2243,7 +2334,12 @@ export default class RegexInterpreter {
         return matchRest(() => signalWith(SkipArgSignal, node.name));
 
       case "then":
-        return matchRest(() => signalWith(ThenSignal));
+        return matchRest(() =>
+          signalWith(
+            ThenSignal,
+            state.addresses.get(node).start + state.addressShift,
+          ),
+        );
 
       default:
         throw new Error(`unsupported verb for interpretation: ${node.verb}`);
@@ -2345,6 +2441,55 @@ export default class RegexInterpreter {
     return isTorn(position)
       ? nextBytePosition(state.subject, position)
       : characterEnd(state.subject, position);
+  }
+
+  // Returns a map with a start and an end for each node, which say where it is in PCRE2's
+  // compiled pattern: they are in the same order there, but they aren't PCRE2's offsets. A
+  // repeated item has room for all its copies, and what's in it holds the numbers of the
+  // first one, see #copyState().
+  static #numberNodes(ast) {
+    const addresses = new Map();
+    let next = 0;
+
+    const visit = (node) => {
+      const start = next++;
+
+      switch (node.type) {
+        case "alternation":
+          node.branches.forEach(visit);
+          break;
+
+        case "concatenation":
+          node.items.forEach(visit);
+          break;
+
+        case "conditional":
+          if (node.condition.kind === "assertion") {
+            visit(node.condition.assertion);
+          }
+
+          visit(node.yes);
+          if (node.no !== null) visit(node.no);
+          break;
+
+        case "quantifier": {
+          const itemStart = next;
+
+          visit(node.item);
+          next = itemStart + (next - itemStart) * $.#copyCount(node);
+          break;
+        }
+
+        default:
+          if (node.content !== undefined) visit(node.content);
+      }
+
+      addresses.set(node, {end: next, start});
+    };
+
+    visit(ast);
+
+    return addresses;
   }
 
   // Returns true when a POSIX class has the character, before any negation.
@@ -2686,6 +2831,22 @@ export default class RegexInterpreter {
       default:
         return node.name === "Any";
     }
+  }
+
+  // Returns the function that tells which signals of a (*THEN) end at a branch of the
+  // content of a group. PCRE2 only looks whether the verb is in front of the branch's end.
+  // At the branches of a called group the verb also has to be in a call of that group.
+  static #thenCatcher(content, branch, state) {
+    if (!state.hasThen) return isThen;
+
+    const {addresses, addressShift, openCall} = state;
+    const end = addresses.get(branch).end + addressShift;
+    const isCalled = openCall?.content === content;
+
+    return (signal) =>
+      isThen(signal) &&
+      signal.address < end &&
+      (!isCalled || signal.call?.number === openCall.number);
   }
 
   // Returns the end of the extended grapheme cluster that starts inside a

@@ -32,6 +32,95 @@ const matchFull = (source, subject, opts = {}) =>
   RegexInterpreter.match(RegexParser.parse(source, opts), subject, opts);
 
 describe("RegexInterpreter", () => {
+  describe("buildPatternData()", () => {
+    describe("addresses", () => {
+      // Returns the start and the end of each given node
+      const addressesOf = (ast, nodes) => {
+        const {addresses} = RegexInterpreter.buildPatternData(ast);
+
+        return nodes.map((node) => {
+          const {end, start} = addresses.get(node);
+
+          return [start, end];
+        });
+      };
+
+      // Returns how many copies of the item the quantifier has room for
+      const copyCount = (source) => {
+        const ast = RegexParser.parse(`${source}(*THEN)`);
+        const [quantifier] = ast.items;
+
+        const [[start, end], [itemStart, itemEnd]] = addressesOf(ast, [
+          quantifier,
+          quantifier.item,
+        ]);
+
+        return (end - start - 1) / (itemEnd - itemStart);
+      };
+
+      it("is null without a (*THEN)", () => {
+        const ast = RegexParser.parse("a|b");
+
+        assert.isNull(RegexInterpreter.buildPatternData(ast).addresses);
+      });
+
+      it("numbers the nodes in the order of the pattern", () => {
+        const ast = RegexParser.parse("(a|b)(*THEN)");
+        const [group, verb] = ast.items;
+        const [first, second] = group.content.branches;
+
+        assert.deepEqual(
+          addressesOf(ast, [ast, group, group.content, first, second, verb]),
+          [
+            [0, 6],
+            [1, 5],
+            [2, 5],
+            [3, 4],
+            [4, 5],
+            [5, 6],
+          ],
+        );
+      });
+
+      it("numbers a conditional's assertion before its branches", () => {
+        const ast = RegexParser.parse("(?(?=a)b|c)(*THEN)");
+        const [conditional, verb] = ast.items;
+
+        assert.deepEqual(
+          addressesOf(ast, [
+            conditional,
+            conditional.condition.assertion,
+            conditional.yes,
+            conditional.no,
+            verb,
+          ]),
+          [
+            [1, 6],
+            [2, 4],
+            [4, 5],
+            [5, 6],
+            [6, 7],
+          ],
+        );
+      });
+
+      it("leaves room for each copy of a repeated item", () => {
+        assert.equal(copyCount("(a){3}"), 3);
+        assert.equal(copyCount("(a){2,4}"), 4);
+        assert.equal(copyCount("(a){2,}"), 2);
+        assert.equal(copyCount("(a)+"), 1);
+        assert.equal(copyCount("(a)*"), 1);
+        assert.equal(copyCount("(a){0}"), 1);
+        assert.equal(copyCount("((a){2}){3}"), 3);
+      });
+
+      it("leaves room for one more copy of a lookaround without a maximum", () => {
+        assert.equal(copyCount("(?=a)*"), 1);
+        assert.equal(copyCount("(?=a){2,}"), 3);
+      });
+    });
+  });
+
   describe("match()", () => {
     describe("alternation", () => {
       it("matches the first branch that succeeds", () => {
@@ -2301,6 +2390,128 @@ describe("RegexInterpreter", () => {
           ["a+(?=a|b)(*PRUNE)ab|b", "aab", [2, 3]],
           ["(?*a(*:x))a(*SKIP:x)b|a+", "aac", null],
         ]);
+      });
+    });
+
+    describe("branches with (*THEN)", () => {
+      it("tries the next branch of the group the verb is in", () => {
+        assertMatches([
+          ["a(*THEN)b|ac", "ac", [0, 2]],
+          ["(*UTF)a(*THEN)b|ac", "ac", [0, 2]],
+          ["(?:a+(*THEN)b|aac)", "aac", [0, 3]],
+          ["(?i:a(*THEN)b|A)c", "ac", [0, 2]],
+          ["(?:(?:a|ab)(*THEN)c|abc)", "abc", [0, 3]],
+        ]);
+      });
+
+      it("goes on through a group that has ended before the verb", () => {
+        assertMatches([
+          ["(?:a|ab)(*THEN)c|x", "abc", null],
+          ["(a|ab)(*THEN)c|x", "abc", null],
+          ["(*UTF)(a|ab)(*THEN)c|x", "abc", null],
+          ["(?i:a|ab)(*THEN)c|x", "abc", null],
+          ["a+(?>b||c)(*THEN)ab|x", "aab", null],
+          ["(?=(?:a|ab)(*THEN)c|x)abc", "abc", null],
+        ]);
+      });
+
+      it("goes on through a conditional", () => {
+        assertMatches([
+          ["(?(?=a)a(*THEN)b|a)|ac", "ac", [0, 2]],
+          ["(?:(?(?=a)a(*THEN)b|x)|ac)", "ac", [0, 2]],
+          ["(?(?=a)(?:a|ab)(*THEN)c|b)", "abc", [1, 2]],
+          ["(?(?=a)(?:a|ab)|b)(*THEN)c|x", "abc", [1, 3]],
+        ]);
+      });
+
+      it("tells the branches of a branch reset group apart", () => {
+        assertMatches([
+          ["(?|a(*THEN)b|(a))c|ac", "ac", [0, 2]],
+          ["(?|(a)|(ab))(*THEN)c|x", "abc", null],
+          ["(?|(?:a|ab)(*THEN)c|(ab))", "abc", [0, 2]],
+        ]);
+      });
+
+      it("tells the copies of a repeated group apart", () => {
+        assertMatches([
+          ["(?:(*THEN)(?:a|ab)){2}c|x", "abac", null],
+          ["(?:(*THEN)(?:a|ab)){1,3}c|x", "ababac", null],
+          ["(?:(*THEN)(?:a|ab)){0,3}c|x", "ababac", null],
+          ["(?:(*THEN)(?:a|ab)){1,3}?c|x", "ababac", [4, 6]],
+          ["(?:(*THEN)(?:a|ab)){2,}?c|x", "ababac", null],
+          ["(?:x|(*THEN)a){2}b|aac", "aac", [0, 3]],
+        ]);
+      });
+
+      it("lets all rounds of the copy that loops share their branches", () => {
+        assertMatches([
+          ["(?:(*THEN)(?:a|ab))+?c|x", "ababac", [0, 6]],
+          ["(?:(*THEN)a+?(?:a|b))+?c|x", "aaac", [0, 4]],
+        ]);
+      });
+
+      it("tells the copies of nested repeats apart", () => {
+        assertMatches([
+          ["(?:(?:(*THEN)(?:a|ab)){2}c){2}d|x", "aacabacd", null],
+          ["(?:(?:(*THEN)(?:a|ab)){2}c){2}d|x", "aacaabcd", [0, 8]],
+        ]);
+      });
+
+      it("ends at the branches of a possessive repeat", () => {
+        assertMatches([
+          ["(?:x|a(*THEN)b|a)++c", "aac", [0, 3]],
+          ["(?:(?:a|ab)(*THEN)c|x)++", "abc", null],
+          ["((?:a|ab)(*THEN)c|x)++", "abc", null],
+        ]);
+      });
+
+      it("ends at the last branch of an atomic group that has finished", () => {
+        assertMatches([
+          ["(?:(*THEN)a+?(?>a|b))+?c|x", "aaac", [0, 4]],
+          // The verb of the second copy is behind the group of the first one
+          ["(?:(*THEN)a+?(?>a|b)){1,2}?c|x", "aaac", [1, 4]],
+          // A single branch never ends it
+          ["(?:(*THEN)a+?(?>a))+?c|x", "aaac", [1, 4]],
+        ]);
+      });
+
+      it("fails a call that the verb goes out of", () => {
+        assertMatches([
+          ["(a(*THEN)b){0}(?:(?1)|a)c", "ac", [0, 2]],
+          ["((?:a|ab)(*THEN)c|x){0}(?1)", "abc", null],
+          ["((?:a|ab)(*THEN)c|abd){0}(?1)", "abd", [0, 3]],
+          ["((*THEN)(?:a|ab)){0}(?1)(?1)c|abac", "abac", [0, 4]],
+        ]);
+      });
+
+      it("calls the first copy of a repeated group", () => {
+        assertMatches([
+          ["(?:((*THEN)(?:a|ab)(?1)?)){2}c|x", "aabac", null],
+          ["((?:(*THEN)(?:a|ab)){2}){0}(?1){2}c|x", "abaabac", null],
+          ["(?:((*THEN)(?:a|aa))b?(?1)){2,}?c|x", "aaabaac", null],
+          ["(?:((*THEN)b?(?:b|a))(?1)){2,}?c|x", "aaabaac", [1, 7]],
+        ]);
+      });
+
+      it("ends at the branches of a called group only in that call", () => {
+        assertMatches([
+          ["(a(*THEN)b|a){0}(?1)c", "ac", [0, 2]],
+          ["(a|ab){0}(?1)(*THEN)c|x", "abc", null],
+          // The verb is in front of the group
+          ["(?1)(*THEN)c(a|ab){0}|x", "abc", null],
+          ["(?:(?1)(*THEN)c|ab)(a|ab){0}", "abc", [0, 2]],
+          // A group inside the called one isn't the called one
+          ["(?1)(*THEN)c((?:a|ab)){0}|x", "abc", [0, 3]],
+        ]);
+      });
+
+      it("ends at the branches of the pattern in a call of the whole pattern", () => {
+        for (const start of ["", "(*UTF)"]) {
+          assertMatches([
+            [`${start}(?:x|a(?R)?(*THEN)b)|ac`, "aabb", [0, 4]],
+            [`${start}^b(?R)(*THEN)c|(?!^)a|(?!^)ab`, "babc", [1, 2]],
+          ]);
+        }
       });
     });
 
