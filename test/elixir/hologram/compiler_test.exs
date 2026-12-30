@@ -7576,7 +7576,7 @@ defmodule Hologram.CompilerTest do
       pending_js =
         String.replace(
           error_js,
-          ~r/^import (\w+) from "[^"]+";$/m,
+          ~r/^import (\w+) from "[^"]+";\r?$/m,
           ~s/const {default: \\1} = await import("#{import_url("assets/js/elixir/error_ports.mjs")}");/
         )
 
