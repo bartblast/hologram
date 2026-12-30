@@ -126,10 +126,9 @@ defmodule Hologram.WriteBatch.Translation do
     index as a string, each of its fields, or the relationship, mapped to the fields the write it came of
     sent that it holds, spelled as it spelled them
   - `next_ways` - per write as it arrived, the name of the way it can be rewritten next when it's refused as
-    the batch is applied, when there is one. Rewriting it without the oplog isn't one when an update of the
-    batch sets a field deleted since, as an outdated value would land over a newer edit then. Rewriting it
-    without copies is one only when the write, or a row made or moved to for it, has a value from the oplog.
-    Empty when the batch was rewritten as a whole
+    the batch is applied, when there is one. Rewriting it without copies is one only when the write, or a row
+    made or moved to for it, has a value from the oplog. Of a batch rewritten as a whole with the oplog, `"log"`
+    for every write when an update of the batch sets a field deleted since, and empty otherwise
   - `settled` - per rewritten update, by its own index as a string, each field a fill gave it that wins over
     the revision the row holds of it, mapped to that revision, as the row held what the migration gave it
     and what the value was made from has already been weighed against newer edits
@@ -805,14 +804,19 @@ defmodule Hologram.WriteBatch.Translation do
     end)
   end
 
-  # Without the oplog, nothing says that a newer edit replaced a value an update sends of a deleted field, so no
-  # write goes that way for a refusal the oplog may have no part in.
+  # A batch rewritten as a whole that sets no deleted field goes without the oplog once no other row's deleted
+  # field is read, so only one that sets some has a way left then.
+  defp next_ways(%{log: log, placed: nil, sets_deleted?: true} = walked) when log != nil do
+    walked
+    |> arrived_indexes()
+    |> Map.new(&{Integer.to_string(&1), "log"})
+  end
+
   defp next_ways(%{placed: nil}), do: %{}
 
-  defp next_ways(%{placed: {ways, _places}, sets_deleted?: sets_deleted?} = walked) do
+  defp next_ways(%{placed: {ways, _places}} = walked) do
     for {index, place} <- next_places(walked, arrived_indexes(walked)),
         next = Enum.at(ways, place),
-        next.log != nil or not sets_deleted?,
         into: %{},
         do: {Integer.to_string(index), way_name(next)}
   end
