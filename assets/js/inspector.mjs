@@ -1251,34 +1251,17 @@ export default class Inspector {
   }
 
   // The sorted pairs stay an array: a map rebuilt from them wouldn't keep their order.
-  // Deps: [:lists.keyfind/3, :lists.sort/1]
+  // Deps: [:lists.sort/1]
   static #mapPairs(term, {customOptions}) {
-    const sortMaps = Type.atom("sort_maps");
-
-    if (!Type.isList(customOptions)) {
-      Interpreter.raiseFunctionClauseError("Keyword", "get", 3, [
-        customOptions,
-        sortMaps,
-        Type.nil(),
-      ]);
-    }
-
-    const sortMapsOption = Erlang_Lists["keyfind/3"](
-      sortMaps,
-      Type.integer(1),
+    const sortMaps = Interpreter.keywordGet(
       customOptions,
+      Type.atom("sort_maps"),
+      Type.nil(),
     );
 
-    const isFound = Type.isTuple(sortMapsOption);
-
-    if (isFound && Type.tupleSize(sortMapsOption) !== 2) {
-      Interpreter.raiseCaseClauseError(sortMapsOption);
-    }
-
-    const isSorted = isFound && Type.isTruthy(Type.tupleGet(sortMapsOption, 1));
     const pairs = Type.mapEntries(term);
 
-    return isSorted
+    return Type.isTruthy(sortMaps)
       ? Type.listToArray(
           Erlang_Lists["sort/1"](
             Type.list(pairs.map((pair) => Type.tuple(pair))),

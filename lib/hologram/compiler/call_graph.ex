@@ -1286,7 +1286,6 @@ defmodule Hologram.Compiler.CallGraph do
       {RuntimeError, :message, 1},
       {:erlang, :error, 1},
       {:erlang, :float_to_binary, 2},
-      {:lists, :keyfind, 3},
       {:lists, :sort, 1},
       {:persistent_term, :get, 2}
     ],

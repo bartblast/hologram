@@ -774,9 +774,55 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     assert_calls_run_like_beam(%{{:default, 2} => calls}, context)
   end
 
-  test "Inspect.Algebra.color_doc/3 without colors", context do
+  test "Inspect.Algebra.color_doc/3", context do
     docs = ["a", [], ["a" | "b"], :doc_line, {:doc_group, "a", :normal}, nil, 1, {:abc, "a"}]
-    calls = for doc <- docs, opts <- [%Inspect.Opts{}, nil, []], do: [doc, :atom, opts]
+
+    syntax_colors = [
+      # without a color for the key
+      [],
+      [number: :red],
+      [atom: nil],
+      [atom: false],
+      # with a color
+      [atom: :red],
+      [atom: :red, atom: :blue],
+      [atom: [:bright, [:red | "\e[4m"]]],
+      [atom: "\e[38;5;208m"],
+      [atom: "not a code"],
+      [atom: []],
+      # with a reset
+      [reset: :yellow],
+      [atom: :red, reset: :yellow],
+      [atom: :red, reset: [:reset, :yellow]],
+      [atom: :red, reset: nil],
+      [atom: :red, reset: false],
+      # unknown names and colors that aren't ANSI data
+      [atom: :pink],
+      [atom: true],
+      [atom: :red, reset: :pink],
+      [atom: :pink, reset: :brown],
+      [atom: 1.5],
+      [atom: {:red, "a"}],
+      [atom: :red, reset: %{}],
+      # not a keyword list
+      nil,
+      %{atom: :red},
+      [:red],
+      [{:atom}],
+      [{:atom, :red, :blue}],
+      [{:atom, :red}, {:reset}],
+      [{"atom", :red}],
+      [{:number, :red} | :blue],
+      [{:atom, :red} | :blue]
+    ]
+
+    all_opts = [nil, [] | Enum.map(syntax_colors, &%Inspect.Opts{syntax_colors: &1})]
+
+    calls =
+      for(doc <- docs, opts <- all_opts, do: [doc, :atom, opts]) ++
+        for key <- [:reset, :number, nil, "atom", 1],
+            colors <- [[], [atom: :red, reset: :yellow, nil: :blue]],
+            do: ["a", key, %Inspect.Opts{syntax_colors: colors}]
 
     assert_calls_run_like_beam(%{{:color_doc, 3} => calls}, context)
   end

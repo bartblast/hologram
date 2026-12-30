@@ -13081,6 +13081,80 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("keywordGet()", () => {
+    const key = Type.atom("b");
+    const defaultValue = Type.atom("my_default_value");
+
+    const keywordGet = (keywords, givenKey = key) =>
+      Interpreter.keywordGet(keywords, givenKey, defaultValue);
+
+    it("returns the value of the first pair with the key", () => {
+      const keywords = Type.keywordList([
+        [Type.atom("a"), Type.integer(1)],
+        [key, Type.integer(2)],
+        [key, Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(keywordGet(keywords), Type.integer(2));
+    });
+
+    it("returns a nil value as it is", () => {
+      const keywords = Type.keywordList([[key, Type.nil()]]);
+
+      assert.deepStrictEqual(keywordGet(keywords), Type.nil());
+    });
+
+    it("returns the default value when there is no pair with the key", () => {
+      assert.strictEqual(keywordGet(Type.list()), defaultValue);
+
+      assert.strictEqual(
+        keywordGet(Type.keywordList([[Type.atom("a"), Type.integer(1)]])),
+        defaultValue,
+      );
+    });
+
+    it("raises FunctionClauseError for keywords that aren't a list", () => {
+      const keywords = Type.atom("abc");
+
+      assertBoxedError(
+        () => keywordGet(keywords),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Keyword.get/3", [
+          keywords,
+          key,
+          defaultValue,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError for a key that isn't an atom", () => {
+      const integerKey = Type.integer(1);
+
+      assertBoxedError(
+        () => keywordGet(Type.list(), integerKey),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Keyword.get/3", [
+          Type.list(),
+          integerKey,
+          defaultValue,
+        ]),
+      );
+    });
+
+    it("raises CaseClauseError when the tuple with the key isn't a pair", () => {
+      for (const tuple of [
+        Type.tuple([key]),
+        Type.tuple([key, Type.integer(1), Type.integer(2)]),
+      ]) {
+        assertBoxedError(
+          () => keywordGet(Type.list([tuple])),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(tuple),
+        );
+      }
+    });
+  });
+
   describe("literalSet()", () => {
     it("returns a set that finds the literals the function returns", () => {
       const set = Interpreter.literalSet(() => [
@@ -21379,6 +21453,39 @@ describe("Interpreter", () => {
     assert.equal(
       boxedErrorMessage(caught),
       "(MatchError) no match of right hand side value:\n\n    :abc\n",
+    );
+  });
+
+  it("raiseMissingFunctionError()", () => {
+    let caught;
+
+    try {
+      Interpreter.raiseMissingFunctionError(
+        Type.atom("my_module"),
+        "my_fun",
+        2,
+        "my message",
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      caught.value,
+      Type.struct("UndefinedFunctionError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("arity"), Type.integer(2)],
+        [Type.atom("function"), Type.atom("my_fun")],
+        [Type.atom("message"), Type.bitstring("my message")],
+        [Type.atom("module"), Type.atom("my_module")],
+        [Type.atom("reason"), Type.atom("function not exported")],
+      ]),
+    );
+
+    assert.equal(
+      boxedErrorMessage(caught),
+      "(UndefinedFunctionError) my message",
     );
   });
 
