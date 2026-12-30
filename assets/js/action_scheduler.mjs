@@ -108,6 +108,29 @@ export default class ActionScheduler {
     }
   }
 
+  // Drops what is buffered for the document's first mount, each action with the queue's warning, since
+  // that mount is never going to come. Called right after the page's epoch is recorded dead, wherever
+  // that happens, which is what makes the queue drop them. Does nothing once a page has been mounted,
+  // when nothing is buffered.
+  //
+  // What the queue raises is raised on its own, since the callers have a failed page to recover from:
+  // to load the entry afresh, to tell the person, or to raise the error that failed the start.
+  // When it is a warning that raises, the actions behind that one stay on the queue, and are dropped
+  // the next time it runs.
+  static giveUpPendingJsInterop() {
+    if ($.pendingJsInteropActions.length === 0) {
+      return;
+    }
+
+    $.queuePendingJsInterop();
+
+    try {
+      ActionRunner.run();
+    } catch (error) {
+      $.#raiseLater(error);
+    }
+  }
+
   // Takes up the actions a restored page was still waiting for when it was left, the scheduled ones
   // and the ones it still awaits. The delay of a scheduled one kept running while the page was away:
   // an action whose time has passed goes on the queue, in the order they were due, and the others
@@ -164,17 +187,28 @@ export default class ActionScheduler {
   // the page's code is slow or has to be fetched again. The mount is the first moment any of it can
   // be answered, so that is where it enters the queue, stamped with the mount's page. A dispatch
   // made once a page has been mounted needs no buffer - it carries the epoch of the page that made
-  // it and waits on that instead.
+  // it and waits on that instead. When the mount is never going to come, the buffer enters the queue
+  // under the page's dead epoch, to be dropped (see giveUpPendingJsInterop).
+  //
+  // An action that can't be converted, like one dispatched without a target, is left out, and its
+  // error is raised on its own: it must stop neither the other actions nor the mount.
   static queuePendingJsInterop() {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];
 
     actions.forEach(([actionName, target, params]) => {
-      const action = Type.actionStruct({
-        name: Type.atom(actionName),
-        params: JsInterop.boxActionParam(params),
-        target: Type.bitstring(target),
-      });
+      let action;
+
+      try {
+        action = Type.actionStruct({
+          name: Type.atom(actionName),
+          params: JsInterop.boxActionParam(params),
+          target: Type.bitstring(target),
+        });
+      } catch (error) {
+        $.#raiseLater(error);
+        return;
+      }
 
       ActionQueue.enqueue(
         action,
@@ -432,6 +466,14 @@ export default class ActionScheduler {
       entry.isPushed,
       entry,
     );
+  }
+
+  // Raises the error in a microtask of its own, so that it reaches the error handlers and not the
+  // caller.
+  static #raiseLater(error) {
+    queueMicrotask(() => {
+      throw error;
+    });
   }
 
   // Schedules a pushed action whose chunks are in. When its page has been left, the action goes to

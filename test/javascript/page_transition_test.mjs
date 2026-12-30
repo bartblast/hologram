@@ -49,6 +49,7 @@ import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
@@ -1394,6 +1395,7 @@ describe("PageTransition", () => {
 
       afterEach(() => {
         PageCodeRetry.reset();
+        PageFailureNotice.reset();
         clock.restore();
         executeActionStub.restore();
         warnStub.restore();
@@ -1444,6 +1446,39 @@ describe("PageTransition", () => {
         clock.tick(60_000);
 
         assert.isNull(bundleScript("ooo"));
+      });
+
+      it("takes the notice down when another page is shown, which can show its own after this one was put away", async () => {
+        const notice = () =>
+          document.getElementById("hologram-page-failure-notice");
+
+        await loadPage("sss");
+        failBundle("sss");
+        clock.tick(1000);
+        failBundle("sss");
+
+        assert.isNotNull(notice());
+
+        await loadPage("ttt");
+
+        assert.isNull(notice());
+
+        failBundle("ttt");
+        clock.tick(1000);
+        failBundle("ttt");
+        notice().querySelectorAll("button")[1].click();
+
+        clock.tick(2000);
+        failBundle("ttt");
+
+        assert.isNull(notice());
+
+        await loadPage("uuu");
+        failBundle("uuu");
+        clock.tick(1000);
+        failBundle("uuu");
+
+        assert.isNotNull(notice());
       });
 
       it("holds a dispatch", async () => {

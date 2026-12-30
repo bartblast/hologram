@@ -22,6 +22,10 @@ import Hologram from "./hologram.mjs";
 const ANNOUNCE_DELAY_MS = 100;
 
 export default class NoticeCard {
+  // The element id of the reload notice's card (see ReloadNotice). Here because only the data layer
+  // brings that notice in, while the page failure notice, which every app has, takes its place.
+  static RELOAD_NOTICE_ID = "hologram-reload-notice";
+
   static hide(id) {
     document.getElementById(id)?.remove();
   }

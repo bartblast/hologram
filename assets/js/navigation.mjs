@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AwaitedReplies from "./awaited_replies.mjs";
 import BackForward from "./back_forward.mjs";
@@ -223,6 +224,7 @@ export default class Navigation {
   static async recoverEntry(navigation, pagePath = null) {
     // The mount that would have closed the transition is never going to run.
     PageEpochs.markDead(PageEpochs.latest());
+    ActionScheduler.giveUpPendingJsInterop();
 
     // Not through loadAfresh, which would wait for the store again: a hung write would hold the entry
     // back twice, and a leaving that starts during the second wait would be cancelled.

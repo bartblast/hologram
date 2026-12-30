@@ -11,8 +11,9 @@ export default class PageEpochs {
   static componentsEpoch = 0;
 
   // Made public to make tests easier
-  // Epochs whose navigation failed before it could mount, or whose page a Back or Forward gave up
-  // when the document's start had failed - nothing can ever answer for them.
+  // Epochs whose navigation failed before it could mount, or whose page never mounted because the
+  // document's start failed, for good or until a Back or Forward gave the page up - nothing can ever
+  // answer for them.
   static deadEpochs = new Set();
 
   // The epoch of the page whose markup is on screen.

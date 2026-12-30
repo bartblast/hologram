@@ -199,6 +199,7 @@ export default class BackForward {
       if (!PageMount.isMounting) {
         MountGate.cancel();
         PageEpochs.markDead(PageEpochs.latest());
+        ActionScheduler.giveUpPendingJsInterop();
       }
 
       $.#reloadEntry(event.isFoundByAddress);
@@ -413,6 +414,7 @@ export default class BackForward {
     const reloadAfterBundleFailure = async () => {
       // The mount that would have closed this transition is never going to run.
       PageEpochs.markDead(epoch);
+      ActionScheduler.giveUpPendingJsInterop();
 
       if (await Navigation.waitToRecover(navigation)) {
         $.#reloadEntry(event.isFoundByAddress);

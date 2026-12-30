@@ -9,6 +9,8 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
+import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
@@ -16,6 +18,7 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -375,9 +378,14 @@ describe("PageCode", () => {
   });
 
   describe("handleScriptFailure()", () => {
-    let isRestoreWaitingForStub, originalDeadEpochs;
+    let clock, isRestoreWaitingForStub, originalDeadEpochs;
+
+    const isNoticeShown = () =>
+      document.getElementById("hologram-page-failure-notice") !== null;
 
     beforeEach(() => {
+      clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
+
       originalDeadEpochs = PageEpochs.deadEpochs;
       PageEpochs.deadEpochs = new Set();
 
@@ -387,6 +395,13 @@ describe("PageCode", () => {
     afterEach(() => {
       isRestoreWaitingForStub.restore();
       PageEpochs.deadEpochs = originalDeadEpochs;
+      AwaitedReplies.beforeunloadAt = null;
+      PageCodeRetry.reset();
+      PageFailureNotice.reset();
+      clock.restore();
+
+      // The one a tick of the clock had fetched again.
+      document.head.querySelector(`script[src="${path}"]`)?.remove();
     });
 
     const path = "/hologram/chunk-AAAAAAAA.js";
@@ -482,8 +497,78 @@ describe("PageCode", () => {
         assert.equal(MountGate.pendingMount, mount);
         assert.equal(PageEpochs.deadEpochs.size, 0);
         assert.equal(PageCodeRetry.entries.size, 0);
+        assert.isFalse(isNoticeShown());
       });
     }
+
+    it("tells the person when the script couldn't be fetched a second time", () => {
+      MountGate.require(["AAAAAAAA"]);
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+      assert.isFalse(isNoticeShown());
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+      assert.isTrue(isNoticeShown());
+    });
+
+    // Firefox fails the requests right after beforeunload.
+    it("tells the person nothing while they are leaving, and tells them at the next failure when they stay", () => {
+      MountGate.require(["AAAAAAAA"]);
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+
+      AwaitedReplies.noteBeforeunload();
+
+      assert.isTrue(PageCode.handleScriptFailure("AAAAAAAA", path, true));
+      assert.isFalse(isNoticeShown());
+
+      clock.tick(5001);
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, true);
+      assert.isTrue(isNoticeShown());
+    });
+
+    it("tells the person at once when the script couldn't run or be defined", () => {
+      MountGate.require(["AAAAAAAA"]);
+
+      PageCode.handleScriptFailure("AAAAAAAA", path, false);
+
+      assert.isTrue(isNoticeShown());
+    });
+
+    // The entry is loaded afresh.
+    for (const isFetchFailure of [true, false]) {
+      it(`tells the person nothing when a snapshot waits to be restored and the script couldn't ${isFetchFailure ? "be fetched" : "run or be defined"}`, () => {
+        BackForward.restoreEpoch = PageEpochs.latest();
+        MountGate.require(["AAAAAAAA"]);
+
+        try {
+          PageCode.handleScriptFailure("AAAAAAAA", path, isFetchFailure);
+          PageCode.handleScriptFailure("AAAAAAAA", path, isFetchFailure);
+        } finally {
+          BackForward.restoreEpoch = null;
+        }
+
+        assert.isFalse(isNoticeShown());
+      });
+    }
+
+    it("gives up the actions held for the first mount once the epoch is dead", () => {
+      const giveUpStub = sinon
+        .stub(ActionScheduler, "giveUpPendingJsInterop")
+        .callsFake(() => assert.isTrue(PageEpochs.isLeft(PageEpochs.latest())));
+
+      try {
+        MountGate.require(["AAAAAAAA"]);
+
+        PageCode.handleScriptFailure("AAAAAAAA", path, true);
+        sinon.assert.notCalled(giveUpStub);
+
+        PageCode.handleScriptFailure("AAAAAAAA", path, false);
+        sinon.assert.calledOnce(giveUpStub);
+      } finally {
+        giveUpStub.restore();
+      }
+    });
   });
 
   // The modules registered can't be taken out, so the one used here is used by no other test.

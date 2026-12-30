@@ -18,6 +18,7 @@ import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageUser from "./page_user.mjs";
 import PortedFunctions from "./ported_functions.mjs";
@@ -109,6 +110,19 @@ export default class Hologram {
         await $.#setUp();
       } catch (error) {
         BootState.fail();
+
+        // The mount is never going to come, so the page's scripts aren't fetched again for it (see
+        // PageCodeRetry), and what was dispatched for the page is dropped.
+        PageEpochs.markDead(PageEpochs.latest());
+        PageFailureNotice.show();
+
+        // The setup raised before it took over the shim, which would go on buffering for good.
+        if (globalThis.Hologram._pendingJsInteropActions) {
+          $.#exposeGlobals();
+        }
+
+        ActionScheduler.giveUpPendingJsInterop();
+
         throw error;
       }
 

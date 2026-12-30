@@ -297,6 +297,69 @@ describe("ActionScheduler", () => {
     });
   });
 
+  describe("giveUpPendingJsInterop()", () => {
+    let executeActionStub, runSpy, warnStub;
+
+    beforeEach(() => {
+      ActionQueue.entries = [];
+
+      executeActionStub = sinon.stub(ActionRunner, "execute");
+      runSpy = sinon.spy(ActionRunner, "run");
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      executeActionStub.restore();
+      runSpy.restore();
+      warnStub.restore();
+
+      ActionQueue.entries = [];
+      ActionScheduler.pendingJsInteropActions = [];
+      PageEpochs.deadEpochs.clear();
+    });
+
+    it("drops each buffered action with a warning once the epoch is dead", () => {
+      PageEpochs.markDead(PageEpochs.latest());
+
+      ActionScheduler.pendingJsInteropActions = [
+        ["action_1", "page", {a: 1}],
+        ["action_2", "my_component_1", {}],
+      ];
+
+      ActionScheduler.giveUpPendingJsInterop();
+
+      sinon.assert.calledTwice(warnStub);
+      assert.include(warnStub.firstCall.args.join(" "), "action_1");
+      assert.include(warnStub.secondCall.args.join(" "), "action_2");
+
+      sinon.assert.notCalled(executeActionStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("raises what the queue raises on its own, not to its caller", () => {
+      const error = new Error("my queue error");
+
+      runSpy.restore();
+      runSpy = sinon.stub(ActionRunner, "run").throws(error);
+
+      ActionScheduler.pendingJsInteropActions = [["action_1", "page", {}]];
+
+      const errors = errorsRaisedLater(() =>
+        ActionScheduler.giveUpPendingJsInterop(),
+      );
+
+      sinon.assert.calledOnce(runSpy);
+      assert.deepStrictEqual(errors, [error]);
+    });
+
+    it("does nothing when nothing is buffered", () => {
+      ActionScheduler.giveUpPendingJsInterop();
+
+      sinon.assert.notCalled(runSpy);
+    });
+  });
+
   describe("queuePendingActions()", () => {
     let clock, executeActionStub, warnStub;
 
@@ -483,6 +546,30 @@ describe("ActionScheduler", () => {
           pendingEntry: null,
         },
       ]);
+
+      assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
+    });
+
+    it("leaves out an action that can't be converted and raises its error on its own, not to its caller", () => {
+      ActionScheduler.pendingJsInteropActions = [
+        ["action_1", "page", {}],
+        ["targetless_action", undefined, {}],
+        ["action_2", "page", {}],
+      ];
+
+      const errors = errorsRaisedLater(() =>
+        ActionScheduler.queuePendingJsInterop(),
+      );
+
+      assert.lengthOf(errors, 1);
+      assert.instanceOf(errors[0], TypeError);
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map(({action}) =>
+          Erlang_Maps["get/2"](Type.atom("name"), action),
+        ),
+        [Type.atom("action_1"), Type.atom("action_2")],
+      );
 
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
     });

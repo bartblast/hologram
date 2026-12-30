@@ -21,6 +21,7 @@ import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
@@ -169,6 +170,51 @@ describe("PageRender", () => {
       assert.throws(() => PageRender.render(), "template raised");
 
       sinon.assert.notCalled(rendered);
+    });
+
+    describe("the page failure notice", () => {
+      const isNoticeShown = () =>
+        document.getElementById("hologram-page-failure-notice") !== null;
+
+      afterEach(() => PageFailureNotice.reset());
+
+      // The data layer can put its own notice up in the same corner.
+      it("is taken down once a render finishes, before the data layer is told", () => {
+        stubRender(() => null);
+        setDataLayer();
+        PageFailureNotice.show();
+
+        const rendered = sinon
+          .stub(Hologram.dataLayer, "rendered")
+          .callsFake(() => assert.isFalse(isNoticeShown()));
+
+        PageRender.render();
+
+        sinon.assert.calledOnce(rendered);
+        assert.isFalse(isNoticeShown());
+      });
+
+      it("is taken down by a later render too", () => {
+        stubRender(() => null);
+        BootState.state = "rendered";
+        PageFailureNotice.show();
+
+        PageRender.render();
+
+        assert.isFalse(isNoticeShown());
+      });
+
+      it("stays up when the render raises", () => {
+        stubRender(() => {
+          throw new Error("template raised");
+        });
+
+        PageFailureNotice.show();
+
+        assert.throws(() => PageRender.render(), "template raised");
+
+        assert.isTrue(isNoticeShown());
+      });
     });
 
     // A popstate before the first render waits for the start to settle (see

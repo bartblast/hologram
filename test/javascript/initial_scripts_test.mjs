@@ -17,6 +17,7 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageCodeRetry from "../../assets/js/page_code_retry.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageFailureNotice from "../../assets/js/page_failure_notice.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -198,6 +199,7 @@ describe("InitialScripts", () => {
     let block,
       documentAddEventListenerStub,
       originalPendingScripts,
+      showFailureNoticeStub,
       windowAddEventListenerStub;
 
     // The capture-phase listener the call adds to the target for the event.
@@ -248,11 +250,13 @@ describe("InitialScripts", () => {
       ScriptRegistry.statuses.set("my_page_digest", "requested");
 
       documentAddEventListenerStub = sinon.stub(document, "addEventListener");
+      showFailureNoticeStub = sinon.stub(PageFailureNotice, "show");
       windowAddEventListenerStub = sinon.stub(window, "addEventListener");
     });
 
     afterEach(() => {
       documentAddEventListenerStub.restore();
+      showFailureNoticeStub.restore();
       windowAddEventListenerStub.restore();
       block.remove();
 

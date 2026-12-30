@@ -10,6 +10,7 @@ import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
@@ -59,6 +60,9 @@ export default class PageTransition {
 
     // A page left before it mounted never showed its exception.
     MountData.holdServerError(null);
+
+    // What it says is about the page being left.
+    PageFailureNotice.reset();
 
     // Nothing of the destination is on screen yet, whichever way it arrives.
     $.isPageShown = false;

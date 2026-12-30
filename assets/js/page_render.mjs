@@ -12,6 +12,7 @@ import InitialScripts from "./initial_scripts.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountedPage from "./mounted_page.mjs";
+import PageFailureNotice from "./page_failure_notice.mjs";
 import PageMount from "./page_mount.mjs";
 import PageTransition from "./page_transition.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
@@ -119,6 +120,10 @@ export default class PageRender {
     }
 
     console.log("Hologram: page rendered in", PerformanceTimer.diff(startTime));
+
+    // The page works now, whatever failed before. Before the data layer puts up a notice of its own,
+    // which stands in the same corner.
+    PageFailureNotice.hide();
 
     // Over the page rather than in it: what the data layer puts in front of the person is its own
     // element, which the patch above leaves alone. Reached only when the render finished, like the
