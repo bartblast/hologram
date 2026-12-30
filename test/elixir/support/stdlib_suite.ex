@@ -41,9 +41,9 @@ defmodule Hologram.Test.StdlibSuite do
   # are in source order, or in the order of all/0 for a Common Test suite. The callbacks are the ones
   # of Common Test the suite's module exports. An ExUnit test file has none. The called modules are
   # the ones the suite calls by a name known only at run time. The helpers are the modules a Common
-  # Test suite calls that aren't suites or a part of OTP. They're apart from its modules, since they
-  # have no callbacks. The skipped cases are the tests that ExUnit's tags and the test helper leave
-  # out, with the reasons.
+  # Test suite calls, by a name known at compile time or only at run time, that aren't suites or a part
+  # of OTP. They're apart from its modules, since they have no callbacks. The skipped cases are the
+  # tests that ExUnit's tags and the test helper leave out, with the reasons.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
@@ -107,24 +107,33 @@ defmodule Hologram.Test.StdlibSuite do
 
   @doc """
   Compiles the Common Test suite and the helper modules that it calls, directly or through another
-  helper. A helper is beside the suite, or in `erts/emulator/test` of the same sources when it isn't,
-  since OTP copies helpers from there for its stdlib suites. Another suite is never a helper. A case
-  that is in several groups, or several times in one, is listed once per place, since Common Test runs
-  it in each. The properties of the groups, like `repeat` or `shuffle`, are ignored.
+  helper. The called modules are the ones the suite calls by a name known only at run time, and those
+  with a source file among the helpers are compiled too. The ones without, like OTP's own modules, are
+  left as they are. A helper is beside the suite, in the suite's data dir, or in `erts/emulator/test` of
+  the same sources, and the first of them that has it wins. OTP copies helpers from the last one for its
+  stdlib suites. Another suite is never a helper. A case that is in several groups, or several times in
+  one, is listed once per place, since Common Test runs it in each. The properties of the groups, like
+  `repeat` or `shuffle`, are ignored.
   """
-  @spec compile_otp!(Path.t(), Path.t()) :: t
-  def compile_otp!(path, beam_dir) do
+  @spec compile_otp!(Path.t(), Path.t(), [module]) :: t
+  def compile_otp!(path, beam_dir, called \\ []) do
     # The suites include its header file.
     Mix.ensure_application!(:common_test)
 
     File.mkdir_p!(beam_dir)
 
     suite_dir = Path.dirname(path)
-    helper_dirs = [suite_dir, Path.expand("../../../erts/emulator/test", suite_dir)]
+
+    helper_dirs = [
+      suite_dir,
+      Path.rootname(path) <> "_data",
+      Path.expand("../../../erts/emulator/test", suite_dir)
+    ]
 
     [module | helpers] =
       path
       |> compile_with_helpers!(helper_dirs, beam_dir, [])
+      |> compile_helpers!(called, helper_dirs, beam_dir)
       |> Enum.reverse()
 
     Code.prepend_path(beam_dir)
@@ -142,6 +151,7 @@ defmodule Hologram.Test.StdlibSuite do
       beam_dir: beam_dir,
       cases: cases,
       callbacks: callbacks,
+      called: called,
       helpers: helpers
     }
   end
@@ -167,8 +177,20 @@ defmodule Hologram.Test.StdlibSuite do
     :ok
   end
 
-  # Compiles the Erlang file, and then the helpers it calls that aren't compiled yet, each from the
-  # first of the helper dirs that has it. Returns all the compiled modules, the last one first.
+  # Compiles the modules that are helpers and aren't compiled yet, each from the first of the helper
+  # dirs that has it, with the helpers they call. Returns all the compiled modules, the last one first.
+  defp compile_helpers!(compiled, modules, helper_dirs, beam_dir) do
+    Enum.reduce(modules, compiled, fn module, compiled ->
+      helper_path = helper_path(module, helper_dirs)
+
+      if module not in compiled and helper_path != nil,
+        do: compile_with_helpers!(helper_path, helper_dirs, beam_dir, compiled),
+        else: compiled
+    end)
+  end
+
+  # Compiles the Erlang file, and then the helpers it calls that aren't compiled yet. Returns all the
+  # compiled modules, the last one first.
   defp compile_with_helpers!(path, helper_dirs, beam_dir, compiled) do
     include_dir = Path.dirname(path)
 
@@ -200,16 +222,12 @@ defmodule Hologram.Test.StdlibSuite do
 
     {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(binary, [:imports])
 
-    imports
-    |> Enum.map(&elem(&1, 0))
-    |> Enum.uniq()
-    |> Enum.reduce([module | compiled], fn called, compiled ->
-      helper_path = helper_path(called, helper_dirs)
+    called =
+      imports
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.uniq()
 
-      if called not in compiled and helper_path != nil,
-        do: compile_with_helpers!(helper_path, helper_dirs, beam_dir, compiled),
-        else: compiled
-    end)
+    compile_helpers!([module | compiled], called, helper_dirs, beam_dir)
   end
 
   # Consolidates the protocols the suite's modules implement again, with the suite's implementations

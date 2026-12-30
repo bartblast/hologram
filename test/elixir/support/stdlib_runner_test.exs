@@ -50,6 +50,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
                sets_timetrap: :passed,
                gets_timetrap_info: :passed,
                gets_config_default: :passed,
+               gets_data_dir: :passed,
+               compiles_module_on_page: :passed,
+               doesnt_compile_other_module: :passed,
                has_fixed_timezone: :passed,
                fails_match:
                  {:failed, "** (MatchError) no match of right hand side value" <> _rest},
@@ -84,7 +87,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert statuses == [
                case_gets_config: :passed,
                end_gets_config:
-                 {:failed, "end_per_testcase returned {:fail, [case_name: :end_gets_config]}"},
+                 {:failed,
+                  "end_per_testcase returned " <>
+                    inspect({:fail, [case_name: :end_gets_config, data_dir: ~c"/data/"]})},
                init_returns_skip: {:skipped, ~c"returned"},
                init_returns_skipped: {:skipped, ~c"returned"},
                init_throws_skip: {:skipped, ~c"thrown"},
@@ -98,7 +103,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
                init_throws: {:failed, "init_per_testcase failed: ** (throw) :my_reason"},
                init_returns_failure: {:failed, "init_per_testcase returned {:fail, :my_reason}"},
                init_returns_no_list: {:failed, "init_per_testcase returned :ok"},
-               init_returns_other_items: {:failed, "init_per_testcase returned [:my_item]"},
+               init_returns_other_items:
+                 {:failed,
+                  "init_per_testcase returned #{inspect([:my_item, {:data_dir, ~c"/data/"}])}"},
                skips: {:skipped, ~c"case"},
                skips_and_end_raises:
                  {:failed, "end_per_testcase failed: ** (ArgumentError) argument error"},
@@ -658,7 +665,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
                gets_no_blocks_size: :passed,
                gets_no_memory: :passed,
                doesnt_force_ets_traps: :passed,
-               gets_time_zone: :passed
+               gets_time_zone: :passed,
+               sleeps: :passed
              ]
     end
 

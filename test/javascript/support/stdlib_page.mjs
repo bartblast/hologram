@@ -4,9 +4,9 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
-// defineApplicationControl(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
-// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
-// and the replacements in start()).
+// defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(), defineTimetrapScaleFactor(),
+// defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -151,6 +151,26 @@ function defineApplicationControl() {
       Type.tuple([Type.atom("not_started"), app]),
     ]),
   );
+}
+
+// Replaces compile:file/1 with one that compiles nothing, since the client has neither the compiler nor
+// files. The suites call it in their init callbacks for a module in their data dir, which is on the page
+// already when the suite's test names it in :called (see Hologram.Test.StdlibCase). It returns what the
+// real one does: the module when the page has it, and the bare error for a file it can't compile. It
+// takes only a string without an extension or with .erl, as the suites give.
+function defineFileCompiler() {
+  replaceFunction("compile", "file", 1, (path) => {
+    const module = Type.listToArray(path)
+      .map((codePoint) => String.fromCodePoint(Type.integerToNumber(codePoint)))
+      .join("")
+      .split("/")
+      .at(-1)
+      .replace(/\.erl$/, "");
+
+    return Interpreter.moduleJsName(module) in globalThis
+      ? Type.tuple([Type.atom("ok"), Type.atom(module)])
+      : Type.atom("error");
+  });
 }
 
 // Replaces the two functions behind the BEAM's debug switch, which only OTP's tests use, so they aren't
@@ -724,6 +744,12 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
     ]),
   );
 
+  // What ct:sleep/1 scales its time by. The compiled one asks a process of Common Test's. The answer is
+  // the one for a time that isn't scaled.
+  replaceFunction("test_server_ctrl", "get_timetrap_parameters", 0, () =>
+    Type.tuple([Type.integer(1), Type.boolean(false)]),
+  );
+
   // The compiled one reads a table Common Test creates when it starts. The page has no config file, so
   // the answer is always the default.
   replaceFunction(
@@ -736,6 +762,7 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   // These come last, so that they replace the compiled functions.
   defineAllocatorInfo();
   defineApplicationControl();
+  defineFileCompiler();
   defineInternalState();
   defineMemoryInfo();
   defineProtocolImpls();

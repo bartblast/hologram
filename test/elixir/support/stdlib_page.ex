@@ -262,8 +262,12 @@ defmodule Hologram.Test.StdlibPage do
     """
   end
 
-  # A Common Test suite starts with an empty config. An ExUnit module's context is built when its scope
+  # A Common Test suite starts with the config's data_dir. The page has no files, so the dir only gives a
+  # suite a path to build others from, for compile:file/1 (see stdlib_page.mjs). There is no priv_dir,
+  # since the cases that read it write files there. An ExUnit module's context is built when its scope
   # is opened.
   defp initial_configs_js(:elixir), do: "[]"
-  defp initial_configs_js(:otp), do: "[Type.list([])]"
+
+  defp initial_configs_js(:otp),
+    do: ~s'[Type.keywordList([[Type.atom("data_dir"), Type.charlist("/data/")]])]'
 end
