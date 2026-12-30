@@ -45,7 +45,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity8, as: ImplEntity8
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Helper, as: ImplHelper
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page1, as: ImplPage1
-  alias Hologram.Test.Fixtures.Compiler.ImplReach.Page5, as: ImplPage5
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page6, as: ImplPage6
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page7, as: ImplPage7
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
@@ -10640,43 +10639,31 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     # Only the String.Chars implementation for a struct the page's init/3 puts into state calls
-    # __changeset__/0, and it ships in the struct type's chunk.
-    test "a page gets the reflection function a struct's protocol implementation calls", %{
-      opts: opts
-    } do
-      run_rebuilding(opts, [@reflection_impl_page])
-
-      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_impl_page)
-
-      assert {@reflection_schema, :__changeset__, 0} in mfas
-      refute {@reflection_schema, :__schema__, 1} in mfas
-    end
-
-    # Only the message/1 of an exception the page's init/3 puts into state calls __changeset__/0, and
-    # it ships in the exception's chunk.
-    test "a page gets the reflection function an exception's message/1 calls", %{opts: opts} do
-      run_rebuilding(opts, [@reflection_exception_page])
-
-      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_exception_page)
-
-      assert {@reflection_schema, :__changeset__, 0} in mfas
-      refute {@reflection_schema, :__schema__, 1} in mfas
-    end
-
-    # The page names neither struct type the protocol it dispatches is implemented for. Broadcasting
-    # code names the one whose implementation calls __changeset__/0, and the other, whose
-    # implementation calls __schema__/1, is an entity type sync sends rows of.
-    test "a page gets the reflection functions the implementations for a broadcast struct and a synced row call",
+    # __changeset__/0.
+    test "a schema's chunk gets the reflection function a struct's protocol implementation calls, and the page doesn't",
          %{opts: opts} do
-      run_rebuilding(opts, [@reflection_held_types_page])
+      opts
+      |> Keyword.put(:page_modules, [@reflection_impl_page])
+      |> run_rebuilding([@reflection_impl_page])
 
-      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_held_types_page)
+      state = cache_state()
 
-      assert {@reflection_schema, :__changeset__, 0} in mfas
-      assert {@reflection_schema, :__schema__, 1} in mfas
-      refute {@reflection_schema, :__schema__, 2} in mfas
+      chunk_mfas =
+        state.chunks.mfas_by_signature
+        |> Map.values()
+        |> Enum.concat()
+
+      page_mfas = PLT.get!(state.page_mfas_plt, @reflection_impl_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in chunk_mfas
+      refute {@reflection_schema, :__schema__, 1} in chunk_mfas
+      refute {@reflection_schema, :__changeset__, 0} in page_mfas
     end
 
+    # The first page names neither struct type the protocol it dispatches is implemented for.
+    # Broadcasting code names the one whose implementation calls __changeset__/0, and the other, whose
+    # implementation calls __schema__/1, is an entity type sync sends rows of.
+    #
     # The only other page in the build uses a component that queries the entity type, so that its rows
     # sync, and calls no reflection function.
     test "a schema's chunk gets the reflection functions the implementations for a broadcast struct and a synced row call",
@@ -10698,22 +10685,25 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The only page in the build asks for the message of the exception its init/3 names, whose
     # message/1 calls __changeset__/0. Only broadcasting code names the one whose message/1 calls
     # __schema__/2, which has no protocol implementation.
-    test "a schema's chunk gets the reflection functions the message/1 of a page's exception and of a broadcast one call",
+    test "a schema's chunk gets the reflection functions the message/1 of a page's exception and of a broadcast one call, and the page doesn't",
          %{opts: opts} do
       opts
       |> Keyword.put(:page_modules, [@reflection_exception_page])
-      |> run()
+      |> run_rebuilding([@reflection_exception_page])
 
       state = cache_state()
 
-      mfas =
+      chunk_mfas =
         state.chunks.mfas_by_signature
         |> Map.values()
         |> Enum.concat()
 
-      assert {@reflection_schema, :__changeset__, 0} in mfas
-      assert {@reflection_schema, :__schema__, 2} in mfas
-      refute {@reflection_schema, :__schema__, 1} in mfas
+      page_mfas = PLT.get!(state.page_mfas_plt, @reflection_exception_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in chunk_mfas
+      assert {@reflection_schema, :__schema__, 2} in chunk_mfas
+      refute {@reflection_schema, :__schema__, 1} in chunk_mfas
+      refute {@reflection_schema, :__changeset__, 0} in page_mfas
 
       refute @reflection_broadcast_exception in state.chunks.gate_held_types
     end
@@ -10830,120 +10820,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert PLT.get(cache_state().page_mfas_plt, @reflection_closed_page) == {:ok, mfas}
-    end
-
-    # The implementation the page dispatches to ships in the struct type's chunk, so its removal
-    # reaches no page's bundle but through the reflection function it opened.
-    test "rebuilds a page when an implementation that opened a reflection function goes and comes back",
-         %{opts: opts} do
-      impl = Module.safe_concat(String.Chars, Hologram.Test.Fixtures.Compiler.CallGraph.Module51)
-      mfa = {@reflection_schema, :__changeset__, 0}
-      beam_path = :code.which(impl)
-      bytecode = File.read!(beam_path)
-
-      run_rebuilding(opts, [@reflection_impl_page])
-
-      assert mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_impl_page)
-      assert mfa in page_state(@reflection_impl_page).reflection_mfas
-
-      remove_beam(impl)
-      run(opts)
-
-      refute mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_impl_page)
-
-      File.write!(beam_path, bytecode)
-      report_compiled(impl)
-      run(opts)
-
-      assert mfa in PLT.get!(cache_state().page_mfas_plt, @reflection_impl_page)
-    end
-
-    # The implementation keeps its functions, so the digest of the gate's inputs doesn't move.
-    test "rebuilds a page when an edit of its implementation closes a reflection function", %{
-      opts: opts
-    } do
-      type = Hologram.Test.Fixtures.Compiler.CallGraph.Module51
-      impl = Module.safe_concat(String.Chars, type)
-      mfa = {@reflection_schema, :__changeset__, 0}
-      beam_path = :code.which(impl)
-
-      run_rebuilding(opts, [@reflection_impl_page])
-
-      page_state = page_state(@reflection_impl_page)
-      assert mfa in page_state.reflection_mfas
-
-      remove_beam(impl)
-
-      File.write!(
-        beam_path,
-        compile_module("""
-        defimpl String.Chars, for: #{inspect(type)} do
-          def to_string(_wrapper), do: "edited"
-        end
-        """)
-      )
-
-      reload_beam(impl)
-      report_compiled(impl)
-
-      assert @reflection_impl_page in run_recording_built(opts)
-
-      new_page_state = page_state(@reflection_impl_page)
-      refute mfa in new_page_state.reflection_mfas
-      assert new_page_state.impl_inputs_digest == page_state.impl_inputs_digest
-    end
-
-    # A stale state stands for what the implementation opened before the edit.
-    test "rebuilds a page after an edit that moves the reflection functions its implementation opens",
-         %{opts: opts} do
-      run(opts)
-
-      impl = Module.safe_concat(String.Chars, Hologram.Test.Fixtures.Compiler.CallGraph.Module51)
-      page_state = page_state(@reflection_impl_page)
-      assert impl in page_state.impl_modules
-
-      Cache.put_page_state(@reflection_impl_page, %{page_state | reflection_mfas: []})
-      fake_edit(impl)
-
-      assert @reflection_impl_page in run_recording_built(opts)
-      assert page_state(@reflection_impl_page).reflection_mfas == page_state.reflection_mfas
-    end
-
-    test "rebuilds a page after an edit of a function only its implementation calls", %{
-      opts: opts
-    } do
-      run(opts)
-
-      page_state = page_state(ImplPage5)
-      assert ImplHelper in page_state.impl_modules
-
-      Cache.put_page_state(ImplPage5, %{
-        page_state
-        | reflection_mfas: [{@reflection_schema, :__changeset__, 0}]
-      })
-
-      fake_edit(ImplHelper)
-
-      assert ImplPage5 in run_recording_built(opts)
-    end
-
-    # The recorded modules lack the implementation's own, so the state the compile keeps is one it
-    # listed again.
-    test "keeps a page after an edit of its implementation that moves no reflection function", %{
-      opts: opts
-    } do
-      run(opts)
-
-      impl = Module.safe_concat(String.Chars, Hologram.Test.Fixtures.Compiler.CallGraph.Module51)
-      page_state = page_state(@reflection_impl_page)
-      stale_page_state = %{page_state | impl_modules: MapSet.new([impl])}
-      assert stale_page_state != page_state
-
-      Cache.put_page_state(@reflection_impl_page, stale_page_state)
-      fake_edit(impl)
-
-      refute @reflection_impl_page in run_recording_built(opts)
-      assert page_state(@reflection_impl_page) == page_state
     end
 
     test "keeps the state of no page when the edit reaches no page", %{opts: opts} do

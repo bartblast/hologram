@@ -12,20 +12,19 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # the code. The callers are followed up the reached functions: a caller passing an atom it names
   # keeps the call closed, one passing its own parameter is followed in turn, and one passing
   # anything else opens it. Anything the walk cannot see opens it too: an entry (a function the
-  # runtime's JavaScript calls, one of a struct's protocol implementation the runtime dispatches to,
-  # or an exception's message/1 the runtime calls), a function no reached function calls, a module
-  # vertex among the callers (the runtime calls a component's functions), and a caller whose code
-  # shows no call that names the function (a capture, a protocol dispatch, a call the graph was given
-  # by hand). With pausable execution on, a child spec that names the function as its start function,
-  # such as `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the
-  # spec (see Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function
-  # written anywhere else, like in a variable or in the args of a helper that builds the child spec,
-  # when its name starts with "start" (see Hologram.Compiler.OtpChildren). A supervisor can add args to
-  # the ones in the spec, so it's a call of the function of the same name with more parameters too, and
-  # there each argument can be anything, which opens. A function that runs only on the server, like a
-  # page's init/3, is an exception, as in the graph: only a start with exactly as many written args as
-  # it takes is a call of it. With it off, the graph has no edge for them, so none is read: it would
-  # explain an edge that comes from something else.
+  # runtime's JavaScript calls), a function no reached function calls, a module vertex among the callers
+  # (the runtime calls a component's functions), and a caller whose code shows no call that names the
+  # function (a capture, a protocol dispatch, a call the graph was given by hand). With pausable
+  # execution on, a child spec that names the function as its start function, such as
+  # `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the spec (see
+  # Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function written
+  # anywhere else, like in a variable or in the args of a helper that builds the child spec, when
+  # its name starts with "start" (see Hologram.Compiler.OtpChildren). A supervisor can add args to
+  # the ones in the spec, so it's a call of the function of the same name with more parameters too,
+  # and there each argument can be anything, which opens. A function that runs only on the server,
+  # like a page's init/3, is an exception, as in the graph: only a start with exactly as many
+  # written args as it takes is a call of it. With it off, the graph has no edge for them, so none
+  # is read: it would explain an edge that comes from something else.
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
@@ -62,22 +61,19 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # names the function opens, but next to one, such as a child spec that is written out, that one alone
   # decides.
   #
-  # The reach a page is judged by includes the protocol implementations for the struct types it can
-  # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
-  # them. Both ship in those types' chunks and not in the page's bundle (see
-  # Hologram.Compiler.CallGraph.list_page_mfas/5). An exception is not followed on a page that only
-  # re-raises it, or where only a struct's protocol implementation calls Exception.message/1. Nor is
-  # one that only a broadcast brings to the page, unless it has a protocol implementation: the held
-  # types below leave it out.
+  # A page is judged by its own reach: the client code its bundle holds, the implementations for the
+  # built-in types included. The implementations for struct types and the exceptions' message/1 that the
+  # runtime calls ship in those types' chunks and open nothing here (see
+  # Hologram.Compiler.CallGraph.list_page_mfas/5).
   #
   # The gate only decides what a page's bundle lists, for the types the page's own code and server
-  # callbacks name. A schema only broadcasting code names is not among them: the reflection functions
-  # client code can call on it ship in the schema's own chunk, like those of every Ecto schema (see
-  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). When some page's client code calls
-  # Exception.message/1, that listing also follows exceptions the page's own code doesn't name, the ones
-  # with no protocol implementation included: every one the app itself defines, and a dependency's when
-  # the runtime's code, a server callback of its components, or the code that calls a broadcast
-  # function names it, or code any of these reaches.
+  # callbacks name. The reflection functions any client code can call on a module it doesn't name, that
+  # of the implementations and message/1 included, ship in the chunk of every Ecto schema, whichever
+  # code names the schema (see Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). When some
+  # page's client code calls Exception.message/1, that listing also follows exceptions the page's own
+  # code doesn't name, the ones with no protocol implementation included: every one the app itself
+  # defines, and a dependency's when the runtime's code, a server callback of its components, or the
+  # code that calls a broadcast function names it, or code any of these reaches.
   #
   # The graph is built from the modules' BEAM files, so it holds what erlc made of the code, while
   # the arguments are read from the module's IR. A function erlc inlined into its caller has no edge
@@ -98,7 +94,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # its indirect calls (see Hologram.Compiler.CallGraph.runtime_dynamic_calls/3), and the IR PLT the
   # callers' code is read from, where a module it does not hold yet is put once read. The held types
   # are the struct types with a protocol implementation that any page can hold whatever its own code
-  # names. The page's reach is walked with them (see Hologram.Compiler.CallGraph.list_page_mfas/5).
+  # names. Only the page's `:impl_modules` read them (see Hologram.Compiler.CallGraph.list_page_reach/5).
   # pausable_execution? is the setting the graph was built with, which decides whether start functions
   # count.
   @type t :: %{

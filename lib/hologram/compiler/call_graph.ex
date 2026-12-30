@@ -2570,15 +2570,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   The reflection functions of an Ecto schema (`__changeset__/0` and `__schema__/1,2`) are listed
   for the types that can appear at protocol dispatch on the page (the ones its client code names
-  and the ones its templatables' server callbacks name, those of the components only the code read
-  for the gate below reaches included), but only the ones the page can call on a module its code
-  does not name: the `:gate` opt (see `Hologram.Compiler.DynamicCallGate`) says which, from the
-  dynamic calls the page's client code reaches and the ones the runtime holds. The code the gate
-  reads includes the implementations for the struct types the page can hold, of the protocols the
-  page or the runtime can dispatch, and when the page's client code calls `Exception.message/1`, the
-  `message/1` of the exceptions among those types. They are not listed here: their chunks are shared
-  between pages, so what they call on a module they do not name is listed with the page. With no
-  gate, every such function of every such type is listed.
+  and the ones its templatables' server callbacks name), but only the ones the page can call on a
+  module its code does not name: the `:gate` opt (see `Hologram.Compiler.DynamicCallGate`) says
+  which, from the dynamic calls the page's client code reaches and the ones the runtime holds. A call
+  in an implementation for a struct type, or in an exception's `message/1`, lists none here, unless
+  the page's code reaches that function by name: the functions such calls need ship in the schemas'
+  chunks (see `add_chunk_reflection_mfas/6`). With no gate, every such function of every such type
+  is listed.
 
   ## Options
 
@@ -2603,12 +2601,11 @@ defmodule Hologram.Compiler.CallGraph do
       the page's entry MFAs and the client code of the components its templatables' server callbacks
       reference. That code can build a struct of such a type on the client, where nothing announces
       it. A type only the server callbacks name is not among them.
-    * `:impl_modules` - the modules of what the gate reads for the page beyond the page's own reach:
+    * `:impl_modules` - the modules of the code beyond the page's own reach that runs on its values:
       the implementations for the struct types the page can hold, the `message/1` of the exceptions
       among those types when the page asks for it, and what those reach, the protocols they call
-      included. An edit of one of these modules can open or close a reflection function on the page
-      (see `list_page_mfas/5`), though none of them needs to be in the page's bundle. With no gate
-      there are none.
+      included. None of it adds to the page's bundle (see `list_page_mfas/5`). With no gate there are
+      none.
     * `:impl_mfas` - what `list_page_impl_mfas/6` lists. Only there with the `:impl_seeds` opt.
 
   The graph and `analyses` are taken as `list_page_mfas/5` takes them.
@@ -3754,10 +3751,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The reflection functions (see Hologram.Compiler.DynamicCallSites) of the types that can appear
   # at protocol dispatch on the page, the ones its client code names and the ones its templatables'
-  # server callbacks name (see page_gate_reach/6): a type's __changeset__/0 and __schema__/1,2 when
-  # it is an Ecto schema, which is the kind of type that defines them, and only the functions the
-  # gate opens (see Hologram.Compiler.DynamicCallGate). A named call of a reflection function reaches
-  # it through an ordinary edge and needs none of this.
+  # server callbacks name: a type's __changeset__/0 and __schema__/1,2 when it is an Ecto schema,
+  # which is the kind of type that defines them, and only the functions the gate opens for the page's
+  # own client code and the runtime's (see Hologram.Compiler.DynamicCallGate). A named call of a
+  # reflection function reaches it through an ordinary edge and needs none of this.
   # TODO: the server callbacks' types are every module they name, which is more than the types
   # whose values reach the client. A narrower set would list fewer functions.
   defp add_reflection_mfas(page_mfas, types, open_functions, module_info_plt) do
@@ -3930,24 +3927,25 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
   end
 
-  # The MFAs list_page_mfas/5 lists, from the walk of the page and the MFAs its page state reaches.
+  # The MFAs list_page_mfas/5 lists, from the walk of the page and the MFAs its page state reaches. The
+  # gate judges the page by its own reach. An implementation for a struct type or an exception's
+  # message/1 that the runtime calls is not in it: a reflection function such code calls ships in the
+  # schemas' chunks alone (see add_chunk_reflection_mfas/6).
   defp bundled_page_mfas(graph, page_module, walk, page_mfas, module_info_plt, gate) do
-    %{gate_reach: gate_reach} = walk
-
-    entries =
-      list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.runtime_entries
+    %{page_state: page_state} = walk
+    entries = list_page_entry_mfas(page_module, module_info_plt)
 
     # The page reaches a server-only function, but its code never runs in the browser, so what it passes
     # to a function it calls opens nothing.
     running_vertices =
-      MapSet.difference(gate_reach.reached_vertices, walk.page_state.server_only_functions)
+      MapSet.difference(page_state.reached_vertices, page_state.server_only_functions)
 
     open_reflection_functions =
       DynamicCallGate.open_functions(graph, running_vertices, entries, gate)
 
     page_mfas
     |> reject_hex_mfas()
-    |> add_reflection_mfas(gate_reach.types, open_reflection_functions, module_info_plt)
+    |> add_reflection_mfas(page_state.types, open_reflection_functions, module_info_plt)
     # A struct type's struct functions live in its chunks alone, whichever edge reached them here: a
     # struct the page's client code builds, or a struct module it names.
     |> Enum.reject(&struct_function?(&1, module_info_plt))
@@ -5552,21 +5550,11 @@ defmodule Hologram.Compiler.CallGraph do
     }
   end
 
-  # What the gate judges the page by, and the types whose reflection functions the page's bundle can
-  # list (see add_reflection_mfas/4).
-  #
-  # With a gate, the page's walk goes on into the implementations for the struct types the page can
-  # hold, since their code can call a reflection function of another type the page holds. What that
-  # walk reaches is read by the gate alone: it ships in the struct types' chunks. The types it finds
-  # are not taken either, but for the ones the server callbacks of the components only it reached
-  # name: the gate's held types can be most of an app's schemas, and a schema an implementation's
-  # code names has its reflection functions in the implementation's chunk, through its module vertex.
-  #
-  # The walk enters the message/1 of the exceptions the page can hold too, but only when the page's
-  # own client code calls Exception.message/1. The types include every exception the server callbacks'
-  # code names, and message/1 of Ecto.InvalidChangesetError, which Ecto's insert! and the like name,
-  # calls reflection functions on a module it does not name. Following it on every page would list
-  # those of every schema the page can hold.
+  # What the page's walk reaches when it goes on into the implementations for the struct types the page
+  # can hold, and into the message/1 of the exceptions it can hold when the page's own client code calls
+  # Exception.message/1. Only gate_impl_modules/1 reads it. None of it adds to the page's bundle: that
+  # code ships in the struct types' chunks, and the reflection functions it calls in the schemas' (see
+  # bundled_page_mfas/6). With no gate, it's the page's own reach.
   defp page_gate_reach(_graph, page_state, _templatables, _analyses, _module_info_plt, nil) do
     %{
       reached_vertices: page_state.reached_vertices,
@@ -6349,8 +6337,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The walk of a page: the state of its client code with the templatables it found (see
   # page_client_state/5), the state of the page's own reach, the types its server callbacks name
-  # included, and what the gate among the given options judges the page by (see page_gate_reach/6). The
-  # options are the ones of list_page_mfas/5.
+  # included, and the reach that goes on into the implementations with the gate among the given options
+  # (see page_gate_reach/6). The options are the ones of list_page_mfas/5.
   defp walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts) do
     server_only_functions = server_only_functions_opt(opts, module_info_plt)
 

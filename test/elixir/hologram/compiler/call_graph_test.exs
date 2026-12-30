@@ -1068,18 +1068,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     }
   end
 
-  # What reach_gate_mfas/3 lists when Exception.message/1 is the runtime's, the page's init/3 names
-  # ReachTest.Error too, and the page's template calls Exception.message/1.
-  defp reach_exception_gate_mfas(edges, opts \\ []) do
-    reach_gate_mfas(
-      [{{ReachTest.Page, :template, 0}, {Exception, :message, 1}} | edges],
-      [{Exception, :message, 1}],
-      reach_exception_opts(opts)
-    )
-  end
-
   # The options that add ReachTest.Error, which the page's init/3 names, to reach_gate_mfas/3's graph.
-  defp reach_exception_opts(opts \\ []) do
+  defp reach_exception_opts do
     modules =
       reach_modules_with_exception()
       |> Map.take([ReachTest.Error, ReachTest.MessageHelper])
@@ -1087,9 +1077,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         ReachTest.Server,
         {%{}, [{:load, 0, [ReachTest.Named, ReachTest.Error, ReachTest.Schema]}]}
       )
-      |> Map.merge(Keyword.get(opts, :modules, %{}))
 
-    Keyword.put(opts, :modules, modules)
+    [modules: modules]
   end
 
   # reach_modules/0 with the given implementation of the protocol, for the given type, calling the SQL
@@ -9043,89 +9032,37 @@ defmodule Hologram.Compiler.CallGraphTest do
     # In the tests below, the page calls ReachTest.Proto and holds TypeA, and the runtime calls
     # ReachTest.Proto3 when that is among its functions. The page can also hold the schema.
 
-    test "lists the reflection functions a struct's implementation of a runtime protocol opens" do
-      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
-      result = reach_gate_mfas(edges, [{ReachTest.Proto3, :fun, 1}])
-
-      assert {ReachTest.Schema, :__changeset__, 0} in result
-      refute {ReachTest.Schema, :__schema__, 1} in result
-      refute {ReachTest.Schema, :__schema__, 2} in result
-    end
-
-    test "lists the reflection functions a helper of a runtime protocol's implementation opens" do
+    test "lists no reflection functions a struct's implementation opens" do
+      # The page calls ReachTest.Proto and the runtime ReachTest.Proto3.
       edges = [
-        {{ReachTest.Proto3.TypeA, :fun, 1}, {ReachTest.Unreached, :other_fun, 0}},
-        reach_reflection_edge({ReachTest.Unreached, :other_fun, 0})
+        reach_reflection_edge({ReachTest.Proto.TypeA, :fun, 1}),
+        reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})
       ]
 
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [
                {ReachTest.Proto3, :fun, 1}
              ])
     end
 
-    test "lists the reflection functions an implementation of a protocol only the page calls opens" do
-      # ReachTest.Proto.TypeA calls the helper.
-      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
-
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [])
-    end
-
-    test "lists the reflection functions the implementation for a type any page can hold opens" do
+    test "lists no reflection functions the implementation for a type any page can hold opens" do
       edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
       held_types = MapSet.new([ReachTest.TypeB])
 
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [],
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [],
                held_types: held_types
              )
     end
 
-    test "lists no reflection functions of an Ecto schema only the gate's held types bring" do
-      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+    # The implementation for a built-in type is in the page's bundle.
+    test "lists the reflection functions the implementation for a built-in type opens" do
+      impl = ReachTest.Proto.Integer
+      edges = [reach_reflection_edge({impl, :fun, 1})]
+      result = reach_gate_mfas(edges, [], modules: %{impl => reach_impl(Integer, [])})
 
-      result =
-        reach_gate_mfas(edges, [],
-          held_types: MapSet.new([ReachTest.Schema2]),
-          modules: %{ReachTest.Schema2 => reach_schema()}
-        )
-
+      assert {impl, :fun, 1} in result
       assert {ReachTest.Schema, :__changeset__, 0} in result
-      refute {ReachTest.Schema2, :__changeset__, 0} in result
-    end
-
-    # The runtime calls the implementation with a value of its own, whatever the page's code passes.
-    test "opens a runtime protocol's implementation the page also calls with a named module" do
-      impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
-      page_mfa = {ReachTest.Page, :template, 0}
-      edges = [{page_mfa, impl_mfa}, reach_reflection_edge(impl_mfa, {:param, 0})]
-      opts = [ir_plt: reach_caller_ir_plt(impl_mfa)]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [], opts)
-
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
-               edges,
-               [{ReachTest.Proto3, :fun, 1}],
-               opts
-             )
-    end
-
-    test "follows the indirect calls of a struct's implementation" do
-      build_mfa = {ReachTest.Builder, :build, 1}
-      impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
-      page_mfa = {ReachTest.Page, :template, 0}
-
-      # The page passes the function a module written in the code, which keeps its call closed.
-      edges = [{page_mfa, build_mfa}, reach_reflection_edge(build_mfa, {:param, 0})]
-      indirect_edge = {impl_mfa, {:indirect_call, impl_mfa, {nil, :build, 1}, [:other]}}
-      runtime_mfas = [{ReachTest.Proto3, :fun, 1}]
-      opts = [ir_plt: reach_caller_ir_plt(build_mfa)]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, runtime_mfas, opts)
-
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
-               [indirect_edge | edges],
-               runtime_mfas,
-               opts
-             )
+      refute {ReachTest.Schema, :__schema__, 1} in result
+      refute {ReachTest.Schema, :__schema__, 2} in result
     end
 
     # The page passes the function a module written in the code. The server-only function's call passes
@@ -9153,41 +9090,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [], other_opts)
     end
 
-    test "lists the reflection functions of the types a component only an implementation reaches holds" do
-      impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
-
-      edges = [
-        reach_reflection_edge(impl_mfa),
-        {impl_mfa, {ReachTest.ImplComponent, :template, 0}}
-      ]
-
-      modules = %{
-        ReachTest.ImplComponent =>
-          {%{component?: true}, [{:init, 3, [ReachTest.Schema2]}, {:template, 0, []}]},
-        ReachTest.Schema2 => reach_schema()
-      }
-
-      result = reach_gate_mfas(edges, [{ReachTest.Proto3, :fun, 1}], modules: modules)
-
-      assert {ReachTest.Schema2, :__changeset__, 0} in result
-      refute {ReachTest.ImplComponent, :template, 0} in result
-    end
-
-    test "lists no reflection functions only the implementation for a type the page can't hold opens" do
-      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [
-               {ReachTest.Proto, :fun, 1}
-             ])
-    end
-
-    test "lists no reflection functions only an implementation of a protocol nothing calls opens" do
-      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [])
-    end
-
-    test "lists none of the functions of the struct implementations the gate reads" do
+    test "lists none of the functions of the struct implementations" do
       edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
 
       result = reach_gate_mfas(edges, [{ReachTest.Proto3, :fun, 1}])
@@ -9197,108 +9100,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute Enum.any?(result, fn {module, _function, _arity} -> module in impl_modules end)
     end
 
-    # In the tests below, the page's init/3 names ReachTest.Error too.
+    # The page's init/3 names ReachTest.Error too, and its template calls Exception.message/1.
+    test "lists no reflection functions an exception's message/1 opens" do
+      edges = [
+        {{ReachTest.Page, :template, 0}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.Error, :message, 1})
+      ]
 
-    test "lists the reflection functions an exception's message/1 opens on a page that calls Exception.message/1" do
-      result =
-        reach_exception_gate_mfas([reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})])
+      result = reach_gate_mfas(edges, [{Exception, :message, 1}], reach_exception_opts())
 
-      assert {ReachTest.Schema, :__changeset__, 0} in result
-      refute {ReachTest.Schema, :__schema__, 1} in result
+      refute {ReachTest.Schema, :__changeset__, 0} in result
       refute {ReachTest.Error, :message, 1} in result
-      refute {ReachTest.MessageHelper, :fun, 0} in result
-    end
-
-    test "lists the reflection functions the message/1 of an exception only a message/1's component holds opens" do
-      edges = [
-        {{ReachTest.MessageHelper, :fun, 0}, {ReachTest.ImplComponent, :template, 0}},
-        reach_reflection_edge({ReachTest.Error2, :message, 1})
-      ]
-
-      modules = %{
-        ReachTest.Error2 =>
-          {%{exception?: true, struct?: true}, [{:exception, 1, []}, {:message, 1, []}]},
-        ReachTest.ImplComponent =>
-          {%{component?: true}, [{:init, 3, [ReachTest.Error2]}, {:template, 0, []}]}
-      }
-
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges,
-               modules: modules
-             )
-    end
-
-    # The runtime calls message/1 with an exception of its own, whatever the page's code passes.
-    test "opens an exception's message/1 the page also calls with a named module" do
-      message_mfa = {ReachTest.Error, :message, 1}
-
-      edges = [
-        {{ReachTest.Page, :template, 0}, message_mfa},
-        reach_reflection_edge(message_mfa, {:param, 0})
-      ]
-
-      opts = [ir_plt: reach_caller_ir_plt(message_mfa)]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
-               edges,
-               [{Exception, :message, 1}],
-               reach_exception_opts(opts)
-             )
-
-      assert {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges, opts)
-    end
-
-    test "lists no reflection functions only an exception's message/1 opens on a page that doesn't call Exception.message/1" do
-      # A function the page doesn't reach calls it.
-      edges = [
-        {{ReachTest.Unreached, :fun, 0}, {Exception, :message, 1}},
-        reach_reflection_edge({ReachTest.Error, :message, 1})
-      ]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
-               edges,
-               [{Exception, :message, 1}],
-               reach_exception_opts()
-             )
-    end
-
-    test "lists no reflection functions only an exception's message/1 opens on a page where only a struct's implementation calls Exception.message/1" do
-      edges = [
-        {{ReachTest.Proto3.TypeA, :fun, 1}, {Exception, :message, 1}},
-        reach_reflection_edge({ReachTest.Error, :message, 1})
-      ]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
-               edges,
-               [{Exception, :message, 1}, {ReachTest.Proto3, :fun, 1}],
-               reach_exception_opts()
-             )
-    end
-
-    test "lists no reflection functions only an exception's message/1 opens on a page where only a server-only function calls Exception.message/1" do
-      edges = [
-        {{ReachTest.Page, :template, 0}, {Postgrex, :query, 4}},
-        {{Postgrex, :query, 4}, {Exception, :message, 1}},
-        reach_reflection_edge({ReachTest.Error, :message, 1})
-      ]
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
-               edges,
-               [{Exception, :message, 1}],
-               reach_exception_opts(modules: reach_driver_modules())
-             )
-    end
-
-    test "lists no reflection functions only the message/1 of an exception the page can't hold opens" do
-      edges = [reach_reflection_edge({ReachTest.Error2, :message, 1})]
-
-      modules = %{
-        ReachTest.Error2 =>
-          {%{exception?: true, struct?: true}, [{:exception, 1, []}, {:message, 1, []}]}
-      }
-
-      refute {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges,
-               modules: modules
-             )
     end
   end
 
