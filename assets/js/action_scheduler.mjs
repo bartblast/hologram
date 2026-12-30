@@ -190,13 +190,15 @@ export default class ActionScheduler {
   // it and waits on that instead. When the mount is never going to come, the buffer enters the queue
   // under the page's dead epoch, to be dropped (see giveUpPendingJsInterop).
   //
+  // The shim buffers its arguments as they are, so params the script left out get their default here.
+  //
   // An action that can't be converted, like one dispatched without a target, is left out, and its
   // error is raised on its own: it must stop neither the other actions nor the mount.
   static queuePendingJsInterop() {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];
 
-    actions.forEach(([actionName, target, params]) => {
+    actions.forEach(([actionName, target, params = {}]) => {
       let action;
 
       try {

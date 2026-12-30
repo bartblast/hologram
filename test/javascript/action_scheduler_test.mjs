@@ -550,6 +550,23 @@ describe("ActionScheduler", () => {
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
     });
 
+    it("gives an action buffered without params an empty map", () => {
+      ActionScheduler.pendingJsInteropActions = [["action_1", "page"]];
+
+      ActionScheduler.queuePendingJsInterop();
+
+      assert.deepStrictEqual(
+        ActionQueue.entries.map(({action}) => action),
+        [
+          Type.actionStruct({
+            name: Type.atom("action_1"),
+            params: Type.map(),
+            target: Type.bitstring("page"),
+          }),
+        ],
+      );
+    });
+
     it("leaves out an action that can't be converted and raises its error on its own, not to its caller", () => {
       ActionScheduler.pendingJsInteropActions = [
         ["action_1", "page", {}],
