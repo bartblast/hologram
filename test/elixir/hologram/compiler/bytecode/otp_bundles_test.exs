@@ -225,7 +225,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   end
 
   # Elixir's Module.ParallelChecker.verify/1 leads to the type checker, which is large.
-  # Only the needed gated calls are followed, since Erlang's compiler reaches beam_lib too.
+  # Only the needed gated calls are followed, like in a build.
   test "Code.eval_string/1 is reached without Elixir's type checker" do
     checker_modules = [Module.ParallelChecker, Module.Types]
 
