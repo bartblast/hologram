@@ -1138,6 +1138,47 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang bump_reductions: arity or a wrong argument count instead of args", () => {
+      for (const args of [Type.integer(1), Type.list()]) {
+        const stacktrace = erlangStacktrace("bump_reductions", args);
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
+    it("erlang bump_reductions: bad argument", () => {
+      const cases = [
+        [Type.atom("a"), "not an integer"],
+        [Type.integer(-1), "out of range"],
+      ];
+
+      for (const [arg, text] of cases) {
+        const stacktrace = erlangStacktrace(
+          "bump_reductions",
+          Type.list([arg]),
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([[Type.integer(1), Type.bitstring(text)]]),
+        );
+      }
+    });
+
+    it("erlang bump_reductions: integer that is too large, which isn't blamed", () => {
+      const stacktrace = erlangStacktrace(
+        "bump_reductions",
+        Type.list([Type.integer(2n ** 59n)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang byte_size: arity or a wrong argument count instead of args", () => {
       for (const args of [Type.integer(1), Type.list()]) {
         const stacktrace = erlangStacktrace("byte_size", args);

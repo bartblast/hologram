@@ -5608,6 +5608,26 @@ const Erlang = {
   // End bsr/2
   // Deps: []
 
+  // TODO: in #2311, make this use up the given number of the calling process's reductions. Until then
+  // it's a placeholder that checks its argument and counts nothing.
+  // Start bump_reductions/1
+  "bump_reductions/1": (reductions) => {
+    // The BEAM takes only small integers.
+    if (
+      !Type.isInteger(reductions) ||
+      reductions < 0 ||
+      reductions >= 2n ** 59n
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "bump_reductions", [
+        reductions,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End bump_reductions/1
+  // Deps: []
+
   // Start bxor/2
   "bxor/2": (integer1, integer2) => {
     if (!Type.isInteger(integer1) || !Type.isInteger(integer2)) {

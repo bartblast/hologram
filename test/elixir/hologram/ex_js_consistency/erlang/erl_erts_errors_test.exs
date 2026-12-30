@@ -481,6 +481,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a bitstring"}
     end
 
+    test "erlang bump_reductions: arity or a wrong argument count instead of args" do
+      for args <- [1, []] do
+        stacktrace = [{:erlang, :bump_reductions, args, @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "erlang bump_reductions: bad argument" do
+      for {arg, text} <- [{:a, "not an integer"}, {-1, "out of range"}] do
+        stacktrace = [{:erlang, :bump_reductions, [arg], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => text}
+      end
+    end
+
+    test "erlang bump_reductions: integer that is too large, which isn't blamed" do
+      stacktrace = [{:erlang, :bump_reductions, [Integer.pow(2, 59)], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang byte_size: arity or a wrong argument count instead of args" do
       for args <- [1, []] do
         stacktrace = [{:erlang, :byte_size, args, @error_info}]
