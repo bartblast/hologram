@@ -8556,6 +8556,31 @@ const Erlang = {
   // End not/1
   // Deps: []
 
+  // Start now/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "now/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const systemMicroseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    // Each value must be above the one before, also when the clock stands still or goes back.
+    const microseconds =
+      systemMicroseconds > ERTS.lastNowMicroseconds
+        ? systemMicroseconds
+        : ERTS.lastNowMicroseconds + 1n;
+
+    ERTS.lastNowMicroseconds = microseconds;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End now/0
+  // Deps: [:os.system_time/0]
+
   // OTP's Erlang code waits for the new port with a receive. The client can't open a port, so there's
   // never one to wait for.
   // Start open_port/2
@@ -9775,6 +9800,9 @@ const Erlang = {
         case "context_reductions":
           return Type.integer(4000);
 
+        case "debug_compiled":
+          return Type.boolean(false);
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
@@ -9966,9 +9994,20 @@ const Erlang = {
 
     const monotonicTime = Erlang["monotonic_time/0"]();
 
-    return Type.integer(
-      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime),
-    );
+    const currentOffset =
+      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime);
+
+    const drift =
+      ERTS.keptTimeOffset === null ? null : currentOffset - ERTS.keptTimeOffset;
+
+    // The clocks are read one after the other, and the system one moves in whole milliseconds, so their
+    // difference is never quite the same. A change of more than 10 ms is a real one, like after sleep
+    // or when the OS clock was set.
+    if (drift === null || drift > 10_000_000n || drift < -10_000_000n) {
+      ERTS.keptTimeOffset = currentOffset;
+    }
+
+    return Type.integer(ERTS.keptTimeOffset);
   },
   // End time_offset/0
   // Deps: [:erlang.monotonic_time/0, :os.system_time/0]

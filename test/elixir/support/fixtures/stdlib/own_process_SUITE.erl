@@ -1,0 +1,104 @@
+-module(own_process_SUITE).
+
+%% Not export_all, since not_exported/1 has to stay out.
+-export([all/0, init_per_testcase/2, end_per_testcase/2]).
+-export([has_own_process/1, has_own_process_without_wait/1, waits_for_message/1,
+         waits_with_timeout/1, raises/1, gets_exit_signal/1, waits_forever/1, passes_after_wait/1,
+         leaves_process_and_message/1, finds_no_process_or_message/1, gets_process_status/1,
+         sets_schedulers_online/1, gets_no_allocator_info/1, gets_time_zone/1]).
+
+all() ->
+    [has_own_process, has_own_process_without_wait, waits_for_message, waits_with_timeout, raises,
+     gets_exit_signal, waits_forever, passes_after_wait, not_exported, leaves_process_and_message,
+     finds_no_process_or_message, gets_process_status, sets_schedulers_online,
+     gets_no_allocator_info, gets_time_zone].
+
+init_per_testcase(Case, Config) ->
+    undefined = put(case_name, Case),
+    [{init_pid, self()} | Config].
+
+%% Has the dictionary of init_per_testcase, also after a case that failed.
+end_per_testcase(Case, Config) ->
+    Case = get(case_name),
+    true = proplists:get_value(init_pid, Config) =:= self(),
+    ok.
+
+%% The wait makes the case pausable.
+has_own_process(Config) ->
+    undefined = get(case_name),
+    false = proplists:get_value(init_pid, Config) =:= self(),
+    none = receive Message -> Message after 0 -> none end.
+
+%% Can't pause, so it's compiled to a plain function. A call of proplists:get_value/2 would make it
+%% pausable.
+has_own_process_without_wait([{init_pid, InitPid} | _]) ->
+    undefined = get(case_name),
+    false = InitPid =:= self(),
+    ok.
+
+waits_for_message(_Config) ->
+    Case = self(),
+    Pid = spawn(fun() -> receive {Case, ping} -> Case ! {self(), pong} end end),
+    Pid ! {Case, ping},
+    receive {Pid, pong} -> ok end.
+
+waits_with_timeout(_Config) ->
+    receive _Message -> ct:fail(unexpected_message) after 20 -> ok end.
+
+raises(_Config) ->
+    receive _Message -> ok after 1 -> error(badarg) end.
+
+gets_exit_signal(_Config) ->
+    spawn_link(fun() -> exit(my_reason) end),
+    receive_message().
+
+waits_forever(_Config) -> receive_message().
+
+passes_after_wait(_Config) -> ok.
+
+not_exported(_Config) -> receive_message().
+
+%% The case after it doesn't find the process or the messages. One message is to the root process, which
+%% runs the callbacks, and one is to the case itself.
+leaves_process_and_message(Config) ->
+    Pid = spawn(fun() -> receive_message() end),
+    true = is_process_alive(Pid),
+    persistent_term:put({?MODULE, pid}, Pid),
+    proplists:get_value(init_pid, Config) ! my_message,
+    self() ! my_message.
+
+finds_no_process_or_message(Config) ->
+    false = is_process_alive(persistent_term:get({?MODULE, pid})),
+    {messages, []} = process_info(proplists:get_value(init_pid, Config), messages),
+    none = receive Message -> Message after 0 -> none end.
+
+gets_process_status(_Config) ->
+    {Pid, Ref} = spawn_monitor(fun() -> receive stop -> ok end end),
+    runnable = erts_debug:get_internal_state({process_status, Pid}),
+    receive after 1 -> ok end,
+    waiting = erts_debug:get_internal_state({process_status, Pid}),
+    running = erts_debug:get_internal_state({process_status, self()}),
+    Pid ! stop,
+    receive {'DOWN', Ref, process, Pid, normal} -> ok end,
+    undefined = erts_debug:get_internal_state({process_status, Pid}).
+
+sets_schedulers_online(_Config) ->
+    1 = erlang:system_flag(schedulers_online, 1),
+    {'EXIT', {badarg, _}} = catch erlang:system_flag(schedulers_online, 2),
+    ok.
+
+gets_no_allocator_info(_Config) ->
+    2 = erts_internal:no_aux_work_threads(),
+    Ref = make_ref(),
+    true = erlang:system_info({memory_internal, Ref, [fix_alloc]}),
+    [{fix_alloc, false}] = receive {Ref, _, Info} -> Info end,
+    {'EXIT', {badarg, _}} = catch erlang:system_info({memory_internal, Ref, [other_alloc]}),
+    1 = erlang:system_info(schedulers).
+
+gets_time_zone(_Config) ->
+    "CET\n" = os:cmd("date '+%Z'"),
+    {'EXIT', {badarg, _}} = catch os:cmd("date"),
+    ok.
+
+receive_message() ->
+    receive Message -> Message end.
