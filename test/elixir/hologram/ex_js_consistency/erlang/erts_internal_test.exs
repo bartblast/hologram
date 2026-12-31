@@ -753,6 +753,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       assert :erts_internal.check_process_code(pid, @loaded_module, []) == false
     end
 
+    test "process of the client's node from another creation" do
+      pid = remote_pid(node(), 99)
+
+      assert :erts_internal.check_process_code(pid, @loaded_module, []) == false
+
+      assert :erts_internal.check_process_code(pid, @loaded_module, async: :my_ref) == :async
+      assert_receive {:check_process_code, :my_ref, false}
+    end
+
     test "allow_gc option" do
       pid = spawn_in_old_code()
 

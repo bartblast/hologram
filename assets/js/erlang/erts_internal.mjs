@@ -639,9 +639,10 @@ const Erlang_Erts_Internal = {
       return Erlang_Erts_Internal["check_process_code/1"](module);
     }
 
+    // A PID of the client's node from another creation is fine, its process has ended.
     if (
       !Type.isPid(pid) ||
-      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2]) ||
+      pid.node !== ERTS.nodeTable.CLIENT_NODE ||
       !Type.isAtom(module)
     ) {
       // The function that sends the request to the process on the BEAM.

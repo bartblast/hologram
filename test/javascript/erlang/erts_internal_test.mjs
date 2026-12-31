@@ -1069,6 +1069,21 @@ describe("Erlang_Erts_Internal", () => {
         assertBoxedFalse(check(pid, module, noOptions));
       });
 
+      it("process of the client's node from another creation", () => {
+        const [id, serial, creation] = spawnInOldCode().segments;
+
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [id, serial, creation + 1]);
+
+        assertBoxedFalse(check(pid, module, noOptions));
+
+        assert.deepStrictEqual(
+          check(pid, module, Type.list([async(myRef)])),
+          Type.atom("async"),
+        );
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
+      });
+
       it("allow_gc option", () => {
         const pid = spawnInOldCode();
 
