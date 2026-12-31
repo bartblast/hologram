@@ -167,8 +167,8 @@ export default class WorkerPool {
       assetManifest:
         AssetPathRegistry.manifest ?? globalThis.Hologram.assetManifest,
       clientCreation: NodeTable.clientCreation,
-      // Not performance.timeOrigin, see WorkerRuntime.
-      clockOrigin: Date.now() - performance.now(),
+      // When the page's monotonic time was 0. Not performance.timeOrigin, see WorkerRuntime.
+      clockOrigin: Date.now() - performance.now() - ERTS.clockOffset,
       localTermHashSeed: ERTS.localTermHashSeed,
       scripts: $.scripts,
       timeOffset: ERTS.keptTimeOffset,

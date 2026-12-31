@@ -1,0 +1,740 @@
+/* eslint-disable hologram/no-term-field-access -- the envelopes, not terms */
+
+"use strict";
+
+import {
+  assert,
+  defineRuntimeGlobals,
+  sinon,
+  waitForEventLoop,
+} from "../support/helpers.mjs";
+
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Serializer from "../../../assets/js/serializer.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+describe("Threads", () => {
+  const originalHandlers = Threads.handlers;
+  const originalScheduler = ERTS.scheduler;
+
+  // What the handlers were given, oldest first, each as [slot, peerSlot, name of the body].
+  let handled;
+
+  // The test's ends of the channels.
+  let peerPorts;
+
+  const pair = ProcessNumber.slotPair;
+
+  const waitUntil = async (condition) => {
+    while (!condition()) {
+      await waitForEventLoop();
+    }
+  };
+
+  // Connects a slot with a peer whose end the test holds, and returns the peer.
+  const connectPeer = (peerSlot, slot = 0) => {
+    const {port1, port2} = new MessageChannel();
+    const received = [];
+    let handledCount = 0;
+    let sentCount = 0;
+
+    peerPorts.push(port2);
+    port2.onmessage = (event) => received.push(event.data);
+
+    Threads.connect(slot, peerSlot, port1);
+
+    const listener = port1.onmessage;
+
+    port1.onmessage = (event) => {
+      listener(event);
+      ++handledCount;
+    };
+
+    return {
+      received: received,
+
+      // Returns the envelopes that the peer got, once there are that many.
+      receive: async (count) => {
+        await waitUntil(() => received.length >= count);
+        return received;
+      },
+
+      // Returns once the envelope has arrived, and was handled if it doesn't have to wait.
+      send: async (
+        body,
+        {clock = 0, entries = [], now = 0, spawns = []} = {},
+      ) => {
+        port2.postMessage({
+          body: body,
+          clock: clock,
+          knows: {entries: entries, spawns: spawns},
+          now: now,
+        });
+
+        const number = ++sentCount;
+        await waitUntil(() => handledCount >= number);
+      },
+    };
+  };
+
+  const entry = (origin, number, name = `entry_${origin}_${number}`) => ({
+    type: "entry",
+    name: name,
+    origin: origin,
+    number: number,
+  });
+
+  const message = (name) => ({type: "message", name: name});
+  const spawn = (name) => ({type: "spawn", name: name});
+
+  const handledNames = () => handled.map(([_slot, _peerSlot, name]) => name);
+
+  // Calls the function in a process whose home is the given slot.
+  const runOnSlot = (slot, fun) => {
+    const ownSlot = Threads.ownSlot;
+    Threads.ownSlot = slot;
+
+    Scheduler.spawn((stack) => {
+      fun();
+      return stack.pop();
+    }, []);
+
+    Threads.ownSlot = ownSlot;
+    Scheduler.run();
+  };
+
+  beforeEach(() => {
+    handled = [];
+    peerPorts = [];
+
+    Scheduler.reset();
+    Threads.reset();
+
+    const handler = ({name}, peerSlot) =>
+      handled.push([Threads.actingSlot, peerSlot, name]);
+
+    Threads.handlers = {entry: handler, message: handler, spawn: handler};
+
+    ERTS.scheduler = Scheduler;
+    ERTS.threads = Threads;
+  });
+
+  afterEach(() => {
+    sinon.restore();
+
+    peerPorts.forEach((port) => port.close());
+
+    Scheduler.reset();
+    Threads.reset();
+
+    Threads.handlers = originalHandlers;
+    ERTS.clockOffset = 0;
+    ERTS.scheduler = originalScheduler;
+    ERTS.threads = null;
+  });
+
+  describe("actingSlot", () => {
+    it("is the thread's own slot outside a spawned process", () => {
+      assert.strictEqual(Threads.actingSlot, 0);
+
+      Threads.ownSlot = 3;
+
+      assert.strictEqual(Threads.actingSlot, 3);
+    });
+
+    it("is the home of the current process, also when the thread's own slot is another one", () => {
+      let actingSlot;
+
+      runOnSlot(3, () => {
+        actingSlot = Threads.actingSlot;
+      });
+
+      assert.strictEqual(actingSlot, 3);
+      assert.strictEqual(Threads.actingSlot, 0);
+    });
+
+    it("is in the PIDs and references that a process makes", () => {
+      let process, ref;
+
+      runOnSlot(3, () => {
+        process = Scheduler.spawn((stack) => stack.pop(), []);
+        ref = ERTS.uniqueReference();
+      });
+
+      assert.strictEqual(ProcessNumber.homeSlot(process.id), 3);
+      assert.strictEqual(ProcessNumber.spawnerSlot(process.id), 3);
+      assert.strictEqual(ref.idWords[1] & 0x3ffff, 3);
+    });
+
+    it("is the slot an envelope was sent to while its body is handled", async () => {
+      const peer = connectPeer(1, 3);
+
+      await peer.send(message("a"));
+
+      assert.deepStrictEqual(handled, [[3, 1, "a"]]);
+      assert.strictEqual(Threads.actingSlot, 0);
+    });
+  });
+
+  describe("connect()", () => {
+    it("handles what was sent to the port before", async () => {
+      const {port1, port2} = new MessageChannel();
+      peerPorts.push(port2);
+
+      const knows = {entries: [], spawns: []};
+
+      port2.postMessage({body: message("a"), clock: 0, knows: knows, now: 0});
+      port2.postMessage({body: message("b"), clock: 0, knows: knows, now: 0});
+
+      Threads.connect(0, 1, port1);
+      await waitUntil(() => handled.length === 2);
+
+      assert.deepStrictEqual(handledNames(), ["a", "b"]);
+    });
+
+    it("tells the new peer everything the thread has seen with the first envelope", async () => {
+      Threads.makeEntry({});
+
+      const peer1 = connectPeer(1);
+      await peer1.send(entry(1, 1));
+      await peer1.send(message("a"), {spawns: [[pair(1, 2), 4]]});
+
+      const peer2 = connectPeer(2);
+      Threads.post(2, message("b"));
+      const [envelope] = await peer2.receive(1);
+
+      assert.deepStrictEqual(envelope.knows, {
+        entries: [
+          [0, 1],
+          [1, 1],
+        ],
+        spawns: [[pair(1, 2), 4]],
+      });
+    });
+  });
+
+  describe("makeEntry()", () => {
+    it("numbers the entries from 1 and puts in the thread's own slot, not the acting one", () => {
+      Threads.ownSlot = 2;
+
+      assert.deepStrictEqual(Threads.makeEntry({kind: "env"}), {
+        kind: "env",
+        number: 1,
+        origin: 2,
+        type: "entry",
+      });
+
+      let entry;
+
+      runOnSlot(3, () => {
+        entry = Threads.makeEntry({kind: "env"});
+      });
+
+      assert.strictEqual(entry.number, 2);
+      assert.strictEqual(entry.origin, 2);
+    });
+  });
+
+  describe("post()", () => {
+    it("sends the bodies in order, with the clock and the monotonic time", async () => {
+      sinon.stub(performance, "now").returns(200);
+      ERTS.clockOffset = 30.5;
+      Threads.clock = 7;
+
+      const peer = connectPeer(1);
+      Threads.post(1, message("a"));
+      Threads.post(1, message("b"));
+
+      const knows = {entries: [], spawns: []};
+
+      assert.deepStrictEqual(await peer.receive(2), [
+        {body: message("a"), clock: 7, knows: knows, now: 230.5},
+        {body: message("b"), clock: 7, knows: knows, now: 230.5},
+      ]);
+    });
+
+    it("sends serialized terms that read back the same", async () => {
+      const peer = connectPeer(1);
+      const term = Type.tuple([Type.atom("a"), ERTS.uniqueReference()]);
+      const serialized = Serializer.serialize(term, "client");
+
+      Threads.post(1, {type: "message", term: serialized});
+      const [envelope] = await peer.receive(1);
+
+      assert.strictEqual(envelope.body.term, serialized);
+    });
+
+    it("sends from the slot of the current process", async () => {
+      const pagePeer = connectPeer(1, 0);
+      const standInPeer = connectPeer(1, 3);
+
+      runOnSlot(3, () => Threads.post(1, message("a")));
+      await standInPeer.receive(1);
+
+      assert.lengthOf(standInPeer.received, 1);
+      assert.lengthOf(pagePeer.received, 0);
+    });
+
+    it("sends only the counts that changed since the last envelope to the peer", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+
+      await peer1.send(entry(1, 1));
+      Threads.post(2, message("a"));
+      Threads.post(2, message("b"));
+      await peer1.send(entry(1, 2), {spawns: [[pair(1, 3), 5]]});
+      Threads.post(2, message("c"));
+      Threads.post(1, message("d"));
+
+      const envelopes = await peer2.receive(3);
+
+      assert.deepStrictEqual(
+        envelopes.map(({knows}) => knows),
+        [
+          {entries: [[1, 1]], spawns: []},
+          {entries: [], spawns: []},
+          {entries: [[1, 2]], spawns: [[pair(1, 3), 5]]},
+        ],
+      );
+
+      // Tells the thread that made the entries that they have arrived.
+      const [envelope] = await peer1.receive(1);
+
+      assert.deepStrictEqual(envelope.knows, {
+        entries: [[1, 2]],
+        spawns: [[pair(1, 3), 5]],
+      });
+    });
+
+    it("counts a spawn, and tells every peer but its home about it", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+
+      Threads.post(1, spawn("a"));
+      Threads.post(1, spawn("b"));
+      Threads.post(1, message("c"));
+      Threads.post(2, message("d"));
+
+      const envelopes = await peer1.receive(3);
+      const knows = {entries: [], spawns: []};
+
+      assert.deepStrictEqual(
+        envelopes.map((envelope) => envelope.knows),
+        [knows, knows, knows],
+      );
+
+      const [envelope] = await peer2.receive(1);
+
+      assert.deepStrictEqual(envelope.knows, {
+        entries: [],
+        spawns: [[pair(0, 1), 2]],
+      });
+    });
+
+    it("doesn't tell the count of the own entries with or after them, so the peer handles them at once", async () => {
+      const peer = connectPeer(1);
+      const entries = ["a", "b"].map((name) => Threads.makeEntry({name: name}));
+
+      entries.forEach((entry) => Threads.post(1, entry));
+      Threads.post(1, message("c"));
+
+      const envelopes = await peer.receive(3);
+
+      assert.deepStrictEqual(
+        envelopes.map(({knows}) => knows.entries),
+        [[], [], []],
+      );
+
+      // Plays the peer.
+      Threads.reset();
+      Threads.ownSlot = 1;
+      const sender = connectPeer(0, 1);
+
+      for (const {body, knows} of envelopes) {
+        await sender.send(body, knows);
+      }
+
+      assert.deepStrictEqual(handledNames(), ["a", "b", "c"]);
+    });
+
+    it("tells a slot the count of the own entries that were sent to another slot of its thread", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+
+      Threads.post(1, Threads.makeEntry({name: "a"}));
+      Threads.post(2, message("b"));
+
+      const [entryEnvelope] = await peer1.receive(1);
+      const [messageEnvelope] = await peer2.receive(1);
+
+      assert.deepStrictEqual(messageEnvelope.knows.entries, [[0, 1]]);
+
+      // Plays the thread that has both slots, and gets the message first.
+      Threads.reset();
+      Threads.ownSlot = 1;
+      const sender1 = connectPeer(0, 1);
+      const sender2 = connectPeer(0, 2);
+
+      await sender2.send(messageEnvelope.body, messageEnvelope.knows);
+      assert.deepStrictEqual(handledNames(), []);
+
+      await sender1.send(entryEnvelope.body, entryEnvelope.knows);
+      assert.deepStrictEqual(handledNames(), ["a", "b"]);
+    });
+
+    it("tells the count of the own entries after an entry when a later one was sent from another slot of the thread", async () => {
+      const pagePeer = connectPeer(1, 0);
+      const standInPeer = connectPeer(1, 3);
+      const entry1 = Threads.makeEntry({name: "a"});
+      const entry2 = Threads.makeEntry({name: "b"});
+
+      Threads.post(1, entry1);
+      runOnSlot(3, () => Threads.post(1, entry2));
+      Threads.post(1, message("c"));
+
+      const pageEnvelopes = await pagePeer.receive(2);
+      const [standInEnvelope] = await standInPeer.receive(1);
+
+      assert.deepStrictEqual(
+        pageEnvelopes.map(({knows}) => knows.entries),
+        [[], [[0, 2]]],
+      );
+
+      // Plays the peer, which gets what slot 0 sent first.
+      Threads.reset();
+      Threads.ownSlot = 1;
+      const pageSender = connectPeer(0, 1);
+      const standInSender = connectPeer(3, 1);
+
+      for (const {body, knows} of pageEnvelopes) {
+        await pageSender.send(body, knows);
+      }
+
+      assert.deepStrictEqual(handledNames(), ["a"]);
+
+      await standInSender.send(standInEnvelope.body, standInEnvelope.knows);
+      assert.deepStrictEqual(handledNames(), ["a", "b", "c"]);
+    });
+
+    it("counts nothing when the body can't be copied", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+
+      await peer2.send(entry(2, 1));
+
+      assert.throws(() =>
+        Threads.post(1, {type: "spawn", name: () => "not copyable"}),
+      );
+
+      Threads.post(1, message("a"));
+      Threads.post(2, message("b"));
+
+      const [envelope1] = await peer1.receive(1);
+      const [envelope2] = await peer2.receive(1);
+
+      assert.deepStrictEqual(envelope1.knows, {
+        entries: [[2, 1]],
+        spawns: [],
+      });
+
+      assert.deepStrictEqual(envelope2.knows.spawns, []);
+    });
+  });
+
+  describe("receiving", () => {
+    it("handles the envelopes of a channel in order", async () => {
+      const peer = connectPeer(1);
+
+      await peer.send(message("a"));
+      await peer.send(spawn("b"));
+      await peer.send(entry(1, 1, "c"));
+      await peer.send(message("d"));
+
+      assert.deepStrictEqual(handled, [
+        [0, 1, "a"],
+        [0, 1, "b"],
+        [0, 1, "c"],
+        [0, 1, "d"],
+      ]);
+    });
+
+    it("holds a channel until an entry that the sender had seen arrives, while the others go on", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+      const peer3 = connectPeer(3);
+
+      await peer1.send(message("a"), {entries: [[2, 2]]});
+      await peer1.send(message("b"));
+      await peer3.send(message("c"));
+      await peer2.send(entry(2, 1, "d"));
+
+      assert.deepStrictEqual(handledNames(), ["c", "d"]);
+
+      await peer2.send(entry(2, 2, "e"));
+
+      assert.deepStrictEqual(handledNames(), ["c", "d", "e", "a", "b"]);
+    });
+
+    it("holds a channel until a spawn to this slot that the sender knew of arrives, while the others go on", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+      const peer3 = connectPeer(3);
+
+      await peer1.send(message("a"), {spawns: [[pair(2, 0), 2]]});
+      await peer1.send(message("b"));
+      await peer3.send(message("c"));
+      await peer2.send(spawn("d"));
+
+      assert.deepStrictEqual(handledNames(), ["c", "d"]);
+
+      await peer2.send(spawn("e"));
+
+      assert.deepStrictEqual(handledNames(), ["c", "d", "e", "a", "b"]);
+    });
+
+    it("releases a chain of held channels", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+      const peer3 = connectPeer(3);
+
+      await peer1.send(message("a"), {entries: [[2, 1]]});
+      await peer2.send(entry(2, 1, "b"), {spawns: [[pair(3, 0), 1]]});
+
+      assert.deepStrictEqual(handledNames(), []);
+
+      await peer3.send(spawn("c"));
+
+      assert.deepStrictEqual(handledNames(), ["c", "b", "a"]);
+    });
+
+    it("waits for a peer that isn't connected yet", async () => {
+      const peer1 = connectPeer(1);
+      await peer1.send(message("a"), {spawns: [[pair(2, 0), 1]]});
+
+      const peer2 = connectPeer(2);
+      await peer2.send(spawn("b"));
+
+      assert.deepStrictEqual(handledNames(), ["b", "a"]);
+    });
+
+    it("doesn't wait for a spawn to another slot", async () => {
+      const peer = connectPeer(1);
+
+      await peer.send(message("a"), {spawns: [[pair(2, 3), 1]]});
+
+      assert.deepStrictEqual(handledNames(), ["a"]);
+    });
+
+    it("doesn't wait for a PID that was never spawned", async () => {
+      const peer = connectPeer(1);
+      const pid = Erlang["list_to_pid/1"](Type.charlist("<0.77.513>"));
+
+      await peer.send({
+        ...message("a"),
+        pid: Serializer.serialize(pid, "client"),
+      });
+
+      assert.deepStrictEqual(handledNames(), ["a"]);
+    });
+
+    it("tells the others nothing of what a held envelope's sender had seen", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+
+      await peer1.send(message("a"), {
+        clock: 1e15,
+        entries: [[3, 1]],
+        spawns: [[pair(1, 2), 1]],
+      });
+
+      Threads.post(2, message("b"));
+      const [envelope] = await peer2.receive(1);
+
+      assert.strictEqual(envelope.clock, 0);
+      assert.deepStrictEqual(envelope.knows, {entries: [], spawns: []});
+    });
+
+    it("holds an entry until the ones before it have arrived", async () => {
+      const peer1 = connectPeer(1);
+      const peer2 = connectPeer(2);
+
+      // Thread 4 stands in for two slots here, so its entries come over two channels.
+      await peer1.send(entry(4, 2));
+      assert.deepStrictEqual(handledNames(), []);
+
+      await peer2.send(entry(4, 1));
+      assert.deepStrictEqual(handledNames(), ["entry_4_1", "entry_4_2"]);
+    });
+
+    it("handles an entry that comes over two channels once", async () => {
+      const pagePeer = connectPeer(1, 0);
+      const standInPeer = connectPeer(1, 3);
+
+      await standInPeer.send(entry(1, 1, "a"));
+      await pagePeer.send(entry(1, 1, "a"));
+      await pagePeer.send(entry(1, 2, "b"));
+      await standInPeer.send(entry(1, 2, "b"));
+      await standInPeer.send(message("c"));
+
+      assert.deepStrictEqual(handled, [
+        [3, 1, "a"],
+        [0, 1, "b"],
+        [3, 1, "c"],
+      ]);
+    });
+
+    it("counts the spawns of each slot the thread stands in for on their own", async () => {
+      const pagePeer = connectPeer(1, 0);
+      const standInPeer = connectPeer(1, 3);
+      const peer2 = connectPeer(2, 3);
+
+      await pagePeer.send(message("a"), {spawns: [[pair(1, 3), 1]]});
+      await peer2.send(message("b"), {spawns: [[pair(1, 3), 1]]});
+
+      // The spawn is to slot 3, so only what was sent to slot 3 waits for it.
+      assert.deepStrictEqual(handledNames(), ["a"]);
+
+      await standInPeer.send(spawn("c"));
+
+      assert.deepStrictEqual(handledNames(), ["a", "c", "b"]);
+    });
+
+    it("goes on after a handler raises, and reports the error", async () => {
+      const error = new Error("my_message");
+      const originalReportError = globalThis.reportError;
+      globalThis.reportError = sinon.stub();
+
+      try {
+        Threads.handlers.spawn = () => {
+          throw error;
+        };
+
+        const peer1 = connectPeer(1);
+        const peer2 = connectPeer(2);
+
+        await peer1.send(message("a"), {spawns: [[pair(2, 0), 1]]});
+        await peer2.send(spawn("b"));
+
+        assert.deepStrictEqual(handledNames(), ["a"]);
+        sinon.assert.calledOnceWithExactly(globalThis.reportError, error);
+        assert.strictEqual(Threads.actingSlot, 0);
+      } finally {
+        globalThis.reportError = originalReportError;
+      }
+    });
+
+    it("moves the clock up to the envelope's, and never down", async () => {
+      const peer = connectPeer(1);
+
+      await peer.send(message("a"), {clock: 1e15});
+      assert.strictEqual(Threads.clock, 1e15);
+
+      await peer.send(message("b"), {clock: 5});
+      assert.strictEqual(Threads.clock, 1e15);
+    });
+
+    it("moves the monotonic time up to the sender's, and never down", async () => {
+      sinon.stub(performance, "now").returns(200);
+      const peer = connectPeer(1);
+
+      await peer.send(message("a"), {now: 230.5});
+      assert.strictEqual(ERTS.clockOffset, 30.5);
+
+      assert.deepStrictEqual(
+        Erlang["monotonic_time/0"](),
+        Type.integer(230_500_000n),
+      );
+
+      await peer.send(message("b"), {now: 100});
+      assert.strictEqual(ERTS.clockOffset, 30.5);
+    });
+
+    it("doesn't move the monotonic time down when it goes on while an envelope is handled", async () => {
+      const peer = connectPeer(1);
+
+      sinon.stub(performance, "now").returns(300).onFirstCall().returns(200);
+
+      await peer.send(message("a"), {now: 230.5});
+
+      assert.strictEqual(ERTS.clockOffset, 30.5);
+    });
+  });
+
+  it("two slots of one thread talk over their channel in both directions", async () => {
+    const {port1, port2} = new MessageChannel();
+    Threads.connect(0, 3, port1);
+    Threads.connect(3, 0, port2);
+
+    const handler = Threads.handlers.message;
+
+    Threads.handlers.message = (body, peerSlot) => {
+      handler(body, peerSlot);
+
+      if (body.name === "b") {
+        Threads.post(peerSlot, message("c"));
+      }
+    };
+
+    Threads.post(3, spawn("a"));
+    Threads.post(3, message("b"));
+    await waitUntil(() => handled.length === 3);
+
+    assert.deepStrictEqual(handled, [
+      [3, 0, "a"],
+      [3, 0, "b"],
+      [0, 3, "c"],
+    ]);
+  });
+
+  describe("reset()", () => {
+    it("closes the channels and forgets the counts", async () => {
+      const peer = connectPeer(1);
+      Threads.ownSlot = 2;
+      Threads.makeEntry({});
+      Threads.tick();
+      await peer.send(message("a"), {spawns: [[pair(1, 3), 5]]});
+
+      Threads.reset();
+
+      assert.strictEqual(Threads.clock, 0);
+      assert.strictEqual(Threads.ownSlot, 0);
+      assert.throws(() => Threads.post(1, message("b")), TypeError);
+
+      const newPeer = connectPeer(1);
+      Threads.post(1, message("c"));
+      const [envelope] = await newPeer.receive(1);
+
+      assert.deepStrictEqual(envelope.knows, {entries: [], spawns: []});
+    });
+  });
+
+  describe("tick()", () => {
+    it("gives the monotonic time in whole microseconds", () => {
+      sinon.stub(performance, "now").returns(200.0019);
+      ERTS.clockOffset = 30;
+
+      assert.strictEqual(Threads.tick(), 230_001);
+      assert.strictEqual(Threads.clock, 230_001);
+    });
+
+    it("goes up by one when the time hasn't moved", () => {
+      sinon.stub(performance, "now").returns(200);
+
+      assert.strictEqual(Threads.tick(), 200_000);
+      assert.strictEqual(Threads.tick(), 200_001);
+    });
+
+    it("is above the clock of an envelope that arrived", async () => {
+      const peer = connectPeer(1);
+      await peer.send(message("a"), {clock: 1e15});
+
+      assert.strictEqual(Threads.tick(), 1e15 + 1);
+    });
+  });
+});

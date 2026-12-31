@@ -2271,7 +2271,13 @@ defmodule Hologram.CompilerTest do
   test "optional_runtime_subsystems/0" do
     subsystems = optional_runtime_subsystems()
 
-    assert Keyword.keys(subsystems) == [:data_layer, :dev_tools, :scheduler, :worker_pool]
+    assert Keyword.keys(subsystems) == [
+             :data_layer,
+             :dev_tools,
+             :scheduler,
+             :threads,
+             :worker_pool
+           ]
 
     assert subsystems[:data_layer] == %{
              class: "DataLayer",
@@ -2312,6 +2318,15 @@ defmodule Hologram.CompilerTest do
              class: "Scheduler",
              file: "erts/scheduler.mjs",
              handle: "scheduler",
+             owner: "ERTS",
+             ported_modules: [],
+             struct_modules: []
+           }
+
+    assert subsystems[:threads] == %{
+             class: "Threads",
+             file: "erts/threads.mjs",
+             handle: "threads",
              owner: "ERTS",
              ported_modules: [],
              struct_modules: []
@@ -10355,9 +10370,11 @@ defmodule Hologram.CompilerTest do
         |> build_runtime_js(PLT.start(), @mfa_sets, [],
           erlang_info_plt: PLT.start(),
           js_dir: @js_dir,
-          subsystems: [:data_layer, :scheduler, :worker_pool]
+          subsystems: [:data_layer, :scheduler, :threads, :worker_pool]
         )
         |> normalize_newlines()
+
+      assert String.contains?(js, ~s'\nimport Threads from "#{@js_dir}/erts/threads.mjs";\n')
 
       assert String.contains?(
                js,
@@ -10375,6 +10392,7 @@ defmodule Hologram.CompilerTest do
 
         Hologram.dataLayer = DataLayer;
         ERTS.scheduler = Scheduler;
+        ERTS.threads = Threads;
         ERTS.workerPool = WorkerPool;
 
         if (globalThis.document === undefined) {
@@ -10422,6 +10440,7 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(js, "Hologram.dataLayer")
       refute String.contains?(js, "Hologram.devTools")
       refute String.contains?(js, "Scheduler")
+      refute String.contains?(js, "Threads")
       refute String.contains?(js, "WorkerPool")
       refute String.contains?(js, "globalThis.Hologram ??=")
     end

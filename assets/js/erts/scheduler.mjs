@@ -633,7 +633,8 @@ function canPause() {
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
 // the current process.
 function createProcess(entry, args) {
-  const number = ProcessNumber.next(ERTS.threadSlot, ERTS.threadSlot);
+  const slot = ERTS.threads?.actingSlot ?? 0;
+  const number = ProcessNumber.next(slot, slot);
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
   process.groupLeader = Scheduler.current().groupLeader;
   processTable.set(number, process);

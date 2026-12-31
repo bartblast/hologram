@@ -20,8 +20,8 @@ export default class ProcessNumber {
   // The BEAM's local PID id is 28 bits (see list_to_pid/1).
   static ID_LIMIT = 2 ** 28;
 
-  // The index of the next process by the pair of its slots, the low 16 bits of the serial. A pair has
-  // none before its first process.
+  // The index of the next process by the pair of its slots, see slotPair(). A pair has none before its
+  // first process.
   static #nextIndexes = new Map();
 
   // The number of the process with the given index among the ones of its pair of slots.
@@ -33,13 +33,18 @@ export default class ProcessNumber {
     return serial * $.ID_LIMIT + id;
   }
 
+  // The home slot of a pair made by slotPair().
+  static homeOfPair(pair) {
+    return pair >>> 8;
+  }
+
   static homeSlot(number) {
     return ($.#serial(number) >>> 8) & 0xff;
   }
 
   // The number for a new process.
   static next(spawnerSlot, homeSlot) {
-    const pair = (homeSlot << 8) | spawnerSlot;
+    const pair = $.slotPair(spawnerSlot, homeSlot);
     const index = $.#nextIndexes.get(pair) ?? $.FIRST_SPAWNED;
     $.#nextIndexes.set(pair, index + 1);
 
@@ -48,6 +53,11 @@ export default class ProcessNumber {
 
   static reset() {
     $.#nextIndexes.clear();
+  }
+
+  // The two slots as one number, the low 16 bits of the serial.
+  static slotPair(spawnerSlot, homeSlot) {
+    return (homeSlot << 8) | spawnerSlot;
   }
 
   static spawnerSlot(number) {

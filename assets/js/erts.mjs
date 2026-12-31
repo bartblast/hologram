@@ -74,8 +74,9 @@ export default class ERTS {
   static callStack = CallStack;
 
   // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
-  // start of its own page or worker. 0 in a page. In a worker, how far its performance.now() is behind
-  // the page's, so that both give the same monotonic time.
+  // start of its own page or worker. It starts at 0 in a page, and in a worker at how far the worker is
+  // behind the page, so that both give the same monotonic time. It goes up when a message comes from a
+  // thread whose time is ahead (see erts/threads.mjs), and never down.
   static clockOffset = 0;
 
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
@@ -239,15 +240,15 @@ export default class ERTS {
     return StringUnicode;
   }
 
+  // The class of the channels between the page and its web workers (see erts/threads.mjs), set by the
+  // runtime entry file of a build with the worker pool and null otherwise. Public and not imported in
+  // this file for the same reasons as workerPool.
+  static threads = null;
+
   // The server's answers to questions about Unicode characters, which the constructors of the Unicode
   // classes (see erts/unicode/) take, as {identifiers: ..., graphemes: ...}. Assigned by the runtime
   // bundle.
   static unicodeLiterals = null;
-
-  // The slot of the thread this code runs in: 0 in the page, and 1 to 255 for the web workers. It's in
-  // the PIDs (see erts/process_number.mjs) and the references the thread makes, so they are unique among
-  // the threads and tell where they come from.
-  static threadSlot = 0;
 
   static uniqueIntegerSequence = new Sequence();
 
@@ -431,9 +432,9 @@ export default class ERTS {
   }
 
   // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the
-  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is the thread's slot
-  // here, and its high 32 bits in the last word. Comparison starts at the last word, so a later
-  // reference of the same thread is greater.
+  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is the acting slot
+  // here (see Threads.actingSlot), and its high 32 bits in the last word. Comparison starts at the last
+  // word, so a later reference of the same thread is greater.
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
     const creation = $.nodeTable.clientCreation;
@@ -447,7 +448,7 @@ export default class ERTS {
 
     const idWords = [
       counter.low & 0x3ffff,
-      ((counter.low & 0xfffc0000) | $.threadSlot) >>> 0,
+      ((counter.low & 0xfffc0000) | ($.threads?.actingSlot ?? 0)) >>> 0,
       counter.high,
     ];
 

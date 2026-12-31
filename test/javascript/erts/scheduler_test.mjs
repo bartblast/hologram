@@ -31,6 +31,7 @@ import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
@@ -647,7 +648,9 @@ describe("Scheduler", () => {
     });
 
     it("spawn() in a web worker puts the worker's slot in the PID, as spawner and home", () => {
-      ERTS.threadSlot = 2;
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
 
       try {
         const process1 = Scheduler.spawn(identity, []);
@@ -658,12 +661,16 @@ describe("Scheduler", () => {
         assert.strictEqual(ProcessNumber.homeSlot(process1.id), 2);
         assert.strictEqual(ProcessNumber.spawnerSlot(process1.id), 2);
       } finally {
-        ERTS.threadSlot = 0;
+        ERTS.scheduler = null;
+        ERTS.threads = null;
+        Threads.reset();
       }
     });
 
     it("lookup() finds a web worker's process by the PID list_to_pid/1 reads back", () => {
-      ERTS.threadSlot = 2;
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
 
       try {
         const process = Scheduler.spawn(identity, []);
@@ -673,7 +680,9 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(pid, process.pid);
         assert.strictEqual(Scheduler.lookup(pid), process);
       } finally {
-        ERTS.threadSlot = 0;
+        ERTS.scheduler = null;
+        ERTS.threads = null;
+        Threads.reset();
       }
     });
 

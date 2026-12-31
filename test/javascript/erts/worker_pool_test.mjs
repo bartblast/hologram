@@ -675,6 +675,16 @@ describe("WorkerPool", () => {
       ]);
     });
 
+    it("sends a clock origin that counts how far the page's monotonic time was moved up", () => {
+      sinon.stub(Date, "now").returns(50_000);
+      sinon.stub(performance, "now").returns(200);
+      ERTS.clockOffset = 30;
+
+      WorkerPool.startWorker();
+
+      assert.equal(created[0].posted[0].clockOrigin, 49_770);
+    });
+
     it("sends an up-to-date time offset", () => {
       ERTS.keptTimeOffset = 0n;
       WorkerPool.startWorker();

@@ -69,6 +69,20 @@ describe("ProcessNumber", () => {
     });
   });
 
+  describe("homeOfPair()", () => {
+    it("gives the home slot of the pair", () => {
+      assert.strictEqual(
+        ProcessNumber.homeOfPair(ProcessNumber.slotPair(1, 2)),
+        2,
+      );
+
+      assert.strictEqual(
+        ProcessNumber.homeOfPair(ProcessNumber.slotPair(255, 255)),
+        255,
+      );
+    });
+  });
+
   describe("next()", () => {
     it("counts from 3 for the processes the page spawns for itself", () => {
       assert.strictEqual(ProcessNumber.next(0, 0), 3);
@@ -110,6 +124,14 @@ describe("ProcessNumber", () => {
         ProcessNumber.next(1, 2),
         ProcessNumber.encode(1, 2, 3),
       );
+    });
+  });
+
+  describe("slotPair()", () => {
+    it("gives the low 16 bits of the serial", () => {
+      assert.strictEqual(ProcessNumber.slotPair(0, 0), 0);
+      assert.strictEqual(ProcessNumber.slotPair(1, 2), 0x201);
+      assert.strictEqual(ProcessNumber.slotPair(255, 255), 0xffff);
     });
   });
 });
