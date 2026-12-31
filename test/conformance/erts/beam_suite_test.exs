@@ -7,7 +7,6 @@ defmodule Hologram.Conformance.ERTS.BeamSuiteTest do
       # which takes longer than the default limit.
       case_timeout: 50_000,
       failing: [
-        {"asks for the BEAM's heap sizes, which the client doesn't have", [:heap_sizes]},
         {"compiles code at runtime, and the client doesn't have the compiler",
          [:beam_init_yregs, :beam_register_cache, :select_tuple_arity]},
         {"wait for a message, which a case can't do until it runs in its own process " <>

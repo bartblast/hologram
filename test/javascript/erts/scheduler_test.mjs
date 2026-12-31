@@ -480,6 +480,43 @@ describe("Scheduler", () => {
       assert.strictEqual(process.pid.segments[2], NodeTable.clientCreation);
     });
 
+    it("gives spawned processes the process flags the system flags changed before", () => {
+      const older = Scheduler.spawn(identity, []);
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(1));
+      const newer = Scheduler.spawn(identity, []);
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(2));
+
+      assert.isNull(older.flags);
+      assert.isNull(Scheduler.current().flags);
+
+      assert.deepStrictEqual(
+        newer.flags,
+        new Map([["fullsweep_after", Type.integer(1)]]),
+      );
+    });
+
+    it("reset() drops the system flags' state that belongs to processes", () => {
+      const {pid} = Scheduler.current();
+      ERTS.systemFlags.hold("block", pid);
+      ERTS.systemFlags.sequentialTracer = pid;
+
+      Scheduler.reset();
+
+      assert.isFalse(ERTS.systemFlags.isHeld("block"));
+      assert.isNull(ERTS.systemFlags.sequentialTracer);
+    });
+
+    it("reset() leaves the other system flags", () => {
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(1));
+
+      Scheduler.reset();
+
+      assert.deepStrictEqual(
+        ERTS.systemFlags.processDefault("fullsweep_after"),
+        Type.integer(1),
+      );
+    });
+
     it("current() is the running process inside a block", () => {
       let seen = null;
 

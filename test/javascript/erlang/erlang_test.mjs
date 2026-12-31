@@ -2112,6 +2112,25 @@ describe("Erlang", () => {
     });
   });
 
+  describe("_heap_sizes/0", () => {
+    it("gives the heap sizes, smallest first", () => {
+      const sizes = Erlang["_heap_sizes/0"]();
+
+      assert.strictEqual(sizes.length, 137);
+      assert.deepStrictEqual(sizes.slice(0, 5), [12, 38, 51, 90, 142]);
+
+      assert.deepStrictEqual(
+        sizes.slice(20, 26),
+        [318187, 514838, 833026, 999631, 1199557, 1439468],
+      );
+
+      assert.deepStrictEqual(
+        sizes.slice(-2),
+        [738139309396873, 885767171276247],
+      );
+    });
+  });
+
   describe("_next_heap_size/1", () => {
     const nextHeapSize = Erlang["_next_heap_size/1"];
 
@@ -36932,6 +36951,46 @@ describe("Erlang", () => {
       );
     });
 
+    it("takes the smallest sizes and the missing max_heap_size options from the system flags", () => {
+      const system_flag = Erlang["system_flag/2"];
+
+      system_flag(Type.atom("min_heap_size"), Type.integer(1000));
+      system_flag(Type.atom("min_bin_vheap_size"), Type.integer(50000));
+
+      system_flag(
+        Type.atom("max_heap_size"),
+        maxHeapSize(0, {error_logger: false, kill: false}),
+      );
+
+      const maxOptions = Type.map([
+        [Type.atom("size"), Type.integer(5000000)],
+        [Type.atom("kill"), Type.boolean(true)],
+      ]);
+
+      // The root process ran before the system flags changed, so its own flags still have the BEAM's
+      // defaults.
+      for (const [name, value, before, after] of [
+        [
+          "max_heap_size",
+          maxOptions,
+          maxHeapSize(0),
+          maxHeapSize(5000000, {error_logger: false}),
+        ],
+        [
+          "min_bin_vheap_size",
+          integer0,
+          Type.integer(46422),
+          Type.integer(75113),
+        ],
+        ["min_heap_size", integer0, Type.integer(233), Type.integer(1598)],
+      ]) {
+        const flag = Type.atom(name);
+
+        assert.deepStrictEqual(process_flag(flag, value), before);
+        assert.deepStrictEqual(process_flag(flag, value), after);
+      }
+    });
+
     it("counts how many times monitor_nodes was turned on", () => {
       const flag = Type.atom("monitor_nodes");
 
@@ -41964,6 +42023,64 @@ describe("Erlang", () => {
         );
       });
 
+      it("are at least the sizes of the system flags, which also fill the missing max_heap_size options", () => {
+        const system_flag = Erlang["system_flag/2"];
+
+        system_flag(Type.atom("fullsweep_after"), Type.integer(7));
+        system_flag(Type.atom("min_heap_size"), Type.integer(1000));
+        system_flag(Type.atom("min_bin_vheap_size"), Type.integer(50000));
+
+        system_flag(
+          Type.atom("max_heap_size"),
+          maxHeapSize(0, {error_logger: false, kill: false}),
+        );
+
+        const priority = option("priority", Type.atom("low"));
+
+        for (const [name, options, expected] of [
+          ["fullsweep_after", [], Type.integer(7)],
+          ["fullsweep_after", [priority], Type.integer(7)],
+          [
+            "fullsweep_after",
+            [option("fullsweep_after", Type.integer(3))],
+            Type.integer(3),
+          ],
+          [
+            "max_heap_size",
+            [],
+            maxHeapSize(0, {error_logger: false, kill: false}),
+          ],
+          [
+            "max_heap_size",
+            [option("max_heap_size", Type.integer(5000000))],
+            maxHeapSize(5000000, {error_logger: false, kill: false}),
+          ],
+          ["min_heap_size", [], Type.integer(1598)],
+          [
+            "min_heap_size",
+            [option("min_heap_size", Type.integer(300))],
+            Type.integer(1598),
+          ],
+          [
+            "min_heap_size",
+            [option("min_heap_size", Type.integer(2000))],
+            Type.integer(2586),
+          ],
+          [
+            "min_bin_vheap_size",
+            [option("min_bin_vheap_size", Type.integer(90000))],
+            Type.integer(75113),
+          ],
+          [
+            "min_bin_vheap_size",
+            [priority, option("min_bin_vheap_size", Type.integer(100))],
+            Type.integer(75113),
+          ],
+        ]) {
+          assert.deepStrictEqual(childFlag(name, options), expected, name);
+        }
+      });
+
       it("have the defaults without options, whatever the parent's flags are", () => {
         setAllProcessFlags();
 
@@ -41971,6 +42088,41 @@ describe("Erlang", () => {
           spawnOpt(erlang, functionName, args, Type.list()),
         );
       });
+    });
+
+    it("compares the system flags' sizes too", () => {
+      const system_flag = Erlang["system_flag/2"];
+      const min = (size) => option("min_heap_size", Type.integer(size));
+      const max = (size) => option("max_heap_size", Type.integer(size));
+
+      const assertSpawns = (options) =>
+        assert.isTrue(
+          Type.isPid(spawnOpt(erlang, isAtom, args, Type.list(options))),
+        );
+
+      const assertRaises = (options) =>
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list(options)),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+
+      system_flag(Type.atom("max_heap_size"), Type.integer(5000000));
+
+      assertSpawns([]);
+      assertRaises([min(5000000)]);
+      assertSpawns([min(5000000), max(0)]);
+
+      // The system flags alone don't fit together now.
+      system_flag(Type.atom("min_heap_size"), Type.integer(5000000));
+
+      assertRaises([]);
+      assertRaises([link]);
+      assertRaises([min(0)]);
+      assertSpawns([max(0)]);
+
+      // Without a list of options nothing is compared.
+      assert.isTrue(Type.isPid(Erlang["spawn_link/3"](erlang, isAtom, args)));
     });
 
     it("compares max_heap_size with the last min_heap_size, rounded up to a heap size", () => {
@@ -42740,7 +42892,19 @@ describe("Erlang", () => {
 
   describe("system_flag/2", () => {
     const system_flag = Erlang["system_flag/2"];
+    const system_info = Erlang["system_info/1"];
     const backtraceDepth = Type.atom("backtrace_depth");
+
+    const maxHeapSize = (size, options = {}) =>
+      Type.map([
+        [Type.atom("size"), Type.integer(size)],
+        ...Object.entries({
+          error_logger: true,
+          include_shared_binaries: false,
+          kill: true,
+          ...options,
+        }).map(([key, value]) => [Type.atom(key), Type.boolean(value)]),
+      ]);
 
     it("returns the previous backtrace_depth and sets the given one", () => {
       const first = system_flag(backtraceDepth, Type.integer(20));
@@ -42817,12 +42981,511 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
-    // Client-only: the BEAM can have more schedulers.
-    it("raises ArgumentError on a schedulers_online of 2", () => {
+    it("returns the previous heap defaults and sets the given ones", () => {
+      for (const [name, defaultValue, value] of [
+        ["fullsweep_after", Type.integer(65535), Type.integer(10)],
+        ["max_heap_size", maxHeapSize(0), maxHeapSize(5000000)],
+        ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+        ["min_heap_size", Type.integer(233), Type.integer(376)],
+      ]) {
+        const flag = Type.atom(name);
+
+        assert.deepStrictEqual(system_flag(flag, value), defaultValue);
+        assert.deepStrictEqual(system_flag(flag, defaultValue), value);
+        assert.deepStrictEqual(system_flag(flag, defaultValue), defaultValue);
+      }
+    });
+
+    it("keeps some heap defaults in another form", () => {
+      for (const [name, value, expected] of [
+        ["fullsweep_after", 0, 0],
+        ["fullsweep_after", 65536, 65535],
+        ["fullsweep_after", 70000, 65535],
+        ["fullsweep_after", 2n ** 59n - 1n, 65535],
+        ["min_bin_vheap_size", 0, 12],
+        ["min_bin_vheap_size", 100, 142],
+        ["min_bin_vheap_size", 50000, 75113],
+        ["min_heap_size", 0, 12],
+        ["min_heap_size", 12, 12],
+        ["min_heap_size", 13, 38],
+        ["min_heap_size", 1000, 1598],
+        ["min_heap_size", 6000, 6772],
+        // The largest heap size that fits in a signed 32-bit integer
+        ["min_bin_vheap_size", 2115685508, 2115685508],
+        ["min_heap_size", 2115685508, 2115685508],
+      ]) {
+        const flag = Type.atom(name);
+        system_flag(flag, Type.integer(value));
+
+        assert.deepStrictEqual(
+          system_info(flag),
+          Type.tuple([flag, Type.integer(expected)]),
+        );
+      }
+    });
+
+    it("fills the options missing from a max_heap_size with the current ones", () => {
+      const flag = Type.atom("max_heap_size");
+
+      system_flag(
+        flag,
+        Type.map([
+          [Type.atom("size"), integer0],
+          [Type.atom("kill"), Type.boolean(false)],
+          [atomA, integer1],
+        ]),
+      );
+
+      assert.deepStrictEqual(system_info(flag), maxHeapSize(0, {kill: false}));
+
+      system_flag(flag, Type.integer(5000000));
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        maxHeapSize(5000000, {kill: false}),
+      );
+    });
+
+    it("takes a max_heap_size from the current min_heap_size up, or 0", () => {
+      const maxFlag = Type.atom("max_heap_size");
+      const minFlag = Type.atom("min_heap_size");
+
+      // Rounded up to 5157867
+      system_flag(minFlag, Type.integer(5000000));
+
       assertBoxedError(
-        () => system_flag(Type.atom("schedulers_online"), Type.integer(2)),
+        () => system_flag(maxFlag, Type.integer(5157866)),
         "ArgumentError",
         buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+
+      system_flag(maxFlag, Type.integer(5157867));
+
+      // min_heap_size can go above the limit
+      system_flag(minFlag, Type.integer(5157868));
+
+      assert.deepStrictEqual(
+        system_flag(maxFlag, integer0),
+        maxHeapSize(5157867),
+      );
+    });
+
+    it("changes the heap defaults of the processes spawned after it", () => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+
+      try {
+        // Spawns a process that sets the flag to its default, and returns the process, whose result is
+        // the old value it had.
+        const spawnReader = (name, value) =>
+          Scheduler.lookup(
+            Erlang["spawn/3"](
+              Type.atom("erlang"),
+              Type.atom("process_flag"),
+              Type.list([Type.atom(name), value]),
+            ),
+          );
+
+        for (const [name, defaultValue, value] of [
+          ["fullsweep_after", Type.integer(65535), Type.integer(10)],
+          ["max_heap_size", maxHeapSize(0), maxHeapSize(5000000)],
+          ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+          ["min_heap_size", Type.integer(233), Type.integer(376)],
+        ]) {
+          const older = spawnReader(name, defaultValue);
+          system_flag(Type.atom(name), value);
+          const newer = spawnReader(name, defaultValue);
+          Scheduler.run();
+
+          assert.deepStrictEqual(older.result, defaultValue);
+          assert.deepStrictEqual(newer.result, value);
+        }
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    // Note: Elixir test is named "returns the previous dirty_cpu_schedulers_online"
+    it("returns 1 for a dirty_cpu_schedulers_online of 1", () => {
+      const result = system_flag(
+        Type.atom("dirty_cpu_schedulers_online"),
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("returns the previous plain values and sets the given ones", () => {
+      const limit = "outstanding_system_requests_limit";
+      const accounting = "microstate_accounting";
+      const [on, off] = [Type.boolean(true), Type.boolean(false)];
+      const reset = Type.atom("reset");
+
+      for (const [name, value, expected] of [
+        [accounting, on, off],
+        [accounting, on, on],
+        [accounting, reset, on],
+        [accounting, off, on],
+        [accounting, reset, off],
+        [accounting, off, off],
+        [limit, Type.integer(1), Type.integer(2)],
+        [limit, Type.integer(134217727), Type.integer(1)],
+        [limit, Type.integer(2), Type.integer(134217727)],
+        ["trace_control_word", Type.integer(4294967295), Type.integer(0)],
+        ["trace_control_word", Type.integer(0), Type.integer(4294967295)],
+      ]) {
+        assert.deepStrictEqual(system_flag(Type.atom(name), value), expected);
+      }
+    });
+
+    it("changes the system info of the plain values", () => {
+      for (const [name, value] of [
+        ["outstanding_system_requests_limit", 5],
+        ["trace_control_word", 7],
+      ]) {
+        const flag = Type.atom(name);
+        system_flag(flag, Type.integer(value));
+
+        assert.deepStrictEqual(system_info(flag), Type.integer(value));
+      }
+    });
+
+    it("gives fixed answers for the flags that keep nothing", () => {
+      for (const [name, value, expected] of [
+        ["debug_flags", "abc", "true"],
+        ["reset_seq_trace", "abc", "true"],
+        ["scheduler_bind_type", "unbound", "unbound"],
+        ["scheduling_statistics", "enable", "true"],
+        ["scheduling_statistics", "disable", "true"],
+        ["scheduling_statistics", "clear", "true"],
+        ["time_offset", "finalize", "volatile"],
+      ]) {
+        assert.deepStrictEqual(
+          system_flag(Type.atom(name), Type.atom(value)),
+          Type.atom(expected),
+        );
+      }
+    });
+
+    // Client-only: the BEAM takes the setting for the allocators that are on.
+    it("returns that the sbct setting of erts_alloc isn't supported", () => {
+      const result = system_flag(
+        Type.atom("erts_alloc"),
+        Type.tuple([
+          Type.atom("binary_alloc"),
+          Type.atom("sbct"),
+          Type.integer(256000),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("notsup"));
+    });
+
+    it("returns that an unknown erts_alloc setting isn't supported", () => {
+      for (const [allocator, value] of [
+        ["binary_alloc", 1],
+        ["driver_alloc", 1],
+        ["eheap_alloc", 1],
+        ["ets_alloc", 1],
+        ["fix_alloc", 1],
+        ["literal_alloc", 1],
+        ["ll_alloc", 1],
+        ["sl_alloc", 1],
+        ["std_alloc", 1],
+        ["sys_alloc", -1],
+        ["temp_alloc", 2n ** 70n],
+        ["test_alloc", 1],
+      ]) {
+        const result = system_flag(
+          Type.atom("erts_alloc"),
+          Type.tuple([
+            Type.atom(allocator),
+            Type.atom("abc"),
+            Type.integer(value),
+          ]),
+        );
+
+        assert.deepStrictEqual(result, Type.atom("notsup"));
+      }
+    });
+
+    // The unit tests have no compiled :erlang functions, so these two are stubs. The real ones run in
+    // test/elixir/hologram/compiler/bytecode/cpu_topology_test.exs.
+    describe("CPU topology", () => {
+      const internalFlag = Type.atom("internal_cpu_topology");
+      const undefinedAtom = Type.atom("undefined");
+
+      const topology = (...cpus) =>
+        Type.list(
+          cpus.map((ids) =>
+            Type.tuple([
+              Type.atom("cpu"),
+              ...ids.map((id) => Type.integer(id)),
+            ]),
+          ),
+        );
+
+      const formatted = (list) => Type.tuple([Type.atom("formatted"), list]);
+
+      let originalFormat, originalSet, set;
+
+      beforeEach(() => {
+        originalFormat = Erlang["format_cpu_topology/1"];
+        originalSet = Erlang["set_cpu_topology/1"];
+        set = sinon.spy(() => atomA);
+
+        Erlang["format_cpu_topology/1"] = formatted;
+        Erlang["set_cpu_topology/1"] = set;
+      });
+
+      afterEach(() => {
+        for (const [name, original] of [
+          ["format_cpu_topology/1", originalFormat],
+          ["set_cpu_topology/1", originalSet],
+        ]) {
+          if (original === undefined) {
+            delete Erlang[name];
+          } else {
+            Erlang[name] = original;
+          }
+        }
+      });
+
+      // Client-only
+      it("passes a cpu_topology on to :erlang.set_cpu_topology/1", () => {
+        const result = system_flag(Type.atom("cpu_topology"), atomB);
+
+        assert.deepStrictEqual(result, atomA);
+        sinon.assert.calledOnceWithExactly(set, atomB);
+      });
+
+      it("returns the previous internal_cpu_topology and sets the given one", () => {
+        const topology1 = topology([-1, 0, -1, 0, 0, 0]);
+        const topology2 = topology([-1, 0, -1, 0, 0, 65535]);
+
+        system_flag(internalFlag, topology1);
+
+        assert.deepStrictEqual(system_flag(internalFlag, topology2), topology1);
+
+        assert.deepStrictEqual(
+          system_flag(internalFlag, undefinedAtom),
+          topology2,
+        );
+      });
+
+      it("keeps an internal_cpu_topology sorted", () => {
+        for (const [cpus, expected] of [
+          // By processor, core and thread
+          [
+            [
+              [-1, 1, -1, 0, 0, 0],
+              [-1, 0, -1, 1, 0, 1],
+              [-1, 0, -1, 0, 1, 2],
+              [-1, 0, -1, 0, 0, 3],
+            ],
+            [3, 2, 1, 0],
+          ],
+          // By processor before node
+          [
+            [
+              [0, 1, -1, 0, 0, 0],
+              [1, 0, -1, 0, 0, 1],
+            ],
+            [1, 0],
+          ],
+          // By the node in the processor
+          [
+            [
+              [-1, 0, 1, 0, 0, 0],
+              [-1, 0, 0, 0, 0, 1],
+            ],
+            [1, 0],
+          ],
+          // A processor in a node, and one with a node in it
+          [
+            [
+              [-1, 1, 1, 0, 0, 0],
+              [0, 0, -1, 0, 0, 1],
+            ],
+            [1, 0],
+          ],
+          [[[1, 0, 1, 0, 0, 0]], [0]],
+          [[[-1, 0, -1, 0, 0, -1]], [-1]],
+        ]) {
+          system_flag(internalFlag, topology(...cpus));
+          const result = system_flag(internalFlag, undefinedAtom);
+
+          const logicalIds = Type.listToArray(result).map((cpu) =>
+            Type.integerToNumber(Type.tupleGet(cpu, 6)),
+          );
+
+          assert.deepStrictEqual(logicalIds, expected);
+        }
+      });
+
+      // Client-only: format_cpu_topology/1 is a stub.
+      it("changes the system info of the CPU topology", () => {
+        const items = [
+          Type.atom("cpu_topology"),
+          Type.tuple([Type.atom("cpu_topology"), Type.atom("defined")]),
+          Type.tuple([Type.atom("cpu_topology"), Type.atom("used")]),
+        ];
+
+        const internal = topology([-1, 0, -1, 0, 0, 0]);
+        system_flag(internalFlag, internal);
+
+        for (const item of items) {
+          assert.deepStrictEqual(system_info(item), formatted(internal));
+        }
+
+        assert.deepStrictEqual(
+          system_info(
+            Type.tuple([Type.atom("cpu_topology"), Type.atom("detected")]),
+          ),
+          undefinedAtom,
+        );
+
+        system_flag(internalFlag, undefinedAtom);
+
+        for (const item of items) {
+          assert.deepStrictEqual(system_info(item), undefinedAtom);
+        }
+      });
+
+      // Client-only: the BEAM takes the bits of another term as a number.
+      it("raises ArgumentError on an internal_cpu_topology with a non-integer id", () => {
+        const [cpu] = Type.listToArray(topology([-1, 0, -1, 0, 0, 0]));
+
+        for (const id of [atomA, float1]) {
+          assertBoxedError(
+            () =>
+              system_flag(
+                internalFlag,
+                Type.list([Type.tuple([...cpu.slice(0, 6), id])]),
+              ),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+      });
+
+      it("raises ArgumentError on an invalid internal_cpu_topology", () => {
+        const valid = [-1, 0, -1, 0, 0, 0];
+        const [cpu] = Type.listToArray(topology(valid));
+
+        const kept = topology([-1, 0, -1, 0, 0, 9]);
+        system_flag(internalFlag, kept);
+
+        for (const value of [
+          atomA,
+          Type.list(),
+          Type.list([integer1]),
+          Type.list([Type.tuple([Type.atom("cpu"), integer1])]),
+          Type.list([Type.tuple([atomA, ...cpu.slice(1)])]),
+          Type.improperList([cpu, atomA]),
+          topology([-2, 0, -1, 0, 0, 0]),
+          topology([-1, 0, -1, 0, 0, 65536]),
+          // The same logical id
+          topology(valid, [-1, 0, -1, 1, 0, 0]),
+          // The same place
+          topology(valid, [-1, 0, -1, 0, 0, 1]),
+          // A node only for some processors
+          topology(valid, [0, 1, -1, 0, 0, 1]),
+          topology(valid, [-1, 1, 0, 0, 0, 1]),
+          topology([0, 0, -1, 0, 0, 0], [-1, 1, -1, 0, 0, 1]),
+          // A processor in two nodes
+          topology([0, 0, -1, 0, 0, 0], [1, 0, -1, 0, 0, 1]),
+          // A processor in a node, with a node in it
+          topology([0, 0, -1, 0, 0, 0], [1, 1, 1, 0, 0, 1]),
+        ]) {
+          assertBoxedError(
+            () => system_flag(internalFlag, value),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+
+        assert.deepStrictEqual(system_flag(internalFlag, undefinedAtom), kept);
+      });
+    });
+
+    // Client-only: the BEAM can have more schedulers.
+    it("raises ArgumentError on 2 online schedulers", () => {
+      for (const name of ["dirty_cpu_schedulers_online", "schedulers_online"]) {
+        assertBoxedError(
+          () => system_flag(Type.atom(name), Type.integer(2)),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM binds its schedulers on some platforms.
+    it("raises ErlangError on a scheduler_bind_type other than unbound", () => {
+      const args = [Type.atom("scheduler_bind_type"), Type.atom("spread")];
+
+      assertBoxedError(
+        () => system_flag(...args),
+        "ErlangError",
+        "Erlang error: :notsup",
+      );
+
+      let caught;
+
+      try {
+        system_flag(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("system_flag", Type.list(args)),
+      ]);
+    });
+
+    it("raises ArgumentError on an invalid plain value", () => {
+      const allocator = (...elements) => Type.tuple(elements);
+      const sysAlloc = Type.atom("sys_alloc");
+      const limit = "outstanding_system_requests_limit";
+
+      for (const [name, value] of [
+        ["dirty_cpu_schedulers_online", integer0],
+        ["dirty_cpu_schedulers_online", atomA],
+        ["dirty_cpu_schedulers_online", float1],
+        ["erts_alloc", atomA],
+        ["erts_alloc", allocator(sysAlloc, atomA)],
+        ["erts_alloc", allocator(sysAlloc, atomA, atomB)],
+        ["erts_alloc", allocator(sysAlloc, integer1, integer1)],
+        ["erts_alloc", allocator(integer1, atomA, integer1)],
+        ["erts_alloc", allocator(Type.atom("alloc_util"), atomA, integer1)],
+        ["erts_alloc", allocator(Type.atom("mseg_alloc"), atomA, integer1)],
+        ["microstate_accounting", atomA],
+        ["microstate_accounting", integer1],
+        [limit, integer0],
+        [limit, Type.integer(134217728)],
+        [limit, Type.integer(-1)],
+        [limit, atomA],
+        [limit, float1],
+        ["scheduling_statistics", atomA],
+        ["scheduling_statistics", Type.boolean(true)],
+        ["trace_control_word", Type.integer(-1)],
+        ["trace_control_word", Type.integer(4294967296)],
+        ["trace_control_word", atomA],
+        ["trace_control_word", float1],
+      ]) {
+        assertBoxedError(
+          () => system_flag(Type.atom(name), value),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        );
+      }
+
+      assert.deepStrictEqual(system_info(Type.atom(limit)), Type.integer(2));
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("trace_control_word")),
+        integer0,
       );
     });
 
@@ -42875,6 +43538,57 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError on an invalid heap default", () => {
+      const negative = Type.integer(-1);
+      const pastSmall = Type.integer(2n ** 59n);
+
+      for (const [name, value] of [
+        ["fullsweep_after", atomA],
+        ["fullsweep_after", float1],
+        ["fullsweep_after", negative],
+        ["fullsweep_after", pastSmall],
+        ["max_heap_size", atomA],
+        ["max_heap_size", negative],
+        ["max_heap_size", pastSmall],
+        ["max_heap_size", Type.integer(232)],
+        ["max_heap_size", Type.map()],
+        [
+          "max_heap_size",
+          Type.map([
+            [Type.atom("size"), integer0],
+            [Type.atom("kill"), integer1],
+          ]),
+        ],
+        ["min_bin_vheap_size", atomA],
+        ["min_bin_vheap_size", negative],
+        ["min_bin_vheap_size", pastSmall],
+        ["min_heap_size", atomA],
+        ["min_heap_size", negative],
+        ["min_heap_size", pastSmall],
+      ]) {
+        assertBoxedError(
+          () => system_flag(Type.atom(name), value),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM keeps a wrapped number.
+    it("raises ArgumentError on a heap size that doesn't fit in a signed 32-bit integer", () => {
+      for (const name of ["min_bin_vheap_size", "min_heap_size"]) {
+        const flag = Type.atom(name);
+
+        for (const size of [2115685509, 885767171276248]) {
+          assertBoxedError(
+            () => system_flag(flag, Type.integer(size)),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+      }
+    });
+
     it("raises ArgumentError on an unknown flag", () => {
       assertBoxedError(
         () => system_flag(Type.atom("abc"), Type.integer(1)),
@@ -42899,18 +43613,283 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
-    it("raises a not yet ported error for a flag the client doesn't have", () => {
-      for (const [flag, value] of [
-        ["max_heap_size", Type.integer(1)],
-        ["time_offset", Type.atom("finalize")],
-      ]) {
-        assert.throw(
-          () => system_flag(Type.atom(flag), value),
-          HologramInterpreterError,
-          "Function :erlang.system_flag/2 is not yet ported",
+    describe("flags tied to processes", () => {
+      const multiScheduling = Type.atom("multi_scheduling");
+      const sequentialTracer = Type.atom("sequential_tracer");
+      const systemLogger = Type.atom("system_logger");
+      const wallTime = Type.atom("scheduler_wall_time");
+
+      const [on, off] = [Type.boolean(true), Type.boolean(false)];
+      const logger = Type.atom("logger");
+
+      // Spawns a process that sets the flag, then ends once it's resumed, runs it until it waits, and
+      // returns {process, result}, with what the flag's call gave.
+      const spawnSetter = (flag, value) => {
+        let result;
+
+        const process = Scheduler.spawn(() => {
+          result = system_flag(flag, value);
+          return Scheduler.pause(() => Scheduler.state.stack.pop());
+        }, []);
+
+        Scheduler.run();
+
+        return {process, result};
+      };
+
+      const end = (process) => {
+        Scheduler.resume(process);
+        Scheduler.run();
+      };
+
+      // Spawns a process that waits, and returns it.
+      const spawnWaiting = () => spawnSetter(wallTime, off).process;
+
+      beforeEach(() => {
+        ERTS.scheduler = Scheduler;
+        Scheduler.reset();
+      });
+
+      afterEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      });
+
+      it("counts the multi_scheduling blocks of a process", () => {
+        for (const [action, state] of [
+          ["unblock", "enabled"],
+          ["unblock_normal", "enabled"],
+          ["block", "blocked"],
+          ["block", "blocked"],
+          ["unblock", "blocked"],
+          ["block_normal", "blocked"],
+          ["unblock", "blocked_normal"],
+          ["unblock_normal", "enabled"],
+          ["unblock_normal", "enabled"],
+        ]) {
+          assert.deepStrictEqual(
+            system_flag(multiScheduling, Type.atom(action)),
+            Type.atom(state),
+          );
+
+          assert.deepStrictEqual(
+            system_info(multiScheduling),
+            Type.atom(state),
+          );
+        }
+      });
+
+      it("keeps the multi_scheduling blocks of each process until it ends", () => {
+        const block = spawnSetter(multiScheduling, Type.atom("block"));
+
+        const blockNormal = spawnSetter(
+          multiScheduling,
+          Type.atom("block_normal"),
         );
-      }
+
+        assert.deepStrictEqual(block.result, Type.atom("blocked"));
+        assert.deepStrictEqual(blockNormal.result, Type.atom("blocked"));
+
+        // This process has no block of its own to take off.
+        assert.deepStrictEqual(
+          system_flag(multiScheduling, Type.atom("unblock")),
+          Type.atom("blocked"),
+        );
+
+        end(block.process);
+
+        assert.deepStrictEqual(
+          system_info(multiScheduling),
+          Type.atom("blocked_normal"),
+        );
+
+        end(blockNormal.process);
+
+        assert.deepStrictEqual(
+          system_info(multiScheduling),
+          Type.atom("enabled"),
+        );
+      });
+
+      it("counts the scheduler_wall_time calls of a process", () => {
+        for (const [value, expected] of [
+          [off, off],
+          [on, off],
+          [on, on],
+          [off, on],
+          [off, on],
+          [off, off],
+        ]) {
+          assert.deepStrictEqual(system_flag(wallTime, value), expected);
+        }
+      });
+
+      it("keeps scheduler_wall_time on until each process that has it on ends", () => {
+        const {process, result} = spawnSetter(wallTime, on);
+
+        assert.deepStrictEqual(result, off);
+
+        // This process has none of its own to take off.
+        assert.deepStrictEqual(system_flag(wallTime, off), on);
+
+        assert.deepStrictEqual(system_flag(wallTime, on), on);
+        assert.deepStrictEqual(system_flag(wallTime, off), on);
+
+        end(process);
+
+        assert.deepStrictEqual(system_flag(wallTime, off), off);
+      });
+
+      it("returns the previous sequential_tracer and sets the given one", () => {
+        const {pid} = spawnWaiting();
+        const self = Erlang["self/0"]();
+
+        for (const [value, expected] of [
+          [pid, off],
+          [self, pid],
+          [off, self],
+          [off, off],
+        ]) {
+          assert.deepStrictEqual(
+            system_flag(sequentialTracer, value),
+            expected,
+          );
+
+          assert.deepStrictEqual(
+            system_info(sequentialTracer),
+            Type.tuple([sequentialTracer, value]),
+          );
+        }
+      });
+
+      it("has no sequential_tracer once it has ended", () => {
+        const process = spawnWaiting();
+        system_flag(sequentialTracer, process.pid);
+        end(process);
+
+        assert.deepStrictEqual(
+          system_info(sequentialTracer),
+          Type.tuple([sequentialTracer, off]),
+        );
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), off);
+      });
+
+      it("returns a previous sequential_tracer that has ended when its item wasn't read since", () => {
+        const process = spawnWaiting();
+        system_flag(sequentialTracer, process.pid);
+        end(process);
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), process.pid);
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), off);
+      });
+
+      it("takes a sequential_tracer given with its tracer module", () => {
+        const {pid} = spawnWaiting();
+        const tracer = Type.tuple([Type.atom("erl_tracer"), pid]);
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, tracer), off);
+
+        assert.deepStrictEqual(
+          system_info(sequentialTracer),
+          Type.tuple([sequentialTracer, pid]),
+        );
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), pid);
+      });
+
+      it("returns the previous system_logger and sets the given one", () => {
+        const {pid} = spawnWaiting();
+        const undefinedAtom = Type.atom("undefined");
+
+        for (const [value, expected] of [
+          [pid, logger],
+          [undefinedAtom, pid],
+          [logger, undefinedAtom],
+          [logger, logger],
+        ]) {
+          assert.deepStrictEqual(system_flag(systemLogger, value), expected);
+          assert.deepStrictEqual(system_info(systemLogger), value);
+        }
+      });
+
+      it("takes a process that has ended as the system_logger", () => {
+        const process = spawnWaiting();
+        end(process);
+
+        assert.deepStrictEqual(system_flag(systemLogger, process.pid), logger);
+
+        assert.deepStrictEqual(system_info(systemLogger), process.pid);
+      });
+
+      // Client-only: the BEAM does it when it next logs something.
+      it("puts the system_logger back to logger once it has ended", () => {
+        const process = spawnWaiting();
+        system_flag(systemLogger, process.pid);
+        end(process);
+
+        assert.deepStrictEqual(system_info(systemLogger), logger);
+      });
+
+      // Client-only
+      it("work without a scheduler", () => {
+        ERTS.scheduler = null;
+
+        assert.deepStrictEqual(
+          system_flag(multiScheduling, Type.atom("block")),
+          Type.atom("blocked"),
+        );
+
+        system_flag(wallTime, on);
+        assert.deepStrictEqual(system_flag(wallTime, off), on);
+
+        for (const flag of [sequentialTracer, systemLogger]) {
+          system_flag(flag, ERTS.INIT_PID);
+
+          assert.deepStrictEqual(
+            system_flag(flag, ERTS.INIT_PID),
+            ERTS.INIT_PID,
+          );
+        }
+      });
+
+      it("raises ArgumentError on an invalid value", () => {
+        const ended = spawnWaiting();
+        end(ended);
+
+        const externalPid = Type.pid("my_node@my_host", [0, 11, 222]);
+        const erlTracer = Type.atom("erl_tracer");
+        const self = Erlang["self/0"]();
+
+        for (const [flag, value] of [
+          [multiScheduling, atomA],
+          [multiScheduling, integer1],
+          [multiScheduling, on],
+          [sequentialTracer, Type.list()],
+          [sequentialTracer, on],
+          [sequentialTracer, atomA],
+          [sequentialTracer, integer1],
+          [sequentialTracer, ended.pid],
+          [sequentialTracer, externalPid],
+          [sequentialTracer, Type.tuple([erlTracer, ended.pid])],
+          [sequentialTracer, Type.tuple([erlTracer, off])],
+          [sequentialTracer, Type.tuple([erlTracer, self, integer1])],
+          [sequentialTracer, Type.tuple([atomA, self])],
+          [systemLogger, off],
+          [systemLogger, atomA],
+          [systemLogger, integer1],
+          [systemLogger, Type.list()],
+          [systemLogger, externalPid],
+          [wallTime, atomA],
+          [wallTime, integer1],
+        ]) {
+          assertBoxedError(
+            () => system_flag(flag, value),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+      });
     });
 
     it("error frame carries args and error_info", () => {
@@ -42944,6 +43923,20 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(4000));
     });
 
+    // Note: Elixir test is named "returns the CPU topology"
+    it("returns no CPU topology when none was set", () => {
+      const item = Type.atom("cpu_topology");
+
+      for (const term of [
+        item,
+        ...["defined", "detected", "used"].map((kind) =>
+          Type.tuple([item, Type.atom(kind)]),
+        ),
+      ]) {
+        assert.deepStrictEqual(system_info(term), Type.atom("undefined"));
+      }
+    });
+
     it("returns the creation of the client's own identifiers", () => {
       const result = system_info(Type.atom("creation"));
 
@@ -42962,6 +43955,13 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("debug_compiled"));
 
       assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
+    // Note: Elixir test is named "returns the number of online dirty CPU schedulers"
+    it("returns one online dirty CPU scheduler", () => {
+      const result = system_info(Type.atom("dirty_cpu_schedulers_online"));
+
+      assert.deepStrictEqual(result, Type.integer(1));
     });
 
     it("returns the emulator type", () => {
@@ -42988,10 +43988,68 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.list());
     });
 
+    it("returns the default fullsweep_after", () => {
+      const flag = Type.atom("fullsweep_after");
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        Type.tuple([flag, Type.integer(65535)]),
+      );
+    });
+
+    it("returns the garbage collection defaults", () => {
+      const pairs = (maxSize, minSize) =>
+        Type.list(
+          [
+            ["max_heap_size", maxSize],
+            ["min_bin_vheap_size", 46422],
+            ["min_heap_size", minSize],
+            ["fullsweep_after", 65535],
+          ].map(([key, value]) =>
+            Type.tuple([Type.atom(key), Type.integer(value)]),
+          ),
+        );
+
+      const item = Type.atom("garbage_collection");
+
+      assert.deepStrictEqual(system_info(item), pairs(0, 233));
+
+      Erlang["system_flag/2"](
+        Type.atom("max_heap_size"),
+        Type.integer(5000000),
+      );
+
+      Erlang["system_flag/2"](Type.atom("min_heap_size"), Type.integer(1000));
+
+      assert.deepStrictEqual(system_info(item), pairs(5000000, 1598));
+    });
+
+    it("returns the heap sizes", () => {
+      const sizes = Type.listToArray(system_info(Type.atom("heap_sizes")));
+
+      assert.strictEqual(sizes.length, 137);
+      assert.deepStrictEqual(sizes[0], Type.integer(12));
+      assert.deepStrictEqual(sizes[22], Type.integer(833026));
+      assert.deepStrictEqual(sizes[23], Type.integer(999631));
+      assert.deepStrictEqual(sizes[136], Type.integer(885767171276247));
+    });
+
     it("returns the heap type", () => {
       const result = system_info(Type.atom("heap_type"));
 
       assert.deepStrictEqual(result, Type.atom("private"));
+    });
+
+    it("returns the default max_heap_size", () => {
+      assert.deepStrictEqual(
+        system_info(Type.atom("max_heap_size")),
+        Type.map([
+          [Type.atom("size"), integer0],
+          [Type.atom("error_logger"), Type.boolean(true)],
+          [Type.atom("include_shared_binaries"), Type.boolean(false)],
+          [Type.atom("kill"), Type.boolean(true)],
+        ]),
+      );
     });
 
     it("returns the max integer", () => {
@@ -42999,6 +44057,30 @@ describe("Erlang", () => {
 
       // Compared outside of assert.equal(), which would print the whole integer on a failure
       assert.isTrue(result === 2n ** 4_194_240n - 1n);
+    });
+
+    it("returns the default message_queue_data", () => {
+      const result = system_info(Type.atom("message_queue_data"));
+
+      assert.deepStrictEqual(result, Type.atom("on_heap"));
+    });
+
+    it("returns the default min_bin_vheap_size", () => {
+      const flag = Type.atom("min_bin_vheap_size");
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        Type.tuple([flag, Type.integer(46422)]),
+      );
+    });
+
+    it("returns the default min_heap_size", () => {
+      const flag = Type.atom("min_heap_size");
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        Type.tuple([flag, Type.integer(233)]),
+      );
     });
 
     it("returns the OS type", () => {
@@ -43025,6 +44107,53 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.charlist("29"));
     });
 
+    it("returns that multi-scheduling is enabled", () => {
+      const result = system_info(Type.atom("multi_scheduling"));
+
+      assert.deepStrictEqual(result, Type.atom("enabled"));
+    });
+
+    // Note: Elixir test is named "returns the multi-scheduling blockers"
+    it("returns no multi-scheduling blockers, also while blocked", () => {
+      const items = [
+        Type.atom("multi_scheduling_blockers"),
+        Type.atom("normal_multi_scheduling_blockers"),
+      ];
+
+      for (const action of ["unblock", "block", "block_normal"]) {
+        Erlang["system_flag/2"](
+          Type.atom("multi_scheduling"),
+          Type.atom(action),
+        );
+
+        for (const item of items) {
+          assert.deepStrictEqual(system_info(item), Type.list());
+        }
+      }
+    });
+
+    it("returns the default outstanding_system_requests_limit", () => {
+      const result = system_info(
+        Type.atom("outstanding_system_requests_limit"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns that schedulers aren't bound to CPUs", () => {
+      const unbound = Type.atom("unbound");
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("scheduler_bind_type")),
+        unbound,
+      );
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("scheduler_bindings")),
+        Type.tuple([unbound]),
+      );
+    });
+
     it("returns one scheduler", () => {
       const result = system_info(Type.atom("schedulers"));
 
@@ -43037,16 +44166,38 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
+    it("returns no sequential tracer when none was set", () => {
+      const item = Type.atom("sequential_tracer");
+
+      assert.deepStrictEqual(
+        system_info(item),
+        Type.tuple([item, Type.boolean(false)]),
+      );
+    });
+
     it("returns that SMP is supported", () => {
       const result = system_info(Type.atom("smp_support"));
 
       assert.deepStrictEqual(result, Type.boolean(true));
     });
 
+    // Note: Elixir test is named "returns the system logger"
+    it("returns the default system logger", () => {
+      const result = system_info(Type.atom("system_logger"));
+
+      assert.deepStrictEqual(result, Type.atom("logger"));
+    });
+
     it("returns the time warp mode", () => {
       const result = system_info(Type.atom("time_warp_mode"));
 
       assert.deepStrictEqual(result, Type.atom("multi_time_warp"));
+    });
+
+    it("returns the default trace_control_word", () => {
+      const result = system_info(Type.atom("trace_control_word"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
     });
 
     it("returns the word size", () => {
@@ -43077,6 +44228,22 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid system info item"),
       );
+    });
+
+    it("raises ArgumentError on an invalid cpu_topology tuple", () => {
+      const cpuTopology = Type.atom("cpu_topology");
+
+      for (const item of [
+        Type.tuple([cpuTopology]),
+        Type.tuple([cpuTopology, atomA]),
+        Type.tuple([cpuTopology, Type.atom("used"), atomA]),
+      ]) {
+        assertBoxedError(
+          () => system_info(item),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+      }
     });
 
     it("raises ArgumentError on unknown word size kind", () => {

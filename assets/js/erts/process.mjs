@@ -27,9 +27,11 @@ import Mailbox from "./mailbox.mjs";
 //   exited. Null until then, and always for the root process, which never ends.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
 // - flags: the other process flags it was spawned with, set itself or got from another process (only
-//   save_calls), as a map of their boxed values by the flag's name. Null while it has never had any,
-//   and once it has ended. A flag that isn't there has its default value. The monitor_nodes flag
-//   has a counter for each set of options, under a name of its own (see :erlang.process_flag/2).
+//   save_calls), as a map of their boxed values by the flag's name. A default that a system flag had
+//   changed before the process was spawned is there too (see erts/system_flags.mjs). Null while it has
+//   never had any, and once it has ended. A flag that isn't there has the BEAM's own default. The
+//   monitor_nodes flag has a counter for each set of options, under a name of its own (see
+//   :erlang.process_flag/2).
 // - links: the processes it's linked to, as a map of {pid, priority} entries by the PID's map key,
 //   with priority whether this process's side of the link has the priority option. The other process
 //   has this one in its links too. Null until the first link, and once it has ended.

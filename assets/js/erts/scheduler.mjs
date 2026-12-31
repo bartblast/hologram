@@ -537,6 +537,7 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+  ERTS.systemFlags.releaseHeldBy(process.pid);
   ERTS.globalNames.releaseOwnedBy(process.pid);
 
   if (process.aliases !== null) {
@@ -687,11 +688,12 @@ function canPause() {
 }
 
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
-// the current process.
+// the current process. The defaults of its flags are the ones the system flags give at this moment.
 function createProcess(entry, args) {
   const slot = ERTS.threads?.actingSlot ?? 0;
   const number = ProcessNumber.next(slot, slot);
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
+  process.flags = ERTS.systemFlags.changedProcessFlags();
   process.groupLeader = Scheduler.current().groupLeader;
   processTable.set(number, process);
   process.stack.push(exitBlock);
@@ -2252,6 +2254,7 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ERTS.systemFlags.releaseAllHeld();
     ERTS.globalNames.reset();
     ProcessDictionary.clear();
   }

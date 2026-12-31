@@ -40,7 +40,6 @@
 
 // Not written inside Type.atom(), which would put the atom on the list that the runtime of every page
 // has (see Hologram.Compiler.BodyAtoms.list_literals/1).
-const KILL = "kill";
 const PRELOADED = "preloaded";
 
 let ERTS = null;
@@ -117,7 +116,7 @@ function killProcesses(marker) {
     }
 
     try {
-      ERTS.scheduler.exitSignal(callerPid, process, Type.atom(KILL), "exit");
+      ERTS.scheduler.exitSignal(callerPid, process, Type.atom("kill"), "exit");
     } catch (error) {
       // Only the exit of the running process gets here, directly or through a link.
       ownExit = error;
