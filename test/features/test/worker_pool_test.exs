@@ -79,7 +79,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
       return (async () => {
         const {callInWorker, inspect, pool} = globalThis.__test__;
 
-        const ids = Array.from({length: navigator.hardwareConcurrency}, () => pool.startWorker());
+        const ids = Array.from({length: pool.maxSize}, () => pool.startWorker());
         const nextId = pool.startWorker();
 
         const products = await Promise.all(
@@ -88,6 +88,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
 
         return {
           coreCount: navigator.hardwareConcurrency,
+          maxSize: pool.maxSize,
           nextId: nextId,
           products: products.map(inspect),
         };
@@ -95,8 +96,9 @@ defmodule HologramFeatureTests.WorkerPoolTest do
       """)
 
     # Slot 0 is the page's, so the workers' ids start at 1.
-    expected_products = Enum.map(1..result["coreCount"], &inspect(&1 * 10))
+    expected_products = Enum.map(1..result["maxSize"], &inspect(&1 * 10))
 
+    assert result["maxSize"] == min(result["coreCount"], 255)
     assert result["nextId"] == nil
     assert result["products"] == expected_products
   end
@@ -226,6 +228,9 @@ defmodule HologramFeatureTests.WorkerPoolTest do
 
           return text;
         };
+
+        // The test needs two workers, also on a device with one core.
+        pool.maxSize = Math.max(pool.maxSize, 2);
 
         await onPage("put_shared_values", 1);
         await onPage("make_atom", 1);
