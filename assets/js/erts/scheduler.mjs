@@ -181,9 +181,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
-// frees the registered names and drops the aliases and the ETS tables. The counter also starts over
-// in each page load, but each has its own creation (see NodeTable.clientCreation), so the PIDs of
-// another page load or tab match no process here.
+// frees the registered and the global names and drops the aliases and the ETS tables. The counter also
+// starts over in each page load, but each has its own creation (see NodeTable.clientCreation), so the
+// PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -511,6 +511,7 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+  ERTS.globalNames.releaseOwnedBy(process.pid);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -2200,6 +2201,7 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ERTS.globalNames.reset();
     ProcessDictionary.clear();
   }
 

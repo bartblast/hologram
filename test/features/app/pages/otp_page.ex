@@ -18,6 +18,7 @@ defmodule HologramFeatureTests.OtpPage do
     <p>
       <button $click="use_agent"> Use agent </button>
       <button $click="use_gen_server"> Use GenServer </button>
+      <button $click="use_global_name"> Use global name </button>
       <button $click="use_supervisor"> Use supervisor </button>
     </p>
     <p>
@@ -53,6 +54,22 @@ defmodule HologramFeatureTests.OtpPage do
       component,
       :result,
       {initial_count, cast_result, count, stop_result, Process.alive?(pid)}
+    )
+  end
+
+  def action(:use_global_name, _params, component) do
+    name = {:global, "counter"}
+    {:ok, pid} = CounterServerFixture.start_link(count: 1, name: name)
+
+    cast_result = GenServer.cast(name, {:add, 2})
+    count = GenServer.call(name, :count)
+    registered? = :global.whereis_name("counter") == pid
+    stop_result = GenServer.stop(name)
+
+    put_state(
+      component,
+      :result,
+      {cast_result, count, registered?, stop_result, :global.whereis_name("counter")}
     )
   end
 

@@ -269,22 +269,27 @@ defmodule Hologram.Test.StdlibPageTest do
       assert group_answer == %{}
     end
 
-    test "start with an empty process dictionary and no tables", %{tmp_dir: tmp_dir} do
+    test "start with an empty process dictionary, no tables and no global names", %{
+      tmp_dir: tmp_dir
+    } do
       functions_js = """
       init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("init"), useState()])]),
       end_per_group: (_name, config) => Type.tuple([Type.atom("fail"), Type.tuple([config, useState()])]),
       my_case: (config) => Type.list([...Type.listToArray(config), Type.tuple([Type.atom("case"), useState()])]),
       """
 
-      # Returns how much is in the process dictionary and how many tables there are, and adds to both.
+      # Returns how much is in the process dictionary and how many tables and global names there are,
+      # and adds to each.
       helpers_js = """
       const useState = () => {
         const state = Type.tuple([
           Type.integer(ERTS.processDictionary.entries().length),
           Type.integer(ERTS.etsTables.all().length),
+          Type.integer(ERTS.globalNames.names().length),
         ]);
 
         ERTS.processDictionary.put(Type.atom("my_key"), Type.integer(1));
+        ERTS.globalNames.register(Type.atom("my_name"), ERTS.INIT_PID);
 
         ERTS.etsTables.create({
           heir: null,
@@ -301,17 +306,20 @@ defmodule Hologram.Test.StdlibPageTest do
 
       calls = [["openScope", "my_group"], ["runCase", "my_case"], ["closeScope", "my_group"]]
 
-      assert run_calls(
-               tmp_dir,
-               calls,
-               [init_per_group: 2, end_per_group: 2],
-               functions_js,
-               helpers_js
-             ) == [
-               %{},
-               %{"case" => {:ok, [init: {0, 0}, case: {0, 0}]}},
-               %{"end" => {:ok, {:fail, {[init: {0, 0}], {0, 0}}}}}
-             ]
+      # The second one is the page with pausable execution off.
+      for scheduler_js <- ["", "ERTS.scheduler = null;"] do
+        assert run_calls(
+                 tmp_dir,
+                 calls,
+                 [init_per_group: 2, end_per_group: 2],
+                 functions_js,
+                 scheduler_js <> helpers_js
+               ) == [
+                 %{},
+                 %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
+                 %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
+               ]
+      end
     end
   end
 
@@ -423,7 +431,7 @@ defmodule Hologram.Test.StdlibPageTest do
                run_cases(tmp_dir, [:my_case], [end_per_testcase: 2], functions_js)
     end
 
-    test "keeps the process dictionary and the tables from init_per_testcase to end_per_testcase, and drops them before the next case",
+    test "keeps the process dictionary, the tables and the global names from init_per_testcase to end_per_testcase, and drops them before the next case",
          %{tmp_dir: tmp_dir} do
       # Each step returns or puts in the config whether the state was there before it. One of the
       # tables has the root process as its heir.
@@ -432,6 +440,7 @@ defmodule Hologram.Test.StdlibPageTest do
         const before = state();
 
         ERTS.processDictionary.put(Type.atom("my_key"), Type.integer(1));
+        ERTS.globalNames.register(Type.atom("my_name"), ERTS.INIT_PID);
         createTable("my_table", null);
         createTable("my_inherited_table", {pid: ERTS.INIT_PID, data: Type.atom("my_data")});
 
@@ -456,14 +465,27 @@ defmodule Hologram.Test.StdlibPageTest do
         Type.tuple([
           Type.integer(ERTS.processDictionary.entries().length),
           Type.integer(ERTS.etsTables.all().length),
+          Type.integer(ERTS.globalNames.names().length),
         ]);
       """
 
       callbacks = [init_per_testcase: 2, end_per_testcase: 2]
-      answer = %{"case" => {:ok, [init: {0, 0}, case: {1, 2}]}, "end" => {:ok, {:fail, {1, 2}}}}
 
-      assert run_cases(tmp_dir, [:my_case, :my_case], callbacks, functions_js, helpers_js) ==
-               [answer, answer]
+      answer = %{
+        "case" => {:ok, [init: {0, 0, 0}, case: {1, 2, 1}]},
+        "end" => {:ok, {:fail, {1, 2, 1}}}
+      }
+
+      # The second one is the page with pausable execution off.
+      for scheduler_js <- ["", "ERTS.scheduler = null;"] do
+        assert run_cases(
+                 tmp_dir,
+                 [:my_case, :my_case],
+                 callbacks,
+                 functions_js,
+                 scheduler_js <> helpers_js
+               ) == [answer, answer]
+      end
     end
   end
 

@@ -177,6 +177,26 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  test "a gen_server is reached without the code of the server of global names" do
+    reached_mfas =
+      reached_mfas([
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :start_link, 4},
+        {:gen_server, :stop, 1}
+      ])
+
+    assert {:global, :register_name, 3} in reached_mfas
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+  end
+
+  # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
+  # register_name/2 it's also reached through the default resolver.
+  test "the logger is reached from the port that registers a global name" do
+    assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
+  end
+
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
     source = """
     -module(otp_bundles_test_crypto_key).

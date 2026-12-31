@@ -17,6 +17,13 @@ defmodule HologramFeatureTests.OtpTest do
     |> assert_text(css("#result"), "{1, :ok, 3, :ok, false}")
   end
 
+  feature "GenServer with a global name", %{session: session} do
+    session
+    |> visit(OtpPage)
+    |> click(button("Use global name"))
+    |> assert_text(css("#result"), "{:ok, 3, true, :ok, :undefined}")
+  end
+
   feature "Supervisor restarts a killed child", %{session: session} do
     session
     |> visit(OtpPage)

@@ -4,6 +4,7 @@ import ApplicationEnv from "./erts/application_env.mjs";
 import BinaryPatternRegistry from "./erts/binary_pattern_registry.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import EtsTables from "./erts/ets_tables.mjs";
+import GlobalNames from "./erts/global_names.mjs";
 import MatchSpecRegistry from "./erts/match_spec_registry.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -100,6 +101,11 @@ export default class ERTS {
   // set by the class's own script (see Hologram.Compiler.build_file_system_js/1). Only the pages
   // and the chunks with a port that uses the class load the script, before the port can run.
   static fileSystem = null;
+
+  // Lazy getter for the same reason as etsTables.
+  static get globalNames() {
+    return GlobalNames;
+  }
 
   // Entries are released once no ref for them is in memory (see RefTable).
   static matchSpecRegistry = MatchSpecRegistry;
