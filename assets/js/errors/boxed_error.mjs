@@ -72,6 +72,8 @@ export default class HologramBoxedError extends Error {
   //   try { ... } catch (error) { throw HologramBoxedError.settle(error, previous); }
   //   finally { HologramBoxedError.deferring = previous; }
   //
+  // An error that nobody gets, like the one a spawned process fails with, isn't passed to settle().
+  //
   // The flag is written directly, because a call in the finally block can overflow the JS stack and
   // leave the flag on.
   static deferring = false;

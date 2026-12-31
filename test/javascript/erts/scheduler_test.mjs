@@ -8006,7 +8006,7 @@ describe("Scheduler", () => {
       assert.isTrue(process.result);
     });
 
-    it("are built for an error that fails a process, with the same exit reason and crash report", () => {
+    it("aren't built for an error that fails a spawned process, which has its exit reason and crash report", () => {
       const process = Scheduler.spawn(
         buildCaller(raiser, buildRethrower()),
         [],
@@ -8015,8 +8015,7 @@ describe("Scheduler", () => {
       Scheduler.run();
 
       assert.strictEqual(process.status, "failed");
-      assert.isTrue(hasMessage(process.error));
-      assert.strictEqual(process.error.message, message);
+      assert.isFalse(hasMessage(process.error));
 
       assert.deepStrictEqual(
         process.exitReason,
@@ -8027,6 +8026,151 @@ describe("Scheduler", () => {
         consoleErrorStub,
         `Process #PID<0.3.0> raised an exception\n${report}`,
       );
+    });
+
+    it("aren't built for the exit of a spawned process, whose reason isn't inspected", () => {
+      const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+      const inspect = sinon.spy(Interpreter, "inspect");
+
+      const process = Scheduler.spawn(() => {
+        throw new HologramBoxedError(struct, Type.atom("exit"));
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.exitReason, struct);
+      assert.isFalse(hasMessage(process.error));
+      sinon.assert.notCalled(formatBoxedError);
+      sinon.assert.notCalled(inspect);
+      sinon.assert.notCalled(consoleErrorStub);
+    });
+
+    describe("for the caller of start()", () => {
+      const derivedStruct = Type.struct("MyDerivedError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      const derivedReason = Type.tuple([derivedStruct, Type.list()]);
+
+      const derivedRaiser = () => {
+        throw new HologramBoxedError(derivedStruct);
+      };
+
+      afterEach(() => {
+        delete globalThis.Elixir_MyDerivedError;
+      });
+
+      it("are built when the process fails at once", () => {
+        const error = thrownBy(() => Scheduler.start(pausable(raiser), []));
+
+        assert.isTrue(hasMessage(error));
+        assert.strictEqual(error.message, message);
+      });
+
+      it("are built when the process fails after a pause", async () => {
+        let process;
+
+        const promise = Scheduler.start(
+          pausable(() => {
+            process = Scheduler.current();
+            return Scheduler.pause(raiser);
+          }),
+          [],
+        );
+
+        Scheduler.resume(process);
+
+        const error = await promise.then(
+          () => assert.fail("the promise wasn't rejected"),
+          (reason) => reason,
+        );
+
+        assert.isTrue(hasMessage(error));
+        assert.strictEqual(error.message, message);
+      });
+
+      it("are built in the process, where message/1 can catch errors", () => {
+        let messageProcess;
+        let process;
+
+        globalThis.Elixir_MyDerivedError = {
+          "message/1": () => {
+            messageProcess = Scheduler.current();
+
+            const {caught} = Scheduler.callEntry(
+              buildCaller(raiser, buildCatcher()),
+              [],
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            return Type.mapGet(caught.value, Type.atom("message"));
+          },
+        };
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+            derivedRaiser();
+          }, []),
+        );
+
+        assert.strictEqual(messageProcess, process);
+
+        assert.strictEqual(
+          error.message,
+          "\n\n** (MyDerivedError) my message\nJavaScript stacktrace:",
+        );
+      });
+
+      it("don't replace the error when message/1 ends the process with an exit signal", () => {
+        let process;
+
+        globalThis.Elixir_MyDerivedError = {
+          "message/1": () => {
+            const self = Scheduler.current();
+            Scheduler.exitSignal(self.pid, self, Type.atom("other"), "exit");
+          },
+        };
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+            derivedRaiser();
+          }, []),
+        );
+
+        assert.isTrue(HologramBoxedError.is(error));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(error.value, derivedStruct);
+        assert.isTrue(hasMessage(error));
+        assert.include(error.message, "** (exit) :other");
+        assert.strictEqual(process.status, "failed");
+        assert.deepStrictEqual(process.exitReason, derivedReason);
+      });
+
+      it("don't keep the process from ending when the error can't be read", () => {
+        let process;
+
+        const thrown = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+
+            const error = new HologramBoxedError(struct);
+
+            Object.defineProperty(error, "kind", {
+              get() {
+                throw new Error("boom");
+              },
+            });
+
+            throw error;
+          }, []),
+        );
+
+        assert.strictEqual(thrown, process.error);
+        assert.strictEqual(process.status, "failed");
+        assert.isNull(Scheduler.lookup(process.pid));
+      });
     });
 
     for (const [kind, reason, banner] of [

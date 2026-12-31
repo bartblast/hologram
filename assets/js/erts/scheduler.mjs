@@ -113,7 +113,8 @@ import WaitingCall from "./waiting_call.mjs";
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
 // a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed with an exit
 // or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
-// the error.
+// the error. Only that error has its report built (see HologramBoxedError), as nobody reads the one of
+// any other process.
 //
 // link() links two processes, and a process that ends sends each process it's linked to an exit
 // signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
@@ -1215,9 +1216,9 @@ function pauseTimers(process) {
   process.receiveTimer?.pause(now);
 }
 
-// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
-// exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
-// catches it.
+// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with,
+// which runProcess() has settled. An exit signal gives an exit error with its reason, since a
+// ProcessExit isn't reported when nothing catches it.
 function processOutcome(process) {
   switch (process.status) {
     case "done":
@@ -1248,8 +1249,9 @@ function runAppJs(fn) {
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
 //
 // The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
-// continuation catches doesn't build its report. It's written directly in the finally block, since a
-// call there could overflow the JS stack and leave it on.
+// continuation catches doesn't build its report. Neither does the error thrown here: the caller
+// settles it when somebody gets it. The flag is written directly in the finally block, since a call
+// there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
   const previousDeferring = HologramBoxedError.deferring;
@@ -1270,7 +1272,7 @@ function runBlocks(process, block, base) {
         block = unwind(process, error, base);
 
         if (block === null) {
-          throw HologramBoxedError.settle(error, previousDeferring);
+          throw error;
         }
       }
     }
@@ -1315,10 +1317,10 @@ function runProcess(process) {
     process.next = null;
     process.status = "running";
 
-    // The loop runs with the deferring flag off, so an error thrown here has its report built, and
-    // the crash log can read it. Only an exit signal sent while the report is built replaces the error,
-    // with its ProcessExit. Only start() can be called with the flag on, and then the code that turned it
-    // on builds the report.
+    // The error of a process made by start() gets its report here, since its caller gets the error. It's
+    // built while the process is switched in, as message/1 can read what belongs to the process, and
+    // before failProcess(), as code in it can catch errors only while the process is running. When
+    // start() was called with the deferring flag on, the code that turned it on builds the report.
     try {
       const returned = runBlocks(process, block, 0);
 
@@ -1331,6 +1333,14 @@ function runProcess(process) {
         );
       }
     } catch (error) {
+      if (process.onEnd !== null) {
+        try {
+          HologramBoxedError.settleEnding(error, HologramBoxedError.deferring);
+        } catch {
+          // JS code changed the error so that it can't be read. The process has to end all the same.
+        }
+      }
+
       failProcess(process, error);
     }
 
@@ -1759,6 +1769,9 @@ export default class Scheduler {
       }
 
       return x[0];
+    } catch (error) {
+      // runBlocks() has put the flag back.
+      throw HologramBoxedError.settle(error, HologramBoxedError.deferring);
     } finally {
       // Near the JS stack limit the unwinding can overflow too, which leaves entries of the call
       // behind. No function is called before both stacks are cut, since that could overflow as well.
