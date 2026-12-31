@@ -34,7 +34,7 @@ defmodule Hologram.Compiler.LibraryIR do
                              |> Keyword.keys()
                              |> Enum.uniq()
 
-  @start_functions OtpBehaviours.start_functions()
+  @callback_module_functions OtpBehaviours.callback_module_functions()
 
   @switch_tuple_tags OtpBehaviours.switch_tuples()
                      |> Map.keys()
@@ -208,5 +208,5 @@ defmodule Hologram.Compiler.LibraryIR do
     do: true
 
   defp tracked_call?(module, function, arity),
-    do: is_map_key(@start_functions, {module, function, arity})
+    do: is_map_key(@callback_module_functions, {module, function, arity})
 end

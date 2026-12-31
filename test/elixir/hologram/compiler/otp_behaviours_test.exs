@@ -26,6 +26,36 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
     terminate: 3
   ]
 
+  describe "callback_module_functions/0" do
+    test "lists functions that exist, each with the index of one of its arguments" do
+      for {{module, function, arity} = mfa, {index, _kind}} <- callback_module_functions() do
+        Code.ensure_loaded!(module)
+        assert {mfa, function_exported?(module, function, arity)} == {mfa, true}
+        assert index in 0..(arity - 1)
+      end
+    end
+
+    # One with a new arity has to join the table.
+    test "lists every arity of a function that takes a module" do
+      functions =
+        callback_module_functions()
+        |> Map.keys()
+        |> Enum.group_by(fn {module, name, _arity} -> {module, name} end, &elem(&1, 2))
+
+      # These take options and no module.
+      no_module = [{Supervisor, :start_link, 1}, {DynamicSupervisor, :start_link, 1}]
+
+      for {{module, name}, arities} <- functions do
+        exported =
+          for {^name, arity} <- module.module_info(:exports),
+              {module, name, arity} not in no_module,
+              do: arity
+
+        assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
+      end
+    end
+  end
+
   describe "callbacks/2" do
     test "GenServer and :gen_server" do
       expected = [
@@ -84,6 +114,27 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
                handle_event: 4,
                init: 1,
                terminate: 3
+             ]
+    end
+
+    test ":sys" do
+      exports = [
+        format_status: 1,
+        format_status: 2,
+        init: 1,
+        system_code_change: 4,
+        system_continue: 3,
+        system_get_state: 1,
+        system_replace_state: 2,
+        system_terminate: 4
+      ]
+
+      assert callbacks([:sys], exports) == [
+               format_status: 2,
+               system_continue: 3,
+               system_get_state: 1,
+               system_replace_state: 2,
+               system_terminate: 4
              ]
     end
 
@@ -203,6 +254,30 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
                [init: 1]
     end
 
+    test "callbacks of a special process, when system_continue/3 is exported" do
+      exports = [
+        format_status: 2,
+        start_link: 1,
+        system_code_change: 4,
+        system_continue: 3,
+        system_get_state: 1,
+        system_replace_state: 2,
+        system_terminate: 4
+      ]
+
+      assert server_callbacks([], exports) == exports -- [start_link: 1, system_code_change: 4]
+    end
+
+    test "no callbacks of a special process, when system_continue/3 isn't exported" do
+      assert server_callbacks([],
+               init: 1,
+               system_continue: 2,
+               system_get_state: 1,
+               system_replace_state: 2,
+               system_terminate: 4
+             ) == [init: 1]
+    end
+
     test "same callbacks whatever OTP behaviour is declared" do
       exports = [handle_event: 2, init: 1, open: 3, terminate: 2]
       expected = [handle_event: 2, init: 1, terminate: 2]
@@ -233,36 +308,6 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
 
   test "server_handlers/0" do
     assert server_handlers() == [command: 3, init: 3]
-  end
-
-  describe "start_functions/0" do
-    test "lists functions that exist, each with the index of one of its arguments" do
-      for {{module, function, arity} = mfa, {index, _kind}} <- start_functions() do
-        Code.ensure_loaded!(module)
-        assert {mfa, function_exported?(module, function, arity)} == {mfa, true}
-        assert index in 0..(arity - 1)
-      end
-    end
-
-    # A start function with a new arity has to join the table.
-    test "lists every arity of a function that takes a module" do
-      functions =
-        start_functions()
-        |> Map.keys()
-        |> Enum.group_by(fn {module, name, _arity} -> {module, name} end, &elem(&1, 2))
-
-      # These take options and no module.
-      no_module = [{Supervisor, :start_link, 1}, {DynamicSupervisor, :start_link, 1}]
-
-      for {{module, name}, arities} <- functions do
-        exported =
-          for {^name, arity} <- module.module_info(:exports),
-              {module, name, arity} not in no_module,
-              do: arity
-
-        assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
-      end
-    end
   end
 
   test "switch_tuples/0" do

@@ -708,9 +708,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   # The functions of the module that OTP calls when the module runs as a server.
   #
   # The behaviour attribute is optional. These are only reached from code that starts a server with the
-  # module or switches a running one to it (see Hologram.Compiler.CallGraph.server_vertex/1 for an
-  # Elixir module and Hologram.Compiler.CallGraph.otp_vertex/1 for an Erlang one), which already shows
-  # that it's a server, so every export that can be a callback counts.
+  # module, switches a running one to it or hands sys a system message with it (see
+  # Hologram.Compiler.CallGraph.server_vertex/1 for an Elixir module and
+  # Hologram.Compiler.CallGraph.otp_vertex/1 for an Erlang one), which already shows that it's a
+  # server, so every export that can be a callback counts.
   defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports}) do
     attributes
     |> Keyword.get(:behaviour, [])

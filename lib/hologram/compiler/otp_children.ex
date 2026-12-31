@@ -23,6 +23,9 @@ defmodule Hologram.Compiler.OtpChildren do
   # The module isn't found when the function that starts the server is itself named as data, like in
   # Task.start_link(:gen_server, :enter_loop, [:my_server, [], state]).
   #
+  # The module of a special process is found the same way, where the process hands sys a system message,
+  # like in :sys.handle_system_msg(msg, from, parent, __MODULE__, debug, state).
+  #
   # One that a running server switches to is found too, in a tuple that a callback returns, like
   # {:change_callback_module, :my_server} (see Hologram.Compiler.OtpBehaviours.switch_tuples/0). The
   # tuple counts wherever it's written, since a helper can build it, and its tag and size are specific
@@ -105,7 +108,7 @@ defmodule Hologram.Compiler.OtpChildren do
 
   @restarts OtpBehaviours.restarts()
 
-  @start_functions OtpBehaviours.start_functions()
+  @callback_module_functions OtpBehaviours.callback_module_functions()
 
   @switch_tuples OtpBehaviours.switch_tuples()
 
@@ -117,8 +120,9 @@ defmodule Hologram.Compiler.OtpChildren do
           | :unknown
 
   @doc """
-  Lists the call graph vertices of the children, of the modules that servers are started with and of the
-  ones that running servers switch to in the given IR, each once, sorted.
+  Lists the call graph vertices of the children, of the modules that servers are started with, of the
+  ones that running servers switch to and of the ones that special processes hand `:sys` in the given IR,
+  each once, sorted.
 
   A child is the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
   is written in one of these places, and each start function:
@@ -140,10 +144,10 @@ defmodule Hologram.Compiler.OtpChildren do
     * a `{module, function, args}` tuple anywhere, except one written in the arguments of a call that
       runs it, like `Registry.dispatch/3`
     * a module, a function and args next to each other in the arguments of a call, except a call that
-      runs the function (see `Hologram.Compiler.MFARunners`) or that starts a server (see
-      `Hologram.Compiler.OtpBehaviours.start_functions/0`). In a call that isn't a local one, the args
-      have to be a written list that isn't a keyword list, unless it's empty, since otherwise they can
-      be the options of the call.
+      runs the function (see `Hologram.Compiler.MFARunners`) or that takes a module whose callbacks OTP
+      calls (see `Hologram.Compiler.OtpBehaviours.callback_module_functions/0`). In a call that isn't a
+      local one, the args have to be a written list that isn't a keyword list, unless it's empty, since
+      otherwise they can be the options of the call.
 
   In these two, an Erlang module has to export the function with at least as many args as the code shows,
   since its name is a plain atom, like the ones in `{:error, :start_failed, [x]}`.
@@ -163,12 +167,13 @@ defmodule Hologram.Compiler.OtpChildren do
 
   A module that a server is started with is the one that a function like `GenServer.start_link/3` takes,
   in a call or as a start function listed here (see
-  `Hologram.Compiler.OtpBehaviours.start_functions/0`), when it takes as many args as the code shows. It's
-  listed as its server vertex (see `Hologram.Compiler.CallGraph.server_vertex/1`) when it's an Elixir
-  module, and as its OTP vertex when it's an Erlang one.
-  When none takes as many as a start function is written with, like in
+  `Hologram.Compiler.OtpBehaviours.callback_module_functions/0`), when it takes as many args as the code
+  shows. It's listed as its server vertex (see `Hologram.Compiler.CallGraph.server_vertex/1`) when it's an
+  Elixir module, and as its OTP vertex when it's an Erlang one. When none takes as many as a start function is written with, like in
   `{:gen_server, :start_link, [:my_server]}`, the server is taken from the written args of the one with
   the fewest args that has an atom in the server's place, since a supervisor can add the rest after them.
+
+  The module that a special process gives `:sys.handle_system_msg/6,7` is listed as the same vertices.
 
   A module that a running server switches to is the one in a tuple like
   `{:change_callback_module, :my_server}` (see `Hologram.Compiler.OtpBehaviours.switch_tuples/0`),
@@ -324,7 +329,7 @@ defmodule Hologram.Compiler.OtpChildren do
   defp add_server(vertices, _ir, _kind), do: vertices
 
   defp add_servers(vertices, mfa, args) do
-    case @start_functions do
+    case @callback_module_functions do
       %{^mfa => {index, kind}} -> add_server(vertices, Enum.at(args, index), kind)
       _other_functions -> vertices
     end
@@ -337,9 +342,9 @@ defmodule Hologram.Compiler.OtpChildren do
       else: vertices
   end
 
-  # Whether the given function starts a server and an atom is written in the server's place.
+  # Whether the given function takes a callback module and an atom is written in its place.
   defp atom_server?(mfa, args) do
-    case @start_functions do
+    case @callback_module_functions do
       %{^mfa => {index, _kind}} -> match?(%IR.AtomType{}, Enum.at(args, index))
       _other_functions -> false
     end
@@ -403,7 +408,7 @@ defmodule Hologram.Compiler.OtpChildren do
       |> add_child(mfa, args)
       |> add_servers(mfa, args)
 
-    if runs_or_starts?(mfa),
+    if runs_or_takes_module?(mfa),
       do: collect(split_args(mfa, args), vertices),
       else: collect(args, add_neighbours_with_list(vertices, args))
   end
@@ -591,11 +596,11 @@ defmodule Hologram.Compiler.OtpChildren do
   defp plain_list?(_ir), do: false
 
   # Whether a call of the given function runs the function its args name, which gives it an edge of its
-  # own, or starts a server, which takes the module and the init arg next to each other.
-  defp runs_or_starts?({:erlang, :apply, 3}), do: true
+  # own, or takes a callback module, which can have the init arg or other data next to it.
+  defp runs_or_takes_module?({:erlang, :apply, 3}), do: true
 
-  defp runs_or_starts?({module, function, arity} = mfa),
-    do: is_mfa_runner(module, function, arity) or is_map_key(@start_functions, mfa)
+  defp runs_or_takes_module?({module, function, arity} = mfa),
+    do: is_mfa_runner(module, function, arity) or is_map_key(@callback_module_functions, mfa)
 
   defp server_handler_arities(function) do
     for {^function, arity} <- OtpBehaviours.server_handlers(), do: arity
@@ -671,7 +676,7 @@ defmodule Hologram.Compiler.OtpChildren do
     [written_arity | higher_arities] = start_arities(module_ir, function_ir, args_ir)
 
     server_arity =
-      if is_map_key(@start_functions, {module, function, written_arity}),
+      if is_map_key(@callback_module_functions, {module, function, written_arity}),
         do: written_arity,
         else: Enum.find(higher_arities, &atom_server?({module, function, &1}, args))
 

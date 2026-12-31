@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.MFARunners
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Component
   alias Hologram.Realtime
   alias Hologram.Reflection
@@ -93,6 +94,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module85
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module86
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module87
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module88
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
@@ -1868,21 +1870,6 @@ defmodule Hologram.Compiler.CallGraphTest do
             do:
               {{:supervisor_bridge, :start_link, start_arity}, {:supervisor_bridge, name, arity}}
 
-      # sys calls them on the module the server gives it.
-      system_edges =
-        for {module, _function, _arity} = from <- [
-              {:gen_event, :decode_msg, 7},
-              {:gen_server, :decode_msg, 6},
-              {:gen_statem, :loop_msg, 4}
-            ],
-            {name, arity} <- [
-              system_continue: 3,
-              system_get_state: 1,
-              system_replace_state: 2,
-              system_terminate: 4
-            ],
-            do: {from, {module, name, arity}}
-
       # elixir_config starts with the first call of one of these.
       elixir_config_edges =
         for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
@@ -1919,7 +1906,6 @@ defmodule Hologram.Compiler.CallGraphTest do
           gen_statem_edges ++
           gen_event_edges ++
           bridge_edges ++
-          system_edges ++
           elixir_config_edges ++
           elixir_edges ++
           other_edges
@@ -1929,15 +1915,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       # Some edges start at private functions, whose arity can change with OTP.
-      gen_event_info = CompiledErlang.info(:gen_event, @erlang_js_dir)
-      assert {:sys, :handle_system_msg, 7} in gen_event_info.compiled[{:decode_msg, 7}]
-
-      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
-      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
-
-      gen_statem_info = CompiledErlang.info(:gen_statem, @erlang_js_dir)
-      assert {:sys, :handle_system_msg, 7} in gen_statem_info.compiled[{:loop_msg, 4}]
-
       task_supervisor_info = CompiledErlang.info(Task.Supervisor, @erlang_js_dir)
 
       assert {GenServer, :call, 3} in task_supervisor_info.compiled[{:start_child_with_spec, 4}]
@@ -2927,6 +2904,78 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    # Each gives sys its own name with a system message, and sys calls these on it.
+    test "leads from the loops of gen_event, gen_server and gen_statem to their system functions",
+         %{
+           empty_call_graph: call_graph
+         } do
+      call_graph = %{call_graph | pausable_execution?: true}
+
+      system_functions = [
+        format_status: 2,
+        system_continue: 3,
+        system_get_state: 1,
+        system_replace_state: 2,
+        system_terminate: 4
+      ]
+
+      for module <- [:gen_event, :gen_server, :gen_statem] do
+        info = CompiledErlang.info(module, @erlang_js_dir)
+        build_beam_module(call_graph, module, info, nil)
+
+        callers =
+          for {{name, arity}, calls} <- info.compiled,
+              {:sys, :handle_system_msg, 7} in calls,
+              do: {module, name, arity}
+
+        assert callers != []
+
+        for caller <- callers do
+          assert has_edge?(call_graph, caller, otp_vertex(module))
+        end
+
+        for {name, arity} <- system_functions do
+          assert has_edge?(call_graph, otp_vertex(module), {module, name, arity})
+        end
+      end
+    end
+
+    test "adds the edges of an Erlang special process", %{empty_call_graph: call_graph} do
+      call_graph = %{call_graph | pausable_execution?: true}
+
+      module = :call_graph_test_special_process
+
+      beam_file =
+        """
+        -module(#{module}).
+        -export([loop/1, system_code_change/4, system_continue/3, system_terminate/4]).
+        loop(Parent) ->
+          receive {system, From, Msg} ->
+            sys:handle_system_msg(Msg, From, Parent, #{module}, [], my_state)
+          end.
+        system_code_change(State, _, _, _) -> {ok, State}.
+        system_continue(Parent, _, _) -> loop(Parent).
+        system_terminate(Reason, _, _, _) -> exit(Reason).
+        """
+        |> BytecodeRunner.compile_erlang()
+        |> BeamFile.read()
+
+      info =
+        beam_file
+        |> Bytecode.list_calls()
+        |> erlang_info(
+          otp_callbacks: OtpBehaviours.server_callbacks([], MapSet.to_list(beam_file.exports))
+        )
+
+      build_beam_module(call_graph, module, info, nil)
+
+      assert otp_edges(call_graph, module) == [
+               {otp_vertex(module), {module, :system_continue, 3}},
+               {otp_vertex(module), {module, :system_terminate, 4}},
+               {{module, :loop, 1}, otp_vertex(module)}
+             ]
+    end
+
     test "adds the edges of an Erlang module's OTP vertex, only with pausable execution on" do
       info =
         erlang_info(%{{:handle_call, 3} => [], {:init, 1} => []},
@@ -3468,6 +3517,28 @@ defmodule Hologram.Compiler.CallGraphTest do
       # Nothing else leads to the server vertex.
       assert otp_edges(pausable_call_graph, Module83) == [
                {{Module83, :start_link, 1}, server_vertex}
+             ]
+    end
+
+    test "adds the edges of the server vertex of an Elixir special process, with pausable execution on",
+         %{module_info_plt: module_info_plt} do
+      server_vertex = server_vertex(Module88)
+      info = CompiledErlang.info(Module88, @erlang_js_dir)
+      module_def = IR.for_module(Module88)
+
+      pausable_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module88, info, module_def)
+
+      edges = sorted_edges(pausable_call_graph)
+
+      assert Enum.filter(edges, fn {source, _target} -> source == server_vertex end) == [
+               {server_vertex, {Module88, :system_continue, 3}},
+               {server_vertex, {Module88, :system_get_state, 1}},
+               {server_vertex, {Module88, :system_terminate, 4}}
+             ]
+
+      assert otp_edges(pausable_call_graph, Module88) == [
+               {{Module88, :loop, 2}, server_vertex}
              ]
     end
 

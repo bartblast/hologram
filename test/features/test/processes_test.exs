@@ -55,6 +55,15 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_result({:down, :my_reason})
   end
 
+  feature "a special process answers after sys resumes it, and gives sys its state", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Suspend special process"))
+    |> await_result({:my_state, {:from_callback, :my_state}})
+  end
+
   feature "IO.puts/2 sends the text to a process", %{session: session} do
     session
     |> visit(ProcessesPage)

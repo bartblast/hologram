@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.ProcessesPage do
 
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
+  alias HologramFeatureTests.SpecialProcessFixture
 
   # The spawned processes leave their results here, and a later action reads them.
   @table :processes_page_results
@@ -37,6 +38,7 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="receive_with_timeout"> Receive with timeout </button>
       <button $click="run_after_action"> Run after action </button>
       <button $click="sleep"> Sleep </button>
+      <button $click="suspend_special_process"> Suspend special process </button>
       <button $click="use_dictionary"> Use dictionary </button>
     </p>
     <Todos cid="todos" />
@@ -163,6 +165,19 @@ defmodule HologramFeatureTests.ProcessesPage do
 
       # Less than the full time, since the clock and the timer can differ by a rounding.
       {result, elapsed >= 190}
+    end)
+
+    component
+  end
+
+  def action(:suspend_special_process, _params, component) do
+    run_in_process(fn ->
+      {:ok, pid} = SpecialProcessFixture.start_link(:my_state)
+
+      :ok = :sys.suspend(pid)
+      :ok = :sys.resume(pid)
+
+      {SpecialProcessFixture.ask(pid, :my_message), :sys.get_state(pid)}
     end)
 
     component

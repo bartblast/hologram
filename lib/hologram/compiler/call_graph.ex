@@ -361,15 +361,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Edges for the dynamic calls of OTP's servers, Elixir's supervisors and elixir_config.
   # They are added only with pausable execution on, since no server can run without it.
-  # The callbacks of a server are listed on the functions that start one, and the
-  # ones sys calls on gen_server, gen_statem and gen_event are listed on the function
-  # that hands it the message. Some of them are called only if they exist, so a missing
-  # edge can go without an error. The functions of the three for code upgrades and for
-  # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
+  # The callbacks of a server are listed on the functions that start one. Some of them
+  # are called only if they exist, so a missing edge can go without an error.
   # A module that code starts by name, like timer, gets its callbacks from its OTP
   # vertex (see otp_vertex/1) or, when it's an Elixir module, from its server vertex
-  # (see server_vertex/1). So does an Elixir module that declares an OTP behaviour, from
-  # its OTP vertex. Some of the edges listed here are found that way too.
+  # (see server_vertex/1). So does a module that hands sys a system message, like
+  # gen_server, which gives sys its own name, and an Elixir module that declares an OTP
+  # behaviour, from its OTP vertex. Some of the edges listed here are found that way too.
   # Task.Supervisor has DynamicSupervisor start Task.Supervised with a message, which
   # doesn't name it. Its edges start at the function of Task.Supervisor that sends the
   # message. DynamicSupervisor.handle_call/3 names it too, with its args in a variable, so
@@ -400,10 +398,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
     {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
-    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_continue, 3}},
-    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_get_state, 1}},
-    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_replace_state, 2}},
-    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_terminate, 4}},
     {{:gen_event, :start, 0}, {:gen_event, :init_it, 6}},
     {{:gen_event, :start, 1}, {:gen_event, :init_it, 6}},
     {{:gen_event, :start, 2}, {:gen_event, :init_it, 6}},
@@ -413,20 +407,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:gen_event, :start_monitor, 0}, {:gen_event, :init_it, 6}},
     {{:gen_event, :start_monitor, 1}, {:gen_event, :init_it, 6}},
     {{:gen_event, :start_monitor, 2}, {:gen_event, :init_it, 6}},
-    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_continue, 3}},
-    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_get_state, 1}},
-    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_replace_state, 2}},
-    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_terminate, 4}},
     {{:gen_server, :start, 3}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start, 4}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_link, 3}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_link, 4}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_monitor, 3}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_monitor, 4}, {:gen_server, :init_it, 6}},
-    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_continue, 3}},
-    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_get_state, 1}},
-    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_replace_state, 2}},
-    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_terminate, 4}},
     {{:gen_statem, :start, 3}, {:gen_statem, :init_it, 6}},
     {{:gen_statem, :start, 4}, {:gen_statem, :init_it, 6}},
     {{:gen_statem, :start_link, 3}, {:gen_statem, :init_it, 6}},
@@ -1713,10 +1699,10 @@ defmodule Hologram.Compiler.CallGraph do
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
 
-  A function that starts a server with a module it names, or makes a running one switch to it, has an
-  edge to that module's server vertex (see `server_vertex/1`), or its OTP vertex (see `otp_vertex/1`)
-  when it's an Erlang module. With pausable execution on, that vertex of the built module gets the
-  edges to the module's OTP callbacks.
+  A function that starts a server with a module it names, makes a running one switch to it or hands
+  `:sys` a system message with it has an edge to that module's server vertex (see `server_vertex/1`),
+  or its OTP vertex (see `otp_vertex/1`) when it's an Erlang module. With pausable execution on, that
+  vertex of the built module gets the edges to the module's OTP callbacks.
 
   A function that names an Elixir module by its alias atom has an edge to that module's vertex,
   except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a function listing the
@@ -2160,7 +2146,7 @@ defmodule Hologram.Compiler.CallGraph do
   goes through the option vertex of the port's rule (see `option_vertex/1`), which isn't in the set.
 
   A function that only names a module whose OTP callback awaits isn't in the set either (see
-  `otp_vertex/1`): the callback runs in a process of its own.
+  `otp_vertex/1`): OTP calls the callback, not that function.
 
   Must be called on the original call graph before `remove_manually_ported_mfas/1`
   strips the `Task.await/1` vertex.
@@ -3024,17 +3010,18 @@ defmodule Hologram.Compiler.CallGraph do
   names the module holds them, however the name gets to OTP. So does a function that names the module
   as a supervisor's child (see `Hologram.Compiler.OtpChildren`), whether the module has OTP callbacks
   or only `child_spec/1`. The name of an Erlang module is often just an atom in some data, so it gives
-  no edge by itself: only a function that starts a server with the module, or makes a running one
-  switch to it, has one to its OTP vertex (see `Hologram.Compiler.OtpBehaviours.start_functions/0` and
+  no edge by itself: only a function that starts a server with the module, makes a running one switch
+  to it or hands `:sys` a system message with it has one to its OTP vertex (see
+  `Hologram.Compiler.OtpBehaviours.callback_module_functions/0` and
   `Hologram.Compiler.OtpBehaviours.switch_tuples/0`).
 
   It's a vertex of its own, so that the walks of server code and the ones that decide what waits can
-  stop at it: naming a server isn't running its callbacks. The graph has these edges only with
-  pausable execution on.
+  stop at it: OTP calls the callbacks, not the function that names the module. The graph has these
+  edges only with pausable execution on.
 
-  A function that starts a server with an Elixir module, or makes a running one switch to it, has an edge
-  to the module's server vertex instead, which also leads to the callbacks of a module that declares no
-  OTP behaviour (see `server_vertex/1`).
+  A function that starts a server with an Elixir module, makes a running one switch to it or hands
+  `:sys` a system message with it has an edge to the module's server vertex instead, which also leads to
+  the callbacks of a module that declares no OTP behaviour (see `server_vertex/1`).
   """
   @spec otp_vertex(module) :: mfa
   def otp_vertex(module), do: {module, @otp_function, 0}
@@ -3615,12 +3602,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the vertex that leads to what OTP calls on the given Elixir module when code starts a server
-  with it or makes a running one switch to it: every export that can be an OTP callback, whether the
-  module declares an OTP behaviour or not (see `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
+  with it, makes a running one switch to it or hands `:sys` a system message with it, like a special
+  process does: every export that can be an OTP callback, whether the module declares an OTP behaviour or
+  not (see `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
   It's shaped like an MFA, of a function no module defines.
 
   Only a function that names the module in such a place has an edge to it (see
-  `Hologram.Compiler.OtpBehaviours.start_functions/0` and
+  `Hologram.Compiler.OtpBehaviours.callback_module_functions/0` and
   `Hologram.Compiler.OtpBehaviours.switch_tuples/0`). It isn't the module's OTP vertex (see
   `otp_vertex/1`), since that one is also reached from code that only lists the module where a
   supervisor's child can be written, like a plug in a list, which would then bring its `init/1`.
@@ -3702,9 +3690,9 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the vertex that a function has an edge to when it starts a server with the given module or
-  makes a running one switch to it: the module's server vertex (see `server_vertex/1`), or its OTP vertex
-  (see `otp_vertex/1`) when it's an Erlang module.
+  Returns the vertex that a function has an edge to when it starts a server with the given module, makes
+  a running one switch to it or hands `:sys` a system message with it: the module's server vertex (see
+  `server_vertex/1`), or its OTP vertex (see `otp_vertex/1`) when it's an Erlang module.
   """
   @spec started_vertex(module) :: mfa
   def started_vertex(module) do
@@ -4024,8 +4012,9 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The vertices of the children the function gives a supervisor and of the modules it starts servers
-  # with or makes running ones switch to (see Hologram.Compiler.OtpChildren), only with pausable
-  # execution on, and none for a function that only lists a protocol's metadata.
+  # with, makes running ones switch to or hands sys a system message with (see
+  # Hologram.Compiler.OtpChildren), only with pausable execution on, and none for a function that only
+  # lists a protocol's metadata.
   defp child_vertices(call_graph, mfa, clause) do
     if call_graph.pausable_execution? and
          not protocol_metadata_mfa?(mfa, call_graph.module_info_plt),
@@ -4954,7 +4943,7 @@ defmodule Hologram.Compiler.CallGraph do
   # list_async_copy_mfas/2). A rule rather than a list of names, so it doesn't go stale. Building
   # a struct calls Kernel.struct!/1,2 or __struct__/1, which reduce over the fields with a callback
   # of their own, and the exception functions build structs and format with Enum.
-  # An OTP vertex is no function, and the callbacks it leads to run in a process of their own.
+  # An OTP vertex is no function, and OTP calls the callbacks it leads to, not the code that names it.
   defp no_copy_mfa?({_module, :__struct__, arity}, _module_info_plt) when arity in [0, 1],
     do: true
 
