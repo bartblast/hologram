@@ -1583,8 +1583,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # These wait for the file system, which raises in code that can't wait, so they run only as pausable
-  # code. test/elixir/hologram/compiler/bytecode/file_calls_test.exs has the results whose order is up
-  # to the system.
+  # code. test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs has the results whose
+  # order is up to the system.
   @tag :skip_on_windows
   test ":filelib functions that read files", %{tmp_dir: tmp_dir} do
     dir = FilesFixture.create!(tmp_dir)
@@ -1619,8 +1619,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # The run calls each function on the BEAM too, so the ones that write aren't here, and neither are the
-  # ones that open a file, which the client can't do yet (#3184). test/elixir/hologram/compiler/
-  # bytecode/file_calls_test.exs has the ones that give a file's info or change the working directory.
+  # ones that open a file, which the client can't do yet (#3184).
+  # test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs has the ones that give a
+  # file's info or change the working directory.
   @tag :skip_on_windows
   test ":file", %{tmp_dir: tmp_dir} do
     dir = FilesFixture.create!(tmp_dir)

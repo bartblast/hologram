@@ -1,4 +1,4 @@
-defmodule Hologram.Compiler.Bytecode.FileCallsTest do
+defmodule Hologram.Compiler.Bytecode.Differential.FileCallsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 

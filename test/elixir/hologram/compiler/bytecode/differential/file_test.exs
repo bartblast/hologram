@@ -31,9 +31,9 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileTest do
 
   @moduletag :tmp_dir
 
-  # The run calls each function on the BEAM too, so the ones that write aren't here. test/elixir/
-  # hologram/compiler/bytecode/file_calls_test.exs has the ones that give a stat, use the working
-  # directory or list one with several entries.
+  # The run calls each function on the BEAM too, so the ones that write aren't here.
+  # test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs has the ones that give a
+  # stat, use the working directory or list one with several entries.
   @tag :skip_on_windows
   test "File", %{tmp_dir: tmp_dir} do
     dir = FilesFixture.create!(tmp_dir)
