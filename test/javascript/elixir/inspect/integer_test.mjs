@@ -10,11 +10,11 @@ import {
   defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Integer from "../../../../assets/js/elixir/inspect/integer.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
-import Inspector from "../../../../assets/js/inspector.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -87,34 +87,48 @@ describe("Elixir_Inspect_Integer", () => {
       }
     });
 
-    describe("query term", () => {
-      let originalStructFromQueryTerm;
-
-      beforeEach(() => {
-        originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+    it("refuses a query term with its struct in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        assertTermRefused(
+          "Inspect.Integer",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not an integer"),
+            frames: [
+              ["erlang", "integer_to_binary", [struct, Type.integer(10)]],
+              ["Inspect.Integer", "inspect", 2],
+            ],
+          },
+        );
       });
+    });
 
-      afterEach(() => {
-        Inspector.structFromQueryTerm = originalStructFromQueryTerm;
-      });
-
-      it("is refused with its struct in the error", () => {
-        const struct = Type.struct("Hologram.Query", [
-          [Type.atom("entity"), Type.alias("MyApp.Task")],
-        ]);
-
-        Inspector.structFromQueryTerm = () => struct;
-
-        const args = [{entity: "MyApp.Task"}, inspectOptsFixture()];
-
-        assertTermRefused("Inspect.Integer", inspect, args, {
-          errorType: "ArgumentError",
-          message: buildArgumentErrorMsg(1, "not an integer"),
-          frames: [
-            ["erlang", "integer_to_binary", [struct, Type.integer(10)]],
-            ["Inspect.Integer", "inspect", 2],
+    it("refuses wrong options with the structs of query terms in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        for (const [args, boxedArgs] of [
+          [
+            [term, Type.list()],
+            [struct, Type.list()],
           ],
-        });
+          [
+            [Type.integer(1), term],
+            [Type.integer(1), struct],
+          ],
+        ]) {
+          assertTermRefused("Inspect.Integer", inspect, args, {
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Integer.inspect/2",
+              boxedArgs,
+            ),
+            frames: [
+              ["Inspect.Integer", "inspect", boxedArgs],
+              ["my_module", "my_fun", 1],
+            ],
+          });
+        }
       });
     });
   });

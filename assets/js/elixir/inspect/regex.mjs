@@ -22,7 +22,7 @@ const Elixir_Inspect_Regex = {
     ) {
       Interpreter.raiseFunctionClauseError("Inspect.Regex", "inspect", 2, [
         Inspector.boxedTerm(term),
-        opts,
+        Inspector.boxedTerm(opts),
       ]);
     }
 

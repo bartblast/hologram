@@ -7,6 +7,8 @@ import {
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   inspectOptsFixture,
+  raiseWithFrames,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
@@ -14,7 +16,6 @@ import Deserializer from "../../../../assets/js/deserializer.mjs";
 import Elixir_Inspect_Regex from "../../../../assets/js/elixir/inspect/regex.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
-import Inspector from "../../../../assets/js/inspector.mjs";
 import Serializer from "../../../../assets/js/serializer.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
@@ -235,42 +236,60 @@ describe("Elixir_Inspect_Regex", () => {
       }
     });
 
-    describe("query term", () => {
-      let originalStructFromQueryTerm;
+    it("refuses a query term an inspect_fun gives for a document with its struct in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        const opts = inspectOptsFixture({
+          inspect_fun: Type.compiledFunction(
+            atom("my_module"),
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            12345,
+            [],
+            () => term,
+          ),
+        });
 
-      beforeEach(() => {
-        originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+        const error = raiseWithFrames(() =>
+          inspect(regexFixture("a", list([atom("anchored")])), opts),
+        );
+
+        const [{module, function: name, arityOrArgs}] = error.stacktrace;
+
+        assert.deepStrictEqual(
+          [module, name, arityOrArgs],
+          ["Inspect.Algebra", "concat", list([struct, Type.bitstring(")")])],
+        );
       });
+    });
 
-      afterEach(() => {
-        Inspector.structFromQueryTerm = originalStructFromQueryTerm;
-      });
-
-      it("is refused with its struct in the error", () => {
-        const struct = Type.struct("Hologram.Query", [
-          [atom("entity"), Type.alias("MyApp.Task")],
-        ]);
-
-        Inspector.structFromQueryTerm = () => struct;
-
+    it("refuses query terms with their structs in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
         const opts = inspectOptsFixture();
+        const regex = regexFixture("a");
 
-        assertTermRefused(
-          "Inspect.Regex",
-          inspect,
-          [{entity: "MyApp.Task"}, opts],
-          {
+        for (const [args, boxedArgs] of [
+          [
+            [term, opts],
+            [struct, opts],
+          ],
+          [
+            [regex, term],
+            [regex, struct],
+          ],
+        ]) {
+          assertTermRefused("Inspect.Regex", inspect, args, {
             errorType: "FunctionClauseError",
-            message: buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", [
-              struct,
-              opts,
-            ]),
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Regex.inspect/2",
+              boxedArgs,
+            ),
             frames: [
-              ["Inspect.Regex", "inspect", [struct, opts]],
+              ["Inspect.Regex", "inspect", boxedArgs],
               ["my_module", "my_fun", 1],
             ],
-          },
-        );
+          });
+        }
       });
     });
   });

@@ -46,6 +46,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     Module7,
     Module8,
     Module9,
+    Query,
     RaisingModule,
     RuntimeError,
     Version
@@ -675,8 +676,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   # Without terms that aren't structs, which Elixir 1.20 takes for native records.
   test "the implementation of structs that have none", context do
     calls =
-      for term <- [%Module8{}, 1..2, ~D[2026-01-02], %RuntimeError{}],
-          opts <- impl_opts(),
+      for term <- [%Module8{}, 1..2, ~D[2026-01-02], %RuntimeError{} | queries()],
+          opts <- [nil, [], %{limit: 1}, %Query{entity: Foo} | impl_opts()],
           do: [Inspect.Any, term, opts]
 
     assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)

@@ -328,16 +328,16 @@ export function assertPortOnceInTrace(
   assert.equal(error.stacktrace[1], callerFrame);
 }
 
-// Calls inspect/2 of an Inspect implementation with a term it refuses from my_module:my_fun/1, and checks
-// the error and the top two frames of its trace, each [module, function, args or arity]. The frame of
-// my_fun/1 is ["my_module", "my_fun", 1].
+// Calls a function of an Inspect implementation or of Inspect.Algebra, inspect/2 by default, with a term
+// or options it refuses from my_module:my_fun/1, and checks the error and the top two frames of its trace,
+// each [module, function, args or arity]. The frame of my_fun/1 is ["my_module", "my_fun", 1].
 export function assertTermRefused(
   moduleName,
-  inspect,
+  callable,
   args,
-  {errorType, message, frames},
+  {errorType, message, frames, functionName = "inspect"},
 ) {
-  assertBoxedError(() => inspect(...args), errorType, message);
+  assertBoxedError(() => callable(...args), errorType, message);
 
   const frame = {file: null, line: null, errorInfo: null, hidden: false};
 
@@ -352,11 +352,11 @@ export function assertTermRefused(
     CallStack.push({
       ...frame,
       module: moduleName,
-      function: "inspect",
-      arityOrArgs: 2,
+      function: functionName,
+      arityOrArgs: args.length,
     });
 
-    inspect(...args);
+    callable(...args);
   });
 
   const boxFrames = (rows) =>
@@ -1410,4 +1410,24 @@ export function syncFunFixture(paramNames, body) {
 // to run on the next tick of the event loop.
 export function waitForEventLoop() {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// Calls the function with a query term and the struct it stands for, while Inspector converts the term
+// to that struct, as the data layer makes it do, and any other object to null.
+export function withQueryTermFixture(callable) {
+  const originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+  const term = {cardinality: "set", entity: "MyApp.Task"};
+
+  const struct = Type.struct("Hologram.Query", [
+    [Type.atom("cardinality"), Type.atom("set")],
+    [Type.atom("entity"), Type.alias("MyApp.Task")],
+  ]);
+
+  Inspector.structFromQueryTerm = (value) => (value === term ? struct : null);
+
+  try {
+    return callable({struct, term});
+  } finally {
+    Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+  }
 }

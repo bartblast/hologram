@@ -129,14 +129,18 @@ export default class Inspector {
       return Inspector.#leafDoc(term, {syntaxColors: null});
     }
 
-    if (!Inspector.#hasStructModule(term)) {
+    const struct = Inspector.#hasStructModule(term)
+      ? term
+      : Inspector.#queryStruct(term);
+
+    if (struct === null) {
       Interpreter.raiseFunctionClauseError("Inspect.Any", "inspect", 2, [
         term,
-        opts,
+        Inspector.boxedTerm(opts),
       ]);
     }
 
-    const module = Type.mapGet(term, Type.atom("__struct__"));
+    const module = Type.mapGet(struct, Type.atom("__struct__"));
     const fieldNames = ERTS.structFieldNames(module);
 
     if (fieldNames === null) {
@@ -150,7 +154,7 @@ export default class Inspector {
       .map((name) => Type.map([[Type.atom("field"), Type.atom(name)]]));
 
     return globalThis.Elixir_Inspect_Map["inspect_as_struct/4"](
-      term,
+      struct,
       Type.bitstring(Inspector.inspectAtom(module)),
       Type.list(infos),
       opts,
@@ -345,7 +349,7 @@ export default class Inspector {
         "Inspect.Algebra",
         "to_doc_with_opts",
         2,
-        [term, opts],
+        [Inspector.boxedTerm(term), Inspector.boxedTerm(opts)],
       );
     }
 
@@ -940,8 +944,8 @@ export default class Inspector {
   static #implOptions(moduleName, term, opts) {
     if (!Type.isStruct(opts, "Inspect.Opts")) {
       Interpreter.raiseFunctionClauseError(moduleName, "inspect", 2, [
-        term,
-        opts,
+        Inspector.boxedTerm(term),
+        Inspector.boxedTerm(opts),
       ]);
     }
 
@@ -1761,7 +1765,7 @@ export default class Inspector {
       "Inspect.Algebra",
       functionName,
       args.length,
-      args,
+      args.map(Inspector.boxedTerm),
     );
   }
 

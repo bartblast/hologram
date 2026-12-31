@@ -8,6 +8,8 @@ import {
   defineRuntimeGlobals,
   inspectOptsFixture,
   nativeRecordFixture,
+  raiseWithFrames,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Any from "../../../../assets/js/elixir/inspect/any.mjs";
@@ -27,7 +29,10 @@ describe("Elixir_Inspect_Any", () => {
 
     before(() => {
       undefineInspectFixture = defineInspectFixture({
-        structFields: {"Aaa.Bbb": ["__exception__", "c", "a"]},
+        structFields: {
+          "Aaa.Bbb": ["__exception__", "c", "a"],
+          "Hologram.Query": ["entity", "cardinality"],
+        },
       });
     });
 
@@ -67,6 +72,36 @@ describe("Elixir_Inspect_Any", () => {
         inspect(term, inspectOptsFixture()),
         Type.bitstring(Interpreter.inspect(term)),
       );
+    });
+
+    it("prints a query term as its struct", () => {
+      const result = withQueryTermFixture(({term}) =>
+        inspect(term, inspectOptsFixture()),
+      );
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "%Hologram.Query{entity: MyApp.Task, cardinality: :set}",
+      );
+    });
+
+    it("raises FunctionClauseError for an object that isn't a query term", () => {
+      withQueryTermFixture(({struct, term}) => {
+        const object = {entity: 1};
+
+        for (const [opts, boxedOpts] of [
+          [inspectOptsFixture(), inspectOptsFixture()],
+          [term, struct],
+        ]) {
+          const error = raiseWithFrames(() => inspect(object, opts));
+          const [{module, function: name, arityOrArgs}] = error.stacktrace;
+
+          assert.deepStrictEqual(
+            [module, name, arityOrArgs],
+            ["Inspect.Any", "inspect", Type.list([object, boxedOpts])],
+          );
+        }
+      });
     });
 
     it("raises UndefinedFunctionError for a type whose field names the client doesn't have", () => {
