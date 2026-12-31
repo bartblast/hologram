@@ -2,9 +2,10 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   @moduledoc false
 
   # Finds what a compiled function gives OTP to run: the module in a call that starts a server, like
-  # gen_server:start_link(my_server, Args, []) (see
-  # Hologram.Compiler.OtpBehaviours.start_functions/0), the module in a tuple that makes a running
-  # server switch to it, like {change_callback_module, my_server} (see
+  # gen_server:start_link(my_server, Args, []), or in one that hands sys a system message, like
+  # sys:handle_system_msg(Msg, From, Parent, my_process, Debug, State) (see
+  # Hologram.Compiler.OtpBehaviours.callback_module_functions/0), the module in a tuple that makes a
+  # running server switch to it, like {change_callback_module, my_server} (see
   # Hologram.Compiler.OtpBehaviours.switch_tuples/0), and the start functions of child specs, along
   # with the module when the start function is one that starts a server itself, and with the function
   # its args name when it takes the function to run, like proc_lib:start_link/3 (see
@@ -40,7 +41,7 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
 
   @restarts OtpBehaviours.restarts()
 
-  @start_functions OtpBehaviours.start_functions()
+  @callback_module_functions OtpBehaviours.callback_module_functions()
 
   @switch_tuples OtpBehaviours.switch_tuples()
 
@@ -61,9 +62,9 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   ]
 
   @doc """
-  Returns the modules that the given instructions start servers with or make running servers switch
-  to, as `{:otp, module}`, and the start functions of the child specs they hold, along with the
-  functions those run, as MFAs.
+  Returns the modules that the given instructions start servers with, make running servers switch to or
+  hand `:sys` system messages with, as `{:otp, module}`, and the start functions of the child specs
+  they hold, along with the functions those run, as MFAs.
   """
   @spec list([BeamFile.instruction()]) :: [Context.call()]
   def list(instructions) do
@@ -164,7 +165,7 @@ defmodule Hologram.Compiler.Bytecode.OtpTargets do
   end
 
   defp started_module(mfa, args, known) do
-    case @start_functions do
+    case @callback_module_functions do
       %{^mfa => {index, kind}} ->
         args
         |> Enum.at(index)
