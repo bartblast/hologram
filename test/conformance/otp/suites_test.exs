@@ -21,11 +21,6 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
 
   # The suites that later issues add or leave out, by the issue.
   @to_add [
-    {"#2808, processes",
-     [
-       "gen_server_SUITE",
-       "gen_statem_SUITE"
-     ]},
     {"#2809, files, input and output",
      [
        "beam_lib_SUITE",
