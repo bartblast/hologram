@@ -659,19 +659,57 @@ describe("FileSystem", () => {
       );
     });
 
-    it("a folder that can't be read anymore", async () => {
+    // A folder whose entries fail to be read.
+    const unreadableFolder = (errorName) => {
       const folder = droppedFolder("photos", []);
 
       folder.createReader = () => ({
         readEntries: (_resolve, reject) =>
-          reject(new DOMException("", "NotReadableError")),
+          reject(new DOMException("", errorName)),
       });
 
-      DroppedFileRegistry.put("id_2", folder);
+      return folder;
+    };
+
+    it("a folder that was deleted after the drop", async () => {
+      DroppedFileRegistry.put("id_2", unreadableFolder("NotFoundError"));
+
+      const path = `${DROPS}/id_2/photos`;
+      const {workingDirectory} = ERTS;
+
+      assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
 
       assert.deepStrictEqual(
-        await FileSystem.listDirectory(`${DROPS}/id_2/photos`),
+        await FileSystem.listDirectory(path),
+        error("enoent"),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.setWorkingDirectory(path),
+        error("enoent"),
+      );
+
+      assert.equal(ERTS.workingDirectory, workingDirectory);
+    });
+
+    it("a folder that is there but can't be read", async () => {
+      DroppedFileRegistry.put("id_2", unreadableFolder("NotReadableError"));
+
+      const path = `${DROPS}/id_2/photos`;
+
+      assert.deepStrictEqual(
+        await FileSystem.info(path),
+        info(0, "directory", 0, 0o40555),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory(path),
         error("eio"),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.setWorkingDirectory(path),
+        ok(Type.charlist(path)),
       );
     });
   });

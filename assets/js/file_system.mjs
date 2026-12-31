@@ -25,6 +25,10 @@ let Type = null;
 //
 // The functions that read give a promise of {ok, Value} or {error, Reason} terms, like the file module.
 export default class FileSystem {
+  // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
+  // AbortError for a file, and Chrome a NotFoundError.
+  static #DELETED_ERRORS = ["AbortError", "NotFoundError"];
+
   // The directory in /$hologram with what was dropped on the page.
   static #DROPS_NAME = "drops";
 
@@ -71,6 +75,8 @@ export default class FileSystem {
       if (content && names[1] === $.#DROPS_NAME) {
         await $.#checkDroppedFile(content);
       }
+
+      await handle.checkFolder?.();
 
       const {lastModified, size} = content ?? {lastModified: 0, size: 0};
 
@@ -165,11 +171,13 @@ export default class FileSystem {
 
   static #changeWorkingDirectory(path) {
     return $.#attempt(async () => {
-      const {file, names} = await $.#locate(path);
+      const {file, handle, names} = await $.#locate(path);
 
       if (file) {
         throw $.#error("enotdir");
       }
+
+      await handle.checkFolder?.();
 
       ERTS.workingDirectory = `/${names.join("/")}`;
 
@@ -185,6 +193,23 @@ export default class FileSystem {
       await $.#readDroppedFile(file.slice(0, 1));
     } catch (error) {
       // A file that can't be read for another reason, like its permissions, is there.
+      if (!(error instanceof DOMException)) {
+        throw error;
+      }
+    }
+  }
+
+  // Throws "enoent" for a dropped folder that was deleted. The entry from the drop is kept, so only reading
+  // the folder shows it. The first batch of its entries is enough.
+  static async #checkDroppedFolder(folder) {
+    try {
+      await $.#callEntry(folder.createReader(), "readEntries");
+    } catch (error) {
+      if ($.#DELETED_ERRORS.includes(error.name)) {
+        throw $.#error("enoent");
+      }
+
+      // A folder that can't be read for another reason, like its permissions, is there.
       if (!(error instanceof DOMException)) {
         throw error;
       }
@@ -305,6 +330,7 @@ export default class FileSystem {
     };
 
     return {
+      checkFolder: () => $.#checkDroppedFolder(folder),
       getDirectoryHandle: (name) =>
         getHandle(name, "getDirectoryHandle", "getDirectory"),
       getFileHandle: (name) => getHandle(name, "getFileHandle", "getFile"),
@@ -421,10 +447,7 @@ export default class FileSystem {
     try {
       return await blob.arrayBuffer();
     } catch (error) {
-      // The file was deleted: Firefox gives an AbortError, and Chrome a NotFoundError.
-      throw ["AbortError", "NotFoundError"].includes(error.name)
-        ? $.#error("enoent")
-        : error;
+      throw $.#DELETED_ERRORS.includes(error.name) ? $.#error("enoent") : error;
     }
   }
 
