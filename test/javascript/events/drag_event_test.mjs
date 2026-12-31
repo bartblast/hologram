@@ -379,6 +379,34 @@ describe("DragEvent", () => {
         }
       });
 
+      it("gives paths that lead to Files whose names can't be in a path", async () => {
+        const names = {
+          "": "file",
+          ".": "file",
+          "..": "file",
+          "a/b.txt": "a:b.txt",
+          "a\0b.txt": "a:b.txt",
+        };
+
+        for (const [name, pathName] of Object.entries(names)) {
+          const id = `uuid_${Object.keys(names).indexOf(name)}`;
+          uuidv7Stub.returns(id);
+
+          const path = `/$hologram/drops/${id}/${pathName}`;
+          const result = dropFiles([fileItem(new File(["abc"], name))]);
+
+          assert.deepStrictEqual(result, expectedFiles([path]));
+
+          assert.deepStrictEqual(
+            await FileSystem.readFile(path),
+            Type.tuple([
+              Type.atom("ok"),
+              Bitstring.fromBytes(new TextEncoder().encode("abc")),
+            ]),
+          );
+        }
+      });
+
       it("skips a file item with no entry and no File", () => {
         const result = dropFiles([fileItem(null)]);
 

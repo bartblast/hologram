@@ -191,7 +191,8 @@ export default class DragEvent {
         }
 
         const id = Utils.uuidv7();
-        const path = `/$hologram/drops/${id}/${value.name}`;
+        const name = DroppedFileRegistry.pathName(value);
+        const path = `/$hologram/drops/${id}/${name}`;
 
         DroppedFileRegistry.put(id, value);
 

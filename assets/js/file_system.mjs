@@ -254,7 +254,11 @@ export default class FileSystem {
 
         return (
           value &&
-          $.#memoryHandle(new Map([[value.name, $.#droppedHandle(value)]]))
+          $.#memoryHandle(
+            new Map([
+              [DroppedFileRegistry.pathName(value), $.#droppedHandle(value)],
+            ]),
+          )
         );
       },
       keys: () => entries.keys(),

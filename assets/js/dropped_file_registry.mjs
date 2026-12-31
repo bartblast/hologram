@@ -11,6 +11,14 @@ export default class DroppedFileRegistry {
   // Made public to make tests easier
   static entries = new Map();
 
+  // Gives the last part of the path of what was dropped: its name, as the browser gives it. Only a File
+  // built by a script can have a name that can't be a part of a path.
+  static pathName(value) {
+    const name = value.name.replace(/[/\0]/g, ":");
+
+    return ["", ".", ".."].includes(name) ? "file" : name;
+  }
+
   static put(id, value) {
     $.entries.set(id, value);
   }
