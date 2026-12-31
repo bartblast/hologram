@@ -9689,6 +9689,8 @@ end
 
 The same goes for the other `JS` functions, like a getter that throws in `JS.get/2`, a constructor that throws in `JS.new/2` or a syntax error in the code you give to `JS.eval/1`.
 
+When the page's Content Security Policy refuses to run the code you give to `JS.eval/1` or `JS.exec/1`, the error's name is `"EvalError"`. The policy Hologram sends always lets it run. A policy from elsewhere, like a `<meta>` tag, refuses it when its `script-src` allows neither the page's nonce nor inline scripts (see Content Security Policy in the Security documentation).
+
 ##### Error Fields
 
 | Field | Description |
@@ -9710,6 +9712,8 @@ rescue
 ```
 
 `Exception.message/1` puts the name in front of the message, as in `TypeError: offline`. That's also the text `assert_raise/3` compares with.
+
+The server can't read an opaque native value. To report an error with a command, pass it `error.name` and `error.message` instead of `error.value`.
 
 ##### Values That Aren't Errors
 
@@ -9745,6 +9749,8 @@ An error that JavaScript throws outside your calls, like in a timer it started i
 ##### Unhandled Errors
 
 Hologram reports a `Hologram.JSError` that nothing handles like any other uncaught Elixir error, in the browser console and in the error overlay when it's on (see Configuration). The report starts with `** (Hologram.JSError) TypeError: offline`. In Chrome, the console entry also shows the original JavaScript error with its own stack.
+
+There's no such report for a thrown value that isn't an object, like a string, when it leaves a callback that the browser itself called, like an event listener or a timer. You only get the browser's own console entry, without the Elixir part, and the error overlay doesn't open.
 
 #### Dispatching Actions from JavaScript
 
