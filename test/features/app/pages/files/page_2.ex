@@ -33,6 +33,7 @@ defmodule HologramFeatureTests.Files.Page2 do
       <button $click="change_directory"> Change directory </button>
       <button $click="check_types"> Check types </button>
       <button $click="get_info"> Get info </button>
+      <button $click="get_size"> Get size </button>
       <button $click="list_folder"> List folder </button>
       <button $click="read_dropped"> Read dropped </button>
       <button $click="read_each"> Read each </button>
@@ -70,6 +71,15 @@ defmodule HologramFeatureTests.Files.Page2 do
     result =
       with {:ok, stat} <- File.stat(component.state.path, time: :posix) do
         {stat.type, stat.size, stat.access, stat.mtime}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:get_size, _params, component) do
+    result =
+      with {:ok, stat} <- File.stat(component.state.path) do
+        {:ok, stat.size}
       end
 
     put_state(component, :result, result)

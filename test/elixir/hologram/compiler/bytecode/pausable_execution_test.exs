@@ -888,7 +888,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
                  waiting_ports_opts([])
                )
 
-      assert message =~ "can't wait for a promise here"
+      assert message =~ "can't wait for :#{@waiting_ports_js_module}.port/1 here"
     end
 
     test "raises before the port runs in plain functions", %{tmp_dir: tmp_dir} do
@@ -896,9 +896,16 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       calls = Enum.flat_map(@waiting_port_forms, &[read: [&1, 1], started: []])
       results = run_js(binary, calls, tmp_dir, waiting_ports_opts(pausable: nil))
 
-      for [read, started] <- Enum.chunk_every(results, 2) do
+      for {form, [read, started]} <- Enum.zip(@waiting_port_forms, Enum.chunk_every(results, 2)) do
+        port =
+          if form in [:local, :local_tail, :local_capture, :local_capture_tail] do
+            ":#{@waiting_ports_module}.own_port/1"
+          else
+            ":#{@waiting_ports_js_module}.port/1"
+          end
+
         assert {:error, :error, %MisuseError{message: message}} = read
-        assert message =~ "can't wait for a promise here"
+        assert message =~ "can't wait for #{port} here"
         assert started == {:ok, 0}
       end
     end

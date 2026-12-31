@@ -6608,6 +6608,21 @@ describe("Interpreter", () => {
       );
     });
 
+    it("names a function of an Elixir module in the error like Elixir does", () => {
+      const fun = Interpreter.defineWaitingPort(
+        "Elixir.Aaa.Bbb",
+        "my fun",
+        0,
+        port,
+      );
+
+      assertBoxedError(
+        () => fun(),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg('wait for Aaa.Bbb."my fun"/0'),
+      );
+    });
+
     for (const isSchedulerOn of [true, false]) {
       it(`raises when it's called in the root process, without calling the port, scheduler ${isSchedulerOn ? "on" : "off"}`, () => {
         ERTS.scheduler = isSchedulerOn ? Scheduler : null;
@@ -6622,7 +6637,7 @@ describe("Interpreter", () => {
         assertBoxedError(
           () => fun(Type.integer(1)),
           "Hologram.MisuseError",
-          buildCantWaitHereErrorMsg("wait for a promise"),
+          buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun_a/1"),
         );
 
         sinon.assert.notCalled(port);

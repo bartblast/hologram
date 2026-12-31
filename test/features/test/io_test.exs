@@ -347,14 +347,19 @@ defmodule HologramFeatureTests.IOTest do
     feature "prints the location in the given env", %{session: session} do
       line = line_of(~s'IO.warn("abc", __ENV__)')
 
-      # The file in __ENV__ is an absolute path.
+      # The file in __ENV__ is an absolute path, and the page's working directory is "/".
+      path =
+        @page_path
+        |> Path.absname()
+        |> Path.relative_to("/")
+
       session
       |> visit(IOPage)
       |> record_console("warn")
       |> click(button("Warn with env"))
       |> await_printed([
         [
-          "abc\n└─ (hologram_feature_tests 0.1.0) #{Path.absname(@page_path)}:#{line}: HologramFeatureTests.IOPage.action/3"
+          "abc\n└─ (hologram_feature_tests 0.1.0) #{path}:#{line}: HologramFeatureTests.IOPage.action/3"
         ]
       ])
     end

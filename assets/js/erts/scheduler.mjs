@@ -1974,12 +1974,12 @@ export default class Scheduler {
   }
 
   // Makes the entry block of a port that waits: a JS function that takes terms and returns a
-  // promise of a term. The process waits for the promise. In code that can't wait it raises before
-  // it calls the port, so the port changes nothing then.
-  static portEntry(port, arity) {
+  // promise of a term. The process waits for the promise. In code that can't wait it raises an error
+  // that names the port, before it calls the port, so the port changes nothing then.
+  static portEntry(moduleExName, functionName, arity, port) {
     return (stack) => {
       if (!canPause()) {
-        raiseCantPause("wait for a promise");
+        Interpreter.raisePortCantWaitError(moduleExName, functionName, arity);
       }
 
       // The port runs before the pop, so an error it throws finds the caller's continuation.

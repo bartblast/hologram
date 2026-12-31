@@ -170,7 +170,8 @@ export default class DragEvent {
   // files of one drop with the same name stay apart, and a path kept from before a reload never
   // names a file a later drop brought. A file or a folder is kept as its entry, since the File
   // of a file can't be read once the file changes on disk, and the one of a folder reads as an empty
-  // file. A DataTransfer built by a script has no entries, so its items are kept as Files.
+  // file. An item without an entry, like one of a DataTransfer built by a script in Chrome, is kept as
+  // a File.
   static #buildFiles(event, items) {
     if (event.type !== "drop") {
       return Type.list();

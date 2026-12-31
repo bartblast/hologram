@@ -11,10 +11,14 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
       case_timeout: 180_000,
       failing:
         [
-          {"use files, which the client can't do yet (#1532)",
+          {"makes a directory (#3180) and opens a file (#3184), which the client can't do yet",
+           [:match_heavy]},
+          {"need the suite's private folder, which the page doesn't have, delete files (#3180) and " <>
+             "open them (#3184), which the client can't do yet, and start the Dets or disk_log " <>
+             "server under a supervisor of the kernel app, which doesn't run on the client",
            [
+             :bad_table,
              :badfile,
-             :match_heavy,
              :t_ets_dets,
              :tab2file,
              :tab2file2,
@@ -23,9 +27,6 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
              :tabfile_ext3,
              :tabfile_ext4
            ]},
-          {"starts the disk_log server under a supervisor of the kernel app, which doesn't run on " <>
-             "the client, and past that writes a file, which it can't do yet (#1532)",
-           [:bad_table]},
           {"trace processes or calls, which the client can't do yet (#2329)",
            [
              :exit_large_table_owner,

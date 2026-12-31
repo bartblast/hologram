@@ -173,7 +173,8 @@ export default class FileSystem {
   }
 
   // Gives the handle of a dropped file or folder, or of one inside a dropped folder. A file is given
-  // as an entry, which reads it as it is now, or as a File (see DroppedFileRegistry).
+  // as an entry or as a File (see DroppedFileRegistry). An entry reads the content the file has now, but
+  // its size and time can stay the ones from the drop, as in Firefox.
   static #droppedHandle(value) {
     if (value.isDirectory) {
       return $.#folderHandle(value);

@@ -1206,7 +1206,8 @@ export default class Interpreter {
         moduleExName,
         functionName,
         arity,
-        () => Interpreter.raiseCantWaitHereError("wait for a promise"),
+        () =>
+          Interpreter.raisePortCantWaitError(moduleExName, functionName, arity),
       );
     }
 
@@ -1214,7 +1215,7 @@ export default class Interpreter {
       moduleExName,
       functionName,
       arity,
-      ERTS.scheduler.portEntry(port, arity),
+      ERTS.scheduler.portEntry(moduleExName, functionName, arity, port),
     );
   }
 
@@ -1839,6 +1840,15 @@ export default class Interpreter {
       `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +
         "JavaScript or to a function that can't wait, like DB.transaction/2.",
     );
+  }
+
+  // Raises for a call of a port that waits (see defineWaitingPort()) in code that can't wait. It names
+  // the port, since in a build without client stacktraces nothing else tells which call it was.
+  static raisePortCantWaitError(moduleExName, functionName, arity) {
+    const module = Interpreter.inspect(Type.atom(moduleExName));
+    const name = Interpreter.inspectAtomAs("remote_call", functionName);
+
+    Interpreter.raiseCantWaitHereError(`wait for ${module}.${name}/${arity}`);
   }
 
   static raiseCaseClauseError(term) {

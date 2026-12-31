@@ -227,11 +227,16 @@ defmodule HologramFeatureTests.FilesTest do
         |> click(button("Read dropped"))
         |> assert_result([{"notes.txt", "text/plain", {:ok, "old"}}])
 
+      dropped_path = Browser.text(session, css("#dropped"))
+
       File.write!(path, "edited")
 
+      # The size is the one of the edited file in Chrome. Firefox keeps the one from the drop.
       session
       |> click(button("Read dropped"))
       |> assert_result([{"notes.txt", "text/plain", {:ok, "edited"}}])
+      |> click_with_path("Get size", dropped_path)
+      |> assert_result({:ok, 6})
     end
 
     feature "walking a folder", %{session: session, tmp_dir: tmp_dir} do
@@ -315,7 +320,7 @@ defmodule HologramFeatureTests.FilesTest do
 
   feature "reading a file in a template", %{session: session} do
     message =
-      "can't wait for a promise in the template of #{inspect(TemplatePage)}, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
+      "can't wait for :file.read_file/2 in the template of #{inspect(TemplatePage)}, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
 
     assert_client_error session, MisuseError, message, fn ->
       session

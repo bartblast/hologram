@@ -460,10 +460,13 @@ describe("Scheduler", () => {
 
     const error = new HologramBoxedError(Type.atom("my_reason"));
 
+    const buildEntry = (port, arity) =>
+      Scheduler.portEntry("my_module", "my_port", arity, port);
+
     it("calls the port with as many registers as its arity and returns the promise's term", async () => {
       const port = sinon.spy(async (left, right) => Type.tuple([right, left]));
 
-      const process = spawnWaiting(Scheduler.portEntry(port, 2), [a, b, "x2"]);
+      const process = spawnWaiting(buildEntry(port, 2), [a, b, "x2"]);
       await nextMacrotask();
 
       sinon.assert.calledOnceWithExactly(port, a, b);
@@ -472,7 +475,7 @@ describe("Scheduler", () => {
     });
 
     it("throws the error of a rejected promise to the caller", async () => {
-      const entry = Scheduler.portEntry(() => Promise.reject(error), 0);
+      const entry = buildEntry(() => Promise.reject(error), 0);
       const process = spawnWaiting(buildCaller(entry, buildCatcher()));
 
       await nextMacrotask();
@@ -487,7 +490,7 @@ describe("Scheduler", () => {
       };
 
       const process = Scheduler.spawn(
-        buildCaller(Scheduler.portEntry(port, 0), buildCatcher()),
+        buildCaller(buildEntry(port, 0), buildCatcher()),
         [],
       );
 
@@ -499,7 +502,7 @@ describe("Scheduler", () => {
 
     it("lets two processes wait at once", async () => {
       const deferreds = [buildDeferred(), buildDeferred()];
-      const entry = Scheduler.portEntry((index) => deferreds[index].promise, 1);
+      const entry = buildEntry((index) => deferreds[index].promise, 1);
 
       const first = spawnWaiting(entry, [0]);
       const second = spawnWaiting(entry, [1]);
@@ -520,8 +523,8 @@ describe("Scheduler", () => {
       const port = sinon.spy();
 
       assertCantWait(
-        () => Scheduler.callEntry(Scheduler.portEntry(port, 0), []),
-        "wait for a promise",
+        () => Scheduler.callEntry(buildEntry(port, 0), []),
+        "wait for :my_module.my_port/0",
       );
 
       sinon.assert.notCalled(port);
@@ -532,8 +535,8 @@ describe("Scheduler", () => {
 
       const process = Scheduler.spawn((stack) => {
         assertCantWait(
-          () => Scheduler.callEntry(Scheduler.portEntry(port, 0), []),
-          "wait for a promise",
+          () => Scheduler.callEntry(buildEntry(port, 0), []),
+          "wait for :my_module.my_port/0",
         );
 
         return stack.pop();

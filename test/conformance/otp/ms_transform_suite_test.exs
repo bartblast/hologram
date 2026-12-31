@@ -8,10 +8,10 @@ defmodule Hologram.Conformance.OTP.MsTransformSuiteTest do
     assert_suite_passes({:otp, "ms_transform_SUITE"}, tmp_dir,
       called: [:dbg, :ms_transform],
       failing: [
-        {"write a file, which the client can't do yet (#1532), and past that compile it, and the " <>
+        {"write a file, which the client can't do yet (#3180), and past that compile it, and the " <>
            "client doesn't have the compiler",
          [:no_warnings, :otp_16824, :unused_record, :warnings]},
-        {"write a file, which the client can't do yet (#1532), and past that compile it, and the " <>
+        {"write a file, which the client can't do yet (#3180), and past that compile it, and the " <>
            "client doesn't have the compiler, and load the module's code, which it can't do yet " <>
            "either (#2318)",
          [
