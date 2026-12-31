@@ -9271,6 +9271,10 @@ const Erlang = {
           return Type.atom("running");
         }
 
+        if (process.suspendedBy !== null) {
+          return Type.atom("suspended");
+        }
+
         return Type.atom(
           process.status === "running" ? "waiting" : process.status,
         );
@@ -9540,6 +9544,31 @@ const Erlang = {
     return Type.integerRem(integer1, integer2);
   },
   // End rem/2
+  // Deps: []
+
+  // Start resume_process/1
+  "resume_process/1": (pid) => {
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "resume_process", [pid]);
+
+    if (
+      !Type.isPid(pid) ||
+      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2])
+    ) {
+      raiseBadarg();
+    }
+
+    const scheduler = Interpreter.scheduler();
+    const target = scheduler.lookup(pid);
+
+    // The caller never suspends itself, so its own PID is an error too.
+    if (target === null || !scheduler.unsuspend(scheduler.current(), target)) {
+      raiseBadarg();
+    }
+
+    return Type.boolean(true);
+  },
+  // End resume_process/1
   // Deps: []
 
   // Start round/1

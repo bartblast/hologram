@@ -4092,6 +4092,239 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("suspend_process/2", () => {
+    const suspendProcess = Erlang_Erts_Internal["suspend_process/2"];
+    const asynchronous = Type.atom("asynchronous");
+    const badarg = Type.atom("badarg");
+    const badopt = Type.atom("badopt");
+    const suspended = Type.atom("suspended");
+    const unlessSuspending = Type.atom("unless_suspending");
+
+    const otherCreationPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      0,
+      0,
+      ERTS.nodeTable.clientCreation + 1,
+    ]);
+
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+    const tag = Type.list([Type.atom("t"), Type.float(1.5)]);
+    const tagged = Type.tuple([asynchronous, tag]);
+
+    const badOptions = [
+      Type.atom("abc"),
+      Type.tuple([asynchronous, tag]),
+      Type.list([Type.atom("abc")]),
+      Type.list([Type.integer(1)]),
+      Type.list([Type.tuple([])]),
+      Type.list([Type.tuple([asynchronous])]),
+      Type.list([Type.tuple([asynchronous, tag, tag])]),
+      Type.list([Type.tuple([unlessSuspending, tag])]),
+      Type.list([Type.tuple([Type.atom("abc"), tag])]),
+      Type.list([tagged, Type.atom("abc")]),
+      Type.improperList([asynchronous, unlessSuspending]),
+    ];
+
+    const goodOptions = [
+      [],
+      [asynchronous],
+      [tagged],
+      [unlessSuspending],
+      [unlessSuspending, tagged],
+    ].map((options) => Type.list(options));
+
+    const spawnIdle = () =>
+      Scheduler.spawn(() => Scheduler.pause(() => null), []);
+
+    const takeMessages = () => drainMailbox(Scheduler.current());
+
+    // How many times the caller suspends the process.
+    const suspendCount = (process) =>
+      Scheduler.current().suspending?.get(process) ?? 0;
+
+    function assertResult(pid, options, result, messages = []) {
+      assert.deepStrictEqual(suspendProcess(pid, options), result);
+      assert.deepStrictEqual(takeMessages(), messages);
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("suspends the process once more on each call", () => {
+      const process = spawnIdle();
+
+      assertResult(process.pid, Type.list(), Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 1);
+
+      assertResult(process.pid, Type.list(), Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 2);
+    });
+
+    it("asynchronous option", () => {
+      const process = spawnIdle();
+      const options = Type.list([asynchronous]);
+
+      assertResult(process.pid, options, Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 1);
+    });
+
+    it("asynchronous option with a tag sends the caller a reply", () => {
+      const process = spawnIdle();
+      const reply = Type.tuple([tag, suspended]);
+
+      for (const options of [
+        [tagged],
+        [asynchronous, tagged],
+        [tagged, asynchronous],
+      ]) {
+        assertResult(process.pid, Type.list(options), Type.boolean(true), [
+          reply,
+        ]);
+      }
+
+      assert.strictEqual(suspendCount(process), 3);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+    });
+
+    it("the last tag wins", () => {
+      const options = Type.list([
+        Type.tuple([asynchronous, Type.atom("a")]),
+        Type.tuple([asynchronous, Type.atom("b")]),
+      ]);
+
+      assertResult(spawnIdle().pid, options, Type.boolean(true), [
+        Type.tuple([Type.atom("b"), suspended]),
+      ]);
+    });
+
+    it("unless_suspending option, process that the caller doesn't suspend", () => {
+      const process = spawnIdle();
+      Scheduler.suspend(spawnIdle(), process);
+
+      const options = Type.list([unlessSuspending]);
+
+      assertResult(process.pid, options, Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 1);
+    });
+
+    it("unless_suspending option, process that the caller suspends", () => {
+      const process = spawnIdle();
+      suspendProcess(process.pid, Type.list());
+
+      assertResult(
+        process.pid,
+        Type.list([unlessSuspending]),
+        Type.boolean(false),
+      );
+
+      assertResult(
+        process.pid,
+        Type.list([unlessSuspending, tagged]),
+        Type.boolean(false),
+        [Type.tuple([tag, suspended])],
+      );
+
+      assert.strictEqual(suspendCount(process), 1);
+    });
+
+    it("process that has ended", () => {
+      const pid = deadPid();
+
+      assertResult(pid, Type.list(), badarg);
+      assertResult(pid, Type.list([unlessSuspending]), badarg);
+      assertResult(pid, Type.list([asynchronous]), Type.boolean(true));
+
+      for (const options of [[tagged], [unlessSuspending, tagged]]) {
+        assertResult(pid, Type.list(options), Type.boolean(true), [
+          Type.tuple([tag, badarg]),
+        ]);
+      }
+
+      assert.isNull(Scheduler.current().suspending);
+    });
+
+    it("bad options", () => {
+      const process = spawnIdle();
+
+      for (const options of badOptions) {
+        assertResult(process.pid, options, badopt);
+        assertResult(deadPid(), options, badopt);
+      }
+
+      assert.strictEqual(suspendCount(process), 0);
+    });
+
+    it("PID of the caller", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(ERTS.INIT_PID, options, badarg);
+      }
+
+      let isReached = false;
+
+      Scheduler.spawn(() => {
+        for (const options of [...goodOptions, ...badOptions]) {
+          assertResult(Scheduler.current().pid, options, badarg);
+        }
+
+        isReached = true;
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.isTrue(isReached);
+    });
+
+    it("process of the client's node from another creation", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(otherCreationPid, options, badarg);
+      }
+    });
+
+    it("process of another node", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(remotePid, options, badarg);
+      }
+    });
+
+    it("not a PID", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(Type.atom("a"), options, badarg);
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
+      const pid = spawnIdle().pid;
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => suspendProcess(pid, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+
+      assert.deepStrictEqual(
+        suspendProcess(ERTS.INIT_PID, Type.list()),
+        badarg,
+      );
+      assert.deepStrictEqual(suspendProcess(pid, Type.atom("abc")), badopt);
+    });
+  });
+
   describe("term_type/1", () => {
     const assertTermType = (term, expected) =>
       assert.deepStrictEqual(

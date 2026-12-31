@@ -69,6 +69,7 @@ const Erlang_Erl_Erts_Errors = {
       not_string: "not a list of characters",
       not_tuple: "not a tuple",
       range: "out of range",
+      self_not_allowed: "the pid refers to the current process",
     };
 
     return Type.bitstring(texts[fragment] ?? fragment);
@@ -359,13 +360,16 @@ const Erlang_Erl_Erts_Errors = {
       return isLocal(term) ? localError : "not_local_pid";
     };
 
-    // Mirrors OTP's must_be_local_pid/1, which compares only the node names.
-    const mustBePidOfOwnNode = (term) => {
+    // Mirrors OTP's must_be_local_pid/1,2, which compare only the node names. localError is the error
+    // for a PID of the client's node.
+    const mustBePidOfOwnNode = (term, localError = "") => {
       if (!Type.isPid(term)) {
         return "not_pid";
       }
 
-      return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+      return term.node === ERTS.nodeTable.CLIENT_NODE
+        ? localError
+        : "not_local_pid";
     };
 
     const mustBePid = (term) => (Type.isPid(term) ? "" : "not_pid");
@@ -1391,6 +1395,16 @@ const Erlang_Erl_Erts_Errors = {
           : errors;
       }
 
+      case "resume_process":
+        return args?.length === 1
+          ? [
+              mustBePidOfOwnNode(
+                args[0],
+                "process is not suspended or is not alive",
+              ),
+            ]
+          : [];
+
       case "send":
         if (args?.length !== 2 && args?.length !== 3) {
           return [];
@@ -1558,6 +1572,20 @@ const Erlang_Erl_Erts_Errors = {
           : [];
       }
 
+      case "suspend_process": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        if (args.length === 2 && isCause("badopt")) {
+          return [mustBePidOfOwnNode(args[0]), mustBeOptionList(args[1])];
+        }
+
+        return Interpreter.isStrictlyEqual(args[0], Erlang["self/0"]())
+          ? ["self_not_allowed"]
+          : [mustBePidOfOwnNode(args[0], "dead_process")];
+      }
+
       case "system_flag":
         if (args?.length !== 2) {
           return [];
@@ -1662,7 +1690,7 @@ const Erlang_Erl_Erts_Errors = {
     }
   },
   // End _format_erlang_error/3
-  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_node_info_opts/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang._select_nodes/1, :erlang.md5_init/0]
+  // Deps: [:erl_stdlib_errors._is_iodata/1, :erlang._is_valid_node_info_opts/1, :erlang._is_valid_time_unit/1, :erlang._parse_datetime/2, :erlang._select_nodes/1, :erlang.md5_init/0, :erlang.self/0]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in
