@@ -22166,6 +22166,132 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("receiveMarkerBind()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("binds the marker to the reference", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      const marker = Interpreter.receiveMarkerReserve();
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      Interpreter.receiveMarkerBind(marker, ref);
+
+      assert.strictEqual(marker.ref, ref);
+    });
+
+    it("does nothing for null", () => {
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
+    });
+
+    it("does nothing without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
+    });
+  });
+
+  describe("receiveMarkerClear()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("drops the marker of the reference", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      Interpreter.receiveMarkerBind(Interpreter.receiveMarkerReserve(), ref);
+
+      Interpreter.receiveMarkerClear(ref);
+      Interpreter.receiveMarkerUse(ref);
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("does nothing without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerClear(ref));
+    });
+  });
+
+  describe("receiveMarkerReserve()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns a marker that isn't bound", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+
+      assert.isNull(Interpreter.receiveMarkerReserve().ref);
+    });
+
+    it("returns null when the mailbox is empty", () => {
+      assert.isNull(Interpreter.receiveMarkerReserve());
+    });
+
+    it("returns null without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.isNull(Interpreter.receiveMarkerReserve());
+    });
+  });
+
+  describe("receiveMarkerUse()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("makes the receive start after the messages older than the reference", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      Interpreter.receiveMarkerBind(Interpreter.receiveMarkerReserve(), ref);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      Interpreter.receiveMarkerUse(ref);
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+
+    it("does nothing without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerUse(ref));
+    });
+  });
+
   describe("receiveNext()", () => {
     beforeEach(() => {
       ERTS.scheduler = Scheduler;

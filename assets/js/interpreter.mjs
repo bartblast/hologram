@@ -2106,6 +2106,32 @@ export default class Interpreter {
     throw error;
   }
 
+  // For compiled receive: ties the marker that receiveMarkerReserve() gave to the reference made after
+  // it (the recv_marker_bind instruction).
+  //
+  // Unlike the other receive functions, the marker ones do nothing in a build without the scheduler,
+  // since a function can make a reference there and return without reaching its receive.
+  static receiveMarkerBind(marker, ref) {
+    ERTS.scheduler?.bindMarker(marker, ref);
+  }
+
+  // For compiled receive: drops the marker of the reference (the recv_marker_clear instruction).
+  static receiveMarkerClear(ref) {
+    ERTS.scheduler?.clearMarker(ref);
+  }
+
+  // For compiled receive: marks the end of the mailbox before a reference is made (the
+  // recv_marker_reserve instruction). Returns the marker, or null when there's nothing to skip.
+  static receiveMarkerReserve() {
+    return ERTS.scheduler?.reserveMarker() ?? null;
+  }
+
+  // For compiled receive: makes the receive skip the messages older than the reference (the
+  // recv_marker_use instruction).
+  static receiveMarkerUse(ref) {
+    ERTS.scheduler?.useMarker(ref);
+  }
+
   // For compiled receive: moves on to the next message (the loop_rec_end instruction).
   static receiveNext() {
     Interpreter.scheduler().nextMessage();
