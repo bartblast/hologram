@@ -1809,6 +1809,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
+            {{IO, :warn, 1}, "warn1"},
+            {{IO, :warn, 2}, "warn2"},
+            {{IO, :warn_once, 3}, "warnOnce"},
             {{Task, :await, 1}, "awaitTask"}
           ] do
         {module, name, arity} = mfa
@@ -1841,6 +1844,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
+            {{IO, :warn, 1}, "warn1"},
+            {{IO, :warn, 2}, "warn2"},
+            {{IO, :warn_once, 3}, "warnOnce"},
             {{String, :replace, 3}, "replaceString"},
             {{Task, :await, 1}, "awaitTask"}
           ],
@@ -1884,6 +1890,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext, 3, {:extfunc, IO, :inspect, 3}},
             {:call_ext_only, 3, {:extfunc, IO, :inspect, 3}},
+            {:call_ext, 2, {:extfunc, IO, :warn, 2}},
+            {:call_ext_only, 2, {:extfunc, IO, :warn, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},

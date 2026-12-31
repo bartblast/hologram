@@ -9,9 +9,9 @@ import Type from "../type.mjs";
 import WaitingCall from "../erts/waiting_call.mjs";
 
 // Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page.
-// The scheduler's entry blocks of the inspect functions give them one more argument, canWait. When it's
-// true, they return a WaitingCall (erts/waiting_call.mjs) in place of the result for an output device
-// that they have to wait for. Without it they ask the device with a plain call.
+// The scheduler's entry blocks of these functions give them one more argument, canWait. When it's true,
+// they return a WaitingCall (erts/waiting_call.mjs) in place of the result for an output device that
+// they have to wait for, or for the message function of warn_once/3. Without it they make a plain call.
 const Elixir_IO = {
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
   "inspect/1": (term, canWait) => {
@@ -33,11 +33,11 @@ const Elixir_IO = {
   },
 
   // Deps: [IO.warn/2]
-  "warn/1": (message) => {
+  "warn/1": (message, canWait) => {
     // The first two entries are the ones of Process.info/2 and of this function.
     const stacktrace = Type.listToArray(currentStacktrace()).slice(2);
 
-    return Elixir_IO["warn/2"](message, Type.list(stacktrace));
+    return Elixir_IO["warn/2"](message, Type.list(stacktrace), canWait);
   },
 
   // Prints the message and where it's from as a warning of the console, or collects them inside
@@ -48,14 +48,14 @@ const Elixir_IO = {
   // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
   // that function.
   // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, :unicode.characters_to_binary/2]
-  "warn/2": (message, stacktraceInfo) => {
+  "warn/2": (message, stacktraceInfo, canWait) => {
     if (isEnv(stacktraceInfo)) {
       const envValue = (key) =>
         Erlang_Maps["get/2"](Type.atom(key), stacktraceInfo);
 
       const line = envValue("line");
 
-      return warnAtLocation(message, line, line, envValue);
+      return warnAtLocation(message, line, line, envValue, canWait);
     }
 
     const isListStartingWithTuple = (size) =>
@@ -67,7 +67,7 @@ const Elixir_IO = {
         Stacktrace.locationValue(stacktraceInfo, key);
 
       if (Type.isFalsy(keywordValue("file"))) {
-        return Elixir_IO["warn/2"](message, Type.list());
+        return Elixir_IO["warn/2"](message, Type.list(), canWait);
       }
 
       const line = keywordValue("line");
@@ -78,7 +78,7 @@ const Elixir_IO = {
           ? line
           : Type.tuple([line, column]);
 
-      return warnAtLocation(message, position, line, keywordValue);
+      return warnAtLocation(message, position, line, keywordValue, canWait);
     }
 
     if (Type.isEmptyList(stacktraceInfo) || isListStartingWithTuple(4)) {
@@ -87,6 +87,7 @@ const Elixir_IO = {
         Type.nil(),
         toChardata(message),
         stacktraceInfo,
+        canWait,
       );
     }
 
@@ -97,7 +98,7 @@ const Elixir_IO = {
   },
 
   // Deps: [IO.warn/2]
-  "warn_once/3": (key, messageFun, stacktraceDropLevels) => {
+  "warn_once/3": (key, messageFun, stacktraceDropLevels, canWait) => {
     const stacktrace = dropStacktraceLevels(
       currentStacktrace(),
       stacktraceDropLevels,
@@ -107,10 +108,21 @@ const Elixir_IO = {
       return Type.atom("ok");
     }
 
-    return Elixir_IO["warn/2"](
-      Interpreter.callAnonymousFunctionSync(messageFun, [], "IO.warn_once/3"),
-      stacktrace,
-    );
+    const warnWith = (message) =>
+      Elixir_IO["warn/2"](message, stacktrace, canWait);
+
+    return canWait
+      ? new WaitingCall(
+          (scheduler) => scheduler.callFun(messageFun, []),
+          warnWith,
+        )
+      : warnWith(
+          Interpreter.callAnonymousFunctionSync(
+            messageFun,
+            [],
+            "IO.warn_once/3",
+          ),
+        );
   },
 };
 
@@ -177,7 +189,7 @@ function dropStacktraceLevels(stacktrace, levels) {
 // warning is added to the diagnostics, and printed only when log is true.
 // The text shows the file and the line as the stacktrace has them, so the position, which can have a
 // column too, is only in the diagnostic.
-function emitWarning(position, file, chardata, stacktrace) {
+function emitWarning(position, file, chardata, stacktrace, canWait) {
   // Gives a tuple for chardata with an invalid part.
   const message = Erlang_Unicode["characters_to_binary/2"](
     chardata,
@@ -188,8 +200,9 @@ function emitWarning(position, file, chardata, stacktrace) {
   const collector = ERTS.processDictionary.get(collectorKey);
 
   if (collector === undefined) {
-    printWarning(file, message, stacktrace);
-    return Type.atom("ok");
+    return printWarning(file, message, stacktrace, canWait, () =>
+      Type.atom("ok"),
+    );
   }
 
   const [diagnostics, log] = Type.tupleToArray(collector);
@@ -198,27 +211,29 @@ function emitWarning(position, file, chardata, stacktrace) {
     Interpreter.raiseCaseClauseError(collector);
   }
 
+  const collect = () => {
+    const diagnostic = Type.map([
+      [Type.atom("severity"), Type.atom("warning")],
+      [Type.atom("source"), file],
+      [Type.atom("file"), file],
+      [Type.atom("position"), position],
+      [Type.atom("message"), message],
+      [Type.atom("stacktrace"), stacktrace],
+      [Type.atom("span"), Type.nil()],
+    ]);
+
+    ERTS.processDictionary.put(
+      collectorKey,
+      Type.tuple([Type.cons(diagnostic, diagnostics), log]),
+    );
+
+    return Type.atom("ok");
+  };
+
   // A warning that can't be printed isn't kept.
-  if (Type.isTrue(log)) {
-    printWarning(file, message, stacktrace);
-  }
-
-  const diagnostic = Type.map([
-    [Type.atom("severity"), Type.atom("warning")],
-    [Type.atom("source"), file],
-    [Type.atom("file"), file],
-    [Type.atom("position"), position],
-    [Type.atom("message"), message],
-    [Type.atom("stacktrace"), stacktrace],
-    [Type.atom("span"), Type.nil()],
-  ]);
-
-  ERTS.processDictionary.put(
-    collectorKey,
-    Type.tuple([Type.cons(diagnostic, diagnostics), log]),
-  );
-
-  return Type.atom("ok");
+  return Type.isTrue(log)
+    ? printWarning(file, message, stacktrace, canWait, collect)
+    : collect();
 }
 
 // Based on: String.to_charlist/1 of Path.relative_to_cwd/1
@@ -372,7 +387,8 @@ function mapDevice(device) {
 // Based on: :elixir_errors.print_diagnostic/2
 // The console marks a warning itself, so the text for it has no "warning: " and no line breaks at the
 // end.
-function printWarning(file, message, stacktrace) {
+// Returns what putChars() does.
+function printWarning(file, message, stacktrace, canWait, finish) {
   const locationEntry = Type.isNil(file)
     ? null
     : Stacktrace.formatEntry(Type.listHead(stacktrace));
@@ -398,11 +414,11 @@ function printWarning(file, message, stacktrace) {
     Interpreter.isStrictlyEqual(pid, ERTS.standardDevices.standardErrorPid)
   ) {
     ERTS.standardDevices.warn([text, ...entries].join("\n  "));
-    return;
+    return finish();
   }
 
   // The same nesting as on the BEAM, since an error carries it.
-  putChars(
+  return putChars(
     device,
     Type.list([
       Type.bitstring(`warning: ${text}`),
@@ -414,8 +430,8 @@ function printWarning(file, message, stacktrace) {
       Type.integer(10),
       Type.integer(10),
     ]),
-    false,
-    () => undefined,
+    canWait,
+    finish,
   );
 }
 
@@ -519,7 +535,7 @@ function toChardata(term) {
 }
 
 // Warns with the place that value() gives for :module, :function and :file.
-function warnAtLocation(message, position, line, value) {
+function warnAtLocation(message, position, line, value, canWait) {
   const file = value("file");
   const chardata = toChardata(message);
 
@@ -530,7 +546,7 @@ function warnAtLocation(message, position, line, value) {
     line,
   );
 
-  return emitWarning(position, file, chardata, stacktrace);
+  return emitWarning(position, file, chardata, stacktrace, canWait);
 }
 
 export default Elixir_IO;

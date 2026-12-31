@@ -890,6 +890,191 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "a hand port that prints a warning to an app's process" do
+    @describetag :tmp_dir
+
+    @warnings_module :pausable_execution_test_warnings
+
+    # Each function of IO with its args, where K is the key of the warning.
+    @warning_calls [
+      {1, "warn", ~s'<<"my warning">>'},
+      {2, "warn", ~s'<<"my warning">>, [{file, <<"lib/my_module.ex">>}, {line, 7}]'},
+      {3, "warn_once", ~s'K, fun() -> <<"my warning">> end, 2'}
+    ]
+
+    @warning_forms Enum.map_join(@warning_calls, ";\n", fn {arity, name, args} ->
+                     """
+                     warn(#{arity}, direct, K) -> R = 'Elixir.IO':#{name}(#{args}), {R, K};
+                     warn(#{arity}, tail, K) -> 'Elixir.IO':#{name}(#{args});
+                     warn(#{arity}, apply, K) -> R = apply(id('Elixir.IO'), #{name}, [#{args}]), {R, K};
+                     warn(#{arity}, apply_tail, K) -> apply(id('Elixir.IO'), #{name}, [#{args}]);
+                     warn(#{arity}, capture, K) -> F = id(fun 'Elixir.IO':#{name}/#{arity}), R = F(#{args}), {R, K};
+                     warn(#{arity}, capture_tail, K) -> F = id(fun 'Elixir.IO':#{name}/#{arity}), F(#{args})\
+                     """
+                   end)
+
+    # The process that has the name standard_error keeps the requests it gets.
+    @warnings_source """
+    -module(pausable_execution_test_warnings).
+    -export([forms/3, frames/3, message/2]).
+
+    forms(Arity, Form, K) -> printed(fun() -> R = warn(Arity, Form, K), {R} end).
+
+    frames(Arity, Form, K) ->
+      printed(fun() -> R = warn(Arity, Form, K), {R, bytecode_runner_js:frames()} end).
+
+    message(Kind, K) ->
+      printed(fun() ->
+        try 'Elixir.IO':warn_once(K, message_fun(Kind), 2) of R -> {R, K}
+        catch C:E -> {C, E, K}
+        end
+      end).
+
+    message_fun(waits) -> fun() -> wait(), <<"my warning">> end;
+    message_fun(raises) -> fun() -> wait(), error(my_error) end;
+    message_fun(not_a_function) -> id(abc);
+    message_fun(wrong_arity) -> fun(X) -> X end.
+
+    wait() -> self() ! go, erlang:yield(), receive go -> ok end.
+
+    #{@warning_forms}.
+
+    printed(F) ->
+      Device = whereis(standard_error),
+      D = spawn(fun() -> device([]) end),
+      unregister(standard_error),
+      register(standard_error, D),
+      R = try F() after unregister(standard_error), register(standard_error, Device) end,
+      D ! {requests, self()},
+      receive {requests, D, Requests} -> {R, Requests} end.
+
+    device(Requests) ->
+      receive
+        {io_request, From, Ref, Request} ->
+          erlang:yield(),
+          From ! {io_reply, Ref, ok},
+          device([Request | Requests]);
+        {requests, From} -> From ! {requests, self(), lists:reverse(Requests)}
+      end.
+
+    id(X) -> X.
+    """
+
+    defp warnings_opts(extra_opts) do
+      enable_pausable_execution()
+      hand_port_opts([:erlang, :io, :lists, :unicode], [], extra_opts)
+    end
+
+    # The key stays in the VM's table, so each call needs one of its own.
+    defp warning_key, do: {__MODULE__, System.unique_integer()}
+
+    defp simplify_warnings(results) do
+      for {:ok, {result, requests}} <- results do
+        {result, Enum.map(requests, &simplify_warning/1)}
+      end
+    end
+
+    # Leaves out the color codes, which the text has when the tests run in a terminal, and turns the
+    # stacktrace into the test module's functions it starts with. The entries after them are the test
+    # runner's, and the app, the file and the line of an entry differ.
+    defp simplify_warning({:put_chars, :unicode, text}) do
+      [message | entries] =
+        text
+        |> String.replace(~r/\e\[\d+m/, "")
+        |> String.trim_trailing()
+        |> String.split("\n  ")
+
+      functions =
+        entries
+        |> Enum.map(&Regex.run(~r/:#{@warnings_module}\.\S+/, &1))
+        |> Enum.take_while(& &1)
+        |> List.flatten()
+
+      {message, functions}
+    end
+
+    # Without client stacktraces the warnings have none either.
+    defp assert_warns_like_beam(calls, tmp_dir) do
+      binary = compile_erlang(@warnings_source)
+
+      expected =
+        binary
+        |> run_beam(calls)
+        |> simplify_warnings()
+
+      assert length(expected) == length(calls)
+
+      without_stacktraces =
+        for {result, warnings} <- expected do
+          {result, Enum.map(warnings, fn {message, _functions} -> {message, []} end)}
+        end
+
+      for {stacktraces?, expected_results} <- [{true, expected}, {false, without_stacktraces}] do
+        results = run_js(binary, calls, tmp_dir, warnings_opts(stacktraces: stacktraces?))
+        assert simplify_warnings(results) == expected_results
+      end
+
+      expected
+    end
+
+    test "IO.warn/1,2 and IO.warn_once/3, however they're called", %{tmp_dir: tmp_dir} do
+      calls = for arity <- 1..3, form <- @forms, do: {:forms, [arity, form, warning_key()]}
+      expected = assert_warns_like_beam(calls, tmp_dir)
+
+      assert {{{:ok, _key}},
+              [{"warning: my warning", [":pausable_execution_test_warnings.warn/3" | _callers]}]} =
+               hd(expected)
+
+      for {_result, warnings} <- expected, do: assert([_warning] = warnings)
+    end
+
+    test "a message function that waits, raises after a wait or isn't one", %{tmp_dir: tmp_dir} do
+      calls =
+        for kind <- [:waits, :raises, :not_a_function, :wrong_arity],
+            do: {:message, [kind, warning_key()]}
+
+      # The error of the wrong arity holds the function, which isn't the same term on the client.
+      {same_calls, [arity_call]} = Enum.split(calls, 3)
+
+      assert [
+               {{:ok, _key1}, [{"warning: my warning", _functions}]},
+               {{:error, :my_error, _key2}, []},
+               {{:error, {:badfun, :abc}, _key3}, []}
+             ] = assert_warns_like_beam(same_calls, tmp_dir)
+
+      binary = compile_erlang(@warnings_source)
+
+      for results <- [
+            run_beam(binary, [arity_call]),
+            run_js(binary, [arity_call], tmp_dir, warnings_opts(stacktraces: true))
+          ] do
+        assert [{:ok, {{:error, {:badarity, {_fun, []}}, _key}, []}}] = results
+      end
+    end
+
+    # Like the test of IO.inspect/1,2,3 above.
+    test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@warnings_source)
+
+      calls =
+        for arity <- 1..3, form <- [:direct, :tail], do: {:frames, [arity, form, warning_key()]}
+
+      [caller_results, wait_results] =
+        for module <- [@warnings_module, :IO] do
+          setup_js = ported_functions_js() <> frames_js(module)
+          run_js(binary, calls, tmp_dir, warnings_opts(setup_js: setup_js, stacktraces: true))
+        end
+
+      for result <- caller_results do
+        assert {:ok, {{_result, [_fun_frame, printed: _line]}, _requests}} = result
+      end
+
+      for result <- wait_results do
+        assert {:ok, {{_result, []}, _requests}} = result
+      end
+    end
+  end
+
   # Only on the client, since the BEAM has no JS promises. Each function starts its own task, so the
   # promise is still pending at the await. What a function returns besides the awaited value shows that
   # it kept its variables. In made_fun/1 only the fun awaits, not awaiter/1, which makes it.

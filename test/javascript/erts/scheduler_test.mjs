@@ -4532,15 +4532,18 @@ describe("Scheduler", () => {
     });
   });
 
-  describe("inspect1(), inspect2() and inspect3()", () => {
+  describe("the entry blocks of the IO functions", () => {
     const term = Type.atom("my_term");
     const device = Type.atom("my_device");
     const opts = Type.keywordList();
 
     const blocks = [
-      ["inspect1", [term]],
-      ["inspect2", [term, opts]],
-      ["inspect3", [device, term, opts]],
+      ["inspect1", "inspect", [term], "IO.inspect/3"],
+      ["inspect2", "inspect", [term, opts], "IO.inspect/3"],
+      ["inspect3", "inspect", [device, term, opts], "IO.inspect/3"],
+      ["warn1", "warn", [term], "IO.warn/2"],
+      ["warn2", "warn", [term, opts], "IO.warn/2"],
+      ["warnOnce", "warn_once", [term, term, term], "IO.warn_once/3"],
     ];
 
     let originalModule;
@@ -4583,14 +4586,14 @@ describe("Scheduler", () => {
         );
       }, finish);
 
-    for (const [blockName, args] of blocks) {
-      const key = `inspect/${args.length}`;
+    for (const [blockName, functionName, args, waitFrame] of blocks) {
+      const key = `${functionName}/${args.length}`;
 
       it(`${blockName} is the entry block of IO.${key}`, () => {
         assert.strictEqual(
           Scheduler.applyEntry(
             Type.alias("IO"),
-            Type.atom("inspect"),
+            Type.atom(functionName),
             Type.list(args),
           ),
           Scheduler[blockName],
@@ -4640,7 +4643,7 @@ describe("Scheduler", () => {
         });
 
         sinon.assert.calledOnceWithExactly(finish, Type.integer(1));
-        assert.deepStrictEqual(frames, Array(3).fill(["IO.inspect/3"]));
+        assert.deepStrictEqual(frames, Array(3).fill([waitFrame]));
         assert.deepStrictEqual(CallStack.frames(), []);
       });
     }

@@ -94,9 +94,10 @@ import WaitingCall from "./waiting_call.mjs";
 // 11. String.replace/3, elixir_erl_pass:no_parens_remote/2 and file:format_error/1 are ported by hand
 //    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
 //    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
-//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3 can wait for
-//    an output device of the app's own. Their entry blocks, Scheduler.inspect1, inspect2 and
-//    inspect3, run the port itself, with one more argument that tells it whether it can wait. The
+//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3, IO.warn/1,2
+//    and IO.warn_once/3 can wait for an output device of the app's own, and the last one for its
+//    message function too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2
+//    and warnOnce, run the port itself, with one more argument that tells it whether it can wait. The
 //    port then returns its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait
 //    for, which the block makes as a block. All of these are used like the ones in 10, but on the
 //    BEAM they aren't implemented in C, so a tail call of one drops the caller's frame first, as in 8.
@@ -313,6 +314,13 @@ const INSPECT_FRAME = {
   hidden: false,
   site: 0,
 };
+
+// The call stack frame of Scheduler.warn1 and warn2 while they wait. On the BEAM IO.warn/1 tail calls
+// IO.warn/2, so it's the one of both.
+const WARN_FRAME = {...INSPECT_FRAME, function: "warn", arityOrArgs: 2};
+
+// The call stack frame of Scheduler.warnOnce while it waits.
+const WARN_ONCE_FRAME = {...INSPECT_FRAME, function: "warn_once"};
 
 // The call stack frame of Scheduler.noParensRemote.
 const NO_PARENS_REMOTE_FRAME = {
@@ -1038,6 +1046,15 @@ function schedulerEntry(moduleText, key) {
         case "inspect/3":
           return Scheduler.inspect3;
 
+        case "warn/1":
+          return Scheduler.warn1;
+
+        case "warn/2":
+          return Scheduler.warn2;
+
+        case "warn_once/3":
+          return Scheduler.warnOnce;
+
         default:
           return null;
       }
@@ -1442,6 +1459,12 @@ export default class Scheduler {
   static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
 
   static state = state;
+
+  // The entry blocks of IO.warn/1,2 and IO.warn_once/3, which can wait for an output device of the
+  // app's own. The last one can wait for its message function too.
+  static warn1 = waitingPortEntry("warn/1", 1, WARN_FRAME);
+  static warn2 = waitingPortEntry("warn/2", 2, WARN_FRAME);
+  static warnOnce = waitingPortEntry("warn_once/3", 3, WARN_ONCE_FRAME);
 
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
