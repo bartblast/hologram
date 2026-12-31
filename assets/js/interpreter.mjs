@@ -1450,8 +1450,36 @@ export default class Interpreter {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }
 
-  // Keyword.get/3 with its errors, which accessKeywordListElement() doesn't raise. The key and the
-  // default value are boxed.
+  // Based on: Keyword.delete_key/2
+  // Returns the keywords without the pairs with the key. The caller is the one that
+  // raiseFunctionClauseError() takes.
+  static keywordDeleteKey(keywords, key, caller) {
+    const result = [];
+    let rest = keywords;
+
+    while (!Type.isEmptyList(rest)) {
+      const item = Type.isList(rest) ? Type.listHead(rest) : null;
+
+      if (item === null || !Type.isTupleOfSize(item, 2)) {
+        Interpreter.raiseFunctionClauseError(
+          "Keyword",
+          "delete_key",
+          2,
+          [rest, key],
+          caller,
+        );
+      }
+
+      if (Type.tupleGet(item, 0) !== key) result.push(item);
+
+      rest = Type.listTail(rest);
+    }
+
+    return Type.list(result);
+  }
+
+  // Keyword.get/3 with its errors, which accessKeywordListElement() doesn't raise. The key is boxed,
+  // and so is the default value, except for a null that tells a missing key from a nil value.
   // Deps: [:lists.keyfind/3]
   static keywordGet(keywords, key, defaultValue) {
     if (!Type.isList(keywords) || !Type.isAtom(key)) {

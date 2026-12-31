@@ -19,6 +19,7 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -61,6 +62,23 @@ describe("Elixir_IO", () => {
         Type.integer(10),
         Type.integer(10),
       ]),
+    );
+  };
+
+  // Checks that the WaitingCall calls String.Chars.to_string/1 with the term.
+  const assertToStringCall = (waitingCall, term) => {
+    assert.instanceOf(waitingCall, WaitingCall);
+
+    const entered = {};
+    const scheduler = {apply: sinon.stub().returns(entered)};
+
+    assert.strictEqual(waitingCall.enter(scheduler), entered);
+
+    sinon.assert.calledOnceWithExactly(
+      scheduler.apply,
+      Type.alias("String.Chars"),
+      Type.atom("to_string"),
+      Type.list([term]),
     );
   };
 
@@ -313,6 +331,70 @@ describe("Elixir_IO", () => {
       });
     });
 
+    describe("options that aren't a keyword list", () => {
+      const labelKey = Type.atom("label");
+      const bad = Type.atom("bad");
+      const triple = Type.tuple([labelKey, Type.integer(1), Type.integer(2)]);
+
+      const assertInspectError = (opts, type, message) => {
+        assertBoxedError(
+          () => inspect(Type.atom("stdio"), Type.integer(1), opts),
+          type,
+          message,
+        );
+
+        sinon.assert.notCalled(consoleLogStub);
+      };
+
+      // A tuple has no String.Chars implementation, so turning it into text would raise another error.
+      for (const [name, label] of [
+        ["string", Type.bitstring("abc")],
+        ["nil", Type.nil()],
+        ["without a String.Chars implementation", Type.tuple()],
+      ]) {
+        it(`label: ${name}`, () => {
+          const pair = Type.tuple([labelKey, label]);
+
+          for (const [opts, rest] of [
+            [Type.list([pair, bad]), Type.list([bad])],
+            [Type.list([bad, pair]), Type.list([bad, pair])],
+            [Type.list([pair, triple]), Type.list([triple])],
+            [Type.improperList([pair, bad]), bad],
+          ]) {
+            assertInspectError(
+              opts,
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg("Keyword.delete_key/2", [
+                rest,
+                labelKey,
+              ]),
+            );
+          }
+        });
+      }
+
+      it("label that isn't in a pair", () => {
+        for (const [tuple, text] of [
+          [triple, "{:label, 1, 2}"],
+          [Type.tuple([labelKey]), "{:label}"],
+        ]) {
+          assertInspectError(
+            Type.list([tuple, bad]),
+            "CaseClauseError",
+            `no case clause matching:\n\n    ${text}\n`,
+          );
+        }
+      });
+
+      it("no label", () => {
+        assertInspectError(
+          Type.list([bad]),
+          "FunctionClauseError",
+          "no function clause matching in anonymous fn/2 in Kernel.struct/2",
+        );
+      });
+    });
+
     describe("width", () => {
       const inspectWith = (term, opts) =>
         inspect(
@@ -426,6 +508,110 @@ describe("Elixir_IO", () => {
       const chardata = Type.list([line, Type.integer(10)]);
 
       sinon.assert.calledOnceWithExactly(putChars, device, chardata);
+    });
+
+    // Client-only, with no Elixir consistency twin - the server always has :io.put_chars/2.
+    it("raises UndefinedFunctionError when the bundle doesn't have :io.put_chars/2", () => {
+      const device = Type.atom("my_device");
+
+      const message =
+        "function :io.put_chars/2 is undefined (module :io is not available)";
+
+      const ioModule = globalThis.Erlang_Io;
+      delete globalThis.Erlang_Io;
+
+      try {
+        assertBoxedError(
+          () => inspect(device, Type.integer(1), Type.keywordList()),
+          "UndefinedFunctionError",
+          message,
+        );
+
+        const waitingCall = inspect(
+          device,
+          Type.integer(1),
+          Type.keywordList(),
+          true,
+        );
+
+        assertBoxedError(
+          () => waitingCall.enter(Scheduler),
+          "UndefinedFunctionError",
+          message,
+        );
+      } finally {
+        globalThis.Erlang_Io = ioModule;
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns a WaitingCall for a device that isn't the browser's own when it can wait", () => {
+      const device = Type.atom("my_device");
+      const term = Type.integer(1);
+      const waitingCall = inspect(device, term, Type.keywordList(), true);
+
+      assert.instanceOf(waitingCall, WaitingCall);
+
+      const entered = {};
+      const scheduler = {apply: sinon.stub().returns(entered)};
+
+      assert.strictEqual(waitingCall.enter(scheduler), entered);
+
+      const line = Type.list([Type.list(), Type.bitstring("1")]);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduler.apply,
+        Type.atom("io"),
+        Type.atom("put_chars"),
+        Type.list([device, Type.list([line, Type.integer(10)])]),
+      );
+
+      assert.strictEqual(waitingCall.finish(Type.atom("ok")), term);
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns a WaitingCall for a label that isn't chardata when it can wait", () => {
+      const term = Type.integer(1);
+      const label = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyStruct")],
+      ]);
+      const opts = Type.keywordList([[Type.atom("label"), label]]);
+      const waitingCall = inspect(Type.atom("stdio"), term, opts, true);
+
+      assertToStringCall(waitingCall, label);
+      sinon.assert.notCalled(consoleLogStub);
+
+      assert.strictEqual(waitingCall.finish(Type.bitstring("my label")), term);
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "my label: 1");
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns the term for a label that is chardata when it can wait", () => {
+      const term = Type.integer(1);
+
+      for (const label of [
+        Type.bitstring("my label"),
+        Type.charlist("my label"),
+      ]) {
+        const opts = Type.keywordList([[Type.atom("label"), label]]);
+
+        assert.strictEqual(inspect(Type.atom("stdio"), term, opts, true), term);
+      }
+
+      sinon.assert.calledTwice(consoleLogStub);
+      sinon.assert.alwaysCalledWithExactly(consoleLogStub, "my label: 1");
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns the term for one of the browser's own devices when it can wait", () => {
+      const term = Type.integer(1);
+
+      assert.strictEqual(
+        inspect(Type.atom("stdio"), term, Type.keywordList(), true),
+        term,
+      );
+
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "1");
     });
 
     // Client-only: on the BEAM it would take the name from the test VM's own device.
@@ -766,6 +952,70 @@ describe("Elixir_IO", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
       );
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns a WaitingCall for a message that isn't chardata when it can wait", () => {
+      const message = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyStruct")],
+      ]);
+
+      const location = Type.keywordList([
+        [Type.atom("file"), Type.bitstring("lib/my_module.ex")],
+        [Type.atom("line"), Type.integer(7)],
+      ]);
+
+      for (const stacktraceInfo of [Type.list(), location]) {
+        const waitingCall = warn(message, stacktraceInfo, true);
+
+        assertToStringCall(waitingCall, message);
+        sinon.assert.notCalled(consoleWarnStub);
+
+        assert.deepStrictEqual(
+          waitingCall.finish(Type.bitstring("my warning")),
+          Type.atom("ok"),
+        );
+
+        sinon.assert.calledOnceWithMatch(consoleWarnStub, /^my warning/);
+        consoleWarnStub.resetHistory();
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("makes the text of the message before the stacktrace of the location when it can wait", () => {
+      const invalidFunction = Type.atom("abc");
+
+      const location = Type.keywordList([
+        [Type.atom("file"), Type.bitstring("lib/my_module.ex")],
+        [Type.atom("module"), Type.alias("MyModule")],
+        [Type.atom("function"), invalidFunction],
+      ]);
+
+      const waitingCall = warn(Type.atom("my_warning"), location, true);
+
+      assertToStringCall(waitingCall, Type.atom("my_warning"));
+
+      assertBoxedError(
+        () => waitingCall.finish(Type.bitstring("my_warning")),
+        "MatchError",
+        "no match of right hand side value:\n\n    :abc\n",
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns :ok for a message that is chardata when it can wait", () => {
+      for (const message of [
+        Type.bitstring("my warning"),
+        Type.charlist("my warning"),
+      ]) {
+        assert.deepStrictEqual(
+          warn(message, Type.list(), true),
+          Type.atom("ok"),
+        );
+      }
+
+      sinon.assert.calledTwice(consoleWarnStub);
+      sinon.assert.alwaysCalledWithExactly(consoleWarnStub, "my warning");
     });
 
     describe("with a location or a stacktrace", () => {

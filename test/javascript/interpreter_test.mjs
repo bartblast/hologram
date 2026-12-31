@@ -13208,6 +13208,47 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("keywordDeleteKey()", () => {
+    const key = Type.atom("b");
+    const pairA = Type.tuple([Type.atom("a"), Type.integer(1)]);
+    const pairB = Type.tuple([key, Type.integer(2)]);
+    const pairC = Type.tuple([Type.integer(3), Type.integer(4)]);
+
+    it("returns the keywords without any pair with the key", () => {
+      assert.deepStrictEqual(
+        Interpreter.keywordDeleteKey(
+          Type.list([pairB, pairA, pairB, pairC]),
+          key,
+          null,
+        ),
+        Type.list([pairA, pairC]),
+      );
+    });
+
+    it("returns an empty list for an empty list", () => {
+      assert.deepStrictEqual(
+        Interpreter.keywordDeleteKey(Type.list(), key, null),
+        Type.list(),
+      );
+    });
+
+    it("raises FunctionClauseError with the rest from the first item that isn't a pair", () => {
+      const triple = Type.tuple([key, Type.integer(1), Type.integer(2)]);
+
+      for (const [keywords, rest] of [
+        [Type.list([pairA, key, pairB]), Type.list([key, pairB])],
+        [Type.list([pairB, triple]), Type.list([triple])],
+        [Type.improperList([pairA, key]), key],
+      ]) {
+        assertBoxedError(
+          () => Interpreter.keywordDeleteKey(keywords, key, null),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("Keyword.delete_key/2", [rest, key]),
+        );
+      }
+    });
+  });
+
   describe("keywordGet()", () => {
     const key = Type.atom("b");
     const defaultValue = Type.atom("my_default_value");

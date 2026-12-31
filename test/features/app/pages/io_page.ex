@@ -3,6 +3,8 @@ defmodule HologramFeatureTests.IOPage do
 
   import Hologram.Commons.TestUtils, only: [wrap_term: 1]
 
+  alias HologramFeatureTests.WaitingStructFixture
+
   route "/io"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -31,6 +33,9 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="format_wrong_type"> Format wrong type </button>
       <button $click="gets"> Gets </button>
       <button $click="inspect"> Inspect term </button>
+      <button $click="inspect_to_ending_process"> Inspect to ending process </button>
+      <button $click="inspect_to_group_leader"> Inspect to group leader </button>
+      <button $click="inspect_to_process"> Inspect to process </button>
       <button $click="inspect_to_unknown_device"> Inspect to unknown device </button>
       <button $click="inspect_wide_term"> Inspect wide term </button>
       <button $click="inspect_with_deprecated_option"> Inspect with deprecated option </button>
@@ -44,13 +49,16 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="puts_to_unknown_device"> Puts to unknown device </button>
       <button $click="warn"> Warn plainly </button>
       <button $click="warn_once"> Warn once </button>
+      <button $click="warn_once_to_process"> Warn with waiting function </button>
+      <button $click="warn_struct_to_process"> Warn with waiting struct </button>
+      <button $click="warn_to_process"> Warn to process </button>
       <button $click="warn_with_env"> Warn with env </button>
       <button $click="warn_with_keyword_list"> Warn with keyword list </button>
       <button $click="warn_with_stacktrace"> Warn with stacktrace </button>
       <button $click="write"> Write </button>
     </p>
     <p>
-      Result: <strong id="result">{inspect(@result)}</strong>
+      Result: <strong id="result" style="white-space: pre-wrap">{inspect(@result)}</strong>
     </p>
     """
   end
@@ -133,6 +141,44 @@ defmodule HologramFeatureTests.IOPage do
     IO.inspect({:a, 1.5, "b"})
 
     component
+  end
+
+  def action(:inspect_to_ending_process, _params, component) do
+    device =
+      spawn(fn ->
+        receive do
+          {:io_request, _from, _ref, _request} -> :ok
+        end
+      end)
+
+    result =
+      try do
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(device, {:a, 1.5, "b"}, [])
+      rescue
+        error in ErlangError -> {:rescued, error.original}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:inspect_to_group_leader, _params, component) do
+    device = start_device()
+    Process.group_leader(self(), device)
+
+    # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+    result = IO.inspect({:a, 1.5, "b"}, label: "my label")
+
+    put_state(component, :result, {result, stop_device(device)})
+  end
+
+  def action(:inspect_to_process, _params, component) do
+    device = start_device()
+
+    # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+    result = IO.inspect(device, {:a, 1.5, "b"}, [])
+
+    put_state(component, :result, {result, stop_device(device)})
   end
 
   def action(:inspect_to_unknown_device, _params, component) do
@@ -219,6 +265,33 @@ defmodule HologramFeatureTests.IOPage do
     count_click(component)
   end
 
+  def action(:warn_once_to_process, _params, component) do
+    device = start_device()
+    stderr = replace_stderr(device)
+    result = IO.warn_once(:my_key, &await_message/0, 2)
+    replace_stderr(stderr)
+
+    put_state(component, :result, {result, stop_device(device)})
+  end
+
+  def action(:warn_struct_to_process, _params, component) do
+    device = start_device()
+    stderr = replace_stderr(device)
+    result = IO.warn(%WaitingStructFixture{name: "abc"}, [])
+    replace_stderr(stderr)
+
+    put_state(component, :result, {result, stop_device(device)})
+  end
+
+  def action(:warn_to_process, _params, component) do
+    device = start_device()
+    stderr = replace_stderr(device)
+    result = IO.warn("abc", file: "lib/example.ex", line: 7)
+    replace_stderr(stderr)
+
+    put_state(component, :result, {result, stop_device(device)})
+  end
+
   def action(:warn_with_env, _params, component) do
     IO.warn("abc", __ENV__)
 
@@ -252,11 +325,54 @@ defmodule HologramFeatureTests.IOPage do
     component
   end
 
+  # The message comes from another process, since one that's already there is read without a wait.
+  defp await_message do
+    owner = self()
+    ref = make_ref()
+    spawn(fn -> send(owner, {ref, "abc"}) end)
+
+    receive do
+      {^ref, message} -> message
+    end
+  end
+
   # Shows how many clicks were handled, since a click that prints nothing leaves no other trace.
   defp count_click(component) do
     click_count = component.state.click_count + 1
 
     put_state(component, click_count: click_count, result: click_count)
+  end
+
+  # Makes warnings print to the given process, and returns the one they printed to before.
+  defp replace_stderr(pid) do
+    previous_pid = Process.whereis(:standard_error)
+    Process.unregister(:standard_error)
+    Process.register(pid, :standard_error)
+
+    previous_pid
+  end
+
+  # Answers the requests of Erlang's I/O protocol, the way an output device does, and keeps their texts.
+  defp serve_output(texts) do
+    receive do
+      {:io_request, from, ref, {:put_chars, :unicode, chars}} ->
+        send(from, {:io_reply, ref, :ok})
+        serve_output([IO.chardata_to_string(chars) | texts])
+
+      {:stop, from} ->
+        send(from, {:texts, self(), Enum.reverse(texts)})
+    end
+  end
+
+  defp start_device, do: spawn(fn -> serve_output([]) end)
+
+  # Returns the texts the process was asked to print.
+  defp stop_device(device) do
+    send(device, {:stop, self()})
+
+    receive do
+      {:texts, ^device, texts} -> texts
+    end
   end
 
   defp with_table(fun) do

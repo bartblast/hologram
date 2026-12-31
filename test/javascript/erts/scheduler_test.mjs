@@ -17,6 +17,7 @@ import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import Elixir_IO from "../../../assets/js/elixir/io.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -29,6 +30,7 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -4527,6 +4529,155 @@ describe("Scheduler", () => {
           Type.atom("b"),
         ),
       });
+    });
+  });
+
+  describe("the entry blocks of the IO functions", () => {
+    const term = Type.atom("my_term");
+    const device = Type.atom("my_device");
+    const opts = Type.keywordList();
+
+    const blocks = [
+      ["inspect1", "inspect", [term], "IO.inspect/3"],
+      ["inspect2", "inspect", [term, opts], "IO.inspect/3"],
+      ["inspect3", "inspect", [device, term, opts], "IO.inspect/3"],
+      ["warn1", "warn", [term], "IO.warn/2"],
+      ["warn2", "warn", [term, opts], "IO.warn/2"],
+      ["warnOnce", "warn_once", [term, term, term], "IO.warn_once/3"],
+    ];
+
+    let originalModule;
+
+    beforeEach(() => {
+      originalModule = globalThis.Elixir_IO;
+      globalThis.Elixir_IO = {...Elixir_IO};
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Elixir_IO = originalModule;
+      globalThis.Hologram.config.stacktraces = false;
+    });
+
+    // Starts the block with the args in a process of its own, with a caller that catches errors.
+    const startBlock = (blockName, args) =>
+      Scheduler.start(
+        pausable(
+          buildCaller(() => {
+            args.forEach((arg, index) => (x[index] = arg));
+            return Scheduler[blockName];
+          }, buildCatcher()),
+        ),
+        [],
+      );
+
+    const frameNames = () =>
+      CallStack.frames().map(
+        (frame) => `${frame.module}.${frame.function}/${frame.arityOrArgs}`,
+      );
+
+    // A call that waits for the promise, and logs the frames when it starts.
+    const buildWaitingCall = (value, frames, finish) =>
+      new WaitingCall((scheduler) => {
+        frames.push(frameNames());
+        return scheduler.awaitPromise(
+          Promise.resolve(value),
+          state.stack.pop(),
+        );
+      }, finish);
+
+    for (const [blockName, functionName, args, waitFrame] of blocks) {
+      const key = `${functionName}/${args.length}`;
+
+      it(`${blockName} is the entry block of IO.${key}`, () => {
+        assert.strictEqual(
+          Scheduler.applyEntry(
+            Type.alias("IO"),
+            Type.atom(functionName),
+            Type.list(args),
+          ),
+          Scheduler[blockName],
+        );
+
+        assert.deepStrictEqual(x.slice(0, args.length), args);
+      });
+
+      it(`${blockName} gives the port true after its args, and returns its plain result`, () => {
+        const port = sinon.stub(globalThis.Elixir_IO, key).returns(term);
+
+        assert.deepStrictEqual(startBlock(blockName, args), {returned: term});
+        sinon.assert.calledOnceWithExactly(port, ...args, true);
+      });
+
+      it(`${blockName} gives the port false in code that can't pause`, () => {
+        const port = sinon.stub(globalThis.Elixir_IO, key).returns(term);
+
+        assert.strictEqual(
+          Scheduler.callEntry(Scheduler[blockName], args),
+          term,
+        );
+
+        sinon.assert.calledOnceWithExactly(port, ...args, false);
+      });
+
+      it(`${blockName} waits for the call of a WaitingCall, then for the one its finish gives`, async () => {
+        const frames = [];
+
+        const second = buildWaitingCall(2, frames, (result) => {
+          frames.push(frameNames());
+          return Type.tuple([term, result]);
+        });
+
+        const finish = sinon.stub().returns(second);
+
+        sinon
+          .stub(globalThis.Elixir_IO, key)
+          .returns(buildWaitingCall(1, frames, finish));
+
+        const result = startBlock(blockName, args);
+
+        assert.instanceOf(result, Promise);
+
+        assert.deepStrictEqual(await result, {
+          returned: Type.tuple([term, Type.integer(2)]),
+        });
+
+        sinon.assert.calledOnceWithExactly(finish, Type.integer(1));
+        assert.deepStrictEqual(frames, Array(3).fill([waitFrame]));
+        assert.deepStrictEqual(CallStack.frames(), []);
+      });
+    }
+
+    it("makes the call of a WaitingCall without a finish as a tail call", async () => {
+      const frames = [];
+      const tailCall = buildWaitingCall(2, frames);
+
+      sinon
+        .stub(globalThis.Elixir_IO, "warn_once/3")
+        .returns(buildWaitingCall(1, frames, () => tailCall));
+
+      assert.deepStrictEqual(await startBlock("warnOnce", [term, term, term]), {
+        returned: Type.integer(2),
+      });
+
+      assert.deepStrictEqual(frames, [["IO.warn_once/3"], []]);
+      assert.deepStrictEqual(CallStack.frames(), []);
+    });
+
+    it("gives an error of the finish to the caller, with no frame left", async () => {
+      const error = new HologramBoxedError(Type.atom("my_error"));
+
+      const waitingCall = buildWaitingCall(1, [], () => {
+        throw error;
+      });
+
+      sinon.stub(globalThis.Elixir_IO, "inspect/1").returns(waitingCall);
+
+      assert.deepStrictEqual(await startBlock("inspect1", [term]), {
+        caught: error,
+      });
+
+      assert.deepStrictEqual(CallStack.frames(), []);
     });
   });
 
