@@ -17345,6 +17345,26 @@ describe("Erlang", () => {
       assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
     });
 
+    it("with flush, skips the messages older than the marker of the reference", () => {
+      const ref = ERTS.uniqueReference();
+      const older = madeUpMessage(ref);
+
+      Scheduler.send(ERTS.INIT_PID, older);
+      Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      const messages = mailbox();
+
+      // The two messages are equal, so only their identity tells which one is left.
+      assert.strictEqual(messages.length, 1);
+      assert.strictEqual(messages[0], older);
+    });
+
     it("with flush, takes nothing out when it took the monitor away", () => {
       const process = spawnWaiting();
       const ref = monitor(processAtom, process.pid);
