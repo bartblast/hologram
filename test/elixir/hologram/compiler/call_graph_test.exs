@@ -12644,6 +12644,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(1..2, &reaches?.({Module5, :my_fun, &1})) == [2]
     end
 
+    test "reaches String.to_charlist/1 from the callers of IO.warn/2, but not of IO.warn/1 and IO.warn_once/3",
+         %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {IO, :warn, 1})
+        |> add_edge({Module5, :my_fun, 2}, {IO, :warn, 2})
+        |> add_edge({Module5, :my_fun, 3}, {IO, :warn_once, 3})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {String, :to_charlist, 1} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [2]
+    end
+
     test "reaches String.replace/4 only from the callers of String.replace/3 that can need it", %{
       full_call_graph: full_call_graph,
       module_info_plt: module_info_plt

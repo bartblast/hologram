@@ -43,7 +43,9 @@ const Elixir_IO = {
   // can't read them either, without the line of the source.
   // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
   // that function.
-  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, :unicode.characters_to_binary/2]
+  // Only a file needs String.to_charlist/1, and warn/1 and warn_once/3 never give one, so just the
+  // callers of this one ship it (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph).
+  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, String.to_charlist/1, :unicode.characters_to_binary/2]
   "warn/2": (message, stacktraceInfo) => {
     if (isEnv(stacktraceInfo)) {
       const envValue = (key) =>
@@ -262,9 +264,9 @@ function fileToCharlist(file) {
 
   const relativeText = Bitstring.toText(relativePath);
 
-  // Invalid UTF-8 raises here, with the same message inside a list.
+  // Invalid UTF-8 raises in the function the server calls.
   return relativeText === false
-    ? Elixir_String_Chars["to_string/1"](Type.list([relativePath]))
+    ? Elixir_String["to_charlist/1"](relativePath)
     : Type.charlist(relativeText);
 }
 

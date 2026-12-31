@@ -1049,36 +1049,42 @@ describe("Elixir_IO", () => {
         );
       });
 
-      // The protocol raises UnicodeConversionError on the server, and is a stand-in here.
-      it("gives a file with invalid UTF-8 to String.Chars", () => {
-        const invalidFile = Bitstring.fromBytes([255]);
+      // The compiled function raises UnicodeConversionError, and is a stand-in here.
+      it("gives a file with invalid UTF-8 to String.to_charlist/1", () => {
+        const toCharlist = sinon.stub().throws(new Error("invalid file"));
+        const originalString = globalThis.Elixir_String;
+        globalThis.Elixir_String = {"to_charlist/1": toCharlist};
 
-        const toString = sinon
-          .stub(globalThis.Elixir_String_Chars, "to_string/1")
-          .returns(message);
-
-        try {
-          warn(list(), keyword({file: invalidFile}));
-          sinon.assert.calledOnceWithExactly(toString, list([invalidFile]));
-
-          // "a//\xFF//b/./c", which is made relative first
-          const invalidPath = Bitstring.fromBytes([
-            97, 47, 47, 255, 47, 47, 98, 47, 46, 47, 99,
-          ]);
-
-          const relativePath = Bitstring.fromBytes([
-            97, 47, 255, 47, 98, 47, 99,
-          ]);
+        const assertGiven = (fileBytes, relativePathBytes) => {
+          const relativePath = Bitstring.fromBytes(relativePathBytes);
 
           // The port has already looked for the text of its own path, which the term remembers.
           Bitstring.toText(relativePath);
 
-          toString.resetHistory();
-          warn(list(), keyword({file: invalidPath}));
+          toCharlist.resetHistory();
 
-          sinon.assert.calledOnceWithExactly(toString, list([relativePath]));
+          assert.throws(
+            () => warn(list(), keyword({file: Bitstring.fromBytes(fileBytes)})),
+            "invalid file",
+          );
+
+          sinon.assert.calledOnceWithExactly(toCharlist, relativePath);
+        };
+
+        try {
+          assertGiven([255], [255]);
+          assertGiven([97, 255], [97, 255]);
+
+          // The first byte of a character of two bytes
+          assertGiven([97, 0xc5], [97, 0xc5]);
+
+          // "a//\xFF//b/./c", which is made relative first
+          assertGiven(
+            [97, 47, 47, 255, 47, 47, 98, 47, 46, 47, 99],
+            [97, 47, 255, 47, 98, 47, 99],
+          );
         } finally {
-          toString.restore();
+          globalThis.Elixir_String = originalString;
         }
       });
 

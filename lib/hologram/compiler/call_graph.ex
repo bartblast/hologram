@@ -1231,6 +1231,7 @@ defmodule Hologram.Compiler.CallGraph do
   # calls only for some args is in @ported_option_edges instead.
   @manually_ported_elixir_mfa_edges [
     {{IO, :inspect, 3}, {:io, :put_chars, 2}},
+    {{IO, :warn, 2}, {String, :to_charlist, 1}},
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
 

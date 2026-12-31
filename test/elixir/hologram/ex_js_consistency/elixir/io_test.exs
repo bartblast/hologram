@@ -606,27 +606,23 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
-    # The JavaScript twin is "gives a file with invalid UTF-8 to String.Chars", since the protocol is a
-    # stand-in there.
+    # The JavaScript twin is "gives a file with invalid UTF-8 to String.to_charlist/1", since the compiled
+    # function is a stand-in there.
     test "with a location or a stacktrace, raises UnicodeConversionError for a file with invalid UTF-8" do
-      expected_msg = "invalid encoding starting at <<255>>"
+      for {path, encoded, expected_msg} <- [
+            {<<255>>, ~c"", "invalid encoding starting at <<255>>"},
+            {<<"a", 255>>, ~c"a", "invalid encoding starting at <<255>>"},
+            {<<"a", 0xC5>>, ~c"a", "incomplete encoding starting at <<197>>"},
+            # The path is made relative first.
+            {<<"a//", 255, "//b/./c">>, ~c"a/",
+             "invalid encoding starting at <<255, 47, 98, 47, 99>>"}
+          ] do
+        error =
+          assert_raise UnicodeConversionError, expected_msg, fn ->
+            IO.warn([], file: path)
+          end
 
-      # What the client calls gives the same error.
-      assert_error UnicodeConversionError, expected_msg, fn -> to_string([<<255>>]) end
-
-      assert_error UnicodeConversionError, expected_msg, fn ->
-        IO.warn([], file: <<255>>)
-      end
-
-      # The path is made relative first.
-      relative_path_msg = "invalid encoding starting at <<255, 47, 98, 47, 99>>"
-
-      assert_error UnicodeConversionError, relative_path_msg, fn ->
-        to_string([<<"a/", 255, "/b/c">>])
-      end
-
-      assert_error UnicodeConversionError, relative_path_msg, fn ->
-        IO.warn([], file: <<"a//", 255, "//b/./c">>)
+        assert error.encoded == encoded
       end
     end
 
