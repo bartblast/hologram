@@ -10561,7 +10561,7 @@ Elixir's `File` functions can read files in the browser. They work on a file sys
 - `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them. The folder is empty for now, because the functions that write files don't work in the browser yet.
 - `/$hologram/drops` holds the files and folders the user dropped on the page. They're read-only, exist only in the tab they were dropped in, and are gone after a reload. See Dropped Files in the Events documentation.
 
-A path that doesn't start with `/` starts at `/$hologram/files`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}`.
+A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}`.
 
 ```elixir
 def action(:load_notes, _params, component) do
