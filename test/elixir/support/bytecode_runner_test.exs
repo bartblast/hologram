@@ -1069,6 +1069,38 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert loop_pid != root_pid
     end
 
+    test ":listed waits for a port that replaces a function of another module", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(bytecode_runner_test_listed_port).
+      -export([f/1]).
+      f(X) -> {bytecode_runner_test_listed_port_other:port(X)}.
+      """
+
+      other_source = """
+      -module(bytecode_runner_test_listed_port_other).
+      -export([port/1]).
+      port(X) -> X.
+      """
+
+      setup_js = """
+      Interpreter.defineWaitingPort("bytecode_runner_test_listed_port_other", "port", 1, async (_term) => {
+        return Type.atom("ported");
+      });
+      """
+
+      port_mfa = {:bytecode_runner_test_listed_port_other, :port, 1}
+
+      assert run_js(compile_erlang(source), [{:f, [:a]}], tmp_dir,
+               other_modules: [compile_erlang(other_source)],
+               pausable: :listed,
+               ported: [port_mfa],
+               setup_js: setup_js,
+               waiting_ports: [port_mfa]
+             ) == [{:ok, {:ported}}]
+    end
+
     test ":listed leaves out async functions", %{tmp_dir: tmp_dir} do
       source = """
       -module(bytecode_runner_test_listed_async).

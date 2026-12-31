@@ -609,20 +609,26 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp pausable_mfas(mfas, _beam_files, _opts) when is_list(mfas), do: MapSet.new(mfas)
 
-  # A skipped function isn't compiled in a build, so its targets are left out.
-  defp pausable_mfas(:listed, [main_beam_file | other_beam_files] = beam_files, opts) do
+  # A skipped or ported function isn't compiled in a build, so its targets are left out.
+  defp pausable_mfas(:listed, [main_beam_file | _other_beam_files] = beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
-    skipped = MapSet.to_list(opts[:skip] || MapSet.new())
+    ported = Keyword.get(opts, :ported, [])
 
-    main_targets =
-      main_beam_file
-      |> PauseTargets.list()
-      |> Map.drop(skipped)
+    skipped =
+      Enum.map(opts[:skip] || [], fn {name, arity} -> {main_beam_file.module, name, arity} end)
 
-    other_infos =
-      Enum.map(other_beam_files, &{&1.module, %{pause_targets: PauseTargets.list(&1)}})
+    infos =
+      for %BeamFile{module: module} = beam_file <- beam_files do
+        not_compiled = ported_functions(skipped ++ ported, beam_file)
 
-    infos = [{main_beam_file.module, %{pause_targets: main_targets}} | other_infos]
+        pause_targets =
+          beam_file
+          |> PauseTargets.list()
+          |> Map.drop(MapSet.to_list(not_compiled))
+
+        {module, %{pause_targets: pause_targets}}
+      end
+
     plt = PLT.start(items: infos)
     listed = PausableFunctions.list(plt, async_mfas, waiting_ports(opts))
     PLT.stop(plt)
