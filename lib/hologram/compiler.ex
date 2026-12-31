@@ -794,7 +794,7 @@ defmodule Hologram.Compiler do
   whether or not a page looks up atoms: a chunk can load long after the page, whose list can't know
   of it. The atoms the runtime names are in a chunk of their own (see `build_runtime_atoms_js/1`).
 
-  Takes the options `build_page_js/4` takes, but for `:list_atoms?`.
+  Takes the options `build_page_js/4` takes, but for `:list_atoms?` and `:reach_mfas`.
 
   The regex chunks are built by `build_regex_engine_js/1`, `build_regex_compiler_js/1`,
   `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead.
@@ -994,7 +994,8 @@ defmodule Hologram.Compiler do
   The field names of the struct types it defines are in the runtime script, which inspects such
   structs without it.
 
-  Takes the options `build_page_js/4` takes, but for `:copy_mfas`, `:list_atoms?` and `:ref_names`.
+  Takes the options `build_page_js/4` takes, but for `:copy_mfas`, `:list_atoms?`, `:reach_mfas` and
+  `:ref_names`.
   """
   @spec build_error_bundle_js([mfa], PLT.t(), mfa_sets, T.opts()) :: String.t()
   def build_error_bundle_js(error_mfas, ir_plt, mfa_sets, opts) do
@@ -1483,7 +1484,9 @@ defmodule Hologram.Compiler do
   @doc """
   Builds JavaScript code for the given Hologram page.
 
-  The page's reachable MFAs are given (see `CallGraph.list_page_mfas/5`).
+  The MFAs whose code the script holds are given: the page's reachable ones (see
+  `CallGraph.list_page_mfas/5`), or a part of them when other scripts of the page hold the rest. The
+  `:reach_mfas` opt has all of them then.
 
   The script announces itself the way a chunk does (see `build_chunk_js/4`): it leaves its
   function definitions, with its own digest, for the runtime to define. Its digest is in its file
@@ -1491,7 +1494,7 @@ defmodule Hologram.Compiler do
 
   When code on the page can look up atoms (see `looks_up_atoms?/1`), the page registers the atoms that
   its function bodies name, so that the lookup finds them before that code runs. The ones the runtime
-  names are in a chunk of their own, which a page whose own MFAs hold the lookup preloads (see
+  names are in a chunk of their own, which a page whose reachable MFAs hold the lookup preloads (see
   `build_runtime_atoms_js/1`).
 
   ## Options
@@ -1503,14 +1506,17 @@ defmodule Hologram.Compiler do
       which say which functions are compiled from a BEAM file (required).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
       from (required).
-    * `:list_atoms?` - whether the script registers its atoms even when the given MFAs look up none,
-      because the runtime or a chunk does (default: false).
+    * `:list_atoms?` - whether the script registers its atoms even when the page's reachable MFAs
+      look up none, because the runtime or a chunk does (default: false).
     * `:module_info_plt` - the module info PLT the bundled modules are classified from; without it
       each module is asked, which reads the BEAM of a module that is not loaded (default: none).
     * `:module_metadata` - the stack trace metadata of modules, as `build_module_metadata/1` returns
       it; the modules it does not hold are read from the loaded modules (default: none).
     * `:copy_mfas` - the functions whose waiting copy the script holds, as
       `list_page_copy_mfas/3` returns them (default: every function in the copy set).
+    * `:reach_mfas` - all of the page's reachable MFAs. A protocol's dispatcher names the
+      implementations among them, and they decide whether the page looks up atoms (default: the
+      given MFAs).
     * `:ref_names` - the page module and the literal refs it renders with its layout, as names with
       their numbers of parts, as `check_template_refs/2` returns them, which the script puts in
       the runtime's element ref registry (default: none).
@@ -1528,7 +1534,7 @@ defmodule Hologram.Compiler do
       render_script_parts(mfas, ir_plt, mfa_sets, opts)
 
     atom_list =
-      if opts[:list_atoms?] || looks_up_atoms?(mfas) do
+      if opts[:list_atoms?] || looks_up_atoms?(opts[:reach_mfas] || mfas) do
         defs
         |> BodyAtoms.list()
         |> render_atom_list()
@@ -2180,12 +2186,14 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Creates the page bundle entry files, given each page's reachable MFAs (see
-  `list_bundle_reach_by_page/5`). The compile task calls it once per batch. The module info PLT is
-  taken from the `module_info_plt:` opt, and each page's literal refs from the `ref_names_by_page:`
-  opt, as `check_template_refs/2` returns them. Each page holds the waiting copies its own waiting
-  code reaches in the `waiting_graph:` opt (see `list_page_copy_mfas/3`), or every copy of its
-  functions without one. The `erlang_info_plt:` opt, which is required, and the
+  Creates the page bundle entry files, given the MFAs whose code each page's bundle holds: the page's
+  reachable ones (see `list_bundle_reach_by_page/5`), or a part of them. The `reach_mfas_by_page:` opt
+  maps each page given only a part to all of its reachable MFAs (see the `:reach_mfas` opt of
+  `build_page_js/4`). The compile task calls it once per batch. The module info PLT is taken from the
+  `module_info_plt:` opt, and each page's literal refs from the `ref_names_by_page:` opt, as
+  `check_template_refs/2` returns them. Each page holds the waiting copies its own waiting code
+  reaches in the `waiting_graph:` opt (see `list_page_copy_mfas/3`), or every copy of its functions
+  without one. The `erlang_info_plt:` opt, which is required, and the
   `compiled_erlang_plt:` opt are the ones `build_page_js/4` takes, and so is the `list_atoms?:` opt.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_page_entry_files_5/README.md
@@ -2206,7 +2214,14 @@ defmodule Hologram.Compiler do
       ) do
     ref_names_by_page = Keyword.get(opts, :ref_names_by_page, %{})
 
-    TaskUtils.map_concurrently(mfas_by_page, fn {page_module, mfas} ->
+    # Taken out of the options here, so that each task below copies its own page's MFAs only.
+    {reach_mfas_by_page, opts} = Keyword.pop(opts, :reach_mfas_by_page, %{})
+
+    mfas_by_page
+    |> Enum.map(fn {page_module, mfas} ->
+      {page_module, mfas, reach_mfas_by_page[page_module]}
+    end)
+    |> TaskUtils.map_concurrently(fn {page_module, mfas, reach_mfas} ->
       entry_name = Reflection.module_name(page_module)
 
       entry_file_path =
@@ -2219,6 +2234,7 @@ defmodule Hologram.Compiler do
           list_atoms?: opts[:list_atoms?],
           module_info_plt: opts[:module_info_plt],
           module_metadata: opts[:module_metadata],
+          reach_mfas: reach_mfas,
           ref_names: {page_module, Map.get(ref_names_by_page, page_module, [])},
           runtime_js_binding_modules: runtime_js_binding_modules
         )
@@ -8937,12 +8953,22 @@ defmodule Hologram.Compiler do
   end
 
   # The definitions of the functions among the given MFAs, all of them compiled from BEAM files but the
-  # hand ports and the stubs. The given copy MFAs are the bundle's (see list_page_copy_mfas/3).
+  # hand ports and the stubs. The given copy MFAs are the bundle's (see list_page_copy_mfas/3). A
+  # protocol's dispatcher names the implementations among the `reach_mfas:` opt, which the bundle's
+  # page can get from another script, or among the given MFAs without it.
   defp render_function_defs(mfas, ir_plt, mfa_sets, copy_mfas, opts) do
-    compiled_modules =
-      list_compiled_erlang_modules(mfas, Keyword.fetch!(opts, :erlang_info_plt))
+    erlang_info_plt = Keyword.fetch!(opts, :erlang_info_plt)
+    compiled_modules = list_compiled_erlang_modules(mfas, erlang_info_plt)
 
-    reachable_modules = list_shipped_elixir_modules(mfas, compiled_modules, ir_plt)
+    reachable_modules =
+      case opts[:reach_mfas] do
+        nil ->
+          list_shipped_elixir_modules(mfas, compiled_modules, ir_plt)
+
+        reach_mfas ->
+          reach_compiled_modules = list_compiled_erlang_modules(reach_mfas, erlang_info_plt)
+          list_shipped_elixir_modules(reach_mfas, reach_compiled_modules, ir_plt)
+      end
 
     mfas
     |> render_erlang_function_defs(

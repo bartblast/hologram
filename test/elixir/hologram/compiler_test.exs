@@ -1413,6 +1413,23 @@ defmodule Hologram.CompilerTest do
       assert "put_state" in registered_atoms(result)
     end
 
+    test "registers its atoms when only the page's reach looks up atoms", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module24, :action, 3}]
+
+      result =
+        build_page_js(mfas, ir_plt, @mfa_sets,
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          reach_mfas: [{:erlang, :_existing_atom, 1} | mfas]
+        )
+
+      assert "put_state" in registered_atoms(result)
+      refute result =~ "_existing_atom"
+    end
+
     test "hands the runtime the refs its page renders, inside its define", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -6653,6 +6670,98 @@ defmodule Hologram.CompilerTest do
       assert run_js(caller, [run: [5]], tmp_dir, setup_js: setup_js) == [
                {:ok, {integer_impl, 5}}
              ]
+    end
+
+    test "names in a dispatcher an implementation that only the page's reach has", %{
+      render: render
+    } do
+      mfas = [
+        {FallbackProtocol, :impl_for, 1},
+        {FallbackProtocol, :struct_impl_for, 1},
+        {FallbackProtocol.Any, :run, 1}
+      ]
+
+      reach_mfas = [{FallbackProtocol.Integer, :run, 1} | mfas]
+      modules = [FallbackProtocol, FallbackProtocol.Any, FallbackProtocol.Integer]
+      integer_impl_js = ~s/"#{FallbackProtocol.Integer}"/
+
+      js = render.(mfas, modules, reach_mfas: reach_mfas)
+
+      assert compiled_module_js(js, FallbackProtocol) =~ integer_impl_js
+      assert compiled_module_js(js, FallbackProtocol.Integer) == ""
+
+      own_js = render.(mfas, modules, [])
+
+      refute compiled_module_js(own_js, FallbackProtocol) =~ integer_impl_js
+      assert render.(mfas, modules, reach_mfas: mfas) == own_js
+    end
+
+    # The implementation is in the Erlang info PLT only: neither in the IR PLT nor on the code path.
+    @tag :tmp_dir
+    test "names in a dispatcher an implementation only the Erlang info PLT has, from the page's reach",
+         %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      protocol = __MODULE__.ReachProtocol
+      impl = __MODULE__.ReachProtocol.Integer
+
+      protocol_source = "defprotocol #{inspect(protocol)}, do: def(run(data))"
+      write_elixir_module(protocol_source, protocol, tmp_dir)
+
+      impl_dir = Path.join(tmp_dir, "implementation")
+      File.mkdir!(impl_dir)
+
+      impl_source = "defimpl #{inspect(protocol)}, for: Integer, do: def(run(data), do: data)"
+      write_elixir_module(impl_source, impl, impl_dir)
+
+      impl_infos =
+        [impl]
+        |> erlang_info_plt()
+        |> PLT.get_all()
+        |> Map.to_list()
+
+      impl_dir
+      |> String.to_charlist()
+      |> :code.del_path()
+
+      :code.delete(impl)
+      :code.purge(impl)
+
+      {:ok, protocol_binary} = Protocol.consolidate(protocol, [Integer])
+      write_beam(protocol_binary, protocol, tmp_dir)
+      :code.purge(protocol)
+
+      erlang_info_plt =
+        [protocol]
+        |> erlang_info_plt()
+        |> PLT.put(impl_infos)
+
+      module_info_plt =
+        PLT.start(
+          items: [
+            {protocol, %{protocol?: true, implemented_protocol: nil}},
+            {impl, %{protocol?: false, implemented_protocol: protocol}}
+          ]
+        )
+
+      mfas = [{protocol, :impl_for, 1}, {protocol, :struct_impl_for, 1}]
+
+      render = fn opts ->
+        mfas
+        |> build_page_js(
+          ir_plt,
+          @mfa_sets,
+          [
+            erlang_info_plt: erlang_info_plt,
+            js_dir: @js_dir,
+            module_info_plt: module_info_plt
+          ] ++ opts
+        )
+        |> compiled_module_js(protocol)
+      end
+
+      refute Reflection.elixir_module?(impl, ir_plt)
+
+      assert render.(reach_mfas: [{impl, :run, 1} | mfas]) =~ ~s/"#{impl}"/
+      refute render.([]) =~ ~s/"#{impl}"/
     end
 
     # The functions of the given modules that can pause, as a build lists them.
@@ -12076,6 +12185,34 @@ defmodule Hologram.CompilerTest do
         js = File.read!(entry_file_path)
         assert "template/0" in defined_erlang_functions(js, page_module)
       end)
+    end
+
+    test "renders each page by its own whole reach", %{
+      ir_plt: ir_plt,
+      opts: opts
+    } do
+      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_page_entry_files_5_reach"])
+      clean_dir(tmp_dir)
+
+      mfas_by_page = [{Module24, [{Module24, :action, 3}]}, {Module25, [{Module24, :action, 3}]}]
+
+      opts =
+        Keyword.merge(opts,
+          reach_mfas_by_page: %{
+            Module24 => [{:erlang, :_existing_atom, 1}, {Module24, :action, 3}]
+          },
+          tmp_dir: tmp_dir
+        )
+
+      js_by_page =
+        mfas_by_page
+        |> create_page_entry_files(ir_plt, @mfa_sets, MapSet.new(), opts)
+        |> Map.new(fn {page_module, entry_file_path} ->
+          {page_module, File.read!(entry_file_path)}
+        end)
+
+      assert "put_state" in registered_atoms(js_by_page[Module24])
+      refute js_by_page[Module25] =~ "registerAtoms"
     end
 
     test "gives each page the waiting copies its own waiting code reaches", %{
