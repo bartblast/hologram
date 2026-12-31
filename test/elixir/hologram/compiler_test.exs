@@ -5508,6 +5508,23 @@ defmodule Hologram.CompilerTest do
       assert defined_erlang_functions(without_atoms, Module24) == ["action/3"]
     end
 
+    test "says that it holds code that pages share only with a true shared_page_code? opt", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module22, :my_fun, 0}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+
+      shared = build_chunk_js(mfas, ir_plt, @mfa_sets, [{:shared_page_code?, true} | opts])
+      not_shared = build_chunk_js(mfas, ir_plt, @mfa_sets, opts)
+
+      assert shared =~
+               ~r/pendingScripts\.push\(\{\n  digest: .+,\n  isSharedPageCode: true,\n  define: /
+
+      refute not_shared =~ "isSharedPageCode"
+      assert String.replace(shared, "  isSharedPageCode: true,\n", "") == not_shared
+    end
+
     test "registers nothing when its function bodies name no atom", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -12449,7 +12466,7 @@ defmodule Hologram.CompilerTest do
     end
 
     @tag :tmp_dir
-    test "creates an entry file for each shared file, named by its key", %{
+    test "creates an entry file for each shared file, named by its key and flagged as shared", %{
       ir_plt: ir_plt,
       opts: opts,
       tmp_dir: tmp_dir
@@ -12460,6 +12477,7 @@ defmodule Hologram.CompilerTest do
       }
 
       opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+      script_opts = [{:shared_page_code?, true} | opts]
 
       entry_file_path_1 = Path.join(tmp_dir, "shared-key_1.entry.js")
       entry_file_path_2 = Path.join(tmp_dir, "shared-key_2.entry.js")
@@ -12470,10 +12488,10 @@ defmodule Hologram.CompilerTest do
              ]
 
       assert File.read!(entry_file_path_1) ==
-               build_chunk_js([{Module24, :action, 3}], ir_plt, @mfa_sets, opts)
+               build_chunk_js([{Module24, :action, 3}], ir_plt, @mfa_sets, script_opts)
 
       assert File.read!(entry_file_path_2) ==
-               build_chunk_js([{Module22, :my_fun, 0}], ir_plt, @mfa_sets, opts)
+               build_chunk_js([{Module22, :my_fun, 0}], ir_plt, @mfa_sets, script_opts)
     end
 
     @tag :tmp_dir

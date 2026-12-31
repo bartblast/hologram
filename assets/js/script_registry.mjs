@@ -14,9 +14,10 @@ import TrustedTypes from "./trusted_types.mjs";
 // globalThis.Hologram.pendingScripts with its digest and dispatches hologram:scriptLoaded, since it
 // can run before the runtime does. The registry defines them when it is asked to.
 //
-// The registry holds the statuses, the promises waiting for them (see whenLoaded) and the paths
-// a script is reported with (see loadHandler and markFailed), and nothing else. It knows no page,
-// no epoch and no action: Hologram decides what waits for which script.
+// The registry holds the statuses, the promises waiting for them (see whenLoaded), the paths a
+// script is reported with (see loadHandler and markFailed) and which scripts said they hold code that
+// pages share (see isSharedPageCode), and nothing else. It knows no page, no epoch and no action:
+// Hologram decides what waits for which script.
 export default class ScriptRegistry {
   // Made public to make tests easier
   static statuses = new Map();
@@ -41,6 +42,10 @@ export default class ScriptRegistry {
   // (see markRequested and request), which a load or a failure is reported with.
   static paths = new Map();
 
+  // Made public to make tests easier
+  // The digests of the scripts that announced themselves as code that pages share.
+  static sharedPageCodeDigests = new Set();
+
   // Defines the functions of every script that ran since the last call, with the given deps, and
   // marks those scripts loaded. Returns their digests, in the order the scripts ran. A script
   // whose definitions raise is marked failed once they all are defined, and the scripts after it
@@ -56,7 +61,11 @@ export default class ScriptRegistry {
     const errors = [];
     const failedDigests = [];
 
-    for (const {define, digest} of pendingScripts) {
+    for (const {define, digest, isSharedPageCode} of pendingScripts) {
+      if (isSharedPageCode) {
+        $.sharedPageCodeDigests.add(digest);
+      }
+
       // The waiting copies the script defines remember it (see Interpreter.releaseScriptCopies()).
       Interpreter.definingScriptDigest = digest;
 
@@ -99,6 +108,12 @@ export default class ScriptRegistry {
   // Whether every script with the given digests has its functions defined.
   static isLoaded(digests) {
     return digests.every((digest) => $.statuses.get(digest) === "loaded");
+  }
+
+  // Whether the script with the given digest ran and said that it holds code that pages share,
+  // rather than code of struct types or of a single page.
+  static isSharedPageCode(digest) {
+    return $.sharedPageCodeDigests.has(digest);
   }
 
   // Marks the script with the given digest failed, rejects the promises waiting for it, and

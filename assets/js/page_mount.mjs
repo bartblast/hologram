@@ -113,6 +113,7 @@ export default class PageMount {
     const {
       awaitedReplies,
       awaitingActions,
+      chunkDigests,
       componentRegistryEntries,
       instanceId,
       instanceToken,
@@ -171,6 +172,10 @@ export default class PageMount {
       requestedPage: requestedPage ?? null,
     });
 
+    // The document may never have mounted the page from the server. A snapshot taken before
+    // snapshots saved their chunks holds none.
+    PageCode.noteMountedChunks(pageModule, chunkDigests ?? []);
+
     PageTransition.end();
 
     PageUser.takePeriod(identityPeriod);
@@ -208,6 +213,8 @@ export default class PageMount {
     const mountData = MountData.take(BootData.data);
 
     MountedPage.set(mountData);
+
+    PageCode.noteMountedChunks(mountData.pageModule, mountData.chunkDigests);
     PageTransition.end();
 
     PageUser.takePeriod(mountData.identityPeriod ?? null);

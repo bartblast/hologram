@@ -797,6 +797,10 @@ defmodule Hologram.Compiler do
   a false `:list_atoms?` opt leaves them out (default: true). The atoms the runtime names are in a
   chunk of their own (see `build_runtime_atoms_js/1`).
 
+  With a true `:shared_page_code?` opt (default: false) the script announces itself as code that pages
+  share, which a page's snapshot saves only when the page itself uses it (see
+  `PageCode.snapshotChunkDigests()` in `assets/js/page_code.mjs`).
+
   Takes the other options `build_page_js/4` takes, but for `:reach_mfas` and `:ref_names`.
 
   The regex chunks are built by `build_regex_engine_js/1`, `build_regex_compiler_js/1`,
@@ -816,10 +820,15 @@ defmodule Hologram.Compiler do
         ""
       end
 
+    announcement =
+      render_script_announcement(defs <> atom_list,
+        shared_page_code?: Keyword.get(opts, :shared_page_code?, false)
+      )
+
     """
     "use strict";#{import_statements}
 
-    #{render_script_announcement(defs <> atom_list)}\
+    #{announcement}\
     """
   end
 
@@ -2324,7 +2333,11 @@ defmodule Hologram.Compiler do
     |> TaskUtils.map_concurrently(fn {key, %{list_atoms?: list_atoms?, mfas: mfas}} ->
       entry_file_path =
         mfas
-        |> build_chunk_js(ir_plt, mfa_sets, [{:list_atoms?, list_atoms?} | script_opts])
+        |> build_chunk_js(
+          ir_plt,
+          mfa_sets,
+          [{:list_atoms?, list_atoms?}, {:shared_page_code?, true} | script_opts]
+        )
         |> create_entry_file("shared-" <> key, opts[:tmp_dir])
 
       {key, entry_file_path}
@@ -8857,12 +8870,18 @@ defmodule Hologram.Compiler do
   # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
   # function while it loads the script. Without them V8 goes through the code twice: it only checks
   # the function at load, and reads it in full when the runtime calls it, right after the load.
-  defp render_script_announcement(defs) do
+  #
+  # With a true :shared_page_code? opt the script says that it holds code that pages share (see
+  # build_chunk_js/4).
+  defp render_script_announcement(defs, opts \\ []) do
+    shared_page_code_flag =
+      if opts[:shared_page_code?], do: "\n  isSharedPageCode: true,", else: ""
+
     """
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
-      digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
+      digest: globalThis.document && new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],#{shared_page_code_flag}
       define: ((deps) => {
         #{render_script_deps(4)}#{defs}
       }),
