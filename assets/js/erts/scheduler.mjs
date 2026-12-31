@@ -227,6 +227,11 @@ import Utils from "../utils.mjs";
 // raised by the fun of prim_eval:'receive'/2 leaves the cursor where it was.
 // takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
+// A receive that matches a reference the process has just made doesn't look at the messages older than
+// the reference. reserveMarker() marks the end of the mailbox before the reference is made,
+// bindMarker() ties the marker to the reference, useMarker() moves the cursor to the marker before the
+// receive starts, and clearMarker() drops the marker after it.
+//
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
 // of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
 // as it is. When the deadline passes while the process waits, the process runs timeoutNext. When it
@@ -1483,6 +1488,11 @@ export default class Scheduler {
     return Scheduler.awaitPromise(promise, stack.pop());
   }
 
+  // For receive: binds a marker that reserveMarker() gave to the reference (recv_marker_bind).
+  static bindMarker(marker, ref) {
+    Scheduler.current().mailbox.bindMarker(marker, ref);
+  }
+
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
   // a fun followed by its env values) in the current process. Runs it to its end, and returns its
   // result or throws its error.
@@ -1604,6 +1614,12 @@ export default class Scheduler {
     dropMessageTimer(entry);
 
     return timeLeft;
+  }
+
+  // For receive: drops the current process's marker of the reference, if it has one
+  // (recv_marker_clear).
+  static clearMarker(ref) {
+    Scheduler.current().mailbox.clearMarker(ref);
   }
 
   // The running process, or the root process outside the loop.
@@ -1973,6 +1989,12 @@ export default class Scheduler {
     );
   }
 
+  // For receive: marks the end of the current process's mailbox, before a reference is made. Returns the
+  // marker, or null when the mailbox is empty (recv_marker_reserve).
+  static reserveMarker() {
+    return Scheduler.current().mailbox.reserveMarker();
+  }
+
   static reset() {
     for (const process of processTable.values()) {
       dropTimers(process);
@@ -2257,6 +2279,12 @@ export default class Scheduler {
     dropName(process);
 
     return true;
+  }
+
+  // For receive: moves the current process's receive cursor to the marker of the reference, so that the
+  // receive looks only at the messages newer than that. Does nothing without a marker (recv_marker_use).
+  static useMarker(ref) {
+    Scheduler.current().mailbox.useMarker(ref);
   }
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)

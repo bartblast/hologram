@@ -5036,6 +5036,67 @@ describe("Scheduler", () => {
       assert.strictEqual(Scheduler.peekMessage(), c);
     });
 
+    describe("markers", () => {
+      it("useMarker() moves the cursor to the first message after the marker of the reference", () => {
+        const ref = ERTS.uniqueReference();
+        Scheduler.send(ERTS.INIT_PID, a);
+
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+        Scheduler.send(ERTS.INIT_PID, b);
+        Scheduler.useMarker(ref);
+
+        assert.strictEqual(Scheduler.peekMessage(), b);
+      });
+
+      it("reserveMarker() gives null for an empty mailbox, which bindMarker() takes", () => {
+        const marker = Scheduler.reserveMarker();
+
+        assert.isNull(marker);
+        assert.doesNotThrow(() =>
+          Scheduler.bindMarker(marker, ERTS.uniqueReference()),
+        );
+      });
+
+      it("clearMarker() drops the marker of the reference", () => {
+        const ref = ERTS.uniqueReference();
+        Scheduler.send(ERTS.INIT_PID, a);
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+
+        Scheduler.clearMarker(ref);
+        Scheduler.useMarker(ref);
+
+        assert.strictEqual(Scheduler.peekMessage(), a);
+      });
+
+      it("are the ones of the running process", () => {
+        const ref = ERTS.uniqueReference();
+        const seen = [];
+
+        const process = Scheduler.spawn((stack) => {
+          Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+          Scheduler.useMarker(ref);
+          seen.push(Scheduler.peekMessage());
+          Scheduler.clearMarker(ref);
+          Scheduler.resetReceive();
+          Scheduler.useMarker(ref);
+          seen.push(Scheduler.peekMessage());
+
+          return stack.pop();
+        }, []);
+
+        Scheduler.send(ERTS.INIT_PID, a);
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+        Scheduler.send(process.pid, b);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [undefined, b]);
+
+        // The marker of the root process is still there.
+        Scheduler.useMarker(ref);
+        assert.isUndefined(Scheduler.peekMessage());
+      });
+    });
+
     it("receives a message sent after the mailbox was emptied", () => {
       Scheduler.send(ERTS.INIT_PID, a);
       Scheduler.removeMessage();

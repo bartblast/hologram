@@ -2,10 +2,15 @@
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
+import ERTS from "../../../assets/js/erts.mjs";
 import Mailbox from "../../../assets/js/erts/mailbox.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+function buildRef(number) {
+  return Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [number, 0, 0]);
+}
 
 describe("Mailbox", () => {
   const a = Type.atom("a");
@@ -399,6 +404,263 @@ describe("Mailbox", () => {
 
         assertMessages(rest);
       }
+    });
+  });
+
+  describe("markers", () => {
+    const ref = buildRef(1);
+
+    // Makes a marker at the end of the mailbox, bound to the reference.
+    function mark(markerRef = ref) {
+      mailbox.bindMarker(mailbox.reserveMarker(), markerRef);
+    }
+
+    // Checks the messages a receive with the marker of the reference sees.
+    function assertSeen(messages, markerRef = ref) {
+      mailbox.reset();
+      mailbox.useMarker(markerRef);
+      assertNext([...messages, undefined]);
+    }
+
+    it("skip the older messages of both kinds", () => {
+      add(a, b);
+      addPriority(p1, p2);
+      mark();
+      add(c);
+      addPriority(p3);
+
+      assertSeen([p3, c]);
+      assertMessages([p1, p2, p3, a, b, c]);
+    });
+
+    it("skip the older messages when there are only ones of one kind", () => {
+      for (const isPriority of [false, true]) {
+        mailbox = new Mailbox();
+        mailbox.add(a, isPriority);
+        mark();
+        add(c);
+        addPriority(p3);
+
+        assertSeen([p3, c]);
+      }
+    });
+
+    it("let the message at the cursor be removed, and the next receive starts at the first message", () => {
+      add(a);
+      mark();
+      add(b, c);
+      mailbox.useMarker(ref);
+      mailbox.next();
+
+      mailbox.remove();
+
+      assertMessages([a, b]);
+      assert.strictEqual(mailbox.peek(), a);
+    });
+
+    it("show a priority message that arrives after useMarker() next, and then the receive goes on where it was", () => {
+      add(a);
+      addPriority(p1);
+      mark();
+      add(b, c);
+      mailbox.useMarker(ref);
+      mailbox.next();
+
+      addPriority(p2);
+
+      assertNext([p2, c, undefined]);
+    });
+
+    it("keep their place when messages are taken out", () => {
+      // The marker is after p2 and b.
+      for (const [taken, expected] of [
+        [[a], [p3, c, d]],
+        [[b], [p3, c, d]],
+        [
+          [b, a],
+          [p3, c, d],
+        ],
+        [
+          [a, b],
+          [p3, c, d],
+        ],
+        [[c], [p3, d]],
+        [[d], [p3, c]],
+        [[p1], [p3, c, d]],
+        [[p2], [p3, c, d]],
+        [
+          [p2, p1],
+          [p3, c, d],
+        ],
+        [[p3], [c, d]],
+        [[a, b, c, d, p1, p2, p3], []],
+      ]) {
+        mailbox = new Mailbox();
+        add(a, b);
+        addPriority(p1, p2);
+        mark();
+        add(c, d);
+        addPriority(p3);
+
+        taken.forEach(take);
+
+        assertSeen(expected);
+      }
+    });
+
+    it("keep their place when remove() takes out the message they stand at", () => {
+      add(a, b);
+      mark();
+      skip(1);
+      mailbox.remove();
+      add(c);
+
+      assertSeen([c]);
+    });
+
+    it("keep their place when all the older messages are taken out before a new one arrives", () => {
+      add(a);
+      addPriority(p1);
+      mark();
+      take(a);
+      take(p1);
+      add(b);
+      addPriority(p2);
+
+      assertSeen([p2, b]);
+    });
+
+    it("each have a place of their own", () => {
+      const ref2 = buildRef(2);
+      add(a);
+      mark();
+      add(b);
+      mark(ref2);
+      add(c);
+
+      assertSeen([b, c]);
+      assertSeen([c], ref2);
+
+      // Both stand at the same node now, and both have to move when it's taken out.
+      take(b);
+      take(a);
+      take(c);
+      add(d);
+
+      assertSeen([d]);
+      assertSeen([d], ref2);
+    });
+
+    it("reserveMarker() gives null when the mailbox is empty", () => {
+      assert.isNull(mailbox.reserveMarker());
+      assert.deepStrictEqual(mailbox.markers, []);
+    });
+
+    it("bindMarker() does nothing for null", () => {
+      mailbox.bindMarker(null, ref);
+      add(a);
+
+      assertSeen([a]);
+    });
+
+    it("bindMarker() drops the marker when the term isn't a reference", () => {
+      add(a);
+      mark();
+      const marker = mailbox.reserveMarker();
+
+      mailbox.bindMarker(marker, b);
+
+      assert.notInclude(mailbox.markers, marker);
+      assert.lengthOf(mailbox.markers, 1);
+      assertSeen([]);
+
+      // It isn't there any more, so this drops nothing.
+      mailbox.bindMarker(marker, b);
+
+      assertSeen([]);
+    });
+
+    it("bindMarker() doesn't bring back a marker the limit has dropped", () => {
+      add(a);
+      const marker = mailbox.reserveMarker();
+
+      for (let i = 0; i < 8; ++i) {
+        mailbox.reserveMarker();
+      }
+
+      mailbox.bindMarker(marker, ref);
+
+      assert.lengthOf(mailbox.markers, 8);
+      assertSeen([a]);
+    });
+
+    it("useMarker() of a copy of the reference looks at all the messages", () => {
+      add(a);
+      mark();
+      add(b);
+
+      assertSeen([a, b], buildRef(1));
+    });
+
+    it("useMarker() of a reference without a marker leaves the cursor where it is", () => {
+      add(a, b);
+      mark();
+      mailbox.reserveMarker();
+      skip(1);
+
+      mailbox.useMarker(buildRef(2));
+
+      assert.strictEqual(mailbox.peek(), b);
+    });
+
+    it("clearMarker() drops only the marker of the reference", () => {
+      const ref2 = buildRef(2);
+      add(a);
+      mark();
+      mark(ref2);
+
+      mailbox.clearMarker(ref);
+
+      assertSeen([a]);
+      assertSeen([], ref2);
+    });
+
+    it("clearMarker() of a reference without a marker does nothing", () => {
+      add(a);
+      mark();
+
+      mailbox.clearMarker(buildRef(2));
+
+      assertSeen([]);
+    });
+
+    it("a ninth one drops the oldest one that isn't bound", () => {
+      add(a);
+      const refs = [1, 2, 3, 4, 5, 6].map(buildRef);
+      refs.slice(0, 3).forEach((markerRef) => mark(markerRef));
+      const unbound1 = mailbox.reserveMarker();
+      const unbound2 = mailbox.reserveMarker();
+      refs.slice(3).forEach((markerRef) => mark(markerRef));
+      assert.lengthOf(mailbox.markers, 8);
+
+      const ninth = mailbox.reserveMarker();
+
+      assert.lengthOf(mailbox.markers, 8);
+      assert.notInclude(mailbox.markers, unbound1);
+      assert.include(mailbox.markers, unbound2);
+      assert.include(mailbox.markers, ninth);
+      refs.forEach((markerRef) => assertSeen([], markerRef));
+    });
+
+    it("a ninth one drops the oldest one when all are bound", () => {
+      add(a);
+      const refs = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(buildRef);
+
+      refs.forEach((markerRef) => mark(markerRef));
+
+      assert.lengthOf(mailbox.markers, 8);
+      assertSeen([a], refs[0]);
+      refs.slice(1).forEach((markerRef) => assertSeen([], markerRef));
     });
   });
 });
