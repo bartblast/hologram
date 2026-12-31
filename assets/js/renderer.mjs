@@ -1971,7 +1971,11 @@ export default class Renderer {
       );
 
       const mark = ActionLock.mark();
-      const result = Interpreter.callAnonymousFunction(entry.function, args);
+
+      const result = Interpreter.withNoWaitPlace(
+        () => `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
+        () => Interpreter.callAnonymousFunction(entry.function, args),
+      );
 
       // A field's function that calls one that awaits a task returns a promise.
       if (result instanceof Promise) {
@@ -2805,13 +2809,18 @@ export default class Renderer {
     let dom;
 
     try {
-      dom = Interpreter.callAnonymousFunction(
-        Renderer.#notWaitingTemplate(
-          moduleProxy["template/0"](),
-          moduleProxy,
-          mark,
-        ),
-        [markedVars],
+      dom = Interpreter.withNoWaitPlace(
+        () =>
+          `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        () =>
+          Interpreter.callAnonymousFunction(
+            Renderer.#notWaitingTemplate(
+              moduleProxy["template/0"](),
+              moduleProxy,
+              mark,
+            ),
+            [markedVars],
+          ),
       );
 
       Renderer.#notWaitingTemplate(dom, moduleProxy, mark);
@@ -3505,13 +3514,11 @@ export default class Renderer {
   }
 
   // Tells apart the KeyError a template raises for a var it doesn't have, see #evaluateTemplate.
-  // A struct is null when its derivation was skipped or faulted.
   // Deps: [:maps.get/2]
   static #isUndefinedVarError(error) {
     if (
       !(error instanceof HologramBoxedError) ||
-      Type.atomToString(error.kind) !== "error" ||
-      error.struct === null
+      Type.atomToString(error.kind) !== "error"
     ) {
       return false;
     }
@@ -3787,9 +3794,9 @@ export default class Renderer {
 
       const mark = ActionLock.mark();
 
-      let componentStruct = moduleProxy["init/2"](
-        props,
-        initialComponentStruct,
+      let componentStruct = Interpreter.withNoWaitPlace(
+        () => `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
+        () => moduleProxy["init/2"](props, initialComponentStruct),
       );
 
       // An init/2 that calls a function that awaits a task returns a promise.

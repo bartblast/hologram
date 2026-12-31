@@ -1,0 +1,26 @@
+defmodule HologramFeatureTests.OtpTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias HologramFeatureTests.OtpPage
+
+  feature "Agent", %{session: session} do
+    session
+    |> visit(OtpPage)
+    |> click(button("Use agent"))
+    |> assert_text(css("#result"), "{[1], :ok, [2, 1], :ok, false}")
+  end
+
+  feature "GenServer", %{session: session} do
+    session
+    |> visit(OtpPage)
+    |> click(button("Use GenServer"))
+    |> assert_text(css("#result"), "{1, :ok, 3, :ok, false}")
+  end
+
+  feature "Supervisor restarts a killed child", %{session: session} do
+    session
+    |> visit(OtpPage)
+    |> click(button("Use supervisor"))
+    |> assert_text(css("#result"), "{3, 1, false, :ok, false}")
+  end
+end

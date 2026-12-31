@@ -52,6 +52,11 @@ const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
 // The pairs an equality check has put off, the left and the right term of each, one after another.
 const deferredPairs = [];
 
+// A function that gives the text naming the place whose code runs now and can't wait, or null when
+// there's no such place or it isn't known. Set by Interpreter.withNoWaitPlace(), and kept outside the
+// class for the same reason.
+let noWaitPlace = null;
+
 export default class Interpreter {
   // The most arguments erlang:apply/2 and erlang:apply/3 take, as on the BEAM.
   static MAX_APPLY2_ARGS = 1022;
@@ -505,7 +510,14 @@ export default class Interpreter {
   // The callAnonymousFunctionSync() of a fun that canCallFun() accepted with the args.
   static callCheckedFunSync(fun, argsArray, caller = null) {
     const mark = ActionLock.mark();
-    const result = Interpreter.#callCheckedFun(fun, argsArray);
+
+    const result =
+      caller === null
+        ? Interpreter.#callCheckedFun(fun, argsArray)
+        : Interpreter.withNoWaitPlace(
+            () => `a callback passed to ${caller}`,
+            () => Interpreter.#callCheckedFun(fun, argsArray),
+          );
 
     if (result instanceof Promise) {
       Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
@@ -1616,6 +1628,22 @@ export default class Interpreter {
     return globalThis[Interpreter.moduleJsName(alias)];
   }
 
+  // Returns the function callNamedFunction() would call, raising as it does when there is none. The name
+  // is a string and the args are a JS array.
+  static namedFunction(module, functionNameStr, args, context) {
+    const functionArityStr = `${functionNameStr}/${args.length}`;
+
+    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+      module,
+      functionNameStr,
+      args,
+      functionArityStr,
+      context,
+    );
+
+    return moduleProxy[functionArityStr];
+  }
+
   // Returns the entry defineNativeRecord() registered for the given module and record name (atom
   // texts), or undefined when there is none.
   static nativeRecordEntry(module, name) {
@@ -1626,9 +1654,19 @@ export default class Interpreter {
   // Exception.normalize/3: a struct passes through unchanged, while a bare
   // term (e.g. :badarg) becomes an ArgumentError/ErlangError/... struct. The
   // boxed stacktrace feeds error_info-based message derivation, which reads
-  // the raising frame's args and error_info.
+  // the raising frame's args and error_info. An exception struct is given back
+  // without a call to Exception.normalize/3, which may not be there. That's only
+  // when __exception__ is true, as Elixir below 1.20 wraps any other struct in an
+  // ErlangError.
   // Deps: [Exception.normalize/3]
   static normalizeError(reason, stacktrace = Type.list()) {
+    if (
+      Type.isException(reason) &&
+      Type.isTrue(Type.mapGet(reason, Type.atom("__exception__")))
+    ) {
+      return reason;
+    }
+
     const struct = Elixir_Exception["normalize/3"](
       Type.atom("error"),
       reason,
@@ -1802,6 +1840,21 @@ export default class Interpreter {
     );
   }
 
+  // Raises where code that waits runs but can't wait, like in a template. The action is what it can't do
+  // there. Unlike raiseCantWaitError(), it's raised where the wait is, so there's no promise to give up.
+  // Names the place when it's known, see withNoWaitPlace().
+  static raiseCantWaitHereError(action) {
+    const problem =
+      noWaitPlace === null
+        ? "here, because it was called from code that can't wait"
+        : `in ${noWaitPlace()}, because code there can't wait`;
+
+    Interpreter.raiseMisuseError(
+      `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +
+        "JavaScript or to a function that can't wait, like DB.transaction/2.",
+    );
+  }
+
   static raiseCaseClauseError(term) {
     Interpreter.#raiseFieldBearingError("CaseClauseError", [
       [Type.atom("term"), term],
@@ -1901,7 +1954,7 @@ export default class Interpreter {
   // call's args in the raising frame), or the bare arity when the server-side
   // args are not representable on the client. It stands in place of the port
   // function's own dispatch frame, which also lets it carry a different
-  // identity (e.g. :lists.foldr/3 reporting :lists.foldr_1/3). A capitalized module
+  // identity (e.g. :lists.sort/1 reporting :lists.split_1/5). A capitalized module
   // names an Elixir module and becomes an alias, like in CallStack.boxFrame().
   // The error report gets the args and the attempted clauses back from
   // FunctionClauseError.blame/2, which reads the args from the raising frame
@@ -1933,13 +1986,6 @@ export default class Interpreter {
     };
 
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
-  }
-
-  // For the port of erlang:hibernate/3, as a process can't sleep in code that can't pause.
-  static raiseHibernateWouldWait() {
-    throw new HologramInterpreterError(
-      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-    );
   }
 
   static raiseMatchError(term) {
@@ -2086,7 +2132,9 @@ export default class Interpreter {
     }
   }
 
-  static registerJsBindings(bindingsMap) {
+  // With keepsExisting, an alias that is already bound stays as it is: a script loaded later has its
+  // own copy of the JavaScript module, without the state of the one in use.
+  static registerJsBindings(bindingsMap, keepsExisting = false) {
     for (const [moduleExName, bindings] of Object.entries(bindingsMap)) {
       const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
       Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
@@ -2094,7 +2142,9 @@ export default class Interpreter {
       const jsBindings = globalThis[moduleJsName].__jsBindings__;
 
       for (const [alias, value] of Object.entries(bindings)) {
-        jsBindings.set(alias, value);
+        if (!keepsExisting || !jsBindings.has(alias)) {
+          jsBindings.set(alias, value);
+        }
       }
     }
   }
@@ -2250,6 +2300,21 @@ export default class Interpreter {
     return Object.hasOwn(moduleProxy, copyKey)
       ? moduleProxy[copyKey]
       : moduleProxy[`${functionName}/${arity}`];
+  }
+
+  // Calls callable and returns its result. The error raised when code in it tries to wait and can't
+  // names the place, like "the template of MyApp.HomePage" (see raiseCantWaitHereError()). The place is
+  // given as a function that builds the text, so it costs nothing until then, or as null for code that
+  // isn't in such a place. A nested call names the inner place.
+  static withNoWaitPlace(place, callable) {
+    const outerPlace = noWaitPlace;
+    noWaitPlace = place;
+
+    try {
+      return callable();
+    } finally {
+      noWaitPlace = outerPlace;
+    }
   }
 
   // With exact set, numbers compare in map key order: an integer precedes

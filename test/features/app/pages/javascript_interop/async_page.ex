@@ -82,6 +82,12 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click="call_promise_method"> Call promise method </button>
     </p>
     <p>
+      <button $click={:await_apply, args: [20, 22]}> Await apply </button>
+    </p>
+    <p>
+      <button $click={:await_module_in_variable, module: __MODULE__}> Await module in variable </button>
+    </p>
+    <p>
       <button $click="await_stored_task_fun"> Await stored task fun </button>
     </p>
     <p>
@@ -92,6 +98,9 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     </p>
     <p>
       <button $click="callback_enum_map_fn"> Callback Enum.map fn </button>
+    </p>
+    <p>
+      <button $click="callback_enum_map_long_list"> Callback Enum.map long list </button>
     </p>
     <p>
       <button $click="callback_enum_map_over_map"> Callback Enum.map over map </button>
@@ -189,6 +198,23 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     is_int = apply(Kernel, :is_integer, [result])
 
     put_state(component, :result, {result, is_int})
+  end
+
+  # The arguments come from the event, as the Elixir compiler makes a plain call out of an apply/3 whose
+  # arguments it knows.
+  def action(:await_apply, params, component) do
+    result = apply(__MODULE__, :awaited_sum, params.args)
+
+    put_state(component, :result, {result, is_integer(result)})
+  end
+
+  # The module comes from the event, as the Elixir compiler makes a plain call out of one whose module
+  # it knows.
+  def action(:await_module_in_variable, params, component) do
+    module = params.module
+    result = module.awaited_sum(19, 23)
+
+    put_state(component, :result, {result, is_integer(result)})
   end
 
   # The stored function hands its task over, so the action, which awaits, does the waiting.
@@ -354,6 +380,17 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
+  # Only item 10,000 awaits, so the action pauses deep in the recursion and has to finish the list after.
+  def action(:callback_enum_map_long_list, _params, component) do
+    result =
+      1..10_001
+      |> Enum.to_list()
+      |> Enum.map(fn x -> if x == 10_000, do: await_sum(x, 5), else: x end)
+      |> Enum.drop(9_998)
+
+    put_state(component, :result, result)
+  end
+
   # A map goes through the Enumerable protocol's implementation for maps.
   def action(:callback_enum_map_over_map, _params, component) do
     result = Enum.map(%{a: 1, b: 2}, fn {key, value} -> {key, await_sum(value, 10)} end)
@@ -458,7 +495,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
-  # IO.warn_once/3 is ported by hand and calls the callback without waiting for it.
+  # IO.warn_once/3 is ported by hand, so the callback it calls can't wait.
   def action(:callback_warn_once, _params, component) do
     result = IO.warn_once(:my_key, fn -> "sum: #{await_sum(1, 2)}" end, 0)
 

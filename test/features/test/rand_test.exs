@@ -24,7 +24,7 @@ defmodule HologramFeatureTests.RandTest do
     |> assert_text(css("#result"), expected)
   end
 
-  feature "draws in later actions continue from the seed", %{session: session} do
+  feature "draws in later actions continue from the seed kept in the state", %{session: session} do
     {first, second} =
       on_server(fn ->
         RandPage.seed()

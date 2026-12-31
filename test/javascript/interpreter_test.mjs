@@ -10,6 +10,7 @@ import {
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
@@ -1898,6 +1899,25 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("names the caller when code in the callback can't wait", () => {
+      const fun = clauseFunFixture(
+        1,
+        clauses(() => Interpreter.raiseCantWaitHereError("wait")),
+        context,
+      );
+
+      assertBoxedError(
+        () =>
+          Interpreter.callAnonymousFunctionSync(
+            fun,
+            [Type.integer(1)],
+            "Aaa.my_fun/1",
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", "a callback passed to Aaa.my_fun/1"),
+      );
     });
 
     it("raises for a compiled fun that waits, naming where it was defined", () => {
@@ -11131,7 +11151,7 @@ describe("Interpreter", () => {
 
         assert.isTrue(HologramBoxedError.isError(raisedError));
         assert.isTrue(isStructOf(raisedError.struct, "RuntimeError"));
-        assert.include(raisedError.message, '%RuntimeError{message: "a"}');
+        assert.include(raisedError.message, "(RuntimeError) a");
 
         const thrownError = catchWithDefaultFun(() => Erlang["throw/1"](term));
 
@@ -19500,13 +19520,58 @@ describe("Interpreter", () => {
     });
   });
 
-  it("normalizeError()", () => {
-    const result = Interpreter.normalizeError(Type.atom("badarg"));
+  describe("normalizeError()", () => {
+    it("normalizes a bare reason", () => {
+      const result = Interpreter.normalizeError(Type.atom("badarg"));
 
-    assert.deepStrictEqual(
-      result,
-      Type.errorStruct("ArgumentError", "argument error"),
-    );
+      assert.deepStrictEqual(
+        result,
+        Type.errorStruct("ArgumentError", "argument error"),
+      );
+    });
+
+    it("normalizes a struct that isn't an exception", () => {
+      const reason = Type.struct("MyStruct", []);
+      const result = Interpreter.normalizeError(reason);
+
+      assert.isTrue(Type.isStruct(result, "ErlangError"));
+
+      assert.deepStrictEqual(
+        Type.mapGet(result, Type.atom("original")),
+        reason,
+      );
+    });
+
+    it("gives back an exception struct without Exception.normalize/3", () => {
+      const normalize = sinon.spy(globalThis.Elixir_Exception, "normalize/3");
+
+      try {
+        const struct = Type.errorStruct("MyError", "my message");
+
+        assert.strictEqual(Interpreter.normalizeError(struct), struct);
+        sinon.assert.notCalled(normalize);
+      } finally {
+        normalize.restore();
+      }
+    });
+
+    it("leaves a struct whose __exception__ isn't true to Exception.normalize/3", () => {
+      const wrapped = Type.errorStruct("ErlangError", "wrapped");
+
+      const normalize = sinon
+        .stub(globalThis.Elixir_Exception, "normalize/3")
+        .returns(wrapped);
+
+      try {
+        const struct = Type.struct("MyError", [
+          [Type.atom("__exception__"), Type.boolean(false)],
+        ]);
+
+        assert.strictEqual(Interpreter.normalizeError(struct), wrapped);
+      } finally {
+        normalize.restore();
+      }
+    });
   });
 
   it("raiseArgumentError()", () => {
@@ -21440,14 +21505,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("raiseHibernateWouldWait()", () => {
-    assert.throw(
-      () => Interpreter.raiseHibernateWouldWait(),
-      HologramInterpreterError,
-      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-    );
-  });
-
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
 
@@ -22280,6 +22337,33 @@ describe("Interpreter", () => {
 
       assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun/0"]);
     });
+
+    it("replaces a binding that already exists", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $1}});
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $2}});
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([["my_alias", $2]]),
+      );
+    });
+
+    it("adds only the new bindings when it keeps the existing ones", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {existing_alias: $1}});
+
+      Interpreter.registerJsBindings(
+        {"Aaa.Bbb": {existing_alias: $2, new_alias: $2}},
+        true,
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([
+          ["existing_alias", $1],
+          ["new_alias", $2],
+        ]),
+      );
+    });
   });
 
   describe("reraise()", () => {
@@ -22828,6 +22912,62 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
       );
+    });
+  });
+
+  describe("withNoWaitPlace()", () => {
+    const assertPlace = (place) =>
+      assertBoxedError(
+        () => Interpreter.raiseCantWaitHereError("wait"),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", place),
+      );
+
+    it("returns the result, and names the place only during the call", () => {
+      const result = Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => {
+          assertPlace("my place");
+          return 7;
+        },
+      );
+
+      assert.strictEqual(result, 7);
+      assertPlace(null);
+    });
+
+    it("names the inner place, and the outer one again after it", () => {
+      Interpreter.withNoWaitPlace(
+        () => "outer place",
+        () => {
+          Interpreter.withNoWaitPlace(
+            () => "inner place",
+            () => assertPlace("inner place"),
+          );
+
+          assertPlace("outer place");
+
+          Interpreter.withNoWaitPlace(null, () => assertPlace(null));
+          assertPlace("outer place");
+        },
+      );
+    });
+
+    it("forgets the place when the call throws", () => {
+      const error = new Error("my error");
+
+      assert.throws(
+        () =>
+          Interpreter.withNoWaitPlace(
+            () => "my place",
+            () => {
+              throw error;
+            },
+          ),
+        error,
+      );
+
+      assertPlace(null);
     });
   });
 });

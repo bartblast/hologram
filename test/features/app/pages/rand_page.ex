@@ -9,9 +9,10 @@ defmodule HologramFeatureTests.RandPage do
   layout HologramFeatureTests.Components.DefaultLayout
 
   state :result, :any
+  state :seed, :any
 
   def init(_params, component, _server) do
-    put_state(component, :result, :none)
+    put_state(component, result: :none, seed: nil)
   end
 
   def template do
@@ -29,8 +30,13 @@ defmodule HologramFeatureTests.RandPage do
     """
   end
 
+  # The seed is in the process dictionary, which ends with the action, so the state keeps it for the
+  # next one.
   def action(:draw, _params, component) do
-    put_state(component, :result, draw())
+    :rand.seed(component.state.seed)
+    result = draw()
+
+    put_state(component, result: result, seed: :rand.export_seed())
   end
 
   def action(:draw_unseeded, _params, component) do
@@ -40,7 +46,9 @@ defmodule HologramFeatureTests.RandPage do
   end
 
   def action(:seed, _params, component) do
-    put_state(component, :result, seed())
+    result = seed()
+
+    put_state(component, result: result, seed: :rand.export_seed())
   end
 
   def action(:seed_and_draw, _params, component) do

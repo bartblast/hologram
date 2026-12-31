@@ -25,6 +25,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTestsWeb.Endpoint
+  alias HologramFeatureTestsWeb.Plugs.MissingErrorBundle
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
@@ -1461,6 +1462,59 @@ defmodule HologramFeatureTests.Helpers do
       {:error, false} ->
         false
     end
+  end
+
+  @doc """
+  Makes the server answer this browser's requests for the error bundle as if its file was gone, then
+  returns the `session`.
+
+  Scoped by cookie, so concurrently running test files are unaffected. Navigates to a blank page
+  first, since a cookie cannot be set before the browser holds a document.
+  """
+  @spec hide_error_bundle(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hide_error_bundle(session) do
+    session
+    |> visit("/external")
+    |> Browser.set_cookie(MissingErrorBundle.cookie(), "true")
+  end
+
+  @doc """
+  Keeps the script of the error bundle out of every document this tab loads from now on, as if it
+  was still on its way, then returns the `session`. A blocking request for the bundle goes through.
+
+  `globalThis.__heldErrorScript` holds the script's `async` and `fetchPriority`, and the
+  `mountedPage` at the time the runtime added it, which is set right after the first render.
+
+  Held in the page and not on the server, because a script added before the document's load event
+  delays that event, which the driver waits for, and because the browser makes a second request for
+  the same URL wait for the first.
+  """
+  @spec hold_error_script_on_load(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_error_script_on_load(session) do
+    script = """
+    (() => {
+      const original = Node.prototype.appendChild;
+
+      Node.prototype.appendChild = function (node) {
+        if (
+          node instanceof HTMLScriptElement &&
+          node.src.includes("/hologram/runtime-errors-")
+        ) {
+          globalThis.__heldErrorScript = {
+            async: node.async,
+            fetchPriority: node.fetchPriority,
+            mountedPage: globalThis.Hologram.mountedPage ?? null,
+          };
+
+          return node;
+        }
+
+        return original.call(this, node);
+      };
+    })();
+    """
+
+    run_on_load(session, script)
   end
 
   @doc """

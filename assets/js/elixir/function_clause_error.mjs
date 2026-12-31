@@ -1,8 +1,6 @@
 "use strict";
 
-import Bitstring from "../bitstring.mjs";
-import Interpreter from "../interpreter.mjs";
-import Type from "../type.mjs";
+import {Bitstring, Interpreter, Type} from "./error_deps.mjs";
 
 // Elixir renders the attempted clauses from the ASTs it reads out of BEAM debug
 // info. The client has no ASTs - its clause nodes carry the source the compiler

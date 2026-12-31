@@ -41,39 +41,48 @@ Benchee.run(
         subsystems: [:data_layer, :dev_tools]
       )
 
-    # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
-    async_mfas = CallGraph.list_async_mfas(call_graph)
-
     mfa_sets = %{
-      async_mfas: async_mfas,
-      copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
+      async_mfas: MapSet.new(),
+      copy_mfas: MapSet.new(),
       pausable_mfas: MapSet.new(),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
     CallGraph.remove_manually_ported_mfas(call_graph)
 
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+    runtime_analysis = CallGraph.runtime_analysis(call_graph)
 
     # Derived before the graph is split into runtime and page parts, so that the
     # applications reached from pages are named as well.
     app_versions = Compiler.build_app_versions(call_graph)
 
-    call_graph_for_pages = CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
+    call_graph_for_pages =
+      CallGraph.remove_runtime_mfas!(call_graph, runtime_analysis.shared_mfas)
+
+    runtime_js_binding_modules =
+      runtime_analysis.eager_mfas
+      |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
+      |> MapSet.new()
+
+    error_entry_file_path =
+      Compiler.create_error_bundle_entry_file(
+        runtime_analysis.error_mfas,
+        ir_plt,
+        mfa_sets,
+        Keyword.put(entry_file_opts, :runtime_js_binding_modules, runtime_js_binding_modules)
+      )
 
     runtime_entry_file_path =
       Compiler.create_runtime_entry_file(
-        runtime_mfas,
+        runtime_analysis.eager_mfas,
         ir_plt,
         mfa_sets,
         app_versions,
-        entry_file_opts
+        Keyword.put(entry_file_opts, :error_bundle, %{
+          js: File.read!(error_entry_file_path),
+          mfas: runtime_analysis.error_mfas
+        })
       )
-
-    runtime_js_binding_modules =
-      runtime_mfas
-      |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
-      |> MapSet.new()
 
     mfas_by_page =
       page_modules
@@ -92,7 +101,11 @@ Benchee.run(
         {entry_name, entry_file_path, "page"}
       end)
 
-    entry_files_info = [{"runtime", runtime_entry_file_path, "runtime"} | page_entry_files_info]
+    entry_files_info = [
+      {"runtime", runtime_entry_file_path, "runtime"},
+      {"runtime-errors", error_entry_file_path, "runtime-errors"}
+      | page_entry_files_info
+    ]
 
     {entry_files_info, opts}
   end,

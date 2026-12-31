@@ -407,6 +407,17 @@ defmodule Hologram.Compiler.BodyAtomsTest do
     assert list(~s/Type.atom("b"); Type.atom("a"); Type.atom("b")/) == ["a", "b"]
   end
 
+  test "list_all/1 gives the names in function bodies and the ones made as the JS loads" do
+    js = """
+    const m = "my_module";
+    const c0 = Type.atom("my_constant");
+    $Interpreter_defineErlangFunction(m, "my_fun", 0, () => Type.atom("my_atom"));
+    """
+
+    assert list(js) == ["my_atom"]
+    assert list_all(js) == ["my_atom", "my_constant", "my_fun", "my_module"]
+  end
+
   describe "list_literals/1" do
     test "gives the literal atoms and aliases, each once, in order" do
       js = ~s/f(Type.atom("b"), Type.alias("Aaa.Bbb")); g(Type.atom("a"), Type.atom("b"));/

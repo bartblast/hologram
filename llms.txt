@@ -22,7 +22,7 @@
 - [Layouts](https://hologram.page/docs/layouts): Root components that wrap page content, specifying layouts, layout templates
 - [Assets](https://hologram.page/docs/assets): Where static files live, asset_path/1 and file names with content hashes, linking stylesheets, images, fonts and media, absolute URLs, Tailwind, live reload of assets
 - [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, event targets, window and document events, keyboard key filters, debouncing, throttling, firing once, the native default, stopping propagation, event flow
-- [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters and results, targets, delays, execution order, writing data, leaving the page before an action finishes
+- [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters and results, targets, delays, execution order, processes, writing data, leaving the page before an action finishes
 - [Commands](https://hologram.page/docs/commands): Server-side operations, command parameters and results, reading and writing data, async execution, command targets, leaving the page before the reply, size limits
 - [Navigation](https://hologram.page/docs/navigation): Link component, params in the path and query string, programmatic navigation, History PushState transitions, focus after navigation
 - [Forms](https://hologram.page/docs/forms): Synchronized vs non-synchronized inputs, event handling, input types, client-side validation, CSRF protection
@@ -46,10 +46,10 @@
 - [Jobs](https://hologram.page/docs/data-layer/jobs): Defining and creating jobs, who can create them and who a job runs as, retries and backoff, timeouts, concurrency, tracking jobs, cancelling jobs
 - [Testing](https://hologram.page/docs/testing): Setup for tests that need Hologram running, database tests with DatabaseCase, browser tests with E2ECase, migration tests with MigrationCase, processes outside the test, apps that use Ecto
 - [Deploying](https://hologram.page/docs/deploying): Building the release and the environment it runs as, protecting the production database, migrations at boot and rolling back, connection count and poolers, several servers, open tabs across a deploy, backups and failover, what the database keeps, database outages
-- [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, awaiting tasks inside callbacks, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
+- [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, awaiting tasks inside callbacks, task limits, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
 - [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, compilation and bundle size limit, content security policy, data layer settings, environment variables
 - [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, SQL injection, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, data layer access, what the client can fake
-- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, which format strings make a page larger, when reflection functions, module info and dynamic components ship
+- [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the error bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, which format strings make a page larger, when reflection functions, module info and dynamic components ship
 
 ## Reference
 

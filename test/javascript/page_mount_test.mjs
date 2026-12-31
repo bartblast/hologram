@@ -27,7 +27,6 @@ import {
   serializedNoParams,
 } from "./support/page_payloads.mjs";
 
-import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
@@ -41,6 +40,7 @@ import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import ErrorCode from "../../assets/js/error_code.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
@@ -1782,6 +1782,27 @@ describe("PageMount", () => {
       );
     });
 
+    it("fetches the code for error messages once the page rendered and its actions ran", async () => {
+      const payload = errorPagePayload();
+      const run = sinon.stub(ActionRunner, "run");
+      const preload = sinon.stub(ErrorCode, "preload");
+
+      try {
+        await showPage(payload);
+        announceBundle(payload);
+
+        sinon.assert.notCalled(preload);
+
+        runFrame();
+
+        sinon.assert.calledOnce(preload);
+        sinon.assert.callOrder(renderStub, run, preload);
+      } finally {
+        preload.restore();
+        run.restore();
+      }
+    });
+
     it("is shown over the error page once its first render is done", async () => {
       const payload = errorPagePayload();
 
@@ -3087,7 +3108,7 @@ describe("PageMount", () => {
           settling.reject = reject;
         });
 
-        bodies.awaiting_action = () => ActionLock.suspend(promise);
+        bodies.awaiting_action = () => promise;
 
         ActionQueue.enqueue(
           actionNamed("awaiting_action"),
@@ -3300,36 +3321,6 @@ describe("PageMount", () => {
           logStub.restore();
           nowStub.restore();
         }
-      });
-
-      // The other action pauses without stopping at Task.await/1, so it keeps the lock.
-      it("land their result only once no other action holds the lock", async () => {
-        const historyId = await mountPage("PageA");
-        const action = await startAwaiting();
-        await mountPage("PageB");
-        await action.resolve(resultWith("late"));
-
-        let endOther;
-
-        bodies.other_action = () =>
-          new Promise((resolve) => (endOther = resolve));
-
-        ActionScheduler.enqueue(actionNamed("other_action"));
-
-        await goToAndRender(historyId);
-        assert.isTrue(PageEpochs.isSettled());
-        assert.isFalse(PageMount.isMounting);
-        assert.isTrue(ActionLock.isHeld());
-
-        ActionRunner.run();
-        assert.notDeepEqual(pageState(), stateWith("late"));
-
-        endOther(resultWith("other"));
-        await clock.tickAsync(0);
-
-        assert.isFalse(ActionLock.isHeld());
-        assert.deepStrictEqual(pageState(), stateWith("late"));
-        sinon.assert.notCalled(warnStub);
       });
 
       it("land their result on their own page when they settle while a restore waits for its chunks", async () => {

@@ -1123,8 +1123,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "awaits the async port of an Erlang function" do
-      assert compile_waiting([{:call_ext, 3, {:extfunc, :lists, :foldr, 3}}, :return]) =~
-               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["foldr@async\/3"](x0, x1, x2));\n/
+      assert compile_waiting([
+               {:call_ext, 2, {:extfunc, :elixir_erl_pass, :no_parens_remote, 2}},
+               :return
+             ]) =~
+               ~s/\nreturn (await (globalThis.Erlang_Elixir_Erl_Pass ?? Interpreter.missingModule("elixir_erl_pass"))["no_parens_remote@async\/2"](x0, x1));\n/
     end
 
     test "awaits an Erlang function's waiting version, looked up at run time" do
@@ -1800,10 +1803,40 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
+      for {mfa, block} <- [
+            {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{Task, :await, 1}, "awaitTask"}
+          ] do
+        {module, name, arity} = mfa
+        args_js = Enum.map_join(0..(arity - 1), &"X[#{&1}] = x#{&1}; ")
+
+        body = [
+          {:allocate, 1, arity},
+          {:move, {:x, 0}, {:y, 0}},
+          {:call_ext, arity, {:extfunc, module, name, arity}},
+          {:deallocate, 1},
+          :return
+        ]
+
+        assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+                 normalize_newlines("""
+                 y0 = x0;
+                 Interpreter.setFrameLocation("m.erl", 5, 2);
+                 #{args_js}S.push(y0, p, 3); return $.#{block};
+                 case 3:
+                 y0 = S.pop();
+                 X[0] = x0; return S.pop();
+                 """)
+      end
+    end
+
     test "a tail call to a hand port with a scheduler's block drops the frame" do
       for {mfa, block} <- [
+            {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{:file, :format_error, 1}, "formatFileError"},
-            {{String, :replace, 3}, "replaceString"}
+            {{String, :replace, 3}, "replaceString"},
+            {{Task, :await, 1}, "awaitTask"}
           ],
           {module, name, arity} = mfa,
           args_js = Enum.map_join(0..(arity - 1), &"X[#{&1}] = x#{&1}; "),

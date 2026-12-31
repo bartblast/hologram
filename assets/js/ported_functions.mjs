@@ -3,9 +3,7 @@
 import Interpreter from "./interpreter.mjs";
 
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
-import ManuallyPortedElixirErlangError from "./elixir/erlang_error.mjs";
 import ManuallyPortedElixirException from "./elixir/exception.mjs";
-import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_error.mjs";
 import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
 import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
 import ManuallyPortedElixirIO from "./elixir/io.mjs";
@@ -27,14 +25,14 @@ import ManuallyPortedElixirInspectTuple from "./elixir/inspect/tuple.mjs";
 import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
 import ManuallyPortedElixirMacro from "./elixir/macro.mjs";
 import ManuallyPortedElixirModuleParallelChecker from "./elixir/module/parallel_checker.mjs";
-import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
 import ManuallyPortedElixirStringUnicode from "./elixir/string/unicode.mjs";
 import ManuallyPortedElixirTask from "./elixir/task.mjs";
 
 // Registers the manually ported Elixir functions, except the data layer's, which are defined in
-// data_layer.mjs.
+// data_layer.mjs, and the ones that only error reporting needs, which the error bundle defines (see
+// elixir/error_ports.mjs).
 export default class PortedFunctions {
   static define() {
     Interpreter.defineManuallyPortedFunction(
@@ -45,31 +43,10 @@ export default class PortedFunctions {
     );
 
     Interpreter.defineManuallyPortedFunction(
-      "ErlangError",
-      "normalize/2",
-      "public",
-      ManuallyPortedElixirErlangError["normalize/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
       "Exception",
       "format_stacktrace/1",
       "public",
       ManuallyPortedElixirException["format_stacktrace/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "FunctionClauseError",
-      "blame/2",
-      "public",
-      ManuallyPortedElixirFunctionClauseError["blame/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "FunctionClauseError",
-      "message/1",
-      "public",
-      ManuallyPortedElixirFunctionClauseError["message/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(
@@ -350,13 +327,6 @@ export default class PortedFunctions {
       "verify/1",
       "public",
       ManuallyPortedElixirModuleParallelChecker["verify/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Protocol.UndefinedError",
-      "message/1",
-      "public",
-      ManuallyPortedElixirProtocolUndefinedError["message/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(

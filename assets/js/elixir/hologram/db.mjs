@@ -76,7 +76,8 @@ function aliasName(value) {
 //
 // A write from a spawned process is refused even with a batch open. A batch belongs to one action
 // and one user, and is undone with its action, while a process can outlive all of that. The open
-// batch can also be the one of an action that has nothing to do with the process.
+// batch can also be the one of an action that has nothing to do with the process. An action runs in a
+// process of its own too, made by Scheduler.start(), which doesn't count as a spawned one.
 function currentBatch(verb) {
   if (ERTS.scheduler?.isSpawnedProcessRunning()) {
     Interpreter.raiseMisuseError(

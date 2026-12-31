@@ -27,6 +27,7 @@ import ClickHold from "../../assets/js/click_hold.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import ErrorCode from "../../assets/js/error_code.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
@@ -501,6 +502,26 @@ describe("Hologram", () => {
         overlay().lastChild.textContent,
         "** (RuntimeError) my message",
       );
+
+      // Checked here, since the document listens only when it starts, which this test does.
+      const preload = sandbox.stub(ErrorCode, "preload");
+
+      const goOnline = () =>
+        window.addEventListener.args
+          .filter(([type]) => type === "online")
+          .forEach(([_type, listener]) => listener());
+
+      for (const state of ["pending", "failed"]) {
+        BootState.state = state;
+        goOnline();
+      }
+
+      sinon.assert.notCalled(preload);
+
+      BootState.state = "rendered";
+      goOnline();
+
+      sinon.assert.calledOnce(preload);
     });
 
     it("shows the document's server exception over its error page", async () => {
