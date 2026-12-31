@@ -10589,7 +10589,7 @@ The browser reads files asynchronously, so the action waits for the result, as i
 - Opening files with `File.open/2`, and reading them in parts with `File.stream!/2`
 - Getting a URL for a file, for example to show a dropped picture in an `<img>`
 
-A call to one of the functions in this list stops the action with an error in the browser console, and `rescue` doesn't catch it.
+A call to one of the functions in this list stops the action with an error in the browser console, and `rescue` doesn't catch it. `File.stream!/2` itself still returns a stream, and the error comes when the stream is read.
 
 #### Time Zones
 
