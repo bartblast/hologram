@@ -12,6 +12,7 @@ import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
 import Durability from "../../assets/js/durability.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
@@ -24,6 +25,7 @@ import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
 import Replica from "../../assets/js/replica.mjs";
+import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
@@ -4445,6 +4447,66 @@ describe("SyncStream", () => {
           globalThis.Elixir_MyApp_Doc = original;
         }
       }
+    });
+
+    describe("with web workers", () => {
+      const originalWorkerPool = ERTS.workerPool;
+
+      let shareRules;
+
+      beforeEach(() => {
+        shareRules = sinon.spy();
+        ERTS.workerPool = {shareRules: shareRules};
+      });
+
+      afterEach(() => {
+        ERTS.workerPool = originalWorkerPool;
+        Type.newAtomHook = null;
+      });
+
+      it("gives them the frame", () => {
+        eventSource.listeners.sync_rules({data: envelope()});
+
+        sinon.assert.calledOnceWithExactly(shareRules, JSON.parse(envelope()));
+      });
+
+      it("gives them a frame that another tab handed over", () => {
+        const frame = JSON.parse(envelope());
+        SyncStream.receiveFrame("sync_rules", frame);
+
+        sinon.assert.calledOnceWithExactly(shareRules, frame);
+      });
+
+      it("gives them nothing when the rules can't be read", () => {
+        const frame = JSON.parse(envelope());
+        frame.rules["MyApp.New"] = {defaults: {title: "invalid"}};
+
+        assert.throws(() => SyncStream.receiveFrame("sync_rules", frame));
+        sinon.assert.notCalled(shareRules);
+      });
+
+      // They make the atoms from the frame.
+      it("tells them of no atoms that the rules bring", () => {
+        const name = "sync_stream_test_new_atom";
+        const frame = JSON.parse(envelope());
+
+        frame.rules["MyApp.New"] = {
+          defaults: {
+            state: Serializer.serialize(Type.atom("abc"), "client").replace(
+              /abc/,
+              name,
+            ),
+          },
+        };
+
+        const hook = sinon.spy();
+        Type.newAtomHook = hook;
+
+        SyncStream.receiveFrame("sync_rules", frame);
+
+        assert.isNotNull(Type.existingAtom(name));
+        sinon.assert.notCalled(hook);
+      });
     });
 
     // A tab joining the group answers by the rules the group syncs under, which the stream handed

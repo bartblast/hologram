@@ -84,9 +84,14 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
-  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
-  // start of its own page or worker. 0 in a page. In a worker, how far its performance.now() is behind
-  // the page's, so that both give the same monotonic time.
+  // The highest monotonic time that another thread had when it sent a message here, in milliseconds. This
+  // thread's own time isn't below it, see monotonicTime().
+  static clockFloor = 0;
+
+  // The milliseconds between performance.now(), which counts from the start of its own page or worker,
+  // and the page's one. It's always 0 in a page. A worker works it out when it starts, and again when it
+  // gets its ports. From then on it only goes up, when a message from the page shows that the worker is
+  // behind (see erts/threads.mjs).
   static clockOffset = 0;
 
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
@@ -197,8 +202,9 @@ export default class ERTS {
   // the difference between the two clocks it comes from changes a bit from one reading to the next.
   static keptTimeOffset = null;
 
-  // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
-  // whole page load.
+  // The last value :erlang.now/0 gave, in microseconds, or a higher one that another thread had used when
+  // it sent a message here (see erts/threads.mjs). Never reset, since its values are unique for the whole
+  // page load.
   static lastNowMicroseconds = 0n;
 
   // Ties what term_to_binary/2 writes with the local option to this page load, see
@@ -261,11 +267,18 @@ export default class ERTS {
     return SystemFlags;
   }
 
+  // The class of the channels between the page and its web workers (see erts/threads.mjs), set by the
+  // runtime entry file of a build with the worker pool and null otherwise. Public and not imported in
+  // this file for the same reasons as workerPool.
+  static threads = null;
+
   // The server's answers to questions about Unicode characters, which the constructors of the Unicode
   // classes (see erts/unicode/) take, as {identifiers: ..., graphemes: ...}. Assigned by the runtime
   // bundle.
   static unicodeLiterals = null;
 
+  // The values of :erlang.unique_integer/0 in a build without the worker pool. With the pool they come
+  // from Threads.uniqueInteger().
   static uniqueIntegerSequence = new Sequence();
 
   // The RegexUnicode with the data of only the properties the app's fixed regexes use, set by a script
@@ -387,6 +400,15 @@ export default class ERTS {
       : ($.scheduler.lookupName(name)?.pid ?? null);
   }
 
+  // Erlang's monotonic time in milliseconds, see :erlang.monotonic_time/0. It stands still while this
+  // thread's clock is behind what another thread has sent. The clock itself isn't moved up: browsers round
+  // performance.now(), at different moments in each thread, so two threads that move their clocks up to
+  // each other's would drive them ahead of the real time without end. Relative timers and timeouts go by
+  // the clock, so the time measured across one can be too short by as long as this stood still.
+  static monotonicTime() {
+    return Math.max(performance.now() + $.clockOffset, $.clockFloor);
+  }
+
   // Takes in the modules of one bundle. Each bundle registers its own, so the
   // runtime's modules and every page's modules end up in the same table.
   static registerModuleMetadata(entries) {
@@ -448,9 +470,9 @@ export default class ERTS {
   }
 
   // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the
-  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is always 0 here,
-  // and its high 32 bits in the last word. Comparison starts at the last word, so a later reference
-  // is greater.
+  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is the acting slot
+  // here (see Threads.actingSlot), and its high 32 bits in the last word. Comparison starts at the last
+  // word, so a later reference of the same thread is greater.
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
     const creation = $.nodeTable.clientCreation;
@@ -464,7 +486,7 @@ export default class ERTS {
 
     const idWords = [
       counter.low & 0x3ffff,
-      (counter.low & 0xfffc0000) >>> 0,
+      ((counter.low & 0xfffc0000) | ($.threads?.actingSlot ?? 0)) >>> 0,
       counter.high,
     ];
 

@@ -93,6 +93,24 @@ describe("Type", () => {
     it("returns a frozen object", () => {
       assert.isTrue(Object.isFrozen(Type.atom("test")));
     });
+
+    it("tells newAtomHook of an atom that wasn't in the table", () => {
+      const names = [];
+      Type.newAtomHook = (name) => names.push(name);
+
+      try {
+        Type.atom("type_test_new_atom_1");
+        Type.atom("type_test_new_atom_1");
+        Type.registerAtoms(["type_test_new_atom_1", "type_test_new_atom_2"]);
+      } finally {
+        Type.newAtomHook = null;
+      }
+
+      assert.deepStrictEqual(names, [
+        "type_test_new_atom_1",
+        "type_test_new_atom_2",
+      ]);
+    });
   });
 
   describe("atomText()", () => {
@@ -1709,6 +1727,55 @@ describe("Type", () => {
     };
 
     assert.deepStrictEqual(result, expected);
+  });
+
+  describe("ignoringNewAtoms()", () => {
+    let hook;
+
+    beforeEach(() => {
+      hook = sinon.spy();
+      Type.newAtomHook = hook;
+    });
+
+    afterEach(() => {
+      Type.newAtomHook = null;
+    });
+
+    it("returns the function's result, and calls the hook only for what comes after", () => {
+      const result = Type.ignoringNewAtoms(() =>
+        Type.ignoringNewAtoms(() => Type.atom("type_test_ignored_atom_1")),
+      );
+
+      assert.strictEqual(result, Type.atom("type_test_ignored_atom_1"));
+      sinon.assert.notCalled(hook);
+
+      Type.atom("type_test_ignored_atom_2");
+      sinon.assert.calledOnceWithExactly(hook, "type_test_ignored_atom_2");
+    });
+
+    it("puts the hook back and tells it of the atoms when the function raises", () => {
+      assert.throws(
+        () =>
+          Type.ignoringNewAtoms(() => {
+            Type.ignoringNewAtoms(() => Type.atom("type_test_ignored_atom_3"));
+            Type.atom("type_test_ignored_atom_4");
+            throw new Error("my_error");
+          }),
+        "my_error",
+      );
+
+      assert.strictEqual(Type.newAtomHook, hook);
+      sinon.assert.calledOnceWithExactly(hook, "type_test_ignored_atom_4");
+    });
+
+    it("calls the function when there's no hook", () => {
+      Type.newAtomHook = null;
+
+      const result = Type.ignoringNewAtoms(() => Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.integer(1));
+      assert.isNull(Type.newAtomHook);
+    });
   });
 
   describe("improperList()", () => {

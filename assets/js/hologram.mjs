@@ -24,6 +24,7 @@ import PageUser from "./page_user.mjs";
 import PortedFunctions from "./ported_functions.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Sse from "./sse.mjs";
+import Type from "./type.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
 
 // Starts the runtime in the document the server sent, up to the mount of its page, and handles the
@@ -105,6 +106,9 @@ export default class Hologram {
   }
 
   static run() {
+    // First, so that the workers get every atom that the page makes.
+    ERTS.workerPool?.shareState();
+
     $.#onReady(async () => {
       try {
         await $.#setUp();
@@ -182,8 +186,11 @@ export default class Hologram {
     App.maybeLoadInstanceId();
     Client.connect(false);
 
-    PortedFunctions.define();
-    $.dataLayer?.defineManuallyPortedFunctions();
+    // A web worker defines them itself.
+    Type.ignoringNewAtoms(() => {
+      PortedFunctions.define();
+      $.dataLayer?.defineManuallyPortedFunctions();
+    });
 
     // PageRender.virtualDocument stays null here: the first PageRender.render() mirrors itself onto
     // the server's DOM, which is what makes those nodes survive the first patch. Reading the page

@@ -2298,6 +2298,15 @@ describe("DataLayer", () => {
     });
   });
 
+  it("enforceRules()", () => {
+    const frame = {policy_digest: "fedcba9876543210", rules: {}};
+    const stub = sinon.stub(SyncStream, "enforceRules");
+
+    DataLayer.enforceRules(frame);
+
+    sinon.assert.calledOnceWithExactly(stub, frame);
+  });
+
   describe("defineManuallyPortedFunctions()", () => {
     // Global module proxies, so each is put back the way it was found: a proxy left behind here
     // would answer for its module in every file that runs after this one.

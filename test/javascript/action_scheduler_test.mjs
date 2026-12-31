@@ -1322,6 +1322,8 @@ describe("ActionScheduler", () => {
 
       chunkScripts().forEach((script) => script.remove());
       ScriptRegistry.paths.clear();
+      ScriptRegistry.reportedLoads.clear();
+      ScriptRegistry.unsettledRequests.clear();
       ScriptRegistry.statuses.clear();
       ScriptRegistry.waiters = [];
       delete globalThis.Hologram.pendingScripts;

@@ -63,6 +63,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -27910,6 +27911,34 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only mechanics, no Elixir consistency test counterpart
+    it("own reference with a scheduler ID, with the worker pool", () => {
+      const workerPool = ERTS.workerPool;
+      ERTS.workerPool = {maxSize: 8};
+
+      try {
+        const ref = Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 0x40008, 1],
+        );
+
+        const result = list_to_ref(Erlang["ref_to_list/1"](ref));
+        assert.deepStrictEqual(result, ref);
+
+        assertBoxedError(
+          () => list_to_ref(charlist("#Ref<0.1.9.3>")),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      } finally {
+        ERTS.workerPool = workerPool;
+      }
+    });
+
     it("own reference with a scheduler ID over the scheduler count", () => {
       // The low 16 bits of the number before the last one, which are 2, 65535, 2 and 2 here
       for (const text of [
@@ -33692,6 +33721,26 @@ describe("Erlang", () => {
           ERTS.clockOffset = 0;
         }
       });
+
+      it("isn't below the time that another thread has sent", () => {
+        const originalNow = performance.now;
+
+        try {
+          performance.now = () => 1000.25;
+          ERTS.clockOffset = 500.5;
+          ERTS.clockFloor = 1501;
+
+          assertBoxedStrictEqual(monotonic_time(), Type.integer(1_501_000_000));
+
+          performance.now = () => 1000.75;
+
+          assertBoxedStrictEqual(monotonic_time(), Type.integer(1_501_250_000));
+        } finally {
+          performance.now = originalNow;
+          ERTS.clockFloor = 0;
+          ERTS.clockOffset = 0;
+        }
+      });
     });
   });
 
@@ -34459,6 +34508,61 @@ describe("Erlang", () => {
 
         assert.equal(toMicroseconds(now()), lastMicroseconds + 1n);
         assert.equal(toMicroseconds(now()), lastMicroseconds + 2n);
+      });
+
+      describe("with the worker pool on", () => {
+        // A multiple of the number of slots.
+        const base = 256n * 6_700_000_000_000n;
+
+        beforeEach(() => {
+          ERTS.lastNowMicroseconds = 0n;
+          ERTS.threads = Threads;
+        });
+
+        afterEach(() => {
+          Threads.reset();
+          ERTS.threads = null;
+        });
+
+        it("returns the system time rounded down to a multiple of 256, plus the slot", () => {
+          setSystemTime((base + 200n) * 1_000n);
+          Threads.ownSlot = 3;
+
+          assert.equal(toMicroseconds(now()), base + 3n);
+        });
+
+        it("returns the next value of the slot when the clock stands still", () => {
+          setSystemTime((base + 200n) * 1_000n);
+          Threads.ownSlot = 3;
+          now();
+
+          assert.equal(toMicroseconds(now()), base + 256n + 3n);
+          assert.equal(toMicroseconds(now()), base + 512n + 3n);
+        });
+
+        it("returns the first value of the slot above the last one of another slot", () => {
+          setSystemTime(base * 1_000n);
+          Threads.ownSlot = 3;
+
+          ERTS.lastNowMicroseconds = base + 512n + 2n;
+          assert.equal(toMicroseconds(now()), base + 512n + 3n);
+
+          ERTS.lastNowMicroseconds = base + 768n + 4n;
+          assert.equal(toMicroseconds(now()), base + 1_024n + 3n);
+        });
+
+        it("returns different values in threads that haven't talked", () => {
+          setSystemTime(base * 1_000n);
+
+          const values = [0, 1, 255].flatMap((slot) => {
+            Threads.ownSlot = slot;
+            ERTS.lastNowMicroseconds = 0n;
+
+            return [now(), now(), now()].map(toMicroseconds);
+          });
+
+          assert.equal(new Set(values).size, 9);
+        });
       });
     });
   });
@@ -40520,7 +40624,35 @@ describe("Erlang", () => {
       });
 
       afterEach(() => {
+        ERTS.clockFloor = 0;
         ERTS.clockOffset = 0;
+      });
+
+      it("sends the message late, not early, while the monotonic time waits for the clock", () => {
+        ERTS.clockFloor = 1_590;
+        send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
+
+        clock.tick(99);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+
+        clock.tick(2);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
+          message,
+        ]);
+      });
+
+      it("sends the message late, not early, when the clock offset goes up after the timer was set", () => {
+        // The monotonic time is 1_500.5 ms here, and 1_510.5 ms after the move.
+        send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
+        ERTS.clockOffset = 510.5;
+
+        clock.tick(99);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+
+        clock.tick(2);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
+          message,
+        ]);
       });
 
       it("sends the message when the monotonic time reaches an absolute time", () => {
@@ -45698,6 +45830,29 @@ describe("Erlang", () => {
       assert.isTrue(Type.isInteger(integer2));
 
       assert.isFalse(Interpreter.isEqual(integer1, integer2));
+    });
+
+    describe("client-only behaviour", () => {
+      afterEach(() => {
+        Threads.reset();
+        ERTS.threads = null;
+      });
+
+      it("counts up by one without the worker pool", () => {
+        const integer = unique_integer();
+
+        assert.strictEqual(unique_integer(), integer + 1);
+        assert.strictEqual(unique_integer(), integer + 2);
+      });
+
+      it("comes from the threads' clock with the worker pool on", () => {
+        ERTS.threads = Threads;
+        Threads.ownSlot = 3;
+        Threads.clock = 1e12;
+
+        assert.strictEqual(unique_integer(), (1e12 + 1) * 256 + 3);
+        assert.strictEqual(unique_integer(), (1e12 + 2) * 256 + 3);
+      });
     });
   });
 

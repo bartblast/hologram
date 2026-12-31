@@ -72,6 +72,8 @@ describe("BackForward", () => {
 
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
   });
 
   // A boot data field holds a term the way the server sends it: serialized, and already parsed

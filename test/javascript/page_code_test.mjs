@@ -59,6 +59,8 @@ describe("PageCode", () => {
     ScriptRegistry.sharedPageCodeDigests = originalSharedPageCodeDigests;
 
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
     ScriptRegistry.statuses.clear();
     MountGate.cancel();
     MountGate.require([]);
@@ -423,6 +425,20 @@ describe("PageCode", () => {
 
       assert.throws(() => PageCode.definePendingDataModel(), "my_error");
     });
+
+    it("tells newAtomHook of none of the bundle's atoms", () => {
+      Type.newAtomHook = sinon.spy();
+
+      globalThis.Hologram.pendingDataModel = () =>
+        Type.atom("page_code_test_data_model_atom");
+
+      try {
+        PageCode.definePendingDataModel();
+        sinon.assert.notCalled(Type.newAtomHook);
+      } finally {
+        Type.newAtomHook = null;
+      }
+    });
   });
 
   describe("definePendingScripts()", () => {
@@ -466,6 +482,47 @@ describe("PageCode", () => {
       );
 
       assert.throws(() => PageCode.definePendingScripts(), "my_error_1");
+    });
+
+    it("tells newAtomHook of the atoms when a definition raises", () => {
+      const hook = sinon.spy();
+      Type.newAtomHook = hook;
+
+      try {
+        globalThis.Hologram.pendingScripts = [
+          {
+            digest: "digest_1",
+            define: () => {
+              Type.atom("page_code_test_raising_script_atom");
+              throw new Error("my_error");
+            },
+          },
+        ];
+
+        assert.throws(() => PageCode.definePendingScripts(), "my_error");
+
+        sinon.assert.calledOnceWithExactly(
+          hook,
+          "page_code_test_raising_script_atom",
+        );
+      } finally {
+        Type.newAtomHook = null;
+      }
+    });
+
+    it("tells newAtomHook of none of the scripts' atoms", () => {
+      Type.newAtomHook = sinon.spy();
+
+      globalThis.Hologram.pendingScripts = [
+        {define: () => Type.atom("page_code_test_atom"), digest: "AAAAAAAA"},
+      ];
+
+      try {
+        PageCode.definePendingScripts();
+        sinon.assert.notCalled(Type.newAtomHook);
+      } finally {
+        Type.newAtomHook = null;
+      }
     });
   });
 

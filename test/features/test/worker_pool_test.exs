@@ -79,7 +79,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
       return (async () => {
         const {callInWorker, inspect, pool} = globalThis.__test__;
 
-        const ids = Array.from({length: navigator.hardwareConcurrency}, () => pool.startWorker());
+        const ids = Array.from({length: pool.maxSize}, () => pool.startWorker());
         const nextId = pool.startWorker();
 
         const products = await Promise.all(
@@ -88,14 +88,17 @@ defmodule HologramFeatureTests.WorkerPoolTest do
 
         return {
           coreCount: navigator.hardwareConcurrency,
+          maxSize: pool.maxSize,
           nextId: nextId,
           products: products.map(inspect),
         };
       })();
       """)
 
-    expected_products = Enum.map(0..(result["coreCount"] - 1), &inspect(&1 * 10))
+    # Slot 0 is the page's, so the workers' ids start at 1.
+    expected_products = Enum.map(1..result["maxSize"], &inspect(&1 * 10))
 
+    assert result["maxSize"] == min(result["coreCount"], 255)
     assert result["nextId"] == nil
     assert result["products"] == expected_products
   end
@@ -199,6 +202,71 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     assert result["untilAfter"] >= -10
   end
 
+  # Each step waits until the change has arrived, as a change is only on its way when the call that made it
+  # returns.
+  feature "the page and its workers share the env, the persistent terms and the atoms", %{
+    session: session
+  } do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      return (async () => {
+        const {callInWorker, callOnPage, inspect, pool} = globalThis.__test__;
+
+        const onPage = (fun, ...args) => callOnPage("#{inspect(Page1)}", fun, ...args);
+        const inWorker = (id) => (fun, ...args) => callInWorker(id, "#{inspect(Page1)}", fun, ...args);
+
+        const waitFor = async (call, expected, fun, ...args) => {
+          const deadline = performance.now() + 5_000;
+          let text;
+
+          do {
+            text = inspect(await call(fun, ...args));
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          } while (text !== expected && performance.now() < deadline);
+
+          return text;
+        };
+
+        // The test needs two workers, also on a device with one core.
+        pool.maxSize = Math.max(pool.maxSize, 2);
+
+        await onPage("put_shared_values", 1);
+        await onPage("make_atom", 1);
+
+        const worker1 = inWorker(pool.startWorker());
+        const inSnapshot = [inspect(await worker1("shared_values")), inspect(await worker1("atom_exists?", 1))];
+
+        const worker2 = inWorker(pool.startWorker());
+        const hadAtom = inspect(await onPage("atom_exists?", 2));
+        await worker1("put_shared_values", 2);
+        await worker1("make_atom", 2);
+
+        const fromWorker = [
+          await waitFor(onPage, '{2, "2", 2}', "shared_values"),
+          await waitFor(onPage, "true", "atom_exists?", 2),
+          await waitFor(worker2, '{2, "2", 2}', "shared_values"),
+          await waitFor(worker2, "true", "atom_exists?", 2),
+        ];
+
+        await onPage("put_shared_values", 3);
+        const fromPage = await Promise.all(
+          [worker1, worker2].map((worker) => waitFor(worker, '{3, "3", 3}', "shared_values")),
+        );
+
+        return {fromPage, fromWorker, hadAtom, inSnapshot};
+      })();
+      """)
+
+    assert result == %{
+             "fromPage" => [~s({3, "3", 3}), ~s({3, "3", 3})],
+             "fromWorker" => [~s({2, "2", 2}), "true", ~s({2, "2", 2}), "true"],
+             "hadAtom" => "false",
+             "inSnapshot" => [~s({1, "1", 1}), "true"]
+           }
+  end
+
   # The error bundle builds the message, and the worker imports it at the first error.
   feature "an error raised in a worker reaches the page with its full message", %{
     session: session
@@ -255,7 +323,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     |> assert_text(css("#result"), "42")
   end
 
-  # A new document would start the ids again, so the mark shows that it's still the same one.
+  # A new document would have no started slots either, so the mark shows that it's still the same one.
   feature "no worker starts by itself", %{session: session} do
     session
     |> visit_with_pool(Page1)
@@ -265,7 +333,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     |> click(link("Page 2 link"))
     |> await_page_mount(Page2)
     |> assert_script_result("return globalThis.__hologramMarkedDocument === true;", true)
-    |> assert_script_result("return globalThis.__test__.pool.nextId;", 0)
+    |> assert_script_result("return globalThis.__test__.ERTS.threads.slotStates.size;", 0)
   end
 
   defp visit_with_pool(session, page_module) do

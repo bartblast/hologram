@@ -32,14 +32,16 @@ const Erlang_Application_Controller = {
         const [config, _opts] = params;
 
         // application_controller:set_env/2 has checked the config by now.
-        for (const appConfig of Type.listToArray(config)) {
+        const entries = Type.listToArray(config).flatMap((appConfig) => {
           const [app, env] = Type.tupleToArray(appConfig);
 
-          for (const entry of Type.listToArray(env)) {
-            const [key, value] = Type.tupleToArray(entry);
-            ERTS.applicationEnv.put(app, key, value);
-          }
-        }
+          return Type.listToArray(env).map((entry) => [
+            app,
+            ...Type.tupleToArray(entry),
+          ]);
+        });
+
+        ERTS.applicationEnv.putAll(entries);
 
         return Type.atom("ok");
       }

@@ -116,6 +116,8 @@ describe("PageMount", () => {
 
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
   });
 
   // A navigation that fails records its epoch dead for the rest of the session, and every later
