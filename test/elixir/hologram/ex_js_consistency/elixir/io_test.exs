@@ -589,12 +589,25 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
+    test "with a location or a stacktrace, raises the raw badmatch reason for a function that isn't a pair" do
+      opts = [file: @file_path, module: MyModule, function: wrap_term(:abc)]
+
+      assert catch_error(IO.warn("my warning", opts)) == {:badmatch, :abc}
+    end
+
     test "with a location or a stacktrace, raises for a keyword list entry that isn't a pair" do
       expected_msg = ~s'no case clause matching:\n\n    {:file, "lib/my_module.ex", :abc}\n'
 
       assert_error CaseClauseError, expected_msg, fn ->
         IO.warn("my warning", wrap_term([{:line, :abc}, {:file, @file_path, :abc}]))
       end
+    end
+
+    test "with a location or a stacktrace, raises the raw case_clause reason for a keyword list entry that isn't a pair" do
+      entry = {:file, @file_path, :abc}
+
+      assert catch_error(IO.warn("my warning", wrap_term([{:line, :abc}, entry]))) ==
+               {:case_clause, entry}
     end
 
     test "with a location or a stacktrace, raises for a malformed stacktrace entry" do
@@ -797,6 +810,13 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert_error CaseClauseError, "no case clause matching:\n\n    {[], nil}\n", fn ->
         Code.with_diagnostics([log: wrap_term(nil)], fn -> IO.warn("my warning", []) end)
       end
+    end
+
+    test "inside Code.with_diagnostics/2, raises the raw case_clause reason when log is not a boolean" do
+      callable = fn -> IO.warn("my warning", []) end
+
+      assert catch_error(Code.with_diagnostics([log: wrap_term(nil)], callable)) ==
+               {:case_clause, {[], nil}}
     end
 
     test "inside Code.with_diagnostics/2, prints again afterwards" do

@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
+  assertRaisedReason,
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -11461,6 +11462,15 @@ describe("Interpreter", () => {
         }
       });
 
+      it("raises the raw case_clause reason for an unknown base", () => {
+        const base = Type.atom("abc");
+
+        assertRaisedReason(
+          () => inspectWith(Type.integer(1), {base}),
+          Type.tuple([Type.atom("case_clause"), base]),
+        );
+      });
+
       it("doesn't read the base when no integer or byte is printed", () => {
         const base = Type.atom("abc");
         const limit = Type.integer(0);
@@ -11505,6 +11515,15 @@ describe("Interpreter", () => {
             inspectWith(list, {limit: Type.atom("abc"), pretty: Type.nil()}),
           "CaseClauseError",
           buildCaseClauseErrorMsg(Type.nil()),
+        );
+      });
+
+      it("raises the raw case_clause reason if pretty isn't a boolean", () => {
+        const pretty = Type.atom("abc");
+
+        assertRaisedReason(
+          () => inspectWith(Type.integer(1), {pretty}),
+          Type.tuple([Type.atom("case_clause"), pretty]),
         );
       });
 
@@ -11714,6 +11733,19 @@ describe("Interpreter", () => {
             buildCaseClauseErrorMsg(option),
           );
         }
+      });
+
+      it("raises the raw case_clause reason if the sort_maps custom option isn't a pair", () => {
+        const option = Type.tuple([
+          Type.atom("sort_maps"),
+          Type.integer(1),
+          Type.integer(2),
+        ]);
+
+        assertRaisedReason(
+          () => inspectWith(Type.map(), {custom_options: Type.list([option])}),
+          Type.tuple([Type.atom("case_clause"), option]),
+        );
       });
 
       it("raises BadBooleanError if structs isn't a boolean and a struct is printed", () => {
@@ -20446,27 +20478,13 @@ describe("Interpreter", () => {
 
   it("raiseCaseClauseError()", () => {
     const term = Type.atom("abc");
+    const callable = () => Interpreter.raiseCaseClauseError(term);
 
-    let caught;
-
-    try {
-      Interpreter.raiseCaseClauseError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.struct("CaseClauseError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(CaseClauseError) no case clause matching:\n\n    :abc\n",
+    assertRaisedReason(callable, Type.tuple([Type.atom("case_clause"), term]));
+    assertBoxedError(
+      callable,
+      "CaseClauseError",
+      buildCaseClauseErrorMsg(term),
     );
   });
 
@@ -21637,28 +21655,10 @@ describe("Interpreter", () => {
 
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
+    const callable = () => Interpreter.raiseMatchError(term);
 
-    let caught;
-
-    try {
-      Interpreter.raiseMatchError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.struct("MatchError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(MatchError) no match of right hand side value:\n\n    :abc\n",
-    );
+    assertRaisedReason(callable, Type.tuple([Type.atom("badmatch"), term]));
+    assertBoxedError(callable, "MatchError", buildMatchErrorMsg(term));
   });
 
   it("raiseMissingFunctionError()", () => {

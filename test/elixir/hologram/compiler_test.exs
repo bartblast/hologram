@@ -10006,7 +10006,7 @@ defmodule Hologram.CompilerTest do
 
       # So that a scan that finds nothing can't pass.
       assert {"type.mjs", ~s/"Range"/} in literal
-      assert {"interpreter.mjs", ~s/"MatchError"/} in literal
+      assert {"interpreter.mjs", ~s/"UndefinedFunctionError"/} in literal
       assert {"errors/boxed_error.mjs", ~s/"BadMapError"/} in literal
       assert {"model.mjs", ~s/"Date"/} in literal
 
@@ -10043,8 +10043,7 @@ defmodule Hologram.CompilerTest do
                {"elixir/hologram/entity.mjs", "entityType"},
                # #exceptionStruct(), whose calls are scanned.
                {"errors/boxed_error.mjs", "aliasStr"},
-               # raiseError() and #raiseFieldBearingError(), whose calls are scanned.
-               {"interpreter.mjs", "aliasStr"},
+               # raiseError(), whose calls are scanned.
                {"interpreter.mjs", "aliasStr"},
                # Model.box(), which builds entities.
                {"model.mjs", "type"},

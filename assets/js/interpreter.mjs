@@ -1903,10 +1903,11 @@ export default class Interpreter {
     );
   }
 
+  // This and raiseMatchError() raise the BEAM's raw reasons, which catch clauses match, and which
+  // normalize to CaseClauseError and MatchError for rescue.
+  // Deps: [:erlang.error/1]
   static raiseCaseClauseError(term) {
-    Interpreter.#raiseFieldBearingError("CaseClauseError", [
-      [Type.atom("term"), term],
-    ]);
+    Erlang["error/1"](Type.tuple([Type.atom("case_clause"), term]));
   }
 
   // Deps: [:erlang.error/1]
@@ -2036,21 +2037,25 @@ export default class Interpreter {
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
 
+  // Raises a raw reason, see raiseCaseClauseError().
+  // Deps: [:erlang.error/1]
   static raiseMatchError(term) {
-    Interpreter.#raiseFieldBearingError("MatchError", [
-      [Type.atom("term"), term],
-    ]);
+    Erlang["error/1"](Type.tuple([Type.atom("badmatch"), term]));
   }
 
   // Raises UndefinedFunctionError with the message, for a function whose absence needs explaining.
+  // Deps: [:erlang.error/1]
   static raiseMissingFunctionError(module, functionName, arity, message) {
-    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
+    const struct = Type.struct("UndefinedFunctionError", [
+      [Type.atom("__exception__"), Type.boolean(true)],
       [Type.atom("arity"), Type.integer(arity)],
       [Type.atom("function"), Type.atom(functionName)],
       [Type.atom("message"), Type.bitstring(message)],
       [Type.atom("module"), module],
       [Type.atom("reason"), Type.atom("function not exported")],
     ]);
+
+    Erlang["error/1"](struct);
   }
 
   static raiseMisuseError(message) {
@@ -4023,19 +4028,6 @@ export default class Interpreter {
     }
 
     scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
-  }
-
-  // Raises an exception struct carrying semantic fields and no :message -
-  // the message text derives at format time through the exception module's
-  // transpiled message/1 callback, the same code the server runs.
-  // Deps: [:erlang.error/1]
-  static #raiseFieldBearingError(aliasStr, fields) {
-    const struct = Type.struct(aliasStr, [
-      [Type.atom("__exception__"), Type.boolean(true)],
-      ...fields,
-    ]);
-
-    Erlang["error/1"](struct);
   }
 
   // Raises the reason from the function running, with a copy of its frame on top of the error's
