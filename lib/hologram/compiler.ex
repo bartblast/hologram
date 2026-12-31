@@ -777,8 +777,9 @@ defmodule Hologram.Compiler do
   @doc """
   Builds JavaScript code for a chunk: a script holding the given MFAs, which are the code a set of
   struct types shares, of their struct functions, an exception type's `message/1` and their
-  protocol implementations, or the code a set of exception callbacks shares (see
-  `group_mfas_by_signature/1`).
+  protocol implementations, the code a set of exception callbacks shares (see
+  `group_mfas_by_signature/1`), or the code a set of pages shares (see
+  `Hologram.Compiler.SharedPageCode`).
 
   The script does not define its functions when it runs: it leaves them, with its own digest, for
   the runtime to define, and announces itself with a `hologram:scriptLoaded` event (see
@@ -792,9 +793,11 @@ defmodule Hologram.Compiler do
 
   It registers the atoms that its function bodies name (see `Hologram.Compiler.BodyAtoms.list/1`),
   whether or not a page looks up atoms: a chunk can load long after the page, whose list can't know
-  of it. The atoms the runtime names are in a chunk of their own (see `build_runtime_atoms_js/1`).
+  of it. Only the pages that share a chunk of page code load it, so when none of them needs its atoms,
+  a false `:list_atoms?` opt leaves them out (default: true). The atoms the runtime names are in a
+  chunk of their own (see `build_runtime_atoms_js/1`).
 
-  Takes the options `build_page_js/4` takes, but for `:list_atoms?` and `:reach_mfas`.
+  Takes the other options `build_page_js/4` takes, but for `:reach_mfas` and `:ref_names`.
 
   The regex chunks are built by `build_regex_engine_js/1`, `build_regex_compiler_js/1`,
   `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead.
@@ -805,9 +808,13 @@ defmodule Hologram.Compiler do
       render_script_parts(mfas, ir_plt, mfa_sets, opts)
 
     atom_list =
-      defs
-      |> BodyAtoms.list()
-      |> render_atom_list()
+      if Keyword.get(opts, :list_atoms?, true) do
+        defs
+        |> BodyAtoms.list()
+        |> render_atom_list()
+      else
+        ""
+      end
 
     """
     "use strict";#{import_statements}
@@ -857,7 +864,7 @@ defmodule Hologram.Compiler do
       `Regex` among those types doesn't bring the engine: a page's code can name it, to match on
       it say, and never hold a regex. The page's types hold `:regex_engine` when its code makes one,
       and `:regex_compiler` when its code compiles one from a string. They hold `:runtime_atoms` when
-      its code looks up atoms.
+      its code looks up atoms. The chunks of the code the page shares with other pages are listed too.
 
     * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
@@ -878,7 +885,9 @@ defmodule Hologram.Compiler do
   needs (see `list_shared_regex_scripts/3`). The types and callbacks whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
   `list_pattern_making_types/2`), and the ones whose chunks look up atoms are the
-  `:atom_lookup_types` opt (see `list_atom_lookup_types/1`).
+  `:atom_lookup_types` opt (see `list_atom_lookup_types/1`). The digests of the chunks with the code
+  that pages share (see `create_shared_page_entry_files/4`) are the `:shared_digests_by_page` opt, by
+  the pages that load them.
   """
   @spec build_chunk_registry_plt(
           %{CallGraph.chunk_signature() => map},
@@ -893,6 +902,7 @@ defmodule Hologram.Compiler do
         opts
       ) do
     atom_scripts_by_key = Map.new(opts[:atom_lookup_types] || [], &{&1, [:runtime_atoms]})
+    shared_digests_by_page = opts[:shared_digests_by_page] || %{}
 
     digests_by_key =
       bundle_infos_by_signature
@@ -913,7 +923,12 @@ defmodule Hologram.Compiler do
           |> Enum.uniq()
           |> Enum.sort()
 
-        {{:page, page}, put_regex_unicode_digests(digests, digests_by_key)}
+        page_digests =
+          digests
+          |> put_regex_unicode_digests(digests_by_key)
+          |> merge_digests(Map.get(shared_digests_by_page, page, []))
+
+        {{:page, page}, page_digests}
       end)
 
     # After the page items, which Regex must not bring the engine to: the runtime's code names it,
@@ -932,12 +947,13 @@ defmodule Hologram.Compiler do
           {{:type, type}, put_regex_unicode_digests(digests, digests_by_key)}
       end)
 
+    shared_digests = Enum.flat_map(shared_digests_by_page, fn {_page, digests} -> digests end)
+
     chunks_digest =
       bundle_infos_by_signature
       |> Map.values()
       |> Enum.map(& &1.digest)
-      |> Enum.uniq()
-      |> Enum.sort()
+      |> merge_digests(shared_digests)
       |> Enum.join(",")
       |> CryptographicUtils.short_digest(16)
 
@@ -2284,6 +2300,38 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Creates the entry files of the chunks with the code that pages share (see
+  `Hologram.Compiler.SharedPageCode`), given by the key the caller names each one with, and returns
+  each key with its entry file's path, sorted by key. The key names the chunk while it's built, not
+  the file that is served (see `bundle/4`).
+
+  Each chunk is given as its MFAs and whether it registers the atoms they name (see the
+  `:list_atoms?` opt of `build_chunk_js/4`). Its MFAs can't hold a protocol's functions, whose
+  dispatcher differs from page to page. The options are the ones `create_chunk_entry_files/4` takes for
+  a chunk with functions.
+  """
+  @spec create_shared_page_entry_files(
+          %{String.t() => %{list_atoms?: boolean, mfas: [mfa]}},
+          PLT.t(),
+          mfa_sets,
+          T.opts()
+        ) :: list({String.t(), T.file_path()})
+  def create_shared_page_entry_files(shared_files_by_key, ir_plt, mfa_sets, opts) do
+    script_opts = chunk_script_opts(opts)
+
+    shared_files_by_key
+    |> Enum.sort_by(fn {key, _shared_file} -> key end)
+    |> TaskUtils.map_concurrently(fn {key, %{list_atoms?: list_atoms?, mfas: mfas}} ->
+      entry_file_path =
+        mfas
+        |> build_chunk_js(ir_plt, mfa_sets, [{:list_atoms?, list_atoms?} | script_opts])
+        |> create_entry_file("shared-" <> key, opts[:tmp_dir])
+
+      {key, entry_file_path}
+    end)
+  end
+
+  @doc """
   Returns the data model bundle a build with the given runtime subsystems serves from the given
   static dir: its JavaScript source, built from the given statement (see `build_data_model_js/1`),
   and the path it goes to, `data-model-<hash>.js` named by the hash of its content like every
@@ -2442,32 +2490,21 @@ defmodule Hologram.Compiler do
 
   A size given under the `:sizes` opt, keyed the same way, is taken as it is: the kept size of a
   chunk whose functions are the ones it was sized with, and whose modules were not edited since. The
-  other chunks are sized: the IR their functions need is built into the IR PLT and each chunk is
-  rendered once. Takes the options `create_chunk_entry_files/4` takes, plus `:sizes`, and
-  `:held_types` and `:pattern_makers`, which `fold_small_chunks/4` takes.
+  other chunks are sized, which renders each of them once (see `measure_mfas/4`). Takes the options
+  `create_chunk_entry_files/4` takes, plus `:sizes`, and `:held_types` and `:pattern_makers`, which
+  `fold_small_chunks/4` takes.
   """
   @spec fold_chunks(%{CallGraph.chunk_signature() => [mfa]}, PLT.t(), mfa_sets, T.opts()) ::
           %{chunks: %{CallGraph.chunk_signature() => [mfa]}, sizes: %{[mfa] => non_neg_integer}}
   def fold_chunks(mfas_by_signature, ir_plt, mfa_sets, opts) do
-    script_opts = chunk_script_opts(opts)
-    known_sizes = opts[:sizes] || %{}
-
-    chunks_to_size =
-      Enum.reject(mfas_by_signature, fn {_signature, mfas} -> is_map_key(known_sizes, mfas) end)
-
-    chunks_to_size
-    |> Enum.flat_map(fn {_signature, mfas} -> mfas end)
-    |> list_ir_modules(opts[:module_info_plt])
-    |> then(&build_missing_module_defs!(ir_plt, &1, opts[:module_info_plt]))
+    mfa_lists = Map.values(mfas_by_signature)
+    known_sizes = Map.take(opts[:sizes] || %{}, mfa_lists)
 
     sizes =
-      chunks_to_size
-      |> TaskUtils.map_concurrently(fn {_signature, mfas} ->
-        %{defs: defs} = render_script_parts(mfas, ir_plt, mfa_sets, script_opts)
-        {mfas, byte_size(defs)}
-      end)
-      |> Map.new()
-      |> Map.merge(Map.take(known_sizes, Map.values(mfas_by_signature)))
+      mfa_lists
+      |> Enum.reject(&is_map_key(known_sizes, &1))
+      |> measure_mfas(ir_plt, mfa_sets, opts)
+      |> Map.merge(known_sizes)
 
     size_by_signature =
       Map.new(mfas_by_signature, fn {signature, mfas} -> {signature, sizes[mfas]} end)
@@ -2629,6 +2666,28 @@ defmodule Hologram.Compiler do
     |> Enum.group_by(fn {mfa, _key} -> mfa end, fn {_mfa, key} -> key end)
     |> Enum.group_by(fn {_mfa, keys} -> MapSet.new(keys) end, fn {mfa, _keys} -> mfa end)
     |> Map.new(fn {signature, mfas} -> {signature, Enum.sort(mfas)} end)
+  end
+
+  @doc """
+  Returns the size of each given list of MFAs, keyed by the list: the size in bytes of the
+  definitions that a chunk with these MFAs holds, as rendered, before the minifying. Builds the IR they
+  need into the IR PLT. Takes the options `create_chunk_entry_files/4` takes for a chunk with functions.
+  """
+  @spec measure_mfas([[mfa]], PLT.t(), mfa_sets, T.opts()) :: %{[mfa] => non_neg_integer}
+  def measure_mfas(mfa_lists, ir_plt, mfa_sets, opts) do
+    script_opts = chunk_script_opts(opts)
+
+    mfa_lists
+    |> Enum.concat()
+    |> list_ir_modules(opts[:module_info_plt])
+    |> then(&build_missing_module_defs!(ir_plt, &1, opts[:module_info_plt]))
+
+    mfa_lists
+    |> TaskUtils.map_concurrently(fn mfas ->
+      %{defs: defs} = render_script_parts(mfas, ir_plt, mfa_sets, script_opts)
+      {mfas, byte_size(defs)}
+    end)
+    |> Map.new()
   end
 
   @doc """

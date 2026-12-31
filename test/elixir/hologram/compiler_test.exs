@@ -5493,6 +5493,21 @@ defmodule Hologram.CompilerTest do
       assert registered_atoms(with_lookup) == registered_atoms(without_lookup)
     end
 
+    test "registers no atoms with a false list_atoms? opt, even when it looks up atoms", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{:erlang, :_existing_atom, 1}, {Module24, :action, 3}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+
+      with_atoms = build_chunk_js(mfas, ir_plt, @mfa_sets, opts)
+      without_atoms = build_chunk_js(mfas, ir_plt, @mfa_sets, [{:list_atoms?, false} | opts])
+
+      assert "put_state" in registered_atoms(with_atoms)
+      refute without_atoms =~ "registerAtoms"
+      assert defined_erlang_functions(without_atoms, Module24) == ["action/3"]
+    end
+
     test "registers nothing when its function bodies name no atom", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -7709,6 +7724,37 @@ defmodule Hologram.CompilerTest do
       {plt_2, _dump_path} = build_chunk_registry_plt(changed, %{}, [], opts)
 
       assert PLT.get!(plt_1, :chunks_digest) != PLT.get!(plt_2, :chunks_digest)
+    end
+
+    test "lists for a page the chunks of the code it shares, sorted among its other ones", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      opts = Keyword.put(opts, :shared_digests_by_page, %{MyPage1 => ["SSSSSSSS", "BBBBAAAA"]})
+      chunk_types_by_page = %{MyPage1 => [Date], MyPage2 => [Date]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_by_signature, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) ==
+               {:ok, ["AAAAAAAA", "BBBBAAAA", "BBBBBBBB", "SSSSSSSS"]}
+
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["AAAAAAAA", "BBBBBBBB"]}
+      assert PLT.get(plt, {:type, Date}) == {:ok, ["AAAAAAAA", "BBBBBBBB"]}
+    end
+
+    test "counts each chunk of the code pages share once in the digest of the build's chunks", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      shared_digests_by_page = %{MyPage1 => ["SSSSSSSS", "BBBBAAAA"], MyPage2 => ["SSSSSSSS"]}
+      opts = Keyword.put(opts, :shared_digests_by_page, shared_digests_by_page)
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature, %{}, [], opts)
+
+      digests = "AAAAAAAA,BBBBAAAA,BBBBBBBB,CCCCCCCC,SSSSSSSS"
+
+      assert PLT.get(plt, :chunks_digest) == {:ok, CryptographicUtils.short_digest(digests, 16)}
     end
 
     test "gives a build with no chunks a digest", %{opts: opts} do
@@ -12391,6 +12437,71 @@ defmodule Hologram.CompilerTest do
              |> Map.new()
   end
 
+  describe "create_shared_page_entry_files/4" do
+    setup %{erlang_info_plt: erlang_info_plt, module_info_plt: module_info_plt} do
+      [
+        opts: [
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        ]
+      ]
+    end
+
+    @tag :tmp_dir
+    test "creates an entry file for each shared file, named by its key", %{
+      ir_plt: ir_plt,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      shared_files_by_key = %{
+        "key_2" => %{list_atoms?: true, mfas: [{Module22, :my_fun, 0}]},
+        "key_1" => %{list_atoms?: true, mfas: [{Module24, :action, 3}]}
+      }
+
+      opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      entry_file_path_1 = Path.join(tmp_dir, "shared-key_1.entry.js")
+      entry_file_path_2 = Path.join(tmp_dir, "shared-key_2.entry.js")
+
+      assert create_shared_page_entry_files(shared_files_by_key, ir_plt, @mfa_sets, opts) == [
+               {"key_1", entry_file_path_1},
+               {"key_2", entry_file_path_2}
+             ]
+
+      assert File.read!(entry_file_path_1) ==
+               build_chunk_js([{Module24, :action, 3}], ir_plt, @mfa_sets, opts)
+
+      assert File.read!(entry_file_path_2) ==
+               build_chunk_js([{Module22, :my_fun, 0}], ir_plt, @mfa_sets, opts)
+    end
+
+    @tag :tmp_dir
+    test "registers atoms only in the files that ask for it", %{
+      ir_plt: ir_plt,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      mfas = [{Module24, :action, 3}]
+
+      shared_files_by_key = %{
+        "key_1" => %{list_atoms?: true, mfas: mfas},
+        "key_2" => %{list_atoms?: false, mfas: mfas}
+      }
+
+      opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      [{"key_1", entry_file_path_1}, {"key_2", entry_file_path_2}] =
+        create_shared_page_entry_files(shared_files_by_key, ir_plt, @mfa_sets, opts)
+
+      js_1 = File.read!(entry_file_path_1)
+      js_2 = File.read!(entry_file_path_2)
+
+      assert "put_state" in registered_atoms(js_1)
+      refute js_2 =~ "registerAtoms"
+    end
+  end
+
   describe "data_model_bundle/3" do
     @static_dir "/my_static_dir"
     @statement "globalThis.Hologram.sync = {model: {}};"
@@ -13233,6 +13344,47 @@ defmodule Hologram.CompilerTest do
 
     test "no types", %{module_info_plt: module_info_plt} do
       assert list_types_with_impl(MapSet.new(), module_info_plt) == MapSet.new()
+    end
+  end
+
+  describe "measure_mfas/4" do
+    setup %{erlang_info_plt: erlang_info_plt, module_info_plt: module_info_plt} do
+      [
+        opts: [
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        ]
+      ]
+    end
+
+    test "returns the size of the definitions of each list, keyed by the list", %{
+      ir_plt: ir_plt,
+      opts: opts
+    } do
+      mfas_1 = [{Module24, :action, 3}]
+      mfas_2 = [{Module24, :action, 3}, {:lists, :reverse, 2}]
+
+      assert %{^mfas_1 => size_1, ^mfas_2 => size_2} =
+               sizes = measure_mfas([mfas_1, mfas_2], ir_plt, @mfa_sets, opts)
+
+      assert map_size(sizes) == 2
+
+      # What a script holds besides the definitions is the same in every one without JS imports.
+      script_size = fn mfas ->
+        mfas
+        |> build_chunk_js(ir_plt, @mfa_sets, [{:list_atoms?, false} | opts])
+        |> byte_size()
+      end
+
+      wrapper_size = script_size.([])
+
+      assert size_1 == script_size.(mfas_1) - wrapper_size
+      assert size_2 == script_size.(mfas_2) - wrapper_size
+    end
+
+    test "returns an empty map for no lists", %{ir_plt: ir_plt, opts: opts} do
+      assert measure_mfas([], ir_plt, @mfa_sets, opts) == %{}
     end
   end
 
