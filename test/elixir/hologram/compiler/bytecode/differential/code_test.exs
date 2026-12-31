@@ -1,6 +1,6 @@
 defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
   # Evaluated code, run on nothing but the functions the call graph finds for the functions of Code
-  # that evaluate it.
+  # that evaluate it, and the errors that Code.string_to_quoted!/1 raises, run the same way.
   #
   # Not async, because the evaluated code prints to :standard_error on the BEAM, and capturing that
   # would capture the output of other tests too.
@@ -9,14 +9,18 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
   import ExUnit.CaptureIO
 
   import Hologram.Test.BytecodeRunner,
-    only: [compile_erlang: 1, ported_functions_js: 0, run_beam: 2, run_js: 4]
+    only: [
+      compile_erlang: 1,
+      ported_functions_js: 0,
+      prepare_other_modules: 2,
+      run_beam: 2,
+      run_js: 4
+    ]
 
   import Hologram.Test.OtpModules
 
   alias Hologram.Reflection
 
-  # Finding the functions can take over a minute on a busy machine.
-  @moduletag timeout: 180_000
   @moduletag :tmp_dir
 
   @mfas [
@@ -75,6 +79,13 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
   );
   """
 
+  @syntax_error_mfas [
+    {Code, :string_to_quoted!, 1},
+    {MismatchedDelimiterError, :message, 1},
+    {SyntaxError, :message, 1},
+    {TokenMissingError, :message, 1}
+  ]
+
   # Checks that each call gives the BEAM's result and prints the BEAM's text, and returns the results
   # with the text.
   defp assert_evaluates_like_beam(calls, context, opts \\ []) do
@@ -86,8 +97,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
         Enum.flat_map(calls, &[&1, {:printed, []}]),
         context.tmp_dir,
         [
-          other_modules: context.modules,
-          pausable: :all,
+          prepared_other_modules: context.eval_modules,
           setup_js: ported_functions_js() <> @setup_js
         ] ++ opts
       )
@@ -123,17 +133,39 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
     Enum.filter(modules, &Reflection.alias?/1)
   end
 
-  # Finding the functions takes long, so it's done once for all the runs.
+  # Finding the functions and compiling their modules can take over a minute on a busy machine, so it's
+  # done here, since setup_all has no timeout, and once for all the runs of evaluated code. The
+  # functions of the syntax error test are found on their own, since sharing the others would hide a
+  # missing edge.
   setup_all do
-    [modules: reached_modules(@mfas, elixir_modules: elixir_modules(), gated_calls: :needed)]
+    elixir_modules = elixir_modules()
+
+    eval_modules =
+      @mfas
+      |> reached_modules(elixir_modules: elixir_modules, gated_calls: :needed)
+      |> prepare_other_modules(pausable: :all)
+
+    server_mfas =
+      reached_mfas([{Code, :eval_string, 1}, {GenServer, :start_link, 3}],
+        elixir_modules: elixir_modules,
+        gated_calls: :needed
+      )
+
+    syntax_error_modules =
+      @syntax_error_mfas
+      |> reached_modules(elixir_modules: elixir_modules)
+      |> prepare_other_modules(pausable: :all)
+
+    [
+      eval_modules: eval_modules,
+      server_mfas: server_mfas,
+      syntax_error_modules: syntax_error_modules
+    ]
   end
 
   # A server's errors are printed by code that names erl_eval, which must not count as a need for qlc.
-  test "Erlang's compiler isn't reached, with a server too" do
-    module_names =
-      [{Code, :eval_string, 1}, {GenServer, :start_link, 3}]
-      |> reached_mfas(elixir_modules: elixir_modules(), gated_calls: :needed)
-      |> MapSet.new(fn {module, _function, _arity} -> module end)
+  test "Erlang's compiler isn't reached, with a server too", context do
+    module_names = MapSet.new(context.server_mfas, fn {module, _function, _arity} -> module end)
 
     assert :erl_eval in module_names
     assert :proc_lib in module_names
@@ -276,5 +308,35 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
              {{:ok, {UndefinedFunctionError, "function Foo.bar/0 is undefined" <> _message_rest}},
               ""}
            ] = assert_evaluates_like_beam(calls, context, stacktraces: true)
+  end
+
+  # Client stacktraces are off in the run. Elixir takes the first frame off the stacktrace of a syntax
+  # error, and there is none then.
+  test "Code.string_to_quoted!/1 raises its own error for each syntax error", context do
+    source = """
+    -module(code_test_syntax_errors).
+    -export([f/1]).
+    f(Code) ->
+      try 'Elixir.Code':'string_to_quoted!'(Code)
+      catch error:\#{'__struct__' := Module} = Error -> {Module, Module:message(Error)}
+      end.
+    """
+
+    calls = [f: ["5 + 5h"], f: ["foo("], f: ["[1, 2)"]]
+    binary = compile_erlang(source)
+
+    js_results =
+      run_js(binary, calls, context.tmp_dir,
+        prepared_other_modules: context.syntax_error_modules,
+        setup_js: ported_functions_js()
+      )
+
+    assert [
+             ok: {SyntaxError, _syntax_error_message},
+             ok: {TokenMissingError, _token_missing_message},
+             ok: {MismatchedDelimiterError, _mismatched_delimiter_message}
+           ] = js_results
+
+    assert js_results == run_beam(binary, calls)
   end
 end

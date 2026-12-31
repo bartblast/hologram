@@ -725,9 +725,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
-  # garbage_collect/0,1,2, which call one. The args are made on the BEAM, so they can't name a process
-  # of the client, and garbage_collect/1,2 only raise here. receives_test.exs runs the calls that
-  # succeed.
+  # garbage_collect/0,1,2 and suspend_process/1,2, which call one. The args are made on the BEAM, so
+  # they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
+  # here. receives_test.exs and suspended_processes_test.exs run the calls that succeed.
+  # set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes the
+  # BEAM of the other tests. cpu_topology_test.exs runs it.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -755,13 +757,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           binary_to_integer: 1,
           binary_to_integer: 2,
           convert_time_unit: 3,
+          format_cpu_topology: 1,
           fun_info: 1,
           garbage_collect: 0,
           garbage_collect: 1,
           garbage_collect: 2,
           list_to_integer: 1,
           list_to_integer: 2,
-          localtime_to_universaltime: 1
+          localtime_to_universaltime: 1,
+          suspend_process: 1,
+          suspend_process: 2
         ],
         known: known
       )
@@ -790,6 +795,89 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       args: %{{:binary_to_existing_atom, 1} => Enum.map(binaries, &[&1])},
       calls: 0,
       only: [binary_to_existing_atom: 1]
+    )
+  end
+
+  # Only the args listed here run, since whether a module has old code depends on what ran in this VM.
+  # The calls that succeed need a PID or old code, so they're in code_loading_test.exs.
+  test ":erlang.check_process_code/2,3 and :erlang.purge_module/1", %{tmp_dir: tmp_dir} do
+    module = :nosuch_hologram
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{
+        {:check_process_code, 2} => [[1, module], [:abc, 1]],
+        {:check_process_code, 3} => [
+          [1, module, []],
+          [:abc, 1, [async: 1]],
+          [1, module, [:abc]],
+          [1, 1, [allow_gc: 1]]
+        ],
+        {:purge_module, 1} => [[module], [1], ["lists"]]
+      },
+      calls: 0,
+      only: [check_process_code: 2, check_process_code: 3, purge_module: 1]
+    )
+  end
+
+  # Only the args listed here run, since the others could change the code path or the modules of this
+  # VM. The calls that need a loaded module are in code_loading_test.exs.
+  test ":code", %{tmp_dir: tmp_dir} do
+    module = :nosuch_hologram
+    dir = ~c"/nosuch_hologram"
+    dir_args = [[dir], [module], [1]]
+    dirs_args = [[[dir]], [[]], [1]]
+    module_args = [[module], [1], ["lists"]]
+
+    args = %{
+      {:add_path, 1} => dir_args,
+      {:add_path, 2} => [[dir, :cache], [module, :cache]],
+      {:add_patha, 1} => dir_args,
+      {:add_patha, 2} => [[dir, :cache], [module, :cache]],
+      {:add_paths, 1} => dirs_args,
+      {:add_paths, 2} => [[[dir], :cache]],
+      {:add_pathsa, 1} => dirs_args,
+      {:add_pathsa, 2} => [[[dir], :cache]],
+      {:add_pathsz, 1} => dirs_args,
+      {:add_pathsz, 2} => [[[dir], :cache]],
+      {:add_pathz, 1} => dir_args,
+      {:add_pathz, 2} => [[dir, :cache], [module, :cache]],
+      {:clear_cache, 0} => [[]],
+      {:del_path, 1} => dir_args,
+      {:del_paths, 1} => dirs_args,
+      {:delete, 1} => module_args,
+      {:get_mode, 0} => [[]],
+      {:get_object_code, 1} => module_args,
+      {:is_loaded, 1} => module_args,
+      {:is_sticky, 1} => module_args,
+      {:lib_dir, 1} => [[module], [dir], [1]],
+      {:lib_dir, 2} => [[module, :ebin], [dir, :ebin], [1, :ebin], [module, 1]],
+      {:load_file, 1} => module_args,
+      {:objfile_extension, 0} => [[]],
+      {:priv_dir, 1} => [[module], [dir], [1]],
+      {:purge, 1} => module_args,
+      {:replace_path, 2} => [[module, dir], [module, ~c"/other"], [module, [1.5]], [1, dir]],
+      {:replace_path, 3} => [[module, dir, :cache], [module, dir, 1]],
+      {:set_path, 1} => [[[dir]], [1]],
+      {:set_path, 2} => [[[dir], :cache]],
+      {:soft_purge, 1} => module_args,
+      {:stick_dir, 1} => dir_args,
+      {:stick_mod, 1} => module_args,
+      {:unstick_dir, 1} => dir_args,
+      {:unstick_mod, 1} => module_args,
+      {:where_is_file, 1} => [[~c"nosuch_hologram.beam"], [1]],
+      {:where_is_file, 2} => [[[], ~c"nosuch_hologram.beam"]],
+      {:which, 1} => module_args
+    }
+
+    other_modules = [:filename, :init, :lists, :os]
+    ported = BytecodeRunner.otp_module_opts([:code | other_modules])[:ported]
+
+    assert_module_runs_like_beam(:code, tmp_dir,
+      args: args,
+      calls: 0,
+      only: Map.keys(args),
+      other_modules: other_modules,
+      ported: ported
     )
   end
 
@@ -2653,6 +2741,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       {:binary_to_integer, 2} =>
         for({binary, base} <- [{<<5::3>>, 10} | integers], do: [binary, base]),
       {:convert_time_unit, 3} => convert_time_unit_args(),
+      {:format_cpu_topology, 1} => [
+        [:undefined],
+        [[]],
+        [[{:cpu, -1, 0, -1, 0, 0, 0}]],
+        [[{:cpu, -1, 0, -1, 0, 0, 0}, {:cpu, -1, 0, -1, 1, 0, 1}]],
+        [[{:cpu, -1, 0, -1, 0, 0, 0}, {:cpu, -1, 0, -1, 0, 1, 1}, {:cpu, -1, 1, -1, 0, 0, 2}]],
+        [[{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, -1, 0, 0, 1}]],
+        [[{:cpu, -1, 0, 0, 0, 0, 0}, {:cpu, -1, 0, 1, 0, 0, 1}]],
+        [[{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, 1, 0, 0, 1}]],
+        [:abc],
+        [[:abc]]
+      ],
       {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
       {:garbage_collect, 1} => [[:abc], [1]],
       {:garbage_collect, 2} => [
@@ -2671,7 +2771,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           {list, base} <- [{[844_848], 16}, {[?1 | ?2], 10}, {[?1, :abc], 10}] ++ lists,
           do: [list, base]
         ),
-      {:localtime_to_universaltime, 1} => localtime_to_universaltime_args()
+      {:localtime_to_universaltime, 1} => localtime_to_universaltime_args(),
+      {:suspend_process, 1} => [[:abc], [1]],
+      {:suspend_process, 2} => [
+        [1, []],
+        [1, [:asynchronous]],
+        [1, [asynchronous: 1]],
+        [1, [:unless_suspending]],
+        [1, [:abc]],
+        [1, :abc]
+      ]
     }
   end
 

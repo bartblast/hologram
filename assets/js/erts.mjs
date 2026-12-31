@@ -4,6 +4,7 @@ import ApplicationEnv from "./erts/application_env.mjs";
 import BinaryPatternRegistry from "./erts/binary_pattern_registry.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import EtsTables from "./erts/ets_tables.mjs";
+import GlobalNames from "./erts/global_names.mjs";
 import MatchSpecRegistry from "./erts/match_spec_registry.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -12,6 +13,7 @@ import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
 import StandardDevices from "./erts/standard_devices.mjs";
+import SystemFlags from "./erts/system_flags.mjs";
 import GraphemeUnicode from "./erts/unicode/grapheme_unicode.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
@@ -35,6 +37,15 @@ export default class ERTS {
 
     return $.#initPid;
   }
+
+  // What :erl_erts_errors says about the args of the :erlang functions that the runtime doesn't name,
+  // so that a page without them doesn't pay for it: functions from the args, null when only the arity
+  // is known, and the cause to the fragments (see _format_erlang_error/3), by the function's name.
+  // What :erl_kernel_errors says about the functions of a kernel module other than :os is here too, by
+  // the module's name: a function from the function and the args or arity, as boxed terms, to
+  // the fragments.
+  // What brings such a function sets its entry before the function can raise.
+  static argErrors = new Map();
 
   // A ported Erlang function in a page bundle sees ERTS but not ErlangTermPrinter, so it reaches the
   // printer through here. Lazy since the printer's imports can load ERTS before the printer.
@@ -85,6 +96,11 @@ export default class ERTS {
   // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
   static get etsTables() {
     return EtsTables;
+  }
+
+  // Lazy getter for the same reason as etsTables.
+  static get globalNames() {
+    return GlobalNames;
   }
 
   // Entries are released once no ref for them is in memory (see RefTable).
@@ -242,6 +258,12 @@ export default class ERTS {
   // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
   static get StringUnicode() {
     return StringUnicode;
+  }
+
+  // What :erlang.system_flag/2 changes, but for the backtrace depth, which callStack keeps.
+  // Lazy getter for the same reason as regex: system flags -> type -> erts is a module cycle.
+  static get systemFlags() {
+    return SystemFlags;
   }
 
   // The server's answers to questions about Unicode characters, which the constructors of the Unicode

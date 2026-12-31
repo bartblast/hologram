@@ -5,7 +5,7 @@
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
 // defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
-// defineProtocolImpls(), defineRuntimeStatistics(), defineSystemFlags(), defineTimeZoneCommand(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(),
 // defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -53,21 +53,23 @@ const TIME_ZONE = "Europe/Warsaw";
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears what that
-// process would leave, like its dictionary, its mailbox and its tables. The tables are dropped without
-// giving them to their heirs, since an heir can be the root process itself.
+// process would leave, like its dictionary, its mailbox, its tables and its global names. The tables
+// are dropped without giving them to their heirs, since an heir can be the root process itself.
 //
-// With pausable execution on it also ends every other process, with its tables and its registered name.
+// With pausable execution on it also ends every other process, with its tables and its names.
 // The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
 // fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
 // it out of the suite's cases).
 //
-// With it off there is nothing but the dictionary and the tables to clear, since the functions that
-// would leave anything else raise without a scheduler, and the root process is the only one.
+// With it off there is nothing but the dictionary, the tables and the global names to clear, since the
+// functions that would leave anything else raise without a scheduler, and the root process is the only
+// one.
 //
-// The depth of stacktraces is reset too. The BEAM keeps it for the whole node, so there a case that
-// changes it changes it for the cases after it.
+// The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
+// so there a case that changes one changes it for the cases after it.
 function clearProcessState() {
   ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+  ERTS.systemFlags.reset();
 
   if (ERTS.scheduler !== null) {
     ERTS.scheduler.reset();
@@ -76,6 +78,7 @@ function clearProcessState() {
 
   ERTS.processDictionary.clear();
   ERTS.etsTables.reset();
+  ERTS.globalNames.reset();
 }
 
 // Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
@@ -361,25 +364,6 @@ function defineRuntimeStatistics() {
 
     return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
   });
-}
-
-// Lets max_heap_size be set to its default, no limit, which it already has. process_SUITE does that after
-// each case, and the ported erlang:system_flag/2, which gets every other call, doesn't have the flag. To be
-// removed once #3199 ports it.
-function defineSystemFlags() {
-  const maxHeapSize = Type.map([
-    [Type.atom("error_logger"), Type.boolean(true)],
-    [Type.atom("include_shared_binaries"), Type.boolean(false)],
-    [Type.atom("kill"), Type.boolean(true)],
-    [Type.atom("size"), Type.integer(0)],
-  ]);
-
-  replaceSomeCalls("erlang", "system_flag", 2, (flag, value) =>
-    Interpreter.isStrictlyEqual(flag, Type.atom("max_heap_size")) &&
-    Interpreter.isStrictlyEqual(value, maxHeapSize)
-      ? maxHeapSize
-      : null,
-  );
 }
 
 // Answers the OS command the suites ask for the time zone's name with, since the browser can't run one,
@@ -869,7 +853,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineMemoryInfo();
   defineProtocolImpls();
   defineRuntimeStatistics();
-  defineSystemFlags();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();

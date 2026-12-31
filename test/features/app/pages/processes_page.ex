@@ -55,6 +55,7 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="sleep_in_action"> Pause in action </button>
       <button $click="sleep"> Sleep </button>
       <button $click="suspend_special_process"> Suspend special process </button>
+      <button $click="suspend_with_erlang"> Suspend with Erlang </button>
       <button $click="use_dictionary"> Use dictionary </button>
     </p>
     <Todos cid="todos" />
@@ -349,6 +350,35 @@ defmodule HologramFeatureTests.ProcessesPage do
     end)
 
     component
+  end
+
+  # The process answers once before the suspend, so it's in its receive when it gets suspended.
+  def action(:suspend_with_erlang, _params, component) do
+    doubler = spawn(fn -> double_numbers(0) end)
+    answer_before = ask(doubler, {:double, 1})
+
+    :erlang.suspend_process(doubler)
+    send(doubler, {{:double, 2}, self()})
+
+    answer_while_suspended =
+      receive do
+        {:reply, ^doubler, reply} -> reply
+      after
+        50 -> :no_answer
+      end
+
+    status = Process.info(doubler, :status)
+
+    :erlang.resume_process(doubler)
+
+    answer_after =
+      receive do
+        {:reply, ^doubler, reply} -> reply
+      end
+
+    result = {answer_before, answer_while_suspended, status, answer_after, ask(doubler, :stop)}
+
+    put_state(component, :result, result)
   end
 
   def action(:use_dictionary, _params, component) do

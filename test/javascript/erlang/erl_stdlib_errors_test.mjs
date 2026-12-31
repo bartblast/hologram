@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertRaisedReason,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
@@ -7347,6 +7348,19 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         () => format_error(Type.atom("badarg"), stacktrace),
         "CaseClauseError",
         buildCaseClauseErrorMsg(Type.atom("abc")),
+      );
+    });
+
+    it("raises the raw case_clause reason for an unknown ets cause", () => {
+      const stacktrace = etsStacktrace(
+        "lookup",
+        Type.list([Type.atom("my_table"), Type.atom("a")]),
+        "abc",
+      );
+
+      assertRaisedReason(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        Type.tuple([Type.atom("case_clause"), Type.atom("abc")]),
       );
     });
 

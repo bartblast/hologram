@@ -110,10 +110,11 @@ defmodule Hologram.Test.StdlibSuite do
   helper. The called modules are the ones the suite calls by a name known only at run time, and those
   with a source file among the helpers are compiled too. The ones without, like OTP's own modules, are
   left as they are. A helper is beside the suite, in the suite's data dir, or in `erts/emulator/test` of
-  the same sources, and the first of them that has it wins. OTP copies helpers from the last one for its
-  stdlib suites. Another suite is never a helper. A case that is in several groups, or several times in
-  one, is listed once per place, since Common Test runs it in each. The properties of the groups, like
-  `repeat` or `shuffle`, are ignored.
+  the same sources, and the first of them that has it wins. The data dir counts only for the called
+  modules and their helpers, since a suite can compile the files there itself, with options of its own.
+  OTP copies helpers from the last one for its stdlib suites. Another suite is never a helper. A case
+  that is in several groups, or several times in one, is listed once per place, since Common Test runs it
+  in each. The properties of the groups, like `repeat` or `shuffle`, are ignored.
   """
   @spec compile_otp!(Path.t(), Path.t(), [module]) :: t
   def compile_otp!(path, beam_dir, called \\ []) do
@@ -125,16 +126,13 @@ defmodule Hologram.Test.StdlibSuite do
 
     suite_dir = Path.dirname(path)
 
-    helper_dirs = [
-      suite_dir,
-      Path.rootname(path) <> "_data",
-      Path.expand("../../../erts/emulator/test", suite_dir)
-    ]
+    data_dir = Path.rootname(path) <> "_data"
+    emulator_dir = Path.expand("../../../erts/emulator/test", suite_dir)
 
     [module | helpers] =
       path
-      |> compile_with_helpers!(helper_dirs, beam_dir, [])
-      |> compile_helpers!(called, helper_dirs, beam_dir)
+      |> compile_with_helpers!([suite_dir, emulator_dir], beam_dir, [])
+      |> compile_helpers!(called, [suite_dir, data_dir, emulator_dir], beam_dir)
       |> Enum.reverse()
 
     Code.prepend_path(beam_dir)

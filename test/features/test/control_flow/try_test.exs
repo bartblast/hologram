@@ -144,6 +144,20 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> assert_text(css("#result"), "{:caught_badmap, :not_a_map}")
     end
 
+    feature "raw badmatch reason from a ported function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badmatch"))
+      |> assert_text(css("#result"), "{:caught_badmatch, :abc}")
+    end
+
+    feature "raw case_clause reason from a ported function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch case_clause"))
+      |> assert_text(css("#result"), "{:caught_case_clause, :abc}")
+    end
+
     feature "raw function_clause reason from a ported function", %{session: session} do
       session
       |> visit(TryPage)
@@ -228,11 +242,11 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
 
   describe "__STACKTRACE__" do
     # The line `raise "boom"` sits on in app/pages/control_flow/try_page.ex.
-    @raise_line 530
+    @raise_line 558
 
     # The line `raise "bang"` sits on in app/pages/control_flow/try_page.ex -
     # the raise site reraise has to preserve, not the clause re-raising it.
-    @reraise_line 412
+    @reraise_line 440
 
     feature "holds the frame the error was raised in", %{session: session} do
       expected =

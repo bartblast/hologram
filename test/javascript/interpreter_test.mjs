@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
+  assertRaisedReason,
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -11586,6 +11587,15 @@ describe("Interpreter", () => {
         }
       });
 
+      it("raises the raw case_clause reason for an unknown base", () => {
+        const base = Type.atom("abc");
+
+        assertRaisedReason(
+          () => inspectWith(Type.integer(1), {base}),
+          Type.tuple([Type.atom("case_clause"), base]),
+        );
+      });
+
       it("doesn't read the base when no integer or byte is printed", () => {
         const base = Type.atom("abc");
         const limit = Type.integer(0);
@@ -11630,6 +11640,15 @@ describe("Interpreter", () => {
             inspectWith(list, {limit: Type.atom("abc"), pretty: Type.nil()}),
           "CaseClauseError",
           buildCaseClauseErrorMsg(Type.nil()),
+        );
+      });
+
+      it("raises the raw case_clause reason if pretty isn't a boolean", () => {
+        const pretty = Type.atom("abc");
+
+        assertRaisedReason(
+          () => inspectWith(Type.integer(1), {pretty}),
+          Type.tuple([Type.atom("case_clause"), pretty]),
         );
       });
 
@@ -11839,6 +11858,19 @@ describe("Interpreter", () => {
             buildCaseClauseErrorMsg(option),
           );
         }
+      });
+
+      it("raises the raw case_clause reason if the sort_maps custom option isn't a pair", () => {
+        const option = Type.tuple([
+          Type.atom("sort_maps"),
+          Type.integer(1),
+          Type.integer(2),
+        ]);
+
+        assertRaisedReason(
+          () => inspectWith(Type.map(), {custom_options: Type.list([option])}),
+          Type.tuple([Type.atom("case_clause"), option]),
+        );
       });
 
       it("raises BadBooleanError if structs isn't a boolean and a struct is printed", () => {
@@ -13476,12 +13508,6 @@ describe("Interpreter", () => {
     });
   });
 
-  // IMPORTANT!
-  // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/match_operator_test.exs
-  // Always update both together.
-  //
-  // left and right args are not stored in temporary variables but used directly in matchOperator() call,
-  // to make the test as close as possible to real behaviour in which the matchOperator() call is encoded as a whole.
   describe("markTailCall()", () => {
     const buildFrame = () => ({
       module: "my_module",
@@ -13566,6 +13592,13 @@ describe("Interpreter", () => {
     });
   });
 
+  // IMPORTANT!
+  // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/match_operator_test.exs
+  // Always update both together.
+  // A failed match returns false here, and raises MatchError in the Elixir test.
+  //
+  // left and right args are not stored in temporary variables but used directly in matchOperator() call,
+  // to make the test as close as possible to real behaviour in which the matchOperator() call is encoded as a whole.
   describe("matchOperator()", () => {
     const varsWithEmptyMatchedValues = {a: Type.integer(9), __matched__: {}};
 
@@ -13592,22 +13625,26 @@ describe("Interpreter", () => {
       it("left atom != right atom", () => {
         const myAtom = Type.atom("xyz");
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(myAtom, Type.atom("abc"), context),
-          "MatchError",
-          buildMatchErrorMsg(myAtom),
+        const result = Interpreter.matchOperator(
+          myAtom,
+          Type.atom("abc"),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // :abc = 2
       it("left atom != right non-atom", () => {
         const myInteger = Type.integer(2);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(myInteger, Type.atom("abc"), context),
-          "MatchError",
-          buildMatchErrorMsg(myInteger),
+        const result = Interpreter.matchOperator(
+          myInteger,
+          Type.atom("abc"),
+          context,
         );
+
+        assert.isFalse(result);
       });
     });
 
@@ -13635,28 +13672,26 @@ describe("Interpreter", () => {
       it("left empty bitstring != right non-empty bitstring", () => {
         const myBitstring = Type.bitstring([1, 0]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              emptyBitstringPattern,
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          emptyBitstringPattern,
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // <<>> = :abc
       it("left empty bitstring != right non-bitstring", () => {
         const myAtom = Type.atom("abc");
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(myAtom, emptyBitstringPattern, context),
-          "MatchError",
-          buildMatchErrorMsg(myAtom),
+        const result = Interpreter.matchOperator(
+          myAtom,
+          emptyBitstringPattern,
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("left literal single-segment bitstring == right literal single-segment bitstring", () => {
@@ -13682,35 +13717,29 @@ describe("Interpreter", () => {
           Type.bitstringSegment(Type.integer(2), {type: "integer"}),
         ]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("left literal single-segment bitstring != right non-bitstring", () => {
         const myAtom = Type.atom("abc");
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myAtom,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myAtom),
+        const result = Interpreter.matchOperator(
+          myAtom,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("multiple literal bitstring segments", () => {
@@ -13782,21 +13811,18 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.float(1.1), {
-                  type: "float",
-                  size: Type.integer(32),
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.float(1.1), {
+              type: "float",
+              size: Type.integer(32),
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // <<1.1::float-size(16)>> = <<1.1::float-size(16)>>
@@ -13808,21 +13834,18 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.float(1.1), {
-                  type: "float",
-                  size: Type.integer(16),
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.float(1.1), {
+              type: "float",
+              size: Type.integer(16),
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // <<-0.0::float-size(16)>> = <<0::16>>
@@ -13834,21 +13857,18 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.float(-0.0), {
-                  type: "float",
-                  size: Type.integer(16),
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.float(-0.0), {
+              type: "float",
+              size: Type.integer(16),
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // <<1::float>> = <<1.0::float>>
@@ -13897,18 +13917,15 @@ describe("Interpreter", () => {
           Type.bitstringSegment(Type.float(0.0), {type: "float"}),
         ]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.integer(0), {type: "float"}),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(0), {type: "float"}),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       describe("integer segment wider than the BEAM's integers", () => {
@@ -13921,7 +13938,7 @@ describe("Interpreter", () => {
             }),
           ]);
 
-          return Interpreter.matchOperator(right, left, context, false);
+          return Interpreter.matchOperator(right, left, context);
         };
 
         // <<value::size(4_194_241)>> = <<0::1, -1::size(4_194_240)>>
@@ -13975,7 +13992,7 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.variablePattern("r"), {type: "binary"}),
           ]);
 
-          return Interpreter.matchOperator(right, left, context, false);
+          return Interpreter.matchOperator(right, left, context);
         };
 
         // <<_h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
@@ -14001,7 +14018,7 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.variablePattern("r"), {type: "binary"}),
           ]);
 
-          const result = Interpreter.matchOperator(right, left, context, false);
+          const result = Interpreter.matchOperator(right, left, context);
 
           assert.isTrue(result === right);
 
@@ -14035,11 +14052,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_value::float-size(32)>> = <<0x7F800000::32>>
@@ -14058,11 +14073,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_value::float-size(16)>> = <<0x7C00::16>>
@@ -14081,11 +14094,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_value::float-size(16)>> = <<0xFC00::16>>
@@ -14104,11 +14115,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_value::float-size(32)>> = <<0x7FC00000::32>>
@@ -14127,11 +14136,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_value::float-size(16)>> = <<0x7E00::16>>
@@ -14150,11 +14157,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_::float-size(32)>> = <<0x7F800000::32>>
@@ -14173,30 +14178,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
-      });
+        const result = Interpreter.matchOperator(right, left, context);
 
-      // <<_::float-size(32)>> = <<0x7F800000::32>>, without raising a match error
-      it("float segment with infinity bits doesn't match when not raising", () => {
-        const right = Type.bitstring([
-          Type.bitstringSegment(Type.integer(0x7f800000), {
-            type: "integer",
-            size: Type.integer(32),
-          }),
-        ]);
-
-        const left = Type.bitstringPattern([
-          Type.bitstringSegment(Type.matchPlaceholder(), {
-            type: "float",
-            size: Type.integer(32),
-          }),
-        ]);
-
-        assert.isFalse(Interpreter.isMatched(left, right, context));
+        assert.isFalse(result);
       });
 
       // <<value::float-size(16)>> = <<0x7BFF::16>>
@@ -14278,11 +14262,9 @@ describe("Interpreter", () => {
           }),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<_::float-size(0)>> = <<>>
@@ -14441,7 +14423,6 @@ describe("Interpreter", () => {
           term,
           repeatedVarPattern,
           context,
-          false,
         );
 
         assertBoxedStrictEqual(result, term);
@@ -14453,7 +14434,6 @@ describe("Interpreter", () => {
           buildRepeatedVarTerm(1.0, 2.0),
           repeatedVarPattern,
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -14465,7 +14445,6 @@ describe("Interpreter", () => {
           buildRepeatedVarTerm(0.0, -0.0),
           repeatedVarPattern,
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -14482,7 +14461,6 @@ describe("Interpreter", () => {
               }),
             ]),
             context,
-            false,
           );
 
         // <<5::2>> = <<1::2>>
@@ -14551,7 +14529,6 @@ describe("Interpreter", () => {
             right,
             Type.bitstringPattern([Type.bitstringSegment(segmentValue, opts)]),
             context,
-            false,
           );
 
         // x = 1.5; <<^x::integer>>, matched against <<1>> without raising
@@ -14629,61 +14606,52 @@ describe("Interpreter", () => {
 
       // <<3, y::integer>> = <<1, 2>>
       it("first segment in left multi-segment bitstring doesn't match", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              multiSegmentBitstringValue,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.integer(3), {type: "integer"}),
-                Type.bitstringSegment(Type.variablePattern("y"), {
-                  type: "integer",
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(multiSegmentBitstringValue),
+        const result = Interpreter.matchOperator(
+          multiSegmentBitstringValue,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(3), {type: "integer"}),
+            Type.bitstringSegment(Type.variablePattern("y"), {
+              type: "integer",
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // <<1, 2::size(7)>> = <<1, 2>>
       it("last segment in left multi-segment bitstring doesn't match, because there are too few bits", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              multiSegmentBitstringValue,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-                Type.bitstringSegment(Type.integer(2), {
-                  type: "integer",
-                  size: Type.integer(7),
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(multiSegmentBitstringValue),
+        const result = Interpreter.matchOperator(
+          multiSegmentBitstringValue,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+            Type.bitstringSegment(Type.integer(2), {
+              type: "integer",
+              size: Type.integer(7),
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // <<1, 2::size(9)>> = <<1, 2>>
       it("last segment in left multi-segment bitstring doesn't match, because there are too many bits", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              multiSegmentBitstringValue,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.integer(1), {type: "integer"}),
-                Type.bitstringSegment(Type.integer(2), {
-                  type: "integer",
-                  size: Type.integer(9),
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(multiSegmentBitstringValue),
+        const result = Interpreter.matchOperator(
+          multiSegmentBitstringValue,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+            Type.bitstringSegment(Type.integer(2), {
+              type: "integer",
+              size: Type.integer(9),
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // No Elixir code builds this segment (a pinned binary gets size(byte_size(x))), so it's built by hand
@@ -14719,24 +14687,21 @@ describe("Interpreter", () => {
       it("segment with a negative size doesn't match", () => {
         const myBitstring = Bitstring.fromBytes([1, 2]);
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              myBitstring,
-              Type.bitstringPattern([
-                Type.bitstringSegment(Type.variablePattern("x"), {
-                  type: "integer",
-                  size: Type.integer(-1),
-                }),
-                Type.bitstringSegment(Type.variablePattern("rest"), {
-                  type: "bitstring",
-                }),
-              ]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(myBitstring),
+        const result = Interpreter.matchOperator(
+          myBitstring,
+          Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("x"), {
+              type: "integer",
+              size: Type.integer(-1),
+            }),
+            Type.bitstringSegment(Type.variablePattern("rest"), {
+              type: "bitstring",
+            }),
+          ]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("sized binary segment takes its size in bytes", () => {
@@ -15105,7 +15070,6 @@ describe("Interpreter", () => {
                 Type.bitstringSegment(Type.variablePattern("rest"), opts),
               ]),
               context,
-              false,
             );
 
           // <<1, 2, 1::1>>
@@ -15240,82 +15204,74 @@ describe("Interpreter", () => {
         it("last binary segment with size larger than remaining bits fails", () => {
           const myBitstring = Type.bitstring("hello");
 
-          assertBoxedError(
-            () =>
-              Interpreter.matchOperator(
-                myBitstring,
-                Type.bitstringPattern([
-                  Type.bitstringSegment(Type.variablePattern("prefix"), {
-                    type: "integer",
-                    size: Type.integer(8),
-                  }),
-                  Type.bitstringSegment(Type.variablePattern("rest"), {
-                    type: "binary",
-                    size: Type.integer(40),
-                  }),
-                ]),
-                context,
-              ),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
+          const result = Interpreter.matchOperator(
+            myBitstring,
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.variablePattern("prefix"), {
+                type: "integer",
+                size: Type.integer(8),
+              }),
+              Type.bitstringSegment(Type.variablePattern("rest"), {
+                type: "binary",
+                size: Type.integer(40),
+              }),
+            ]),
+            context,
           );
+
+          assert.isFalse(result);
         });
 
         // <<prefix::size(8), rest::bitstring-size(40)>> = "hello"
         it("last bitstring segment with size larger than remaining bits fails", () => {
           const myBitstring = Type.bitstring("hello");
 
-          assertBoxedError(
-            () =>
-              Interpreter.matchOperator(
-                myBitstring,
-                Type.bitstringPattern([
-                  Type.bitstringSegment(Type.variablePattern("prefix"), {
-                    type: "integer",
-                    size: Type.integer(8),
-                  }),
-                  Type.bitstringSegment(Type.variablePattern("rest"), {
-                    type: "bitstring",
-                    size: Type.integer(40),
-                  }),
-                ]),
-                context,
-              ),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
+          const result = Interpreter.matchOperator(
+            myBitstring,
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.variablePattern("prefix"), {
+                type: "integer",
+                size: Type.integer(8),
+              }),
+              Type.bitstringSegment(Type.variablePattern("rest"), {
+                type: "bitstring",
+                size: Type.integer(40),
+              }),
+            ]),
+            context,
           );
+
+          assert.isFalse(result);
         });
 
         // <<prefix::size(8), rest::integer>> = "hello"
         it("last integer segment without size uses normal size calculation and fails due to leftover bits", () => {
           const myBitstring = Type.bitstring("hello");
 
-          assertBoxedError(
-            () =>
-              Interpreter.matchOperator(
-                myBitstring,
-                Type.bitstringPattern([
-                  Type.bitstringSegment(Type.variablePattern("prefix"), {
-                    type: "integer",
-                    size: Type.integer(8),
-                  }),
-                  Type.bitstringSegment(Type.variablePattern("rest"), {
-                    type: "integer",
-                  }),
-                ]),
-                context,
-              ),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
+          const result = Interpreter.matchOperator(
+            myBitstring,
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.variablePattern("prefix"), {
+                type: "integer",
+                size: Type.integer(8),
+              }),
+              Type.bitstringSegment(Type.variablePattern("rest"), {
+                type: "integer",
+              }),
+            ]),
+            context,
           );
+
+          assert.isFalse(result);
         });
       });
 
-      // Matches <<value::modifiers, rest::binary>> with the given bytes and returns the bound variables.
+      // Matches <<value::modifiers, rest::binary>> with the given bytes and returns the bound variables,
+      // or false when they don't match.
       const matchCodePoint = (bytes, value, modifiers) => {
         const context = contextFixture();
 
-        Interpreter.matchOperator(
+        const result = Interpreter.matchOperator(
           Bitstring.fromBytes(bytes),
           Type.bitstringPattern([
             Type.bitstringSegment(value, modifiers),
@@ -15326,17 +15282,17 @@ describe("Interpreter", () => {
           context,
         );
 
+        if (result === false) {
+          return false;
+        }
+
         Interpreter.updateVarsToMatchedValues(context);
 
         return context.vars;
       };
 
       const assertNoCodePointMatch = (bytes, value, modifiers) => {
-        assertBoxedError(
-          () => matchCodePoint(bytes, value, modifiers),
-          "MatchError",
-          buildMatchErrorMsg(Bitstring.fromBytes(bytes)),
-        );
+        assert.isFalse(matchCodePoint(bytes, value, modifiers));
       };
 
       // IMPORTANT!
@@ -15536,21 +15492,18 @@ describe("Interpreter", () => {
         it("literal code point that doesn't match", () => {
           const myBitstring = Type.bitstring("abc");
 
-          assertBoxedError(
-            () =>
-              Interpreter.matchOperator(
-                myBitstring,
-                Type.bitstringPattern([
-                  Type.bitstringSegment(Type.integer(122), {type: "utf8"}),
-                  Type.bitstringSegment(Type.variablePattern("rest"), {
-                    type: "binary",
-                  }),
-                ]),
-                contextFixture(),
-              ),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
+          const result = Interpreter.matchOperator(
+            myBitstring,
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.integer(122), {type: "utf8"}),
+              Type.bitstringSegment(Type.variablePattern("rest"), {
+                type: "binary",
+              }),
+            ]),
+            contextFixture(),
           );
+
+          assert.isFalse(result);
         });
 
         // <<x::utf8, rest::binary>> = <<0xFF, 0xFE>>
@@ -15560,22 +15513,14 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.integer(0xfe), {type: "integer"}),
           ]);
 
-          assertBoxedError(
-            () => matchUtf8(myBitstring),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
-          );
+          assert.isFalse(matchUtf8(myBitstring));
         });
 
         // <<x::utf8, rest::binary>> = ""
         it("empty bitstring", () => {
           const myBitstring = Type.bitstring("");
 
-          assertBoxedError(
-            () => matchUtf8(myBitstring),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
-          );
+          assert.isFalse(matchUtf8(myBitstring));
         });
 
         // <<x::utf8, rest::binary>> = <<0xC3>>
@@ -15584,11 +15529,7 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.integer(0xc3), {type: "integer"}),
           ]);
 
-          assertBoxedError(
-            () => matchUtf8(myBitstring),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
-          );
+          assert.isFalse(matchUtf8(myBitstring));
         });
 
         // <<x::utf8, rest::binary>> = <<0xED, 0xA0, 0x80>>
@@ -15599,11 +15540,7 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.integer(0x80), {type: "integer"}),
           ]);
 
-          assertBoxedError(
-            () => matchUtf8(myBitstring),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
-          );
+          assert.isFalse(matchUtf8(myBitstring));
         });
 
         // <<x::utf8, rest::binary>> = <<0xC0, 0xAF>>
@@ -15613,31 +15550,24 @@ describe("Interpreter", () => {
             Type.bitstringSegment(Type.integer(0xaf), {type: "integer"}),
           ]);
 
-          assertBoxedError(
-            () => matchUtf8(myBitstring),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
-          );
+          assert.isFalse(matchUtf8(myBitstring));
         });
 
         // <<x::utf8>> = "ab"
         it("leftover bits after the sequence", () => {
           const myBitstring = Type.bitstring("ab");
 
-          assertBoxedError(
-            () =>
-              Interpreter.matchOperator(
-                myBitstring,
-                Type.bitstringPattern([
-                  Type.bitstringSegment(Type.variablePattern("x"), {
-                    type: "utf8",
-                  }),
-                ]),
-                contextFixture(),
-              ),
-            "MatchError",
-            buildMatchErrorMsg(myBitstring),
+          const result = Interpreter.matchOperator(
+            myBitstring,
+            Type.bitstringPattern([
+              Type.bitstringSegment(Type.variablePattern("x"), {
+                type: "utf8",
+              }),
+            ]),
+            contextFixture(),
           );
+
+          assert.isFalse(result);
         });
       });
 
@@ -15830,7 +15760,6 @@ describe("Interpreter", () => {
             }),
           ]),
           context,
-          false,
         );
 
       const readN = (context) => context.vars.n;
@@ -16028,11 +15957,9 @@ describe("Interpreter", () => {
         // 170 == 0b10101010
         const right = Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<value::integer-signed>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
@@ -16172,11 +16099,9 @@ describe("Interpreter", () => {
         // 170 == 0b10101010
         const right = Type.bitstring([1, 0, 1, 0, 1, 0, 1, 0]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // <<value::integer-unsigned>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
@@ -16223,17 +16148,13 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | t] = 1", () => {
     //       const right = Type.integer(1);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | t] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | t] = [1]", () => {
     //       const right = Type.list([Type.integer(1)]);
@@ -16301,17 +16222,13 @@ describe("Interpreter", () => {
     //     });
     //     it("[1 | t] = 1", () => {
     //       const right = Type.integer(1);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | t] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | t] = [1]", () => {
     //       const right = Type.list([Type.integer(1)]);
@@ -16324,10 +16241,8 @@ describe("Interpreter", () => {
     //     });
     //     it("[1 | t] = [5]", () => {
     //       const right = Type.list([Type.integer(5)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | t] = [1, 2]", () => {
     //       const right = Type.list([Type.integer(1), Type.integer(2)]);
@@ -16340,10 +16255,8 @@ describe("Interpreter", () => {
     //     });
     //     it("[1 | t] = [5, 2]", () => {
     //       const right = Type.list([Type.integer(5), Type.integer(2)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | t] = [1 | 2]", () => {
     //       const right = Type.improperList([Type.integer(1), Type.integer(2)]);
@@ -16356,10 +16269,8 @@ describe("Interpreter", () => {
     //     });
     //     it("[1 | t] = [5 | 2]", () => {
     //       const right = Type.improperList([Type.integer(5), Type.integer(2)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | t] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16380,10 +16291,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | t] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16404,10 +16313,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[h | 3]", () => {
@@ -16417,31 +16324,23 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | 3] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | 3] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | 3] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | 3] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | 3] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
@@ -16458,10 +16357,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | 3] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16469,10 +16366,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[h | []]", () => {
@@ -16482,17 +16377,13 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | []] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | []] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | []] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
@@ -16505,17 +16396,13 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | []] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | []] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | []] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16523,10 +16410,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | []] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16534,10 +16419,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[h | [3]]", () => {
@@ -16550,24 +16433,18 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | [3]] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [3]] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [3]] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [3]] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
@@ -16580,10 +16457,8 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | [3]] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [3]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16591,10 +16466,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [3]] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16602,10 +16475,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[h | [2, 3]]", () => {
@@ -16618,38 +16489,28 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | [2, 3]] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2, 3]] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2, 3]] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2, 3]] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2, 3]] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2, 3]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16670,10 +16531,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[h | [2 | 3]]", () => {
@@ -16686,38 +16545,28 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | [2 | 3]] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2 | 3]] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2 | 3]] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2 | 3]] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2 | 3]] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2 | 3]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16725,10 +16574,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [2 | 3]] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16754,38 +16601,28 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | [1, 2, 3]] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2, 3]] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2, 3]] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2, 3]] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2, 3]] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2, 3]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16793,10 +16630,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2, 3]] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16804,10 +16639,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[h | [1, 2 | 3]]", () => {
@@ -16823,38 +16656,28 @@ describe("Interpreter", () => {
     //     });
     //     it("[h | [1, 2 | 3]] = 3", () => {
     //       const right = Type.integer(3);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2 | 3]] = []", () => {
     //       const right = Type.list();
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2 | 3]] = [3]", () => {
     //       const right = Type.list([Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2 | 3]] = [2, 3]", () => {
     //       const right = Type.list([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2 | 3]] = [2 | 3]", () => {
     //       const right = Type.improperList([Type.integer(2), Type.integer(3)]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2 | 3]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16862,10 +16685,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[h | [1, 2 | 3]] = [1, 2 | 3]", () => {
     //       const right = Type.improperList([
@@ -16873,10 +16694,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[1 | [2 | [3 | []]]]", () => {
@@ -16897,10 +16716,8 @@ describe("Interpreter", () => {
     //         Type.integer(3),
     //         Type.integer(4),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | [2 | [3 | []]]] = [1, 2, 3 | 4]", () => {
     //       const right = Type.improperList([
@@ -16909,10 +16726,8 @@ describe("Interpreter", () => {
     //         Type.integer(3),
     //         Type.integer(4),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | [2 | [3 | []]]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -16943,10 +16758,8 @@ describe("Interpreter", () => {
     //         Type.integer(3),
     //         Type.integer(4),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | [2 | [3 | 4]]] = [1, 2, 3 | 4]", () => {
     //       const right = Type.improperList([
@@ -16965,10 +16778,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     //   describe("[1 | [2 | [3 | [4]]]]", () => {
@@ -17000,10 +16811,8 @@ describe("Interpreter", () => {
     //         Type.integer(3),
     //         Type.integer(4),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //     it("[1 | [2 | [3 | [4]]]] = [1, 2, 3]", () => {
     //       const right = Type.list([
@@ -17011,10 +16820,8 @@ describe("Interpreter", () => {
     //         Type.integer(2),
     //         Type.integer(3),
     //       ]);
-    //       assertMatchError(
-    //         () => Interpreter.matchOperator(right, left, vars),
-    //         right,
-    //       );
+    //       const result = Interpreter.matchOperator(right, left, vars);
+    //       assert.isFalse(result);
     //     });
     //   });
     // });
@@ -17024,22 +16831,26 @@ describe("Interpreter", () => {
       it("left integer != right float with the same value", () => {
         const myFloat = Type.float(1.0);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(myFloat, Type.integer(1), context),
-          "MatchError",
-          buildMatchErrorMsg(myFloat),
+        const result = Interpreter.matchOperator(
+          myFloat,
+          Type.integer(1),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // 1.0 = 1
       it("left float != right integer with the same value", () => {
         const myInteger = Type.integer(1);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(myInteger, Type.float(1.0), context),
-          "MatchError",
-          buildMatchErrorMsg(myInteger),
+        const result = Interpreter.matchOperator(
+          myInteger,
+          Type.float(1.0),
+          context,
         );
+
+        assert.isFalse(result);
       });
     });
 
@@ -17060,22 +16871,26 @@ describe("Interpreter", () => {
       it("left negative zero float != right positive zero float", () => {
         const myFloat = Type.float(0.0);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(myFloat, Type.float(-0.0), context),
-          "MatchError",
-          buildMatchErrorMsg(myFloat),
+        const result = Interpreter.matchOperator(
+          myFloat,
+          Type.float(-0.0),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       // +0.0 = -0.0
       it("left positive zero float != right negative zero float", () => {
         const myFloat = Type.float(-0.0);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(myFloat, Type.float(0.0), context),
-          "MatchError",
-          buildMatchErrorMsg(myFloat),
+        const result = Interpreter.matchOperator(
+          myFloat,
+          Type.float(0.0),
+          context,
         );
+
+        assert.isFalse(result);
       });
     });
 
@@ -17094,18 +16909,14 @@ describe("Interpreter", () => {
     //   it("left float != right float", () => {
     //     const myFloat = Type.float(3.0);
     //     // 2.0 = 3.0
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(myFloat, Type.float(2.0), vars),
-    //       myFloat,
-    //     );
+    //     const result = Interpreter.matchOperator(myFloat, Type.float(2.0), vars);
+    //     assert.isFalse(result);
     //   });
     //   it("left float != right non-float", () => {
     //     const myAtom = Type.atom("abc");
     //     // 2.0 = :abc
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(myAtom, Type.float(2.0), vars),
-    //       myAtom,
-    //     );
+    //     const result = Interpreter.matchOperator(myAtom, Type.float(2.0), vars);
+    //     assert.isFalse(result);
     //   });
     // });
 
@@ -17124,18 +16935,14 @@ describe("Interpreter", () => {
     //   it("left integer != right integer", () => {
     //     const myInteger = Type.integer(3);
     //     // 2 = 3
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(myInteger, Type.integer(2), vars),
-    //       myInteger,
-    //     );
+    //     const result = Interpreter.matchOperator(myInteger, Type.integer(2), vars);
+    //     assert.isFalse(result);
     //   });
     //   it("left integer != right non-integer", () => {
     //     const myAtom = Type.atom("abc");
     //     // 2 = :abc
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(myAtom, Type.integer(2), vars),
-    //       myAtom,
-    //     );
+    //     const result = Interpreter.matchOperator(myAtom, Type.integer(2), vars);
+    //     assert.isFalse(result);
     //   });
     // });
 
@@ -17152,37 +16959,27 @@ describe("Interpreter", () => {
     //   });
     //   it("[1, 2] = [1, 3]", () => {
     //     const list2 = Type.list([Type.integer(1), Type.integer(3)]);
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(list2, list1, vars),
-    //       list2,
-    //     );
+    //     const result = Interpreter.matchOperator(list2, list1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("[1, 2] = [1 | 2]", () => {
     //     const list2 = Type.improperList([Type.integer(1), Type.integer(2)]);
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(list2, list1, vars),
-    //       list2,
-    //     );
+    //     const result = Interpreter.matchOperator(list2, list1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("[1, 2] = :abc", () => {
     //     const myAtom = Type.atom("abc");
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(myAtom, list1, vars),
-    //       myAtom,
-    //     );
+    //     const result = Interpreter.matchOperator(myAtom, list1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("[] = [1, 2]", () => {
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(list1, Type.list(), vars),
-    //       list1,
-    //     );
+    //     const result = Interpreter.matchOperator(list1, Type.list(), vars);
+    //     assert.isFalse(result);
     //   });
     //   it("[1, 2] = []", () => {
     //     const emptyList = Type.list();
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(emptyList, list1, vars),
-    //       emptyList,
-    //     );
+    //     const result = Interpreter.matchOperator(emptyList, list1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("[] = []", () => {
     //     const emptyList = Type.list();
@@ -17228,7 +17025,6 @@ describe("Interpreter", () => {
           right,
           Type.list([x, y]),
           context,
-          false,
         );
 
         assert.deepStrictEqual(result, right);
@@ -17245,7 +17041,6 @@ describe("Interpreter", () => {
           Type.list([integer1, integer2, integer3]),
           Type.list([x, y]),
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -17258,7 +17053,6 @@ describe("Interpreter", () => {
           Type.list([integer1, integer2]),
           Type.improperList([x, y]),
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -17271,7 +17065,6 @@ describe("Interpreter", () => {
           Type.improperList([integer1, integer2]),
           Type.list([x, y]),
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -17284,7 +17077,6 @@ describe("Interpreter", () => {
           Type.list([integer1, integer3]),
           Type.list([x, integer2]),
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -17298,7 +17090,6 @@ describe("Interpreter", () => {
           right,
           Type.tuple([x, y]),
           context,
-          false,
         );
 
         assert.deepStrictEqual(result, right);
@@ -17315,7 +17106,6 @@ describe("Interpreter", () => {
           Type.tuple([integer1, integer2, integer3]),
           Type.tuple([x, y]),
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -17328,7 +17118,6 @@ describe("Interpreter", () => {
           Type.tuple([integer1, integer3]),
           Type.tuple([x, integer2]),
           context,
-          false,
         );
 
         assert.isFalse(result);
@@ -17375,7 +17164,6 @@ describe("Interpreter", () => {
       });
 
       // %{x: 1, y: 2, z: 3} = %{x: 1, y: 2}
-      // The error message on the client may have diffent map keys ordering (the map keys order in Elixir is unpredictable).
       it("right map is missing some some keys from the left map", () => {
         const left = Type.map([
           [Type.atom("x"), Type.integer(1)],
@@ -17385,15 +17173,12 @@ describe("Interpreter", () => {
 
         const right = map;
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // %{x: 1, y: 2} = %{x: 1, y: 3}
-      // The error message on the client may have diffent map keys ordering (the map keys order in Elixir is unpredictable).
       it("some values in the left map don't match values in the right map", () => {
         const left = map;
 
@@ -17402,11 +17187,9 @@ describe("Interpreter", () => {
           [Type.atom("y"), Type.integer(3)],
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // %{x: 1, y: 2} = :abc
@@ -17414,11 +17197,9 @@ describe("Interpreter", () => {
         const left = map;
         const right = Type.atom("abc");
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // {k: x, m: 2, n: z} = %{k: 1, m: 2, n: 3}
@@ -17453,11 +17234,9 @@ describe("Interpreter", () => {
         const left = map;
         const right = emptyMap;
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // %{} = %{x: 1, y: 2}
@@ -17535,7 +17314,7 @@ describe("Interpreter", () => {
           Type.map([[Type.atom("a"), Type.integer(3)]]),
         );
 
-        const result = Interpreter.matchOperator(term, pattern, context, false);
+        const result = Interpreter.matchOperator(term, pattern, context);
 
         assert.isFalse(result);
       });
@@ -17547,23 +17326,9 @@ describe("Interpreter", () => {
           Type.variablePattern("x"),
         );
 
-        const result = Interpreter.matchOperator(term, pattern, context, false);
+        const result = Interpreter.matchOperator(term, pattern, context);
 
         assert.isFalse(result);
-      });
-
-      // %{a: 3} = x = %{a: 1, b: 2}
-      it("raises when the term fails the constraint standing beside it", () => {
-        const pattern = Type.matchPattern(
-          Type.map([[Type.atom("a"), Type.integer(3)]]),
-          Type.variablePattern("x"),
-        );
-
-        assertBoxedError(
-          () => Interpreter.matchOperator(term, pattern, context),
-          "MatchError",
-          buildMatchErrorMsg(term),
-        );
       });
     });
 
@@ -17699,20 +17464,14 @@ describe("Interpreter", () => {
       });
 
       it("x = 2 = 3", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              Interpreter.matchOperator(
-                Type.integer(3),
-                Type.integer(2),
-                context,
-              ),
-              Type.variablePattern("x"),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(Type.integer(3)),
+        // The first match to run fails, so the other one never runs
+        const result = Interpreter.matchOperator(
+          Type.integer(3),
+          Type.integer(2),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("2 = x = 2", () => {
@@ -17737,20 +17496,17 @@ describe("Interpreter", () => {
       });
 
       it("2 = x = 3", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              Interpreter.matchOperator(
-                Type.integer(3),
-                Type.variablePattern("x"),
-                context,
-              ),
-              Type.integer(2),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(Type.integer(3)),
+        const result = Interpreter.matchOperator(
+          Interpreter.matchOperator(
+            Type.integer(3),
+            Type.variablePattern("x"),
+            context,
+          ),
+          Type.integer(2),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("2 = 2 = x, (x = 2)", () => {
@@ -17784,20 +17540,14 @@ describe("Interpreter", () => {
           },
         });
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              Interpreter.matchOperator(
-                context.vars.x,
-                Type.integer(2),
-                context,
-              ),
-              Type.integer(2),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(context.vars.x),
+        // The first match to run fails, so the other one never runs
+        const result = Interpreter.matchOperator(
+          context.vars.x,
+          Type.integer(2),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("1 = 2 = x, (x = 2)", () => {
@@ -17808,20 +17558,13 @@ describe("Interpreter", () => {
           },
         });
 
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              Interpreter.matchOperator(
-                context.vars.x,
-                Type.integer(2),
-                context,
-              ),
-              Type.integer(1),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(Type.integer(2)),
+        const result = Interpreter.matchOperator(
+          Interpreter.matchOperator(context.vars.x, Type.integer(2), context),
+          Type.integer(1),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("y = x + (x = 3) + x, (x = 11)", () => {
@@ -17878,79 +17621,57 @@ describe("Interpreter", () => {
       });
 
       it("[1 = 1] = [1 = 2]", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              Type.list([
-                Interpreter.matchOperator(
-                  Type.integer(2),
-                  Type.integer(1),
-                  context,
-                ),
-              ]),
-              Type.list([Type.matchPattern(Type.integer(1), Type.integer(1))]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(Type.integer(2)),
+        // The first match to run fails, so the other one never runs
+        const result = Interpreter.matchOperator(
+          Type.integer(2),
+          Type.integer(1),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("[1 = 1] = [2 = 1]", () => {
-        assertBoxedError(
-          () =>
-            Interpreter.matchOperator(
-              Type.list([
-                Interpreter.matchOperator(
-                  Type.integer(1),
-                  Type.integer(2),
-                  context,
-                ),
-              ]),
-              Type.list([Type.matchPattern(Type.integer(1), Type.integer(1))]),
-              context,
-            ),
-          "MatchError",
-          buildMatchErrorMsg(Type.integer(1)),
+        // The first match to run fails, so the other one never runs
+        const result = Interpreter.matchOperator(
+          Type.integer(1),
+          Type.integer(2),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("[1 = 2] = [1 = 1]", () => {
-        assertBoxedError(
-          () =>
+        const result = Interpreter.matchOperator(
+          Type.list([
             Interpreter.matchOperator(
-              Type.list([
-                Interpreter.matchOperator(
-                  Type.integer(1),
-                  Type.integer(1),
-                  context,
-                ),
-              ]),
-              Type.list([Type.matchPattern(Type.integer(1), Type.integer(2))]),
+              Type.integer(1),
+              Type.integer(1),
               context,
             ),
-          "MatchError",
-          buildMatchErrorMsg(Type.list([Type.integer(1)])),
+          ]),
+          Type.list([Type.matchPattern(Type.integer(1), Type.integer(2))]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("[2 = 1] = [1 = 1]", () => {
-        assertBoxedError(
-          () =>
+        const result = Interpreter.matchOperator(
+          Type.list([
             Interpreter.matchOperator(
-              Type.list([
-                Interpreter.matchOperator(
-                  Type.integer(1),
-                  Type.integer(1),
-                  context,
-                ),
-              ]),
-              Type.list([Type.matchPattern(Type.integer(2), Type.integer(1))]),
+              Type.integer(1),
+              Type.integer(1),
               context,
             ),
-          "MatchError",
-          buildMatchErrorMsg(Type.list([Type.integer(1)])),
+          ]),
+          Type.list([Type.matchPattern(Type.integer(2), Type.integer(1))]),
+          context,
         );
+
+        assert.isFalse(result);
       });
 
       it("{a = b, 2, 3} = {1, c = d, 3} = {1, 2, e = f}", () => {
@@ -18763,30 +18484,22 @@ describe("Interpreter", () => {
     //   });
     //   it("{1, 2} = {1, 3}", () => {
     //     const tuple2 = Type.tuple([Type.integer(1), Type.integer(3)]);
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(tuple2, tuple1, vars),
-    //       tuple2,
-    //     );
+    //     const result = Interpreter.matchOperator(tuple2, tuple1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("{1, 2} = :abc", () => {
     //     const myAtom = Type.atom("abc");
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(myAtom, tuple1, vars),
-    //       myAtom,
-    //     );
+    //     const result = Interpreter.matchOperator(myAtom, tuple1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("{} = {1, 2}", () => {
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(tuple1, Type.tuple([]), vars),
-    //       tuple1,
-    //     );
+    //     const result = Interpreter.matchOperator(tuple1, Type.tuple([]), vars);
+    //     assert.isFalse(result);
     //   });
     //   it("{1, 2} = {}", () => {
     //     const emptyTuple = Type.tuple([]);
-    //     assertMatchError(
-    //       () => Interpreter.matchOperator(emptyTuple, tuple1, vars),
-    //       emptyTuple,
-    //     );
+    //     const result = Interpreter.matchOperator(emptyTuple, tuple1, vars);
+    //     assert.isFalse(result);
     //   });
     //   it("{} = {}", () => {
     //     const emptyTuple = Type.tuple([]);
@@ -18878,11 +18591,9 @@ describe("Interpreter", () => {
 
         const right = Type.list([Type.integer(1), Type.integer(2)]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // [x, x] = [0, 1]
@@ -18894,11 +18605,9 @@ describe("Interpreter", () => {
 
         const right = Type.list([Type.integer(0), Type.integer(1)]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
 
       // [x, x] = [0, 0]
@@ -18936,11 +18645,9 @@ describe("Interpreter", () => {
           ]),
         ]);
 
-        assertBoxedError(
-          () => Interpreter.matchOperator(right, left, context),
-          "MatchError",
-          buildMatchErrorMsg(right),
-        );
+        const result = Interpreter.matchOperator(right, left, context);
+
+        assert.isFalse(result);
       });
     });
 
@@ -20571,27 +20278,13 @@ describe("Interpreter", () => {
 
   it("raiseCaseClauseError()", () => {
     const term = Type.atom("abc");
+    const callable = () => Interpreter.raiseCaseClauseError(term);
 
-    let caught;
-
-    try {
-      Interpreter.raiseCaseClauseError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.struct("CaseClauseError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(CaseClauseError) no case clause matching:\n\n    :abc\n",
+    assertRaisedReason(callable, Type.tuple([Type.atom("case_clause"), term]));
+    assertBoxedError(
+      callable,
+      "CaseClauseError",
+      buildCaseClauseErrorMsg(term),
     );
   });
 
@@ -21762,28 +21455,10 @@ describe("Interpreter", () => {
 
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
+    const callable = () => Interpreter.raiseMatchError(term);
 
-    let caught;
-
-    try {
-      Interpreter.raiseMatchError(term);
-    } catch (e) {
-      caught = e;
-    }
-
-    assert.deepStrictEqual(
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      caught.value,
-      Type.struct("MatchError", [
-        [Type.atom("__exception__"), Type.boolean(true)],
-        [Type.atom("term"), term],
-      ]),
-    );
-
-    assert.equal(
-      boxedErrorMessage(caught),
-      "(MatchError) no match of right hand side value:\n\n    :abc\n",
-    );
+    assertRaisedReason(callable, Type.tuple([Type.atom("badmatch"), term]));
+    assertBoxedError(callable, "MatchError", buildMatchErrorMsg(term));
   });
 
   it("raiseMissingFunctionError()", () => {

@@ -1944,8 +1944,9 @@ describe("PageMount", () => {
   describe("the actions a page waits for", () => {
     // Modules of each test's own: the mount registers them, and a page whose module is registered
     // doesn't wait for its bundle.
-    const pagePayload = (name) => ({
+    const pagePayload = (name, sharedDigests = []) => ({
       ...payloadFor(`pending-actions-${testCount}-${name}`),
+      chunks: sharedDigests,
       identityPeriod: IdentityTracker.period,
       pageModule: serialized(
         Type.atom(
@@ -1960,13 +1961,24 @@ describe("PageMount", () => {
       callbacks.forEach((callback) => callback());
     };
 
+    // The announcement of a chunk with code that pages share.
+    const sharedScript = (digest) => ({
+      define: () => null,
+      digest: digest,
+      isSharedPageCode: true,
+    });
+
     // All the pages stand under one URL, since nothing moves the address bar back in a test. The
     // page being left has been saved before the frame, and goes on running until it.
     const mountPage = async (
       name,
-      {beforeFrame = () => null, beforeMount = () => null} = {},
+      {
+        beforeFrame = () => null,
+        beforeMount = () => null,
+        sharedDigests = [],
+      } = {},
     ) => {
-      const payload = pagePayload(name);
+      const payload = pagePayload(name, sharedDigests);
 
       await Navigation.loadNewPage("/target", payload);
       await beforeFrame();
@@ -1975,6 +1987,7 @@ describe("PageMount", () => {
 
       globalThis.Hologram.pendingScripts = [
         {define: () => null, digest: payload.pageDigest},
+        ...sharedDigests.map(sharedScript),
       ];
 
       ScriptRegistry.defineLoaded({});
@@ -2064,9 +2077,11 @@ describe("PageMount", () => {
     // Leaves the tab with none of the chunks, as another document starts.
     const forgetChunks = () => {
       PageCode.chunkDigests = new Set();
+      PageCode.mountedChunkDigests = new Map();
+      ScriptRegistry.sharedPageCodeDigests = new Set();
 
-      ["LATE0001", "LATE0002"].forEach((digest) =>
-        ScriptRegistry.statuses.delete(digest),
+      ["LATE0001", "LATE0002", "SHARED_A", "SHARED_AB", "SHARED_B"].forEach(
+        (digest) => ScriptRegistry.statuses.delete(digest),
       );
 
       chunkScripts().forEach((script) => script.remove());
@@ -2950,6 +2965,82 @@ describe("PageMount", () => {
         } finally {
           saveSpy.restore();
         }
+      });
+    });
+
+    describe("in a snapshot, with the chunks its page needs", () => {
+      const pushLate = async (epoch) => {
+        ActionScheduler.schedulePushed(
+          actionNamed("my_action"),
+          ["LATE0001"],
+          epoch,
+        );
+
+        await announceChunk("LATE0001");
+      };
+
+      it("without the code only a page visited before shares", async () => {
+        await mountPage("PageA", {sharedDigests: ["SHARED_A", "SHARED_AB"]});
+
+        const historyId = await mountPage("PageB", {
+          sharedDigests: ["SHARED_AB", "SHARED_B"],
+        });
+
+        await BackForward.savePageSnapshot(true);
+
+        assert.sameMembers(storedSnapshot(historyId).chunkDigests, [
+          "SHARED_AB",
+          "SHARED_B",
+        ]);
+      });
+
+      it("by the page of the snapshot, when it is saved again with another page on screen", async () => {
+        const historyId = await mountPage("PageA", {
+          sharedDigests: ["SHARED_A", "SHARED_AB"],
+        });
+
+        const epoch = PageEpochs.registryEpoch;
+
+        await mountPage("PageB", {sharedDigests: ["SHARED_AB", "SHARED_B"]});
+        await pushLate(epoch);
+
+        assert.deepStrictEqual(storedActionNames(historyId), ["my_action"]);
+
+        assert.sameMembers(storedSnapshot(historyId).chunkDigests, [
+          "LATE0001",
+          "SHARED_A",
+          "SHARED_AB",
+        ]);
+      });
+
+      it("of a page restored in a document that never mounted it from the server", async () => {
+        const historyId = await mountPage("PageA", {
+          sharedDigests: ["SHARED_A"],
+        });
+
+        await mountPage("PageB", {sharedDigests: ["SHARED_B"]});
+        await startAnotherDocument(historyId);
+        forgetChunks();
+
+        const going = goTo(historyId);
+        await clock.tickAsync(0);
+
+        assert.deepStrictEqual(
+          chunkScripts().map((script) => script.getAttribute("src")),
+          ["/hologram/chunk-SHARED_A.js"],
+        );
+
+        globalThis.Hologram.pendingScripts = [sharedScript("SHARED_A")];
+        ScriptRegistry.defineLoaded({});
+        await clock.tickAsync(0);
+        await going;
+        runFrame();
+
+        await BackForward.savePageSnapshot(true);
+
+        assert.deepStrictEqual(storedSnapshot(historyId).chunkDigests, [
+          "SHARED_A",
+        ]);
       });
     });
 

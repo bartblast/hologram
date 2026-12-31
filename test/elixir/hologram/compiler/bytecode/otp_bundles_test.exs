@@ -3,12 +3,12 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.BytecodeRunner,
-    only: [compile_erlang: 1, ported_functions_js: 0, run_beam: 2, run_js: 4]
+    only: [compile_erlang: 1, run_beam: 2, run_js: 4]
 
   import Hologram.Test.OtpModules
 
+  alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
-  alias Hologram.Reflection
 
   @moduletag :tmp_dir
 
@@ -176,6 +176,26 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  test "a gen_server is reached without the code of the server of global names" do
+    reached_mfas =
+      reached_mfas([
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :start_link, 4},
+        {:gen_server, :stop, 1}
+      ])
+
+    assert {:global, :register_name, 3} in reached_mfas
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+  end
+
+  # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
+  # register_name/2 it's also reached through the default resolver.
+  test "the logger is reached from the port that registers a global name" do
+    assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
+  end
+
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
     source = """
     -module(otp_bundles_test_crypto_key).
@@ -239,46 +259,38 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
              [{Module.ParallelChecker, :verify, 1}]
   end
 
-  # Client stacktraces are off in the run. Elixir takes the first frame off the stacktrace of a syntax
-  # error, and there is none then.
-  test "Code.string_to_quoted!/1 raises its own error for each syntax error", %{tmp_dir: tmp_dir} do
-    source = """
-    -module(otp_bundles_test_syntax_errors).
-    -export([f/1]).
-    f(Code) ->
-      try 'Elixir.Code':'string_to_quoted!'(Code)
-      catch error:\#{'__struct__' := Module} = Error -> {Module, Module:message(Error)}
-      end.
-    """
+  # The compiled versions of code:all_available/0 and code:which/1 would bring the code table's script and
+  # code_server:call/1. The error formatter of elixir_module calls the latter, and the hint of
+  # UndefinedFunctionError for a missing module the former.
+  describe "code scripts" do
+    test "aren't needed for elixir_module:format_error/1" do
+      reached_mfas = reached_mfas([{:elixir_module, :format_error, 1}])
 
-    calls = [f: ["5 + 5h"], f: ["foo("], f: ["[1, 2)"]]
+      assert {:code, :which, 1} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
 
-    {:ok, modules} = :application.get_key(:elixir, :modules)
-    elixir_modules = Enum.filter(modules, &Reflection.alias?/1)
+    test "aren't needed for UndefinedFunctionError.blame/2" do
+      reached_mfas =
+        reached_mfas([{UndefinedFunctionError, :blame, 2}],
+          elixir_modules: [UndefinedFunctionError]
+        )
 
-    mfas = [
-      {Code, :string_to_quoted!, 1},
-      {MismatchedDelimiterError, :message, 1},
-      {SyntaxError, :message, 1},
-      {TokenMissingError, :message, 1}
-    ]
+      assert {:code, :all_available, 0} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
 
-    binary = compile_erlang(source)
+    test "aren't needed for code that evaluates code or escapes a term" do
+      for {module, function} <- [{Code, :eval_string}, {Macro, :escape}] do
+        reached_mfas = reached_mfas([{module, function, 1}], elixir_modules: [module])
 
-    js_results =
-      run_js(binary, calls, tmp_dir,
-        other_modules: reached_modules(mfas, elixir_modules: elixir_modules),
-        pausable: :all,
-        setup_js: ported_functions_js()
-      )
-
-    assert [
-             ok: {SyntaxError, _syntax_error_message},
-             ok: {TokenMissingError, _token_missing_message},
-             ok: {MismatchedDelimiterError, _mismatched_delimiter_message}
-           ] = js_results
-
-    assert js_results == run_beam(binary, calls)
+        assert {module, function, 1} in reached_mfas
+        refute {:code_server, :call, 1} in reached_mfas
+        assert Compiler.list_code_scripts(reached_mfas) == []
+      end
+    end
   end
 
   # The functions run in elixir_config, and add handlers to erl_signal_server. On the BEAM the signals

@@ -150,12 +150,14 @@ describe("MountData", () => {
       const mountData = MountData.fromBootData({
         ...requiredFields,
         ...dataLayerFields,
+        chunks: ["AAAAAAAA"],
         requestedPage: serializedRequestedPage,
       });
 
       assert.deepStrictEqual(mountData, {
         ...decodedFields,
         ...dataLayerFields,
+        chunkDigests: ["AAAAAAAA"],
         identityPeriod: IdentityTracker.documentPeriod,
         isServedState: true,
         requestedPage: {
@@ -172,10 +174,11 @@ describe("MountData", () => {
       assert.notEqual(mountData.identityPeriod, IdentityTracker.period);
     });
 
-    it("has no requested page and no data layer values when the boot data has none", () => {
+    it("has no requested page, chunks or data layer values when the boot data has none", () => {
       assert.deepStrictEqual(MountData.fromBootData(requiredFields), {
         ...decodedFields,
         ...absentDataLayerFields,
+        chunkDigests: [],
         identityPeriod: IdentityTracker.documentPeriod,
         isServedState: true,
         requestedPage: null,
@@ -191,6 +194,7 @@ describe("MountData", () => {
         {
           ...requiredFields,
           ...dataLayerFields,
+          chunks: ["AAAAAAAA"],
           claimedSubReceipts,
           identityPeriod: "period-1",
           isPrefetched: true,
@@ -202,6 +206,7 @@ describe("MountData", () => {
       assert.deepStrictEqual(mountData, {
         ...decodedFields,
         ...dataLayerFields,
+        chunkDigests: ["AAAAAAAA"],
         claimedSubReceipts,
         identityPeriod: "period-1",
         isPrefetched: true,
@@ -218,6 +223,7 @@ describe("MountData", () => {
         {
           ...decodedFields,
           ...absentDataLayerFields,
+          chunkDigests: [],
           claimedSubReceipts: null,
           identityPeriod: null,
           isPrefetched: false,

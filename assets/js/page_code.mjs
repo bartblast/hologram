@@ -14,8 +14,15 @@ import scriptDeps from "./script_deps.mjs";
 // each is fetched from, which build it is of, and how what it announces is defined.
 export default class PageCode {
   // The digests of the chunks this document was told of: the ones the document the server sent
-  // carries and the ones requested since. A snapshot saves the loaded ones.
+  // carries and the ones requested since. A snapshot saves the loaded ones, but for the code of
+  // other pages (see snapshotChunkDigests).
   static chunkDigests = new Set();
+
+  // Made public to make tests easier
+  // For each page mounted so far, by its module's name, the digests of the chunks it was mounted
+  // with, over all its mounts: a page whose code the tab holds keeps that code when it is mounted
+  // again.
+  static mountedChunkDigests = new Map();
 
   // The modules of the pages mounted so far, whose code the tab holds.
   static #registeredPageModules = new Set();
@@ -148,16 +155,18 @@ export default class PageCode {
     return $.#registeredPageModules.has(Type.atomToString(pageModule));
   }
 
-  // The digests of the chunks this document was told of that have loaded.
-  static loadedChunkDigests() {
-    return Array.from($.chunkDigests).filter((digest) =>
-      ScriptRegistry.isLoaded([digest]),
-    );
-  }
-
   // Adds the given digests to the chunks this document was told of (see chunkDigests).
   static noteChunks(digests) {
     digests.forEach((digest) => $.chunkDigests.add(digest));
+  }
+
+  // Adds the given digests to the chunks the given page was mounted with (see mountedChunkDigests).
+  static noteMountedChunks(pageModule, digests) {
+    const pageName = Type.atomToString(pageModule);
+    const mountedDigests = $.mountedChunkDigests.get(pageName) ?? new Set();
+
+    digests.forEach((digest) => mountedDigests.add(digest));
+    $.mountedChunkDigests.set(pageName, mountedDigests);
   }
 
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
@@ -170,10 +179,11 @@ export default class PageCode {
   }
 
   // Fetches the chunks with the given digests, unless the document has them (see ScriptRegistry).
-  // A chunk holds code of struct types that no bundle carries: their struct functions and their
-  // protocol implementations, or the exception/1 or blame/2 of an exception type. The server names
-  // the chunks a value on its way to the browser needs: those of the types whose struct or module it
-  // holds, with their blame/2, and those of exception/1 only for a type whose module it holds.
+  // A chunk holds code that pages share, or code of struct types that no bundle carries: their struct
+  // functions and their protocol implementations, or the exception/1 or blame/2 of an exception type.
+  // The server names the chunks with shared code that a page uses, and the chunks a value on its way
+  // to the browser needs: those of the types whose struct or module it holds, with their blame/2, and
+  // those of exception/1 only for a type whose module it holds.
   static requestChunks(digests) {
     $.noteChunks(digests);
 
@@ -199,6 +209,25 @@ export default class PageCode {
   // the boot data block holds for it.
   static runtimeDigest() {
     return $.#bundleDigest("hologram/runtime.js");
+  }
+
+  // The digests of the chunks a snapshot of the given page saves: the loaded chunks this document
+  // was told of, without the code that only other pages share (see ScriptRegistry.isSharedPageCode).
+  // Which of the struct types' chunks the page's state needs is not known here, so they are all in,
+  // and a chunk too many costs a restore one cached fetch. The code a page shares with others is
+  // known, though: it is among the chunks the page was mounted with. The rest would have a restore
+  // fetch and wait for the code of every page visited in the tab.
+  static snapshotChunkDigests(pageModule) {
+    const mountedDigests = $.mountedChunkDigests.get(
+      Type.atomToString(pageModule),
+    );
+
+    return Array.from($.chunkDigests).filter(
+      (digest) =>
+        ScriptRegistry.isLoaded([digest]) &&
+        (!ScriptRegistry.isSharedPageCode(digest) ||
+          mountedDigests?.has(digest) === true),
+    );
   }
 
   // The digest of the bundle the document's asset manifest names under the given static path, or
