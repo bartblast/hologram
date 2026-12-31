@@ -27,6 +27,9 @@ defmodule HologramFeatureTestsWeb.Plugs.SlowRuntime do
   def init(opts), do: opts
 
   @spec call(Plug.Conn.t(), keyword) :: Plug.Conn.t()
+  # The error bundle's name starts like the runtime's, but a page doesn't wait for it.
+  def call(%Plug.Conn{request_path: "/hologram/runtime-errors-" <> _rest} = conn, _opts), do: conn
+
   def call(%Plug.Conn{request_path: "/hologram/runtime-" <> _rest} = conn, _opts) do
     conn = fetch_cookies(conn)
 

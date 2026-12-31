@@ -9,6 +9,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Float from "../../../../assets/js/elixir/inspect/float.mjs";
+import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -24,6 +25,19 @@ describe("Elixir_Inspect_Float", () => {
       assert.deepStrictEqual(
         inspect(Type.float(1), inspectOptsFixture()),
         Type.bitstring("1.0"),
+      );
+    });
+
+    it("colors the text", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([
+          [Type.atom("number"), Type.atom("red")],
+        ]),
+      });
+
+      assert.equal(
+        InspectAlgebra.format(inspect(Type.float(1), opts), 80),
+        "\x1b[31m1.0\x1b[0m",
       );
     });
 

@@ -58,6 +58,13 @@ const deferredPairs = [];
 let noWaitPlace = null;
 
 export default class Interpreter {
+  // The most arguments erlang:apply/2 and erlang:apply/3 take, as on the BEAM.
+  static MAX_APPLY2_ARGS = 1022;
+  static MAX_APPLY3_ARGS = 1023;
+
+  // The most arguments erlang:hibernate/3 takes, as on the BEAM since OTP 28.
+  static MAX_HIBERNATE_ARGS = 256;
+
   // The lambda of a compiled fun restored before its code was there. Calling the fun looks the code
   // up (see canCallFun()).
   static PENDING_LAMBDA = Symbol("pending lambda");
@@ -238,15 +245,20 @@ export default class Interpreter {
   }
 
   // What :erlang.apply/3 does before calling the function, shared by the apply/3 port and
-  // asyncApply(): raises badarg for invalid args, and leaves on the call stack the frames the BEAM
-  // shows. Runs inside the frame of apply/3.
+  // asyncApply(): raises for invalid args or too many of them, and leaves on the call stack the frames
+  // the BEAM shows. Runs inside the frame of apply/3.
   static prepareApply(module, fun, args) {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+    const errorReason =
+      !Type.isAtom(module) || !Type.isAtom(fun)
+        ? "badarg"
+        : Interpreter.applyArgsError(args, Interpreter.MAX_APPLY3_ARGS);
+
+    if (errorReason !== null) {
       CallStack.revealApplyCaller(true);
 
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [
         module,
         fun,
         args,
@@ -268,6 +280,20 @@ export default class Interpreter {
     }
 
     CallStack.hideErlangFrame("apply");
+  }
+
+  // The reason erlang:apply/2,3 fails with for the args list, "system_limit" or "badarg", or null when
+  // the list is fine. The limit is the most args the function takes. The BEAM counts the args before
+  // it looks at an improper list's tail, so the tail isn't one of them, unlike in hasTooManyArgs().
+  // It's O(1), since it runs on every apply.
+  static applyArgsError(args, limit) {
+    const isProper = Type.isProperList(args);
+
+    if (Interpreter.hasTooManyArgs(args, isProper ? limit : limit + 1)) {
+      return "system_limit";
+    }
+
+    return isProper ? null : "badarg";
   }
 
   // The attempted clauses FunctionClauseError.blame/2 sets for the given args
@@ -1356,6 +1382,12 @@ export default class Interpreter {
     }
   }
 
+  // Whether the term is a list of more args than the limit. An improper list's tail counts as one.
+  // It's O(1), since a list knows its length.
+  static hasTooManyArgs(args, limit) {
+    return Type.isList(args) && Type.listLength(args) > limit;
+  }
+
   // Returns the JS text Kernel.inspect/2 gives for the term, see Inspector.
   static inspect(term, opts = Type.keywordList()) {
     return Inspector.inspect(term, opts);
@@ -1445,6 +1477,26 @@ export default class Interpreter {
 
   static isStrictlyEqual(left, right) {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
+  }
+
+  // Keyword.get/3 with its errors, which accessKeywordListElement() doesn't raise. The key and the
+  // default value are boxed.
+  // Deps: [:lists.keyfind/3]
+  static keywordGet(keywords, key, defaultValue) {
+    if (!Type.isList(keywords) || !Type.isAtom(key)) {
+      Interpreter.raiseFunctionClauseError("Keyword", "get", 3, [
+        keywords,
+        key,
+        defaultValue,
+      ]);
+    }
+
+    const pair = Erlang_Lists["keyfind/3"](key, Type.integer(1), keywords);
+
+    if (!Type.isTuple(pair)) return defaultValue;
+    if (Type.tupleSize(pair) !== 2) Interpreter.raiseCaseClauseError(pair);
+
+    return Type.tupleGet(pair, 1);
   }
 
   // A set of the literal terms the given function returns. The function runs
@@ -1651,9 +1703,19 @@ export default class Interpreter {
   // Exception.normalize/3: a struct passes through unchanged, while a bare
   // term (e.g. :badarg) becomes an ArgumentError/ErlangError/... struct. The
   // boxed stacktrace feeds error_info-based message derivation, which reads
-  // the raising frame's args and error_info.
+  // the raising frame's args and error_info. An exception struct is given back
+  // without a call to Exception.normalize/3, which may not be there. That's only
+  // when __exception__ is true, as Elixir below 1.20 wraps any other struct in an
+  // ErlangError.
   // Deps: [Exception.normalize/3]
   static normalizeError(reason, stacktrace = Type.list()) {
+    if (
+      Type.isException(reason) &&
+      Type.isTrue(Type.mapGet(reason, Type.atom("__exception__")))
+    ) {
+      return reason;
+    }
+
     const struct = Elixir_Exception["normalize/3"](
       Type.atom("error"),
       reason,
@@ -1990,6 +2052,17 @@ export default class Interpreter {
     ]);
   }
 
+  // Raises UndefinedFunctionError with the message, for a function whose absence needs explaining.
+  static raiseMissingFunctionError(module, functionName, arity, message) {
+    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
+      [Type.atom("arity"), Type.integer(arity)],
+      [Type.atom("function"), Type.atom(functionName)],
+      [Type.atom("message"), Type.bitstring(message)],
+      [Type.atom("module"), module],
+      [Type.atom("reason"), Type.atom("function not exported")],
+    ]);
+  }
+
   static raiseMisuseError(message) {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
@@ -2037,13 +2110,7 @@ export default class Interpreter {
     const callee = `${Interpreter.inspect(module)}.${functionName}/${arity}`;
     const message = `${caller} calls ${callee}, which runs only on the server, so the browser can't run it. Call it from a command or a job instead, and send the client what it needs through an action.`;
 
-    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
-      [Type.atom("arity"), Type.integer(arity)],
-      [Type.atom("function"), Type.atom(functionName)],
-      [Type.atom("message"), Type.bitstring(message)],
-      [Type.atom("module"), module],
-      [Type.atom("reason"), Type.atom("function not exported")],
-    ]);
+    Interpreter.raiseMissingFunctionError(module, functionName, arity, message);
   }
 
   // Raises undef, the BEAM's reason for a call to a function that isn't there, which catch clauses
@@ -2128,7 +2195,9 @@ export default class Interpreter {
     }
   }
 
-  static registerJsBindings(bindingsMap) {
+  // With keepsExisting, an alias that is already bound stays as it is: a script loaded later has its
+  // own copy of the JavaScript module, without the state of the one in use.
+  static registerJsBindings(bindingsMap, keepsExisting = false) {
     for (const [moduleExName, bindings] of Object.entries(bindingsMap)) {
       const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
       Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
@@ -2136,7 +2205,9 @@ export default class Interpreter {
       const jsBindings = globalThis[moduleJsName].__jsBindings__;
 
       for (const [alias, value] of Object.entries(bindings)) {
-        jsBindings.set(alias, value);
+        if (!keepsExisting || !jsBindings.has(alias)) {
+          jsBindings.set(alias, value);
+        }
       }
     }
   }

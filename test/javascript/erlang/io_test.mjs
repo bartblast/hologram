@@ -2,7 +2,9 @@
 
 import {
   assert,
+  assertBoxedError,
   assertBoxedStrictEqual,
+  buildArgumentErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -19,6 +21,106 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Io", () => {
+  // Private, so it has no Elixir consistency test. IOANSITest in the differential tests compares it
+  // with IO.ANSI.
+  describe("_format_ansi_fragment/1", () => {
+    const formatFragment = Erlang_Io["_format_ansi_fragment/1"];
+
+    const atom = Type.atom;
+    const bitstring = Type.bitstring;
+
+    function assertInvalidName(ansidata, name) {
+      assertBoxedError(
+        () => formatFragment(ansidata),
+        "ArgumentError",
+        `invalid ANSI sequence specification: ${name}`,
+      );
+    }
+
+    for (const [name, sequence] of [
+      ["reset", "0m"],
+      ["bright", "1m"],
+      ["font_9", "19m"],
+      ["red", "31m"],
+      ["light_red", "91m"],
+      ["white_background", "47m"],
+      ["light_white_background", "107m"],
+      ["clear", "2J"],
+      ["home", "H"],
+    ]) {
+      it(`gives the escape sequence of ${name}`, () => {
+        assertBoxedStrictEqual(
+          formatFragment(atom(name)),
+          bitstring(`\x1b[${sequence}`),
+        );
+      });
+    }
+
+    it("keeps chardata as it is", () => {
+      assertBoxedStrictEqual(formatFragment(bitstring("ół")), bitstring("ół"));
+      assertBoxedStrictEqual(formatFragment(Type.list()), bitstring(""));
+    });
+
+    it("keeps the order of the items in nested and improper lists", () => {
+      const ansidata = Type.improperList([
+        atom("red"),
+        Type.list([
+          bitstring("a"),
+          Type.list(),
+          Type.list([atom("bright"), Type.integer(98)]),
+        ]),
+        bitstring("c"),
+        atom("reset"),
+      ]);
+
+      assertBoxedStrictEqual(
+        formatFragment(ansidata),
+        bitstring("\x1b[31ma\x1b[1mbc\x1b[0m"),
+      );
+    });
+
+    it("raises ArgumentError for an unknown name", () => {
+      assertInvalidName(atom("pink"), ":pink");
+      assertInvalidName(Type.list([atom("red"), Type.nil()]), "nil");
+      assertInvalidName(atom("constructor"), ":constructor");
+      assertInvalidName(atom("__proto__"), ":__proto__");
+    });
+
+    it("raises ArgumentError for a term that isn't chardata", () => {
+      for (const term of [Type.integer(256), Type.float(1.5), Type.map()]) {
+        for (const ansidata of [term, Type.list([term])]) {
+          assertBoxedError(
+            () => formatFragment(ansidata),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "not an iodata term"),
+          );
+        }
+      }
+    });
+
+    it("has the text built so far, nested as in IO.ANSI, in the error for such a term", () => {
+      const ansidata = Type.list([atom("red"), Type.integer(256)]);
+
+      // [[[] | "\e[31m"], 256]
+      const expected = Type.list([
+        Type.improperList([Type.list(), bitstring("\x1b[31m")]),
+        Type.integer(256),
+      ]);
+
+      try {
+        formatFragment(ansidata);
+      } catch (error) {
+        assertBoxedStrictEqual(
+          error.stacktrace[0].arityOrArgs,
+          Type.list([expected]),
+        );
+        return;
+      }
+
+      assert.fail("no error was raised");
+    });
+  });
+
   // Private, so it has no Elixir consistency test. The private ports it calls are tested through it.
   describe("_style_ansi_text/2", () => {
     const styleText = Erlang_Io["_style_ansi_text/2"];

@@ -7363,6 +7363,22 @@ describe("Scheduler", () => {
         assertNoEntry(applyApplyEntry(module, pausable, improperList));
       });
 
+      it("gives null for more than 1023 args", () => {
+        const entryFor = (count) =>
+          Scheduler.applyEntry(
+            module,
+            Type.atom("many"),
+            Type.list(Array(count).fill(a)),
+          );
+
+        for (const arity of [1023, 1024]) {
+          Interpreter.definePausableFunction("aaa_bbb", "many", arity, entry);
+        }
+
+        assertNoEntry(entryFor(1024));
+        assert.isNotNull(entryFor(1023));
+      });
+
       it("gives null for erlang:apply with another number of args", () => {
         assertNoEntry(applyApplyEntry());
         assertNoEntry(applyApplyEntry(buildCapture("pausable")));

@@ -1,6 +1,7 @@
 defmodule Hologram.Regex.NeededCharacterTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.Parser
 
   # Returns all the needed characters of a pattern in the same form, the ones for short texts with
@@ -42,6 +43,16 @@ defmodule Hologram.Regex.NeededCharacterTest do
     {:ok, ast} = Parser.parse(source, opts)
 
     match?({:concatenation, _items}, ast) and {:start_option, name, nil} in elem(ast, 1)
+  end
+
+  defp required_byte(source, opts) do
+    {:ok, ast} = Parser.parse(source, opts)
+
+    ast
+    |> CrlfStarts.list_items()
+    |> Enum.find_value(fn item ->
+      if match?({:start_option, "requiredByte", _byte}, item), do: elem(item, 2)
+    end)
   end
 
   describe "put/3" do
@@ -309,7 +320,99 @@ defmodule Hologram.Regex.NeededCharacterTest do
       end
     end
 
-    test "doesn't mark a pattern that isn't risky or has no needed character" do
+    test "doesn't need a repeat before the character in a pattern with a verb" do
+      cases = [
+        {"(*COMMIT)ab", [], ["b"]},
+        {"a(?:b(*PRUNE)|c)d", [], ["d"]},
+        {"(*COMMIT)(?=a)\\w", [], []},
+        {"(*:x)a+(b|c)", [], []},
+        {"^(*COMMIT)ab", [], []},
+        {"^a+(*COMMIT)b", [], ["b"]},
+        {"(*COMMIT)ab", [:anchored], []},
+        {"(*COMMIT)ab", [:no_start_optimize], []},
+        {"ab", [], []},
+        {"(*UTF)ab", [], []}
+      ]
+
+      for {source, opts, expected} <- cases do
+        assert {source, opts, all_needed(source, opts)} == {source, opts, expected}
+      end
+    end
+
+    test "marks a pattern with a verb that can match only at the start of the text" do
+      cases = [
+        {"^a?(*SKIP:x)a", [], true},
+        {"^(*COMMIT)[ab]", [], true},
+        {".*?(*THEN)b", [:dotall], true},
+        {".*?(*THEN)b", [:dotall, :no_start_optimize], true},
+        {".*?(*THEN)b", [], false},
+        {".*?(*PRUNE)b", [:dotall], false},
+        {"^a(*COMMIT)b", [:multiline], false},
+        {"(*COMMIT)a", [], false}
+      ]
+
+      for {source, opts, expected} <- cases do
+        assert {source, opts, option?(source, opts, "anchored")} == {source, opts, expected}
+      end
+    end
+
+    test "marks a pattern with a verb that can match only at the start of a line" do
+      cases = [
+        {".*?(*THEN)b", [], true},
+        {"^a(*COMMIT)b", [:multiline], true},
+        {".*?(*THEN)b|^c", [], true},
+        {"(?:x|^y){0}.(*COMMIT)", [:multiline], true},
+        {".*?(*THEN)b|c", [], false},
+        {".*?(*THEN)b", [:dotall], false},
+        {".*?(*PRUNE)b", [], false},
+        {"(*NO_DOTSTAR_ANCHOR).*?(*THEN)b", [], false},
+        {"(?>.*?)(*THEN)b", [], false},
+        {"(.*?)(*THEN)b\\1", [], false},
+        {"(?=^)b(*COMMIT)", [:multiline], false},
+        {".*?b", [], false},
+        {"(?=^)(*COMMIT)b(*ACCEPT)", [:multiline], false},
+        {"^(*COMMIT)b(*ACCEPT)", [:multiline], true}
+      ]
+
+      for {source, opts, expected} <- cases do
+        result = option?(source, opts, "skipsStartInsideLine")
+        assert {source, opts, result} == {source, opts, expected}
+      end
+    end
+
+    test "gives the byte that PCRE2 compares with the one a lookahead asks for in a pattern with a verb" do
+      cases = [
+        {"(*COMMIT:x)(?=a)a|(?=a)b", [], 97},
+        {"(*UTF)(*COMMIT:x)(?=a)a|(?=a)b", [], 97},
+        {"(*COMMIT:x)(?=ab)\\w|(?=a)\\w", [], 98},
+        {"(*COMMIT:x)(?=a)\\wb", [], 98},
+        {"(*COMMIT:x)(?=a)\\wé", [:unicode], 169},
+        {"(*COMMIT:x)(?=a)\\wb?", [], nil},
+        {"(*COMMIT:x)(?=a)(?i)é", [:unicode], nil},
+        {"(*COMMIT:x)(?=a)a", [], nil},
+        {"(*COMMIT:x)(?=a)a|(?=a)b(*ACCEPT)", [], nil},
+        # PCRE2 goes back to before the lookahead
+        {"(*COMMIT:x)(?=aa)s?\\w", [:caseless, :unicode], nil},
+        {"(*COMMIT:x)(?!a)a|b", [], nil},
+        {"(*COMMIT:x)(?=a)a|(?=a)b", [:no_start_optimize], nil},
+        {"(?=a)a|(?=a)b", [], nil}
+      ]
+
+      for {source, opts, expected} <- cases do
+        assert {source, opts, required_byte(source, opts)} == {source, opts, expected}
+      end
+    end
+
+    test "puts the start options in the same order as the client's parser" do
+      {:ok, {:concatenation, items}} = Parser.parse("(*:x)^.(?=a)b", [])
+
+      assert Enum.filter(items, &match?({:start_option, _name, _value}, &1)) == [
+               {:start_option, "requiredByte", 98},
+               {:start_option, "anchored", nil}
+             ]
+    end
+
+    test "doesn't mark any other pattern that isn't risky or has no needed character" do
       for source <- ["^a+b", "^(?:a|a)+[bc]"], name <- ["anchored", "neededAfterStart"] do
         assert {source, name, option?(source, [], name)} == {source, name, false}
       end

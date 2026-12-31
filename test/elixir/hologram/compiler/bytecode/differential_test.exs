@@ -726,7 +726,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
-  # garbage_collect/0, which calls one.
+  # garbage_collect/0,1,2, which call one. The args are made on the BEAM, so they can't name a process
+  # of the client, and garbage_collect/1,2 only raise here. receives_test.exs runs the calls that
+  # succeed.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -756,6 +758,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           convert_time_unit: 3,
           fun_info: 1,
           garbage_collect: 0,
+          garbage_collect: 1,
+          garbage_collect: 2,
           list_to_integer: 1,
           list_to_integer: 2,
           localtime_to_universaltime: 1
@@ -2731,6 +2735,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         for({binary, base} <- [{<<5::3>>, 10} | integers], do: [binary, base]),
       {:convert_time_unit, 3} => convert_time_unit_args(),
       {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
+      {:garbage_collect, 1} => [[:abc], [1]],
+      {:garbage_collect, 2} => [
+        [1, []],
+        [1, [type: :minor]],
+        [1, [type: :abc]],
+        [1, [async: 1]],
+        [1, [:abc]],
+        [1, :abc]
+      ],
       # 304 and 844_848 have the low byte of ?0, so these always differ, for the :known entries.
       {:list_to_integer, 1} =>
         for(list <- [[304], [?1 | ?2], [?1, :abc]] ++ Enum.map(lists, &elem(&1, 0)), do: [list]),

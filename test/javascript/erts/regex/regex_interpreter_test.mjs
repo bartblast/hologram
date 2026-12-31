@@ -2563,6 +2563,321 @@ describe("RegexInterpreter", () => {
       });
     });
 
+    describe("starts passed over with verbs", () => {
+      it("passes over the starts without the first character", () => {
+        assertMatches([
+          ["(*COMMIT)a", "ba", [1, 2]],
+          ["(*COMMIT)(?i)a", "bA", [1, 2]],
+          ["(*COMMIT)a(?:b|c){0}", "ba", [1, 2]],
+          ["(*COMMIT)(?:(?m))a", "ba", [1, 2]],
+        ]);
+      });
+
+      it("knows the first character also with an item after it that it can't tell the start of", () => {
+        assertMatches([
+          ["(*COMMIT)a+(?!b)++", "ba", [1, 2]],
+          ["(*COMMIT)(?!c){2}+a", "ba", [1, 2]],
+          ["(*COMMIT)a(?!(?i))?", "ba", [1, 2]],
+          ["(*COMMIT)a(?(DEFINE)x){2}", "ba", [1, 2]],
+          ["(*COMMIT)a(?(VERSION>=10)b)", "cab", [1, 3]],
+        ]);
+      });
+
+      it("knows the first character when an (*ACCEPT) comes after it", () => {
+        assertMatches([
+          ["a(*ACCEPT)??(*COMMIT:x)b", "cab", [1, 3]],
+          ["(*COMMIT)a(*ACCEPT)", "ba", [1, 2]],
+          ["(*ACCEPT)??(*COMMIT)a", "ba", null],
+          ["(*COMMIT:x)a|(*ACCEPT)??b", "cb", null],
+        ]);
+      });
+
+      it("tries the starts when the first character isn't known", () => {
+        assertMatches([
+          ["(*COMMIT)[ab]c", "xbc", null],
+          ["(*COMMIT)a|b", "xb", null],
+        ]);
+      });
+
+      it("passes over the starts without the character of a lookahead", () => {
+        assertMatches([
+          ["(*COMMIT:x)(?=a)\\w", "ba", [1, 2]],
+          ["(?=(*COMMIT:x)a)\\w", "ba", [1, 2]],
+          ["(?=(*COMMIT:x)(?:c(?=a))+)", "bca", [1, 1]],
+          ["(?=b*a+|(*napla:a?(?0)|^)?)a|b", "cab", [1, 2]],
+        ]);
+      });
+
+      it("looks for a lookahead in a repeated group that can't match nothing", () => {
+        assertMatches([
+          ["(*COMMIT:x)(?:(?=a)\\w)+", "ba", [1, 2]],
+          ["(*COMMIT:x)((?=a)\\w)+", "ba", [1, 2]],
+          ["(*COMMIT:x)(?:(?=a)\\d|(?=a)){1}", "1a", [1, 1]],
+          ["(*COMMIT:x)(?:(?=a)\\d|(?=a))+", "1a", null],
+        ]);
+      });
+
+      it("uses the character of a lookahead also with an unrelated repeated group", () => {
+        assertMatches([
+          ["(*COMMIT:x)(?=a)\\w(?:(?=c)d?)*", "ba", [1, 2]],
+          ["(*COMMIT:x)(?=a)\\w+(?:(?=\\d)\\d)*", "1ab", [1, 3]],
+        ]);
+      });
+
+      it("passes over what PCRE2 doesn't look at before a lookahead", () => {
+        assertMatches([
+          ["(*COMMIT:x)(?!c)(?=a)\\w", "ba", [1, 2]],
+          ["(*COMMIT:x)(?<!c){2}(?=a)\\w", "ba", [1, 2]],
+          ["(*COMMIT:x)(?(DEFINE)x){2}(?=a)\\w", "ba", [1, 2]],
+          // It puts a possessive repeat in an atomic group
+          ["(*COMMIT:x)(?<!c){2}+(?=a)\\w", "ba", null],
+        ]);
+      });
+
+      it("doesn't know a caseless character above U+007F of a lookahead", () => {
+        assertMatches([
+          ["(*COMMIT:x)(?=\u00e9)[^a]", "b\u00e9", [1, 2]],
+          ["(*COMMIT:x)(?i)(?=\u00e9)[^a]", "b\u00e9", null],
+        ]);
+      });
+
+      it("tries the starts when the character of a lookahead is also the needed one", () => {
+        assertMatches([["(*COMMIT:x)(?=a)\\wa", "baa", null]]);
+      });
+
+      it("tries the starts when the character of a lookahead was needed in the first branch", () => {
+        assertMatches([
+          ["(*COMMIT:x)(?=a)a|(?=a)b", "ba", null],
+          ["(*UTF)(*COMMIT:x)(?=a)a|(?=a)b", "ba", null],
+          ["(*COMMIT:x)(?=ab)\\w|(?=a)\\w", "cab", [1, 2]],
+          // After an (*ACCEPT) PCRE2 forgets it
+          ["(*COMMIT:x)(?=a)a|(?=a)b(*ACCEPT)", "ba", [1, 2]],
+        ]);
+      });
+
+      it("tries the starts when a lookahead asks for a NUL and no character is needed", () => {
+        assertMatches([["(*COMMIT:x)(?=\\x00)\\w?", "b\0", null]]);
+      });
+
+      it("passes over a negated lookahead with an option setting that changes an option", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?!(?x))?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?:(?!(?x))b|a)", "zzca", [3, 4]],
+          ["(?<=(*COMMIT)c)(?:(?!(?x))b|a)", "zzca", null, {extended: true}],
+        ]);
+      });
+
+      it("looks into a lookahead before a negated one that is empty", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?:(?=[bd])(?!)\\w|a)", "zzca", [3, 4]],
+          ["(?<=(*COMMIT)c)(?:(?=[bd])(?!z)\\w|a)", "zzca", null],
+        ]);
+      });
+
+      it("passes over the repeats of a negated lookaround or a lookbehind that have to match", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?!z){2}a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<!z){2}+a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<=c){2}a?b", "bcab", [2, 4]],
+        ]);
+      });
+
+      it("looks into an optional negated lookahead like into a group", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?!z)?a?a", "bbca", [3, 4]],
+          ["(?<=(*COMMIT)c)(?!b)?a?a", "bbca", null],
+          ["(?<=(*COMMIT)c)(?!^)?a?a", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("looks into an optional lookahead like into a group", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?=a)*a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a)?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a)?+a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a){0,3}a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?=a)?a?b", "acbb", [2, 3]],
+          ["(?<=(*COMMIT)c)(?=a)*a?b", "acbb", [2, 3]],
+        ]);
+      });
+
+      it("looks into a repeated lookahead that has to match", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?=[ad])+\\w", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?=[ad]){1,3}\\w", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?=[ad]){2}+\\w", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("passes over a lookahead repeated a fixed number of times like over a single one", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?=[a ])\\s", "xac ", [3, 4]],
+          ["(?<=(*COMMIT)c)(?=[a ]){2}\\s", "xac ", [3, 4]],
+          ["(?<=(*COMMIT)c)(?=[a ])\\s+", "xac ", null],
+          ["(?<=(*COMMIT)c)(?=[a ]){2}\\s+", "xac ", null],
+          // It puts a possessive repeat in an atomic group
+          ["(?<=(*COMMIT)c)(?=[a ]){2}+\\s", "xac ", null],
+          ["(?<=(*COMMIT)c)(?=z){0}[ab]", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("looks into an optional lookbehind only when every branch has no characters", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?<=(?i))?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<=\\b|)?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<!(?i))*a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?<=\\b|a)?a?b", "bcab", null],
+        ]);
+      });
+
+      it("looks into an optional conditional when its condition is an assertion", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?(?=b)\\d)?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?(?=b)\\d)*?a?b", "bcab", [2, 4]],
+          ["(?<=(*COMMIT)c)(?(?<=b)\\d)?[a\n]", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?(?!b)\\d)?+[a\n]", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d|e)*[a\n]", "bcab", [2, 3]],
+        ]);
+      });
+
+      it("tries the starts when a conditional that PCRE2 doesn't look into comes first", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d)[a\n]", "bcab", null],
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d){0,2}[a\n]", "bcab", null],
+          ["(?<=(*COMMIT)c)(?(?=\\d)\\d)*+[a\n]", "bcab", null],
+          ["(x)?(?<=(*COMMIT)c)(?(1)\\d)?a?b", "bcab", null],
+        ]);
+      });
+
+      it("counts the groups in an optional conditional", () => {
+        const source = (count) =>
+          `(?<=(*COMMIT)c)(?(?=\\b)${"(?:\\b)".repeat(count)}\\d)?a?b`;
+
+        assertMatches([
+          [source(900), "bcab", [2, 4]],
+          [source(1_000), "bcab", null],
+        ]);
+      });
+
+      it("tries the starts when an optional lookbehind comes first", () => {
+        assertMatches([["(?<=(*COMMIT)c|b)(?<!z)?+(?:a|b)", "bcab", null]]);
+      });
+
+      it("tells the starts also with an item after them that it can't tell the start of", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)[ab](?=b)++", "bcab", [2, 3]],
+          ["(?=(*COMMIT)a|b)\\w(?<!z)?+", " a1b", [1, 2]],
+          ["(?<=(*COMMIT)c)[ab](?(DEFINE)x){2}", "bcab", [2, 3]],
+          ["(?<=(*COMMIT)c)[ab](?(VERSION>=10)b)", "bcab", [2, 4]],
+        ]);
+      });
+
+      it("tries the starts when a condition that never holds comes first, also repeated zero times", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)c)(?(DEFINE)x){0}[ab]", "bcab", null],
+          ["(?<=(*COMMIT)c)(?(VERSION>=99)b){0}[ab]", "bcab", null],
+        ]);
+      });
+
+      it("looks into a lookahead before a possessive repeat of a lookaround", () => {
+        assertMatches([
+          ["(?<=(*COMMIT)z)(?=[bd])(?<!q){2}\\w", "aazb", null],
+          ["(?<=(*COMMIT)z)(?=[bd])(?<!q){2}+\\w", "aazb", [3, 4]],
+        ]);
+      });
+
+      it("tries every start without start optimizations", () => {
+        assertMatches([["(*NO_START_OPT)(*COMMIT)a", "ba", null]]);
+        assert.isNull(match("(*COMMIT)a", "ba", {no_start_optimize: true}));
+      });
+
+      it("tries only the first start when PCRE2 anchors the pattern", () => {
+        assertMatches([["^a?(*SKIP:x)a", "a", null]]);
+        assert.isNull(match(".*?(*THEN)b", "ab", {dotall: true}));
+      });
+
+      it("tries only the first start and the ones after a newline when every branch starts with ^ or .*", () => {
+        assertMatches([
+          [".*?(*THEN)b", "ab", null],
+          [".*?(*THEN)b", "a\nab", null],
+          [".*?(*THEN)b", "a\nb", [2, 3]],
+          [".*?(*THEN)b|^c", "ab", null],
+          [".*?(*THEN)b|c", "ab", [1, 2]],
+          [".*?(*PRUNE)b", "ab", [1, 2]],
+          ["(*NO_START_OPT).*?(*THEN)b", "ab", [1, 2]],
+        ]);
+
+        assert.isNull(match(".*?(*THEN)b", "cab", {startPosition: 1}));
+
+        const {start} = match(".*?(*THEN)b", "ab\nb", {startPosition: 1});
+        assert.equal(start, 1);
+      });
+
+      it("doesn't take a pattern with an (*ACCEPT) for one that PCRE2 knows no first character of", () => {
+        const opts = {multiline: true};
+
+        assertMatches([
+          ["(?=^)(*COMMIT)b(*ACCEPT)", "a\nc\nb", [4, 5], opts],
+          ["(*COMMIT:x)(?=^)b(*ACCEPT)", "a\nb", [2, 3], opts],
+          ["^(*COMMIT)b(*ACCEPT)", "a\nb", null, opts],
+        ]);
+      });
+
+      it("keeps what it knows about the starts with the pattern's data", () => {
+        const ast = RegexParser.parse("(*COMMIT:x)(?=a)\\w", {});
+        const patternData = RegexInterpreter.buildPatternData(ast);
+
+        const startOf = (subject, opts) =>
+          RegexInterpreter.match(ast, subject, {patternData, ...opts})?.start ??
+          null;
+
+        assert.equal(startOf("ba"), 1);
+
+        const {knownStarts} = patternData;
+        assert.isNotNull(knownStarts);
+
+        assert.equal(startOf("aba", {startPosition: 1}), 2);
+        assert.isNull(startOf("ba", {anchored: true}));
+        assert.equal(startOf("ba", {notbol: true, noteol: true}), 1);
+        assert.isNull(startOf("b\na", {firstline: true}));
+        assert.equal(startOf("ba"), 1);
+
+        assert.strictEqual(patternData.knownStarts, knownStarts);
+      });
+
+      it("reads the newline type to find the starts after a newline", () => {
+        const cases = [
+          ["any", "a\u2028b", 2],
+          ["any", "a\r\nb", 3],
+          ["anycrlf", "a\rb", 2],
+          ["anycrlf", "a\u2028b", null],
+          ["cr", "a\rb", 2],
+          ["cr", "a\nb", null],
+          ["crlf", "a\r\nb", 3],
+          ["crlf", "a\nb", null],
+          ["nul", "a\0b", 2],
+          ["nul", "a\nb", null],
+        ];
+
+        for (const [newline, subject, expected] of cases) {
+          const result = match(".*?(*THEN)b", subject, {newline});
+
+          assert.equal(result?.start ?? null, expected, newline);
+        }
+      });
+
+      it("doesn't start between the CR and LF of a pair when every branch starts with .*", () => {
+        assert.isNull(match(".*?(*THEN)\\nb", "a\r\nb", {newline: "any"}));
+      });
+
+      it("tries the first newline with firstline, and the end of the text", () => {
+        const {start} = match(".*?(*THEN)\\nb", "aa\nb", {firstline: true});
+        assert.equal(start, 2);
+
+        assertMatches([[".*?(*THEN)$", "ab", [2, 2]]]);
+      });
+    });
+
     describe("(*ACCEPT) written in an assertion and called from elsewhere", () => {
       it("ends the assertion around the call", () => {
         assertMatches([

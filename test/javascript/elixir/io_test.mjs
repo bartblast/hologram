@@ -241,6 +241,33 @@ describe("Elixir_IO", () => {
       sinon.assert.calledOnceWithExactly(consoleErrorStub, "123");
     });
 
+    it("colors the text", () => {
+      inspect(
+        Type.atom("stdio"),
+        Type.list([Type.integer(1), Type.integer(2)]),
+        Type.keywordList([
+          [
+            Type.atom("syntax_colors"),
+            Type.keywordList([
+              [Type.atom("list"), Type.atom("red")],
+              [Type.atom("number"), Type.atom("blue")],
+            ]),
+          ],
+        ]),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        consoleLogStub,
+        "%c[%c1%c,%c %c2%c]",
+        "color: #cd3131",
+        "color: #2472c8",
+        "color: #cd3131",
+        "",
+        "color: #2472c8",
+        "color: #cd3131",
+      );
+    });
+
     it("prints a struct with its implementation", () => {
       const undefineInspectFixture = defineInspectFixture();
 

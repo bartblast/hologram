@@ -22,10 +22,32 @@ describe("Elixir_Inspect_Algebra", () => {
     const colorDoc = Elixir_Inspect_Algebra["color_doc/3"];
     const key = Type.atom("atom");
 
-    it("returns the document as it is", () => {
+    it("returns the document as it is without colors", () => {
       const doc = Type.bitstring("a");
 
       assert.strictEqual(colorDoc(doc, key, inspectOptsFixture()), doc);
+    });
+
+    it("colors the document with the color of the key", () => {
+      const doc = Type.bitstring("a");
+
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([[key, Type.atom("red")]]),
+      });
+
+      assert.deepStrictEqual(
+        colorDoc(doc, key, opts),
+        InspectAlgebra.colorDoc(
+          doc,
+          key,
+          Type.keywordList([[key, Type.atom("red")]]),
+        ),
+      );
+
+      assert.deepStrictEqual(
+        InspectAlgebra.format(colorDoc(doc, key, opts), Type.integer(80)),
+        "\x1b[31ma\x1b[0m",
+      );
     });
 
     it("raises FunctionClauseError for a term that isn't a document", () => {
@@ -40,6 +62,16 @@ describe("Elixir_Inspect_Algebra", () => {
 
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
       const args = [Type.bitstring("a"), key, Type.list()];
+
+      assertBoxedError(
+        () => colorDoc(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Algebra.color_doc/3", args),
+      );
+    });
+
+    it("raises FunctionClauseError for an %Inspect.Opts{} without syntax_colors", () => {
+      const args = [Type.bitstring("a"), key, Type.struct("Inspect.Opts", [])];
 
       assertBoxedError(
         () => colorDoc(...args),

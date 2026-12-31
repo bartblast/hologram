@@ -5,13 +5,19 @@ import Inspector from "../../inspector.mjs";
 import Interpreter from "../../interpreter.mjs";
 import Type from "../../type.mjs";
 
-// Hand-ported, not compiled: the runtime has the code of all but color_doc/3 anyway, as
-// Kernel.inspect/2 prints with it.
+// Hand-ported, not compiled: the runtime has the code anyway, as Kernel.inspect/2 prints with it.
 const Elixir_Inspect_Algebra = {
-  // The client prints without colors, so the document stays as it is, and IO.ANSI isn't needed.
-  // Deps: []
+  // Only options with a color need the dep, so it's in a bundle only when its code can pass
+  // syntax_colors (see Hologram.Compiler.FixedOptions).
+  // Deps: [:io._format_ansi_fragment/1]
   "color_doc/3": (doc, colorKey, opts) => {
-    if (!InspectAlgebra.isDoc(doc) || !Type.isStruct(opts, "Inspect.Opts")) {
+    const optionName = Type.atom("syntax_colors");
+
+    if (
+      !InspectAlgebra.isDoc(doc) ||
+      !Type.isStruct(opts, "Inspect.Opts") ||
+      !Type.mapHas(opts, optionName)
+    ) {
       Interpreter.raiseFunctionClauseError("Inspect.Algebra", "color_doc", 3, [
         doc,
         colorKey,
@@ -19,7 +25,11 @@ const Elixir_Inspect_Algebra = {
       ]);
     }
 
-    return doc;
+    return InspectAlgebra.colorDoc(
+      doc,
+      colorKey,
+      Type.mapGet(opts, optionName),
+    );
   },
 
   // Deps: []
