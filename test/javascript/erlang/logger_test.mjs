@@ -583,6 +583,18 @@ describe("Erlang_Logger", () => {
         );
       });
 
+      // Client-only, for the same reason. An error the runtime raises itself has such a frame then.
+      it("crash with a frame that has no module and function", () => {
+        const nameless = tuple([Type.nil(), Type.nil(), int(0), Type.list()]);
+
+        const reason = tuple([atom("badarith"), Type.list([nameless])]);
+
+        assert.include(
+          logError(terminateReport({reason})),
+          `terminating\n${banner}\nLast message`,
+        );
+      });
+
       // Client-only, for the same reason. A stop reason that really is a tuple with an empty list reads
       // the same.
       it("exit with stacktraces off", () => {

@@ -21696,7 +21696,7 @@ describe("Renderer", () => {
         action: null,
         epoch: PageEpochs.registryEpoch,
         actorKeyChanges: 0,
-        isPushed: false,
+        needsExactCount: false,
         pendingEntry: null,
         initResult: {target: cid, nextCommand, nextPage},
       });
@@ -21744,7 +21744,7 @@ describe("Renderer", () => {
             }),
             epoch: PageEpochs.registryEpoch,
             actorKeyChanges: 0,
-            isPushed: false,
+            needsExactCount: false,
             pendingEntry: null,
           },
         ]);

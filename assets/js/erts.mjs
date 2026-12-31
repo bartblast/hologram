@@ -222,6 +222,11 @@ export default class ERTS {
   // The client's OS environment, behind :os.getenv/1, :os.putenv/2 and the like.
   static osEnv = OsEnv;
 
+  // Gives the origin (see erts/process.mjs) of the page that code outside the processes, like a template
+  // or a client init/2, runs for at the moment. Set when the page's runtime starts, and null in a
+  // worker. Not imported in the scheduler, which would put the page's code in a worker.
+  static pageOrigin = null;
+
   // The version of the server's PCRE2 as :re.version/0 gives it, like "10.48 2026-08-31".
   // Assigned by the runtime bundle.
   static pcre2Version = null;

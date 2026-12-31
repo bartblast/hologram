@@ -192,6 +192,13 @@ import WaitingCall from "./waiting_call.mjs";
 // parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
 // is the user device unless it was set, and doesn't look there again. The devices have user.
 //
+// Each process has an origin, the page and the user it works for (see erts/process.mjs), or null when it
+// works for none. start() is given it, and a spawned process takes the one its parent has at that time.
+// The root process has none of its own, since it runs code of whatever page is there: what it spawns
+// takes the one ERTS.pageOrigin gives at that time, or none without it, like in a worker. The exception
+// is a callback JavaScript calls: withOrigin() gives the current process the origin of the code that
+// made the callback while it runs. A server started on demand has none, since it serves every page.
+//
 // The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
 // user and standard_error, from the first time something could look for them (see installDevices()).
 // They are native processes: no Erlang code runs in them, and a message sent to one goes to its
@@ -695,6 +702,7 @@ function createProcess(entry, args) {
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
   process.flags = ERTS.systemFlags.changedProcessFlags();
   process.groupLeader = Scheduler.current().groupLeader;
+  process.origin = Scheduler.originForSpawn();
   processTable.set(number, process);
   process.stack.push(exitBlock);
 
@@ -751,6 +759,9 @@ function getRootProcess() {
 
     // Not ERTS.groupLeader, which would ask for the root process again.
     rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
+
+    // Not null, which says that what it spawns has no origin either (see Scheduler.originForSpawn()).
+    rootProcess.origin = undefined;
   }
 
   return rootProcess;
@@ -1460,6 +1471,7 @@ function startOnDemand(nameText) {
 
   const process = Scheduler.spawn(module[startKey].entry, [ERTS.INIT_PID]);
   process.groupLeader = ERTS.standardDevices.userPid;
+  process.origin = null;
   Scheduler.register(Type.atom(nameText), process);
   onDemandProcesses.set(nameText, process);
 
@@ -2259,6 +2271,14 @@ export default class Scheduler {
     ProcessDictionary.clear();
   }
 
+  // The origin of a process the running code spawns, null when it has none.
+  static originForSpawn() {
+    const origin = Scheduler.current().origin;
+
+    // Only the root process has none set.
+    return origin === undefined ? (ERTS.pageOrigin?.() ?? null) : origin;
+  }
+
   // For blocks: makes the running process wait, with next as the block (or label) to run when it's
   // resumed. The block returns what this returns. Raises in the root process and in a call from JS,
   // which can't pause.
@@ -2389,9 +2409,14 @@ export default class Scheduler {
   // process of its own. Returns its result or throws its error when the process ends before it first
   // pauses, and otherwise returns a promise of them. A function that can't pause has no entry block,
   // and runs as the process's only block. It mustn't be an async one, since the promise it returns
-  // would count as its result, which ends the process. See the header for the rest, and for switchIn and
-  // switchOut. Raises when isBusy().
-  static start(fun, args, {switchIn = null, switchOut = null} = {}) {
+  // would count as its result, which ends the process. origin is the page and the user the process works
+  // for, by default the one a process spawned here has. See the header for the rest, and for switchIn
+  // and switchOut. Raises when isBusy().
+  static start(
+    fun,
+    args,
+    {origin = undefined, switchIn = null, switchOut = null} = {},
+  ) {
     if (Scheduler.isBusy()) {
       throw new HologramInterpreterError(
         "can't start a process while other code of the scheduler runs",
@@ -2406,6 +2431,10 @@ export default class Scheduler {
     const ended = new Promise((resolve) => {
       process.onEnd = resolve;
     });
+
+    if (origin !== undefined) {
+      process.origin = origin;
+    }
 
     process.switchIn = switchIn;
     process.switchOut = switchOut;
@@ -2609,6 +2638,21 @@ export default class Scheduler {
     process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
+  }
+
+  // Calls callable and returns its result. The current process has the given origin, which can be null,
+  // during the call, and so do the processes spawned in it. A nested call sets its own. callable can't
+  // pause.
+  static withOrigin(origin, callable) {
+    const process = Scheduler.current();
+    const outerOrigin = process.origin;
+    process.origin = origin;
+
+    try {
+      return callable();
+    } finally {
+      process.origin = outerOrigin;
+    }
   }
 
   // The entry block of erlang:yield/0: puts the running process behind the ones that are ready to

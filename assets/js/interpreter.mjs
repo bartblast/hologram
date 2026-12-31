@@ -349,12 +349,17 @@ export default class Interpreter {
     );
   }
 
-  // All the frames an error carries, boxed, for the reports a developer reads.
+  // All the frames an error carries, boxed, for the reports a developer reads,
+  // without a nameless one, which would read as nil.nil/0 (see CallStack).
   // Code gets the ones of boxStacktrace() instead.
   static boxFullStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
-      : Type.list(error.stacktrace.map(CallStack.boxFrame));
+      : Type.list(
+          error.stacktrace
+            .filter((frame) => !CallStack.isNameless(frame))
+            .map(CallStack.boxFrame),
+        );
   }
 
   // The stacktrace an error carries, boxed, as code gets it on the BEAM, which
@@ -832,6 +837,11 @@ export default class Interpreter {
     }
 
     return Type.nativeRecord(definition, recordValues);
+  }
+
+  // The text of the place withNoWaitPlace() was given, or null when the running code is in none.
+  static currentNoWaitPlace() {
+    return noWaitPlace === null ? null : noWaitPlace();
   }
 
   // Registers the async version of a ported Erlang function that calls
@@ -1879,10 +1889,12 @@ export default class Interpreter {
   // there. Unlike raiseCantWaitError(), it's raised where the wait is, so there's no promise to give up.
   // Names the place when it's known, see withNoWaitPlace().
   static raiseCantWaitHereError(action) {
+    const place = Interpreter.currentNoWaitPlace();
+
     const problem =
-      noWaitPlace === null
+      place === null
         ? "here, because it was called from code that can't wait"
-        : `in ${noWaitPlace()}, because code there can't wait`;
+        : `in ${place}, because code there can't wait`;
 
     Interpreter.raiseMisuseError(
       `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +

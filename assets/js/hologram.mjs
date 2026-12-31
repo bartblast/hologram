@@ -15,6 +15,7 @@ import ErrorCode from "./error_code.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
+import LeftPageStores from "./left_page_stores.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
@@ -121,8 +122,13 @@ export default class Hologram {
     });
   }
 
+  // Gives the code outside the page's runtime what it reaches the runtime through.
   static #exposeGlobals() {
     console.inspect = (term) => console.log(Interpreter.inspect(term));
+
+    // The page whose components the registry holds, since they are what is rendered and what gets
+    // initialized outside the processes.
+    ERTS.pageOrigin = () => PageUser.originOf(PageEpochs.componentsEpoch);
 
     ActionScheduler.takeOverShim();
     globalThis.Hologram.dispatchAction = ActionScheduler.dispatch;
@@ -231,6 +237,9 @@ export default class Hologram {
       Sse.suspend();
       IdentityBroadcast.suspend();
     });
+
+    // After BackForward's listener, so that the page on screen gets its room in session storage first.
+    LeftPageStores.listen();
 
     window.addEventListener("pageshow", $.handlePageshowEvent);
 

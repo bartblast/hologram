@@ -45,6 +45,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import LeftPageStores from "../../assets/js/left_page_stores.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
@@ -1039,7 +1040,7 @@ describe("PageMount", () => {
                 action: broadcastNamed("late"),
                 epoch: PageEpochs.registryEpoch,
                 actorKeyChanges: 0,
-                isPushed: true,
+                needsExactCount: true,
                 pendingEntry: PendingActions.list(PageEpochs.registryEpoch)[0],
               },
             ]);
@@ -2338,6 +2339,241 @@ describe("PageMount", () => {
       assert.equal(ran.at(-1), "later_action on PageA");
     });
 
+    it("run one in each timer, in order, when many from a process wait for Back", async () => {
+      const historyId = await mountPage("PageA");
+      const origin = PageUser.originOf(PageEpochs.registryEpoch);
+      await mountPage("PageB");
+
+      const names = Array.from({length: 50}, (_item, index) => `tick_${index}`);
+
+      names.forEach((name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin),
+      );
+
+      clock.tick(1000);
+      assert.deepStrictEqual(ran, []);
+
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, []);
+
+      // Other timers of the page can fire in between.
+      while (clock.countTimers() > 0 && ran.length < names.length) {
+        const ranBefore = ran.length;
+        clock.next();
+        assert.isAtMost(ran.length - ranBefore, 1);
+      }
+
+      clock.tick(1000);
+
+      assert.deepStrictEqual(
+        ran,
+        names.map((name) => `${name} on PageA`),
+      );
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("all run, in order, when several from a process wait for their component's action to end", async () => {
+      await mountPage("PageA");
+      const origin = PageUser.originOf(PageEpochs.registryEpoch);
+
+      let settle;
+
+      executeStub.onFirstCall().returns(
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      );
+
+      ActionScheduler.enqueue(actionNamed("awaiting_action"));
+
+      ["tick_1", "tick_2", "tick_3"].forEach((name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin),
+      );
+
+      await clock.tickAsync(1000);
+      assert.deepStrictEqual(ran, []);
+
+      settle();
+      await clock.tickAsync(1000);
+
+      assert.deepStrictEqual(ran, [
+        "tick_1 on PageA",
+        "tick_2 on PageA",
+        "tick_3 on PageA",
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("run in order in another document when they are from a process, with one warning when the user changes first", async () => {
+      const historyId = await mountPage("PageA");
+      const origin = PageUser.originOf(PageEpochs.registryEpoch);
+      await mountPage("PageB");
+
+      ["tick_1", "tick_2", "tick_3"].forEach((name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin),
+      );
+
+      await clock.tickAsync(1000);
+      await startAnotherDocument(historyId);
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, []);
+
+      while (ran.length === 0) {
+        clock.next();
+      }
+
+      assert.deepStrictEqual(ran, ["tick_1 on PageA"]);
+
+      const changesStub = sinon
+        .stub(PageUser, "actorKeyChanges")
+        .returns(PageUser.actorKeyChanges() + 1);
+
+      try {
+        clock.tick(1000);
+      } finally {
+        changesStub.restore();
+      }
+
+      assert.deepStrictEqual(ran, ["tick_1 on PageA"]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
+        ":tick_2",
+      );
+    });
+
+    describe("from a process, on a page that is away", () => {
+      let historyId, origin, putAgainSpy;
+
+      const dispatch = (name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin);
+
+      const leaveDocument = () => {
+        const windowStub = sinon.stub(window, "addEventListener");
+        const documentStub = sinon.stub(document, "addEventListener");
+        LeftPageStores.listen();
+        windowStub.restore();
+        documentStub.restore();
+
+        // Handles pagehide.
+        windowStub.firstCall.args[1]();
+      };
+
+      beforeEach(async () => {
+        historyId = await mountPage("PageA");
+        origin = PageUser.originOf(PageEpochs.registryEpoch);
+        await mountPage("PageB");
+
+        putAgainSpy = sinon.spy(PageSnapshots, "putAgain");
+      });
+
+      afterEach(() => {
+        putAgainSpy.restore();
+      });
+
+      it("are stored at once, and then once a second, up to the last one", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        assert.deepStrictEqual(storedActionNames(historyId), ["tick_1"]);
+
+        dispatch("tick_2");
+        dispatch("tick_3");
+        await clock.tickAsync(999);
+        assert.deepStrictEqual(storedActionNames(historyId), ["tick_1"]);
+        sinon.assert.calledOnce(putAgainSpy);
+
+        await clock.tickAsync(1);
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+          "tick_3",
+        ]);
+
+        await clock.tickAsync(10_000);
+        sinon.assert.calledTwice(putAgainSpy);
+      });
+
+      it("are stored as the document is left", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        dispatch("tick_2");
+
+        leaveDocument();
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+        ]);
+      });
+
+      it("are stored later when that fails as the document is left, and the document comes back", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        dispatch("tick_2");
+
+        const setItemStub = sinon
+          .stub(Object.getPrototypeOf(sessionStorage), "setItem")
+          .throws(new Error("full"));
+
+        try {
+          leaveDocument();
+        } finally {
+          setItemStub.restore();
+        }
+
+        assert.deepStrictEqual(storedActionNames(historyId), ["tick_1"]);
+
+        await clock.tickAsync(1000);
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+        ]);
+      });
+
+      // Pagehide saves a restored page again only when its actions changed since the restore.
+      it("are stored when the page is restored before the second is over", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        dispatch("tick_2");
+
+        await goTo(historyId);
+        await clock.tickAsync(0);
+        hidePage();
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+        ]);
+      });
+
+      it("are dropped at once when the logged-in user changes before the second is over", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+
+        const changesStub = sinon
+          .stub(PageUser, "actorKeyChanges")
+          .returns(origin.actorKeyChanges + 1);
+
+        try {
+          ActionScheduler.storeLeftPageAgain(origin.epoch);
+
+          assert.deepStrictEqual(PendingActions.list(origin.epoch), []);
+          sinon.assert.calledOnce(warnStub);
+          sinon.assert.calledOnce(putAgainSpy);
+
+          await clock.tickAsync(1000);
+          assert.deepStrictEqual(storedActionNames(historyId), []);
+        } finally {
+          changesStub.restore();
+        }
+      });
+    });
+
     it("stay marked as pushed by the server", async () => {
       const historyId = await mountPage("PageA");
 
@@ -2353,7 +2589,7 @@ describe("PageMount", () => {
       await goTo(historyId);
 
       assert.deepStrictEqual(
-        ActionQueue.entries.map((entry) => entry.isPushed),
+        ActionQueue.entries.map((entry) => entry.needsExactCount),
         [true],
       );
     });
