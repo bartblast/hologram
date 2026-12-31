@@ -545,6 +545,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @runtime_atoms_signature MapSet.new([:runtime_atoms])
   @used_unicode_signature MapSet.new([:regex_used_unicode])
 
+  @worker_pool_files ["erts/worker_pool.mjs", "erts/worker_runtime.mjs"]
+
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.
   @chunk_only_impl String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12
@@ -607,6 +609,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     sources = runtime_sources()
 
     Enum.filter(@dev_tools_files, fn file ->
+      Enum.any?(sources, &String.ends_with?(&1, "/assets/js/#{file}"))
+    end)
+  end
+
+  # The files of the worker pool that the runtime holds.
+  defp bundled_worker_pool_files do
+    sources = runtime_sources()
+
+    Enum.filter(@worker_pool_files, fn file ->
       Enum.any?(sources, &String.ends_with?(&1, "/assets/js/#{file}"))
     end)
   end
@@ -8196,6 +8207,47 @@ defmodule Mix.Tasks.Compile.HologramTest do
       sources = runtime_sources()
 
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+    end
+
+    test "bundles no worker pool into the runtime by default", %{opts: opts} do
+      run(opts)
+
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert bundled_worker_pool_files() == []
+    end
+
+    test "bundles no worker pool into the runtime when pausable execution is off", %{opts: opts} do
+      on_exit(fn ->
+        Application.delete_env(:hologram, :pausable_execution)
+        Application.delete_env(:hologram, :worker_pool)
+      end)
+
+      Application.put_env(:hologram, :pausable_execution, false)
+      Application.put_env(:hologram, :worker_pool, true)
+
+      run_building(opts, [])
+
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
+      assert bundled_worker_pool_files() == []
+    end
+
+    test "rebuilds only the runtime, with the worker pool, once its setting is on", %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :worker_pool) end)
+
+      run(opts)
+
+      Application.put_env(:hologram, :worker_pool, true)
+      {record_built, recorded_built} = record_calls()
+
+      run(Keyword.put(opts, :bundles_built, record_built))
+
+      assert recorded_built.() == [[:runtime]]
+
+      assert cache_state().runtime.subsystems ==
+               [:data_layer, :dev_tools, :scheduler, :worker_pool]
+
+      assert bundled_worker_pool_files() == @worker_pool_files
+      test_runtime_bundle(opts)
     end
 
     test "bundles no code of OTP's servers when nothing asks for it", %{opts: opts} do

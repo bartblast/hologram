@@ -155,10 +155,10 @@ defmodule Hologram.Compiler do
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
   # the Elixir modules whose manually ported functions it defines and the struct types it builds
   # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
-  # module is not shipped: the runtime calls the data layer's and the dev tools' through `?.` and gets
-  # the scheduler's from Interpreter.scheduler(), which throws when it is null. The bundler only
-  # follows imports, so a module no other runtime module imports is left out of a bundle whose entry
-  # file does not import it either.
+  # module is not shipped: the runtime reads the data layer's, the dev tools' and the worker pool's
+  # through `?.` or a null check, and gets the scheduler's from Interpreter.scheduler(), which throws
+  # when it is null. The bundler only follows imports, so a module no other runtime module imports is
+  # left out of a bundle whose entry file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -197,6 +197,14 @@ defmodule Hologram.Compiler do
       class: "Scheduler",
       file: "erts/scheduler.mjs",
       handle: "scheduler",
+      owner: "ERTS",
+      ported_modules: [],
+      struct_modules: []
+    },
+    worker_pool: %{
+      class: "WorkerPool",
+      file: "erts/worker_pool.mjs",
+      handle: "workerPool",
       owner: "ERTS",
       ported_modules: [],
       struct_modules: []
@@ -1665,6 +1673,9 @@ defmodule Hologram.Compiler do
   the page when the scripts the page needs have announced themselves (see
   `assets/js/script_registry.mjs`).
 
+  In a build with the worker pool, the pool's web workers run the same script. There it mounts no
+  page, and waits for the page's messages instead (see `assets/js/erts/worker_runtime.mjs`).
+
   A runtime that looks up atoms (see `looks_up_atoms?/1`) registers the ones it names (see
   `list_runtime_body_atoms/3`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
 
@@ -1715,6 +1726,11 @@ defmodule Hologram.Compiler do
     # model bundle (see PageCode.defineDataModel() in assets/js/page_code.mjs).
     sync_constants_js =
       if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
+
+    worker_pool? = :worker_pool in subsystem_keys
+
+    # A worker has no document whose scripts set it.
+    hologram_global_js = if worker_pool?, do: "globalThis.Hologram ??= {};\n\n", else: ""
 
     error_code_imports = if error_bundle, do: [{"ErrorCode", "error_code.mjs"}], else: []
 
@@ -1808,7 +1824,7 @@ defmodule Hologram.Compiler do
 
     const startTime = PerformanceTimer.start();
 
-    globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
+    #{hologram_global_js}globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
 
     ERTS.appVersions = #{render_app_versions(app_versions)};
 
@@ -1816,9 +1832,7 @@ defmodule Hologram.Compiler do
 
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{error_stubs}#{defs}#{atom_list}
 
-    Hologram.run();
-
-    console.debug("Hologram: runtime script executed in", PerformanceTimer.diff(startTime));\
+    #{render_runtime_start(worker_pool?)}\
     """
   end
 
@@ -8852,6 +8866,29 @@ defmodule Hologram.Compiler do
     import RegexUnicode from "#{js_dir}/erts/unicode/regex_unicode.mjs";
 
     #{render_script_announcement(defs)}\
+    """
+  end
+
+  # The end of the runtime script. In a build with the worker pool the script runs in the pool's workers
+  # too, which have no document. Starting the worker must stay the last thing the script does there: an
+  # error thrown after it would make the pool reject calls that still run.
+  defp render_runtime_start(true) do
+    """
+    if (globalThis.document === undefined) {
+      WorkerPool.runtime.run(Hologram.dataLayer);
+    } else {
+      Hologram.run();
+
+      console.debug("Hologram: runtime script executed in", PerformanceTimer.diff(startTime));
+    }\
+    """
+  end
+
+  defp render_runtime_start(false) do
+    """
+    Hologram.run();
+
+    console.debug("Hologram: runtime script executed in", PerformanceTimer.diff(startTime));\
     """
   end
 
