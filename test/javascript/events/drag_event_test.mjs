@@ -347,11 +347,20 @@ describe("DragEvent", () => {
 
         const notes = new File(["note"], "a\\ż ?#%.txt");
 
-        dropFiles([
+        const result = dropFiles([
           fileItem(notes, droppedFile(notes)),
           fileItem(new File(["plain"], "plain.txt")),
           fileItem(null, droppedFolder("photos", [new File(["aa"], "a.png")])),
         ]);
+
+        assert.deepStrictEqual(
+          result,
+          expectedFiles([
+            "/$hologram/drops/uuid_1/a\\ż ?#%.txt",
+            "/$hologram/drops/uuid_2/plain.txt",
+            "/$hologram/drops/uuid_3/photos",
+          ]),
+        );
 
         const contents = {
           "uuid_1/a\\ż ?#%.txt": "note",
