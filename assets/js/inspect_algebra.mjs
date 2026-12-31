@@ -64,6 +64,23 @@ export default class InspectAlgebra {
     ]);
   }
 
+  // Returns the document in the color the options give for the key, or the document itself when they
+  // give none. The key and the syntax_colors option are boxed.
+  // Based on color_doc/3
+  static colorDoc(doc, colorKey, syntaxColors) {
+    const color = Interpreter.keywordGet(syntaxColors, colorKey, Type.nil());
+
+    if (Type.isFalsy(color)) return doc;
+
+    const reset = Type.atom("reset");
+    const colorAfter = Interpreter.keywordGet(syntaxColors, reset, reset);
+
+    return InspectAlgebra.concat(
+      escapedDoc(doc, color),
+      escapedDoc(InspectAlgebra.empty(), colorAfter),
+    );
+  }
+
   static concat(left, right) {
     return Type.cons(left, right);
   }
@@ -551,6 +568,29 @@ function byteCount(text) {
 // tag alone, as an atom.
 function checkSize(doc, size, functionName) {
   if (Type.tupleSize(doc) !== size) raiseNoClause(functionName);
+}
+
+// Returns the document with the escape codes of the color, which is ANSI data, before it. Their port
+// is only in bundles with code that can pass syntax_colors (see Hologram.Compiler.FixedOptions). A
+// missing function reads as one that isn't ported yet, hence the check for an own property.
+// Based on ansi/1 and doc_color/2
+// Deps: [:io._format_ansi_fragment/1]
+function escapedDoc(doc, color) {
+  const ioModule = globalThis.Erlang_Io ?? {};
+  const port = "_format_ansi_fragment/1";
+
+  if (!Object.hasOwn(ioModule, port)) {
+    Interpreter.raiseMissingFunctionError(
+      Type.atom("io"),
+      "_format_ansi_fragment",
+      1,
+      "inspect got the :syntax_colors option, but the code that makes the colors isn't in the browser, " +
+        "because the compiler found no client code that passes the option. " +
+        "Name the option in the code that runs in the browser, like in inspect(term, syntax_colors: colors).",
+    );
+  }
+
+  return Type.tuple([Type.atom("doc_color"), doc, ioModule[port](color)]);
 }
 
 // Returns the text of a binary that isn't valid UTF-8, with each of its bytes from 0x80 up escaped as

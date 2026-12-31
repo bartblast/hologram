@@ -10509,11 +10509,11 @@ Code that runs in the browser prints to the browser console:
 
 Under its message, `IO.warn` shows the location or stacktrace you give it, or with only a message, the stacktrace of the call. The stacktrace of the call needs the `client_stacktraces` setting, which is on by default in `dev` and `test` (see Configuration). The browser doesn't have your source files, so a warning with a location like `__ENV__` shows the file and line, but not the source code the server can show there.
 
-Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
+Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI`, `dbg` and the `syntax_colors` option of `IO.inspect` show as console styles in every browser.
 
 There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`.
 
-`inspect`, `IO.inspect` and `dbg` print structs with their `Inspect` implementations, as on the server. They also take the same options, except `syntax_colors`, which does nothing in the browser. To set a default `inspect_fun` for the browser, call `Inspect.Opts.default_inspect_fun/1` in client code.
+`inspect`, `IO.inspect` and `dbg` print structs with their `Inspect` implementations, as on the server. They also take the same options, `syntax_colors` included. To set a default `inspect_fun` for the browser, call `Inspect.Opts.default_inspect_fun/1` in client code.
 
 Two cases differ from the server, and both can show fields that `@derive` hides:
 

@@ -169,6 +169,29 @@ describe("Elixir_Inspect_Regex", () => {
       }
     });
 
+    describe("syntax_colors", () => {
+      const opts = {
+        syntax_colors: Type.keywordList([
+          [atom("regex"), atom("red")],
+          [atom("string"), atom("blue")],
+        ]),
+      };
+
+      it("colors a literal", () => {
+        assert.equal(
+          inspectText(regexFixture("a", list([atom("caseless")])), opts),
+          "\x1b[31m~r/a/i\x1b[0m",
+        );
+      });
+
+      it("colors only the parts of the Regex.compile! form", () => {
+        assert.equal(
+          inspectText(regexFixture("a", list([atom("anchored")])), opts),
+          'Regex.compile!(\x1b[34m"a"\x1b[0m, [:anchored])',
+        );
+      });
+    });
+
     it("raises FunctionClauseError for a source that isn't a binary", () => {
       assertBoxedError(
         () => inspectText(regexFixture(atom("a"))),

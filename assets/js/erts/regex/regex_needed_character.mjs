@@ -5,14 +5,13 @@
 import {describeItem} from "./regex_auto_possessifier.mjs";
 
 import {
-  applyAllOptions,
   dotStarRules,
+  hasVerb,
   isAtomicRepeat,
   isPassedOver,
   isReferenced,
-  listBranches,
-  listItems,
   startFlags,
+  startsLines,
 } from "./regex_crlf_starts.mjs";
 
 import {ERTS} from "./regex_deps.mjs";
@@ -170,7 +169,7 @@ function isAnchored(node, flags) {
     case "concatenation":
       for (const item of node.items) {
         if (item.type === "optionSetting") {
-          flags = applyAllOptions(flags, item);
+          flags = ERTS.regex.applyOptionSetting(flags, item);
         } else if (!isPassedOver(item)) {
           return isAnchored(item, flags);
         }
@@ -200,7 +199,10 @@ function isAnchored(node, flags) {
       );
 
     case "optionGroup":
-      return isAnchored(node.content, applyAllOptions(flags, node));
+      return isAnchored(
+        node.content,
+        ERTS.regex.applyOptionSetting(flags, node),
+      );
 
     case "quantifier": {
       const {item, max, min, mode} = node;
@@ -223,10 +225,12 @@ function isAnchored(node, flags) {
 
       // PCRE2 passes only over the first branch of a group repeated 0 times, and judges by
       // the second. Copied on purpose to match the server.
-      const [first, second] = listBranches(item);
+      const [first, second] = ERTS.regex.listBranches(item);
 
       const groupFlags =
-        item.type === "optionGroup" ? applyAllOptions(flags, item) : flags;
+        item.type === "optionGroup"
+          ? ERTS.regex.applyOptionSetting(flags, item)
+          : flags;
 
       return (
         second !== undefined &&
@@ -278,9 +282,10 @@ function matchesAny(item, flags) {
 // Returns the flags in effect after the branch, since an option setting in a branch also
 // applies to the branches after it.
 function nextBranchFlags(branch, flags) {
-  return listItems(branch)
+  return ERTS.regex
+    .listItems(branch)
     .filter(({type}) => type === "optionSetting")
-    .reduce(applyAllOptions, flags);
+    .reduce(ERTS.regex.applyOptionSetting, flags);
 }
 
 // Returns the given tree, with a start option in front that holds the last character
@@ -305,7 +310,16 @@ function nextBranchFlags(branch, flags) {
 // pattern that can match only at the start of the text it doesn't look for the character when
 // the text has 5,000 bytes or more. A risky pattern gets a start option for each of the two.
 //
-// A pattern that isn't risky gets none of this, so when it's run with a match limit, the
+// A pattern with a verb is handled like a risky one, since a (*COMMIT) at a start that
+// PCRE2 passes over would end the search. It's marked as one that can match only at the start of
+// the text also without a needed character: after a verb gives up a start, a later one could match.
+// When every branch starts with ^ or .*, and PCRE2 knows no first byte, it tries only the
+// first start and the ones after a newline, so .*?(*THEN)b doesn't match in "ab". Such a pattern
+// gets the skipsStartInsideLine option. When PCRE2 knows no first byte and the pattern has a
+// positive lookahead, the requiredByte option has the byte that it compares with the one that the
+// lookahead asks for, see knownCodeUnits(). It uses that one only when the two differ.
+//
+// Any other pattern gets none of this, so when it's run with a match limit, the
 // client can find no match where the server gives a limit error, or the other way round.
 //
 // It's worked out here so that the engine, which more pages download, only reads it.
@@ -315,12 +329,17 @@ function nextBranchFlags(branch, flags) {
 //
 // WARNING: must give the same tree as Hologram.Regex.NeededCharacter.put/3.
 export function putNeededCharacter(ast, opts, settings) {
-  const items = listItems(ast);
+  const items = ERTS.regex.listItems(ast);
   const found = findCharacter(ast, opts);
 
-  const isRisky = items.some(
-    ({name, type}) => type === "startOption" && name === "riskyLength",
-  );
+  const hasAnyVerb = hasVerb(ast);
+
+  // Tells whether the character has to be the one that PCRE2 keeps
+  const isExact =
+    hasAnyVerb ||
+    items.some(
+      ({name, type}) => type === "startOption" && name === "riskyLength",
+    );
 
   const foundAfterRepeat = found?.isAfterRepeat ? found : null;
   const startOptions = [];
@@ -330,8 +349,8 @@ export function putNeededCharacter(ast, opts, settings) {
 
   let kept = foundAfterRepeat;
 
-  if (isRisky) {
-    const {first, required} = knownCodeUnits(ast, opts, settings);
+  if (isExact) {
+    const {first, required, requiredByte} = knownCodeUnits(ast, opts, settings);
 
     const isAnchoredByItself = isAnchored(ast, {
       ...startFlags(opts, settings),
@@ -346,7 +365,22 @@ export function putNeededCharacter(ast, opts, settings) {
       found,
     );
 
-    if (kept !== null && isAnchoredByItself) addOption("anchored", null);
+    if (
+      hasAnyVerb &&
+      !isAnchoredByItself &&
+      first === null &&
+      startsLines(ast, opts)
+    ) {
+      addOption("skipsStartInsideLine", null);
+    }
+
+    if (hasAnyVerb && first === null && requiredByte > 0) {
+      addOption("requiredByte", requiredByte);
+    }
+
+    if ((kept !== null || hasAnyVerb) && isAnchoredByItself) {
+      addOption("anchored", null);
+    }
 
     if (kept !== null && isSingleByte(first, settings)) {
       addOption("neededAfterStart", null);
@@ -357,7 +391,7 @@ export function putNeededCharacter(ast, opts, settings) {
     // Without unicode and ucp only ASCII letters have case variants on the server
     const isCaseless =
       kept.isCaseless &&
-      (!isRisky || kept.codePoint < 0x80 || settings.unicode || settings.ucp);
+      (!isExact || kept.codePoint < 0x80 || settings.unicode || settings.ucp);
 
     addOption(
       isCaseless ? "neededCaselessCharacter" : "neededCharacter",

@@ -250,7 +250,7 @@ defmodule HologramFeatureTests.TypesTest do
       session
       |> visit(TypesPage)
       |> click(css("button[id='reference (client origin)']"))
-      |> assert_text(css("#result"), "#Reference<0.1.2.3>")
+      |> assert_text(css("#result"), "#Reference<0.2.1.3>")
     end
 
     feature "server origin", %{session: session} do

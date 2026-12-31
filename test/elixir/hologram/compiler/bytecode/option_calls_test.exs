@@ -223,15 +223,25 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       assert erlang_signs(~S|f() -> spawn(timer, tc, [io, format, ["~p", []]]).|) == heavy
       assert erlang_signs(~S|f() -> spawn(erlang, apply, [io, format, ["~p", []]]).|) == heavy
 
-      # The args are built in registers, so the instructions don't show what the named function gets.
       # The module is in a variable, since the atom io is a sign by itself.
-      code = ~S|f(M, X) -> spawn(timer, tc, [M, format, ["~p", X]]).|
-      assert erlang_signs(code) == [option_by_name: :pretty_print]
+      by_name = [option_by_name: :pretty_print]
+
+      assert erlang_signs(~S|f(M, X) -> spawn(timer, tc, [M, format, ["~s", X]]).|) == []
+      assert erlang_signs(~S|f(M, X) -> spawn(timer, tc, [M, format, ["~p", X]]).|) == by_name
+      assert erlang_signs(~S|f(M, X) -> spawn(timer, tc, [M, format, [X, []]]).|) == by_name
+      assert erlang_signs(~S|f(M, X) -> spawn(timer, tc, [M, format, X]).|) == by_name
     end
 
-    test "function named in a tuple the instructions don't show" do
-      code = ~S|f(M, X) -> rpc:parallel_eval([{M, format, [X]}]).|
-      assert erlang_signs(code) == [option_by_name: :pretty_print]
+    test "function named in a tuple" do
+      by_name = [option_by_name: :pretty_print]
+
+      assert erlang_signs(~S|f(M, X) -> rpc:parallel_eval([{M, format, ["~s", X]}]).|) == []
+      assert erlang_signs(~S|f(M, X) -> rpc:parallel_eval([{M, format, ["~p", X]}]).|) == by_name
+      assert erlang_signs(~S|f(M, X) -> rpc:parallel_eval([{M, format, [X]}]).|) == by_name
+
+      # The code doesn't show the tuple, or the end of the list.
+      assert erlang_signs(~S|f(X) -> rpc:parallel_eval([X]), format.|) == by_name
+      assert erlang_signs(~S"f(M, X) -> rpc:parallel_eval([{M, format, []} | X]).") == by_name
     end
 
     test "module that isn't written out" do
@@ -263,6 +273,179 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
 
       apply_instructions = [move({:literal, {:format, 1}}, 5), {:label, 5}, {:apply, 2}]
       assert instruction_signs(apply_instructions) == [option_by_name: :pretty_print]
+    end
+  end
+
+  describe "list/2, lists and tuples built at run time" do
+    @apply {:call_ext, 3, {:extfunc, :erlang, :apply, 3}}
+
+    @replace [option: :replace_args]
+
+    # The signs of apply(String, :replace, args), with args built by the given instructions in the
+    # given register.
+    defp replace_signs(instructions, args \\ {:x, 5}) do
+      call = [
+        move({:atom, String}, 0),
+        move({:atom, :replace}, 1),
+        {:move, args, {:x, 2}},
+        @apply
+      ]
+
+      instruction_signs(instructions ++ call)
+    end
+
+    defp put_list(head, tail, dst \\ {:x, 5}), do: {:put_list, head, tail, dst}
+
+    test "list with a computed value" do
+      assert replace_signs([put_list({:x, 7}, {:literal, ["a", "b"]})]) == []
+      assert replace_signs([put_list({:x, 7}, {:literal, ["", "b"]})]) == @replace
+
+      # The computed value is the pattern.
+      instructions = [put_list({:x, 7}, {:literal, ["b"]}), put_list({:x, 8}, {:x, 5})]
+      assert replace_signs(instructions) == @replace
+    end
+
+    test "list built from its end" do
+      build = fn pattern ->
+        [
+          put_list({:literal, "b"}, nil),
+          put_list(pattern, {:tr, {:x, 5}, :any}),
+          put_list({:x, 7}, {:x, 5})
+        ]
+      end
+
+      assert replace_signs(build.({:literal, "a"})) == []
+      assert replace_signs(build.({:literal, ""})) == @replace
+      assert replace_signs(build.({:x, 8})) == @replace
+    end
+
+    test "list with only fixed values" do
+      build = fn char ->
+        [
+          put_list({:integer, char}, nil, {:x, 0}),
+          put_list({:integer, ?~}, {:x, 0}, {:x, 0}),
+          {:call_ext, 2, @format}
+        ]
+      end
+
+      assert instruction_signs(build.(?s)) == []
+      assert instruction_signs(build.(?p)) == @heavy
+    end
+
+    test "list with a computed value as the arg that decides" do
+      instructions = [put_list({:x, 7}, {:literal, ~c"~s"}, {:x, 0}), {:call_ext, 2, @format}]
+      assert instruction_signs(instructions) == @heavy
+    end
+
+    test "list with a tail that isn't known to be a proper list" do
+      for tail <- [{:x, 8}, {:literal, ["a" | "b"]}, {:literal, "a"}, {:atom, :a}] do
+        instructions = [put_list({:x, 7}, tail)]
+        assert {tail, replace_signs(instructions)} == {tail, @replace}
+
+        # The register doesn't keep what it held before.
+        light_args = {:move, {:literal, ["x", "a", "b"]}, {:x, 5}}
+        assert {tail, replace_signs([light_args | instructions])} == {tail, @replace}
+      end
+    end
+
+    test "list whose register is also its head" do
+      instructions = [
+        {:move, {:literal, "a"}, {:x, 5}},
+        put_list({:x, 5}, {:literal, ["b"]}),
+        put_list({:x, 7}, {:x, 5})
+      ]
+
+      assert replace_signs(instructions) == []
+    end
+
+    test "list kept in a y register" do
+      assert replace_signs([put_list({:x, 7}, {:literal, ["a", "b"]}, {:y, 0})], {:y, 0}) == []
+    end
+
+    test "list built before a label" do
+      assert replace_signs([put_list({:x, 7}, {:literal, ["a", "b"]}), {:label, 5}]) == @replace
+    end
+
+    # The signs of rpc:parallel_eval([tuple]) with the tuple built by the given instructions in x5.
+    defp parallel_eval_signs(instructions) do
+      call = {:call_ext, 1, {:extfunc, :rpc, :parallel_eval, 1}}
+      instruction_signs(instructions ++ [put_list({:x, 5}, nil, {:x, 0}), call])
+    end
+
+    # Builds {module, replace, args} in x5.
+    defp put_tuple(args, module \\ {:atom, String}),
+      do: {:put_tuple2, {:x, 5}, {:list, [module, {:atom, :replace}, args]}}
+
+    test "tuple with a computed value" do
+      args = put_list({:x, 7}, {:literal, ["a", "b"]}, {:x, 6})
+
+      assert parallel_eval_signs([args, put_tuple({:x, 6})]) == []
+      assert parallel_eval_signs([args, put_tuple({:x, 8})]) == @replace
+
+      # The module isn't known.
+      assert parallel_eval_signs([args, put_tuple({:x, 6}, {:x, 8})]) == []
+
+      assert parallel_eval_signs([args, put_tuple({:x, 9}, {:x, 8})]) ==
+               [option_by_name: :replace_args]
+    end
+
+    test "tuple with only fixed values" do
+      build = &put_tuple({:literal, ["x", &1, "b"]})
+
+      assert parallel_eval_signs([build.("a")]) == []
+      assert parallel_eval_signs([build.("")]) == @replace
+    end
+
+    test "tuple whose register is also one of its elements" do
+      args = put_list({:x, 7}, {:literal, ["a", "b"]})
+      tuple = put_tuple({:x, 5})
+
+      assert parallel_eval_signs([args, tuple]) == []
+    end
+
+    test "tuple built before a label" do
+      tuple = put_tuple({:literal, ["x", "a", "b"]})
+      assert parallel_eval_signs([tuple, {:label, 5}]) == [option_by_name: :replace_args]
+    end
+
+    test "tuple changed in place" do
+      tuple = put_tuple({:literal, ["x", "a", "b"]})
+      change = {:set_tuple_element, {:x, 7}, {:x, 5}, 2}
+
+      assert parallel_eval_signs([tuple, change]) == [option_by_name: :replace_args]
+    end
+
+    test "compiled" do
+      code = &"f(X, Y) -> spawn('Elixir.String', replace, [X, #{&1}, <<\"b\">>]), Y."
+
+      assert erlang_signs(code.(~S|<<"a">>|)) == []
+      assert erlang_signs(code.(~S|<<>>|)) == @replace
+      assert erlang_signs(code.("Y")) == @replace
+    end
+  end
+
+  describe "list/2, option names" do
+    test "atom in any place of the code" do
+      for code <- [
+            "f(\#{syntax_colors := Colors}) -> Colors.",
+            "f() -> \#{limit => 5, syntax_colors => []}.",
+            "f(Colors) -> \#{syntax_colors => Colors}.",
+            "f(Opts, Colors) -> Opts\#{syntax_colors := Colors}.",
+            "f(Opts, Colors) -> maps:put(syntax_colors, Colors, Opts).",
+            "f(Colors) -> [{syntax_colors, Colors}].",
+            "f(Opts) -> fun(Colors) -> Opts\#{syntax_colors := Colors} end."
+          ] do
+        assert {code, erlang_signs(code)} == {code, [option: :syntax_colors]}
+      end
+    end
+
+    test "other terms" do
+      code = ~S"""
+      f() -> {"syntax_colors", <<"syntax_colors">>, syntax_color}.
+      syntax_colors() -> ok.
+      """
+
+      assert erlang_signs(code) == []
     end
   end
 

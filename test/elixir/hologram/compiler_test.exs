@@ -15704,12 +15704,13 @@ defmodule Hologram.CompilerTest do
     end
 
     test "lists the waiting copies of Erlang functions only", %{stubs: stubs} do
-      mfas = [{Enum, :map, 2}, {:lists, :foldr, 3}, {:lists, :map, 2}]
+      mfas = [{Enum, :map, 2}, {:erlang, :apply, 2}, {:lists, :map, 2}]
       mfa_sets = %{@mfa_sets | copy_mfas: MapSet.new([{Enum, :map, 2}, {:lists, :map, 2}])}
 
       assert stubs.(mfas, mfa_sets) == [
                {"Elixir.Enum", ["map/2"]},
-               {"lists", ["foldr/3", "foldr@async/3", "map/2", "map@async/2"]}
+               {"erlang", ["apply/2", "apply@async/2"]},
+               {"lists", ["map/2", "map@async/2"]}
              ]
     end
   end

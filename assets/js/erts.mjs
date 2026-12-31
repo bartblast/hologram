@@ -204,7 +204,15 @@ export default class ERTS {
   // Assigned by the runtime bundle.
   static pcre2Version = null;
 
-  static referenceSequence = new Sequence();
+  // The 64-bit counter behind uniqueReference(), as two 32-bit halves, since a number can't hold it
+  // and a BigInt is slower. It starts at a random value, because the creation, 32 random bits, isn't
+  // enough to keep the references of different page loads apart on the server, and a worker has the
+  // page's creation.
+  // Made public to make tests easier
+  static referenceCounter = {
+    high: Utils.randomUint32(),
+    low: Utils.randomUint32(),
+  };
 
   // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
   // pausable execution on and null otherwise. Public because the entry file sets it. Ported Erlang
@@ -417,15 +425,25 @@ export default class ERTS {
     return promise;
   }
 
+  // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the
+  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is always 0 here,
+  // and its high 32 bits in the last word. Comparison starts at the last word, so a later reference
+  // is greater.
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
     const creation = $.nodeTable.clientCreation;
+    const counter = $.referenceCounter;
 
-    // TODO: implement ID words similarly to how it's done in Erlang
+    counter.low = (counter.low + 1) >>> 0;
+
+    if (counter.low === 0) {
+      counter.high = (counter.high + 1) >>> 0;
+    }
+
     const idWords = [
-      Utils.randomUint32(),
-      Utils.randomUint32(),
-      $.referenceSequence.next(),
+      counter.low & 0x3ffff,
+      (counter.low & 0xfffc0000) >>> 0,
+      counter.high,
     ];
 
     return Type.reference(node, creation, idWords);
