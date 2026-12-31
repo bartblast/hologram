@@ -278,28 +278,48 @@ export function finishedResult(process) {
 }
 
 // Runs a pausable function as a process, started at its entry block, because only a process can wait,
-// and a call from JS can't. Returns or throws as finishedResult does. While the process waits for a
-// promise, like the one of a file read, or a timer is pending, like the one of a receive with a timeout,
-// the process can still be woken, so it's waited for. A promise that never settles is up to the time
-// limit of the node run. A promise that only another process waits for isn't seen, but one that has
-// settled wakes that process in a microtask, so the first turn is always waited for.
+// and a call from JS can't. Returns or throws as finishedResult does. While a process waits for a promise,
+// like the one of a file read, or a timer is pending, like the one of a receive with a timeout, the
+// function's process can still be woken, so it's waited for. A promise that never settles is up to the
+// time limit of the node run.
 async function processResult(entry, args) {
-  const process = Scheduler.spawn(entry, args);
-  Scheduler.run();
+  const {awaitPromise, awaitTerm} = Scheduler;
 
-  if (process.status === "waiting") {
-    await nextMacrotask();
+  // The scheduler doesn't list its processes, so the ones that waited for a promise are kept here.
+  const awaitingProcesses = new Set();
+
+  const track =
+    (awaitFun) =>
+    (...awaitArgs) => {
+      awaitingProcesses.add(Scheduler.state.process);
+      return awaitFun(...awaitArgs);
+    };
+
+  Scheduler.awaitPromise = track(awaitPromise);
+  Scheduler.awaitTerm = track(awaitTerm);
+
+  // A process that was woken can wait again, or have ended, so each turn looks at what it waits for now.
+  const isPromisePending = () =>
+    [...awaitingProcesses].some(
+      (process) => process !== null && process.awaiting !== null,
+    );
+
+  try {
+    const process = Scheduler.spawn(entry, args);
+    Scheduler.run();
+
+    while (
+      process.status === "waiting" &&
+      (isPromisePending() || hasPendingTimeout())
+    ) {
+      await nextMacrotask();
+    }
+
+    return finishedResult(process);
+  } finally {
+    Scheduler.awaitPromise = awaitPromise;
+    Scheduler.awaitTerm = awaitTerm;
   }
-
-  // A process that was woken can wait again, so each turn looks at what it waits for now.
-  while (
-    process.status === "waiting" &&
-    (process.awaiting !== null || hasPendingTimeout())
-  ) {
-    await nextMacrotask();
-  }
-
-  return finishedResult(process);
 }
 
 function nextMacrotask() {

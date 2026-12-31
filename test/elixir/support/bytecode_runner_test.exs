@@ -1190,8 +1190,12 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         receive Term -> Term end.
       """
 
+      # No timer is pending while the spawned process waits for later/1.
       setup_js = """
-      Interpreter.defineWaitingPort("bytecode_runner_test_js", "later", 1, async (term) => term);
+      Interpreter.defineWaitingPort("bytecode_runner_test_js", "later", 1, async (term) => {
+        for (let i = 0; i < 10_000; i++) await new Promise((resolve) => setImmediate(resolve));
+        return term;
+      });
       """
 
       assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
