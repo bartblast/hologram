@@ -163,6 +163,72 @@ defmodule HologramFeatureTests.ProcessesTest do
     end)
   end
 
+  feature "a process that exits with a struct that can't be inspected keeps its reason", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+      |> click(button("End process with struct"))
+      |> assert_text(css("#result"), "{:down, true}")
+
+    # An exit isn't a crash, so it has no crash report.
+    assert script_result(session, "return globalThis.__printed;") == []
+  end
+
+  feature "a process that throws a struct that can't be inspected keeps its reason", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessesPage)
+    |> record_console("error")
+    |> click(button("Throw struct in process"))
+    |> assert_text(css("#result"), "{:down, true, true}")
+    |> await_printed_text(
+      "{:nocatch, %{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1}}"
+    )
+    |> await_printed_text("(message derivation failed: ** (throw) :my_failure)")
+  end
+
+  # The task logs its crash itself, before it exits, so there is no crash report beside its own.
+  feature "a task logs the struct that it throws when it can't be inspected", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+      |> click(button("Throw struct in task"))
+      |> assert_text(css("#result"), "{:down, true, ")
+
+    assert [[report]] = script_result(session, "return globalThis.__printed;")
+
+    result = script_result(session, "return document.querySelector('#result').textContent;")
+    [_match, pid] = Regex.run(~r/#PID(<.+>)}$/, result)
+
+    assert report =~ "[error] ** Task #{pid} terminating\n"
+    assert report =~ "** Reason for termination == \n** {{nocatch,"
+    assert report =~ "'Elixir.HologramFeatureTests.InspectFixtures.ThrowingStruct'"
+  end
+
+  feature "exit/1 with a struct that can't be inspected in an action is reported as that exit", %{
+    session: session
+  } do
+    session = visit(session, ProcessesPage)
+
+    # The browser cuts the middle out of the message, so the page's own copy is read for the rest.
+    assert_js_error(session, "(exit) %{__struct__: HologramFeatureTests.", fn ->
+      click(session, button("End action with struct"))
+    end)
+
+    assert script_result(session, "return globalThis.Hologram.lastBoxedError;") == %{
+             "module" => "exit",
+             "message" =>
+               "%{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1} (message derivation failed: ** (throw) :my_failure)"
+           }
+  end
+
   feature "a process runs while another one awaits a JS promise", %{session: session} do
     session
     |> visit(ProcessesPage)

@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.ProcessesPage do
 
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
+  alias HologramFeatureTests.InspectFixtures.ThrowingStruct
   alias HologramFeatureTests.SpecialProcessFixture
 
   js_import from: "./javascript_interop/helpers.mjs", as: :helpers
@@ -38,6 +39,8 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="crash_linked_process"> Crash linked process </button>
       <button $click="exchange_messages"> Exchange messages </button>
       <button $click="exit_action"> Exit action </button>
+      <button $click="exit_action_with_struct"> End action with struct </button>
+      <button $click="exit_process_with_struct"> End process with struct </button>
       <button $click="kill_awaiting_process"> Kill awaiting process </button>
       <button $click="list_tables"> List tables </button>
       <button $click="monitor_in_action"> Monitor in action </button>
@@ -56,6 +59,8 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="sleep"> Sleep </button>
       <button $click="suspend_special_process"> Suspend special process </button>
       <button $click="suspend_with_erlang"> Suspend with Erlang </button>
+      <button $click="throw_struct_in_process"> Throw struct in process </button>
+      <button $click="throw_struct_in_task"> Throw struct in task </button>
       <button $click="use_dictionary"> Use dictionary </button>
     </p>
     <Todos cid="todos" />
@@ -155,6 +160,20 @@ defmodule HologramFeatureTests.ProcessesPage do
 
   def action(:exit_action, _params, _component) do
     exit(:my_reason)
+  end
+
+  def action(:exit_action_with_struct, _params, _component) do
+    exit(%ThrowingStruct{value: 1})
+  end
+
+  # The page prints its result, so the result can't have the struct.
+  def action(:exit_process_with_struct, _params, component) do
+    {pid, ref} = spawn_monitor(fn -> exit(%ThrowingStruct{value: 1}) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} ->
+        put_state(component, :result, {:down, reason == %ThrowingStruct{value: 1}})
+    end
   end
 
   # The action awaits a promise made after the one of the killed process and settled as long after it
@@ -379,6 +398,27 @@ defmodule HologramFeatureTests.ProcessesPage do
     result = {answer_before, answer_while_suspended, status, answer_after, ask(doubler, :stop)}
 
     put_state(component, :result, result)
+  end
+
+  def action(:throw_struct_in_process, _params, component) do
+    {pid, ref} = spawn_monitor(fn -> throw(%ThrowingStruct{value: 1}) end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, {{:nocatch, value}, stacktrace}} ->
+        result = {:down, value == %ThrowingStruct{value: 1}, is_list(stacktrace)}
+        put_state(component, :result, result)
+    end
+  end
+
+  # The task runs only once the action waits, so the monitor is there before it ends.
+  def action(:throw_struct_in_task, _params, component) do
+    {:ok, pid} = Task.start(fn -> throw(%ThrowingStruct{value: 1}) end)
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, {{:nocatch, value}, _stacktrace}} ->
+        put_state(component, :result, {:down, value == %ThrowingStruct{value: 1}, pid})
+    end
   end
 
   def action(:use_dictionary, _params, component) do
