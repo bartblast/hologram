@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import CallStack from "../erts/call_stack.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Unicode from "./unicode.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
@@ -68,7 +69,9 @@ const Erlang_Logger = {
       return `** (stop) ${formatExit(reason)}`;
     }
 
-    const hasStacktrace = !Type.isEmptyList(stacktrace);
+    // Code gets a nameless frame too, but the report leaves it out, like the one of any error.
+    const shownStacktrace = CallStack.dropNamelessEntries(stacktrace);
+    const hasStacktrace = !Type.isEmptyList(shownStacktrace);
     const struct = Interpreter.normalizeError(value, stacktrace);
     const errorType = Interpreter.getErrorType({struct});
 
@@ -82,7 +85,7 @@ const Erlang_Logger = {
       text: isStop
         ? formatExit(value)
         : Interpreter.resolveErrorMessage(struct),
-      stacktrace,
+      stacktrace: shownStacktrace,
     });
 
     // The stacktrace ends with a newline.

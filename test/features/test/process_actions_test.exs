@@ -71,11 +71,17 @@ defmodule HologramFeatureTests.ProcessActionsTest do
   } do
     session = visit(session, ProcessActionsPage)
 
-    expected_msg = ~s(invalid action target, there is no component with CID: "no_such_cid")
+    expected_report =
+      ~s|** (ArgumentError) invalid action target, there is no component with CID: "no_such_cid"|
 
-    assert_client_error(session, ArgumentError, expected_msg, fn ->
+    # No Elixir function raises the error, so its report names none. The browser's log elides the
+    # middle of the report, so only its end is matched there.
+    assert_js_error(session, ~r/CID: "no_such_cid"\s+JavaScript stacktrace:/, fn ->
       click(session, button("Report to unknown cid"))
     end)
+
+    assert_text(session, css(".hologram-error-overlay__content"), expected_report)
+    refute_has(session, css(".hologram-error-overlay__content", text: "nil.nil/0"))
 
     assert_text(session, css("#log"), "[went_on: :ok]")
   end

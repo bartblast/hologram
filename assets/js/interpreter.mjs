@@ -335,12 +335,17 @@ export default class Interpreter {
     );
   }
 
-  // All the frames an error carries, boxed, for the reports a developer reads.
+  // All the frames an error carries, boxed, for the reports a developer reads,
+  // without a nameless one, which would read as nil.nil/0 (see CallStack).
   // Code gets the ones of boxStacktrace() instead.
   static boxFullStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
-      : Type.list(error.stacktrace.map(CallStack.boxFrame));
+      : Type.list(
+          error.stacktrace
+            .filter((frame) => !CallStack.isNameless(frame))
+            .map(CallStack.boxFrame),
+        );
   }
 
   // The stacktrace an error carries, boxed, as code gets it on the BEAM, which
