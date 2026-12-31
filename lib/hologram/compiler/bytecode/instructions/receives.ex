@@ -11,9 +11,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # the next receive starts there. Only match and guard code runs between loop_rec and
   # remove_message, so nothing is awaited there in waiting mode.
   #
+  # A receive that matches only messages with a new reference skips the messages that were there before
+  # the reference was made, since none of them can have it. recv_marker_reserve marks the end of the
+  # mailbox before the reference is made, and recv_marker_bind ties the marker to the reference.
+  # recv_marker_use, which comes before the loop, moves the cursor to the marker, and
+  # recv_marker_clear drops the marker once no receive needs it. See assets/js/erts/mailbox.mjs.
+  #
   # In pausable mode wait ends the block, and the process waits until it gets a message. The cursor
-  # stays where it is, or moves back to a priority message that goes in before it, so the function
-  # goes on at loop_rec with the new message. The x registers aren't kept, as on the BEAM.
+  # stays where it is, so the function goes on at loop_rec with the new message, also when it's a
+  # priority one, which goes in before the ordinary ones. The x registers aren't kept, as on the BEAM.
   # wait_timeout does the same, and when the timeout passes first, the function goes on at the code
   # after it, which starts with the timeout instruction. In the other modes both raise when the
   # process would have to wait.
@@ -60,20 +66,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
     {"Interpreter.receiveNext(); #{jump}", new_context}
   end
 
-  # Receive markers only let the BEAM skip the messages older than a reference, which can't match,
-  # so they have no JS. The reserved marker is written as a placeholder, since the code after it may
-  # read its register.
+  # The marker's register holds a JS object, or null when the mailbox was empty. Only a move and
+  # recv_marker_bind read it.
   def encode({:recv_marker_reserve, dst}, context) do
-    {marker, marker_context} = Context.constant(context, 0)
-    {dst, new_context} = Context.operand(marker_context, dst)
-    {"#{dst} = #{marker};", new_context}
+    {dst, new_context} = Context.register(context, dst)
+    {"#{dst} = Interpreter.receiveMarkerReserve();", new_context}
   end
 
-  def encode({:recv_marker_bind, _marker, _ref}, context), do: {[], context}
+  def encode({:recv_marker_bind, marker, ref}, context) do
+    {marker, marker_context} = Context.operand(context, marker)
+    {ref, new_context} = Context.operand(marker_context, ref)
+    {"Interpreter.receiveMarkerBind(#{marker}, #{ref});", new_context}
+  end
 
-  def encode({:recv_marker_clear, _marker}, context), do: {[], context}
+  def encode({:recv_marker_clear, ref}, context) do
+    {ref, new_context} = Context.operand(context, ref)
+    {"Interpreter.receiveMarkerClear(#{ref});", new_context}
+  end
 
-  def encode({:recv_marker_use, _marker}, context), do: {[], context}
+  def encode({:recv_marker_use, ref}, context) do
+    {ref, new_context} = Context.operand(context, ref)
+    {"Interpreter.receiveMarkerUse(#{ref});", new_context}
+  end
 
   def encode(:remove_message, context), do: {"Interpreter.receiveRemove();", context}
 

@@ -13208,6 +13208,47 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("keywordDeleteKey()", () => {
+    const key = Type.atom("b");
+    const pairA = Type.tuple([Type.atom("a"), Type.integer(1)]);
+    const pairB = Type.tuple([key, Type.integer(2)]);
+    const pairC = Type.tuple([Type.integer(3), Type.integer(4)]);
+
+    it("returns the keywords without any pair with the key", () => {
+      assert.deepStrictEqual(
+        Interpreter.keywordDeleteKey(
+          Type.list([pairB, pairA, pairB, pairC]),
+          key,
+          null,
+        ),
+        Type.list([pairA, pairC]),
+      );
+    });
+
+    it("returns an empty list for an empty list", () => {
+      assert.deepStrictEqual(
+        Interpreter.keywordDeleteKey(Type.list(), key, null),
+        Type.list(),
+      );
+    });
+
+    it("raises FunctionClauseError with the rest from the first item that isn't a pair", () => {
+      const triple = Type.tuple([key, Type.integer(1), Type.integer(2)]);
+
+      for (const [keywords, rest] of [
+        [Type.list([pairA, key, pairB]), Type.list([key, pairB])],
+        [Type.list([pairB, triple]), Type.list([triple])],
+        [Type.improperList([pairA, key]), key],
+      ]) {
+        assertBoxedError(
+          () => Interpreter.keywordDeleteKey(keywords, key, null),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg("Keyword.delete_key/2", [rest, key]),
+        );
+      }
+    });
+  });
+
   describe("keywordGet()", () => {
     const key = Type.atom("b");
     const defaultValue = Type.atom("my_default_value");
@@ -22163,6 +22204,132 @@ describe("Interpreter", () => {
         Interpreter.rawRaise(Type.integer(1), Type.atom("other"), error),
         Type.atom("badarg"),
       );
+    });
+  });
+
+  describe("receiveMarkerBind()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("binds the marker to the reference", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      const marker = Interpreter.receiveMarkerReserve();
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      Interpreter.receiveMarkerBind(marker, ref);
+
+      assert.strictEqual(marker.ref, ref);
+    });
+
+    it("does nothing for null", () => {
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
+    });
+
+    it("does nothing without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
+    });
+  });
+
+  describe("receiveMarkerClear()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("drops the marker of the reference", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      Interpreter.receiveMarkerBind(Interpreter.receiveMarkerReserve(), ref);
+
+      Interpreter.receiveMarkerClear(ref);
+      Interpreter.receiveMarkerUse(ref);
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("does nothing without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerClear(ref));
+    });
+  });
+
+  describe("receiveMarkerReserve()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns a marker that isn't bound", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+
+      assert.isNull(Interpreter.receiveMarkerReserve().ref);
+    });
+
+    it("returns null when the mailbox is empty", () => {
+      assert.isNull(Interpreter.receiveMarkerReserve());
+    });
+
+    it("returns null without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.isNull(Interpreter.receiveMarkerReserve());
+    });
+  });
+
+  describe("receiveMarkerUse()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("makes the receive start after the messages older than the reference", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      Interpreter.receiveMarkerBind(Interpreter.receiveMarkerReserve(), ref);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      Interpreter.receiveMarkerUse(ref);
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+
+    it("does nothing without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.isUndefined(Interpreter.receiveMarkerUse(ref));
     });
   });
 

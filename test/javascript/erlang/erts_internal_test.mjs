@@ -8,6 +8,7 @@ import {
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
+  drainMailbox,
   loadVersion,
   nativeRecordFixture,
   sinon,
@@ -894,7 +895,7 @@ describe("Erlang_Erts_Internal", () => {
     const noOptions = Type.list();
 
     const self = () => Scheduler.current().pid;
-    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+    const takeMessages = () => drainMailbox(Scheduler.current());
 
     const answer = (id, result) =>
       Type.tuple([Type.atom("check_process_code"), id, Type.boolean(result)]);
@@ -1721,7 +1722,7 @@ describe("Erlang_Erts_Internal", () => {
     const request = (type, ...options) =>
       distSpawnRequest(node, mfa, Type.list(options), type);
 
-    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+    const takeMessages = () => drainMailbox(Scheduler.current());
 
     const errorReply = (tag, ref, reason) =>
       Type.tuple([tag, ref, Type.atom("error"), reason]);
@@ -4485,7 +4486,7 @@ describe("Erlang_Erts_Internal", () => {
     const spawnIdle = () =>
       Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
 
-    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+    const takeMessages = () => drainMailbox(Scheduler.current());
 
     function deadPid() {
       const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
@@ -4519,7 +4520,7 @@ describe("Erlang_Erts_Internal", () => {
 
       assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
       assert.deepStrictEqual(takeMessages(), [answer(id, true)]);
-      assert.deepStrictEqual(Scheduler.lookup(pid).mailbox, []);
+      assert.deepStrictEqual(Scheduler.lookup(pid).mailbox.toArray(), []);
     });
 
     it("sends the caller true for the caller itself", () => {
@@ -4686,7 +4687,7 @@ describe("Erlang_Erts_Internal", () => {
     const request = (...options) =>
       spawnRequest(erlang, isAtom, args, Type.list(options));
 
-    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+    const takeMessages = () => drainMailbox(Scheduler.current());
 
     const okReply = (tag, ref, pid) =>
       Type.tuple([tag, ref, Type.atom("ok"), pid]);
@@ -4891,7 +4892,7 @@ describe("Erlang_Erts_Internal", () => {
         Type.list([link]),
       );
 
-      const pid = Type.tupleGet(Scheduler.current().mailbox[0], 3);
+      const pid = Type.tupleGet(Scheduler.current().mailbox.toArray()[0], 3);
       Scheduler.run();
 
       assert.deepStrictEqual(takeMessages(), [
@@ -4906,7 +4907,7 @@ describe("Erlang_Erts_Internal", () => {
         [option("monitor", Type.list([option("tag", myTag)])), myTag],
       ]) {
         const ref = request(monitorOption);
-        const pid = Type.tupleGet(Scheduler.current().mailbox[0], 3);
+        const pid = Type.tupleGet(Scheduler.current().mailbox.toArray()[0], 3);
 
         assert.isNull(Scheduler.lookupAlias(ref));
 
@@ -4927,7 +4928,7 @@ describe("Erlang_Erts_Internal", () => {
         [monitor, link],
       ]) {
         const ref = request(...options);
-        const pid = Type.tupleGet(Scheduler.current().mailbox[0], 3);
+        const pid = Type.tupleGet(Scheduler.current().mailbox.toArray()[0], 3);
         Scheduler.run();
 
         assert.deepStrictEqual(takeMessages(), [
@@ -4976,7 +4977,7 @@ describe("Erlang_Erts_Internal", () => {
         Scheduler.send(parent.pid, ordinary);
 
         const ref = request(option(name, priority));
-        const pid = Type.tupleGet(parent.mailbox[1], 3);
+        const pid = Type.tupleGet(parent.mailbox.toArray()[1], 3);
         Scheduler.run();
 
         assert.deepStrictEqual(

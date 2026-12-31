@@ -919,7 +919,7 @@ describe("Erlang_Ets", () => {
     }
 
     function messages(process) {
-      return process.mailbox.slice(process.mailboxHead);
+      return process.mailbox.toArray();
     }
 
     function transferMessage(table, fromPid) {
@@ -8936,7 +8936,7 @@ describe("Erlang_Ets", () => {
         const rootProcess = Scheduler.lookup(ERTS.INIT_PID);
 
         assert.deepStrictEqual(
-          rootProcess.mailbox.slice(rootProcess.mailboxHead),
+          rootProcess.mailbox.toArray(),
           isMessageSent
             ? [tuple([atom("ETS-TRANSFER"), table, process.pid, a])]
             : [],

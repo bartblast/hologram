@@ -804,6 +804,17 @@ export function encodedSubscriptionReceiptKey(channel, cid) {
   return Type.encodeMapKey(Type.tuple([channel, Type.bitstring(cid)]));
 }
 
+// Takes all the messages out of the process's mailbox, and returns them.
+export function drainMailbox({mailbox}) {
+  const messages = mailbox.toArray();
+
+  while (mailbox.length > 0) {
+    mailbox.remove();
+  }
+
+  return messages;
+}
+
 // Calls the callable with queueMicrotask holding what it is given, then runs what it was given,
 // each on its own, and returns the errors they raised, whatever queued them. For code that raises
 // outside the current call, which would otherwise end the test run as an uncaught error.

@@ -196,6 +196,16 @@ defmodule Hologram do
     System.get_env("SECRET_KEY_BASE") || dev_test_secret_key_base()
   end
 
+  # Whether the runtime bundle ships the pool of web workers (see assets/js/erts/worker_pool.mjs), which
+  # it does only with pausable execution on, as the workers run their calls on the scheduler. Off by
+  # default, and only tests turn it on. Read when called, not at compile time, so that they can change it.
+  # TODO: in #2314, turn it on.
+  @doc false
+  @spec worker_pool?() :: boolean
+  def worker_pool? do
+    Application.get_env(:hologram, :worker_pool, false)
+  end
+
   # Cached, since env/0 runs on every request and the file can't change under a running app.
   defp build_env(missing_advice) do
     case :persistent_term.get(@build_env_key, nil) do

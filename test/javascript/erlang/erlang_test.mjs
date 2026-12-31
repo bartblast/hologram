@@ -32,6 +32,7 @@ import {
   deepTermFixture,
   defineFunctionFixture,
   defineRuntimeGlobals,
+  drainMailbox,
   freshAtomName,
   nativeRecordFixture,
   raiseWithFrames,
@@ -345,7 +346,7 @@ function assertExitSignals(functionName, extraArgs, isEndedByOwnNormal) {
             assert.strictEqual(process.status, "waiting", label);
 
             assert.deepStrictEqual(
-              process.mailbox,
+              process.mailbox.toArray(),
               trapExit ? [Type.tuple([Type.atom("EXIT"), from, reason])] : [],
               label,
             );
@@ -383,7 +384,7 @@ function assertPriorityExits(functionName) {
     assertBoxedTrue(port(dest, reason, options));
 
     assert.deepStrictEqual(
-      process.mailbox,
+      process.mailbox.toArray(),
       isAhead ? [message, ordinary] : [ordinary, message],
     );
 
@@ -13821,7 +13822,7 @@ describe("Erlang", () => {
       assert.strictEqual(clock.countTimers(), 0);
 
       clock.tick(200);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("stops a timer set by start_timer", () => {
@@ -13834,7 +13835,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(cancel_timer(ref), Type.integer(100));
 
       clock.tick(200);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("leaves the other timers running", () => {
@@ -13865,7 +13866,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(cancel_timer(ref), integer0);
 
       clock.tick(200);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("returns false if the timer has fired", () => {
@@ -13873,7 +13874,7 @@ describe("Erlang", () => {
       clock.tick(101);
 
       assertBoxedFalse(cancel_timer(ref));
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("returns false if the timer is already cancelled", () => {
@@ -13992,7 +13993,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(cancel_timer(ref, Type.list()), Type.integer(100));
 
       clock.tick(200);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("returns false if there are no options and no active timer", () => {
@@ -14017,7 +14018,7 @@ describe("Erlang", () => {
       );
 
       clock.tick(200);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("returns ok with {info, false} if there is no active timer", () => {
@@ -14037,7 +14038,7 @@ describe("Erlang", () => {
 
       clock.tick(200);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         buildReply(ref, Type.integer(100)),
       ]);
     });
@@ -14050,7 +14051,7 @@ describe("Erlang", () => {
         Type.atom("ok"),
       );
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         buildReply(ref, Type.boolean(false)),
       ]);
     });
@@ -14065,11 +14066,11 @@ describe("Erlang", () => {
 
       Scheduler.run();
 
-      assert.deepStrictEqual(process.mailbox, [
+      assert.deepStrictEqual(process.mailbox.toArray(), [
         buildReply(ref, Type.integer(100)),
       ]);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("sends no reply with both {async, true} and {info, false}", () => {
@@ -14081,7 +14082,7 @@ describe("Erlang", () => {
       );
 
       clock.tick(200);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("uses the last one if an option is repeated", () => {
@@ -14146,7 +14147,7 @@ describe("Erlang", () => {
       }
 
       assert.strictEqual(Scheduler.readTimer(ref), 100);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("raises ArgumentError that reports all the invalid arguments", () => {
@@ -17456,7 +17457,7 @@ describe("Erlang", () => {
       return process;
     }
 
-    const mailbox = () => Scheduler.current().mailbox;
+    const mailbox = () => Scheduler.current().mailbox.toArray();
 
     it("takes away a monitor that hasn't fired, so it never fires", () => {
       const process = spawnWaiting();
@@ -17588,11 +17589,7 @@ describe("Erlang", () => {
         Type.integer(3),
       ]);
 
-    // The live messages, since taking out the first one only moves the mailbox's head.
-    const mailbox = () => {
-      const process = Scheduler.current();
-      return process.mailbox.slice(process.mailboxHead);
-    };
+    const mailbox = () => Scheduler.current().mailbox.toArray();
 
     // Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
     function firedMonitor() {
@@ -17690,6 +17687,26 @@ describe("Erlang", () => {
       );
 
       assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
+    });
+
+    it("with flush, skips the messages older than the marker of the reference", () => {
+      const ref = ERTS.uniqueReference();
+      const older = madeUpMessage(ref);
+
+      Scheduler.send(ERTS.INIT_PID, older);
+      Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      const messages = mailbox();
+
+      // The two messages are equal, so only their identity tells which one is left.
+      assert.strictEqual(messages.length, 1);
+      assert.strictEqual(messages[0], older);
     });
 
     it("with flush, takes nothing out when it took the monitor away", () => {
@@ -19441,7 +19458,7 @@ describe("Erlang", () => {
       assertBoxedTrue(exit(process.pid, reason));
       assertBoxedTrue(exit(process.pid, normal));
 
-      assert.deepStrictEqual(process.mailbox, [
+      assert.deepStrictEqual(process.mailbox.toArray(), [
         exitMessage(ERTS.INIT_PID, reason),
         exitMessage(ERTS.INIT_PID, normal),
       ]);
@@ -19545,7 +19562,7 @@ describe("Erlang", () => {
         Scheduler.current().trapExit = true;
         assertBoxedTrue(exit(self, normal));
         assertBoxedTrue(exit(self, reason));
-        mailbox = [...Scheduler.current().mailbox];
+        mailbox = Scheduler.current().mailbox.toArray();
       });
 
       assert.isTrue(reached);
@@ -19582,7 +19599,7 @@ describe("Erlang", () => {
         assertBoxedTrue(exit(aliasOf(process), normal));
 
         assert.strictEqual(process.status, "waiting");
-        assert.deepStrictEqual(process.mailbox, []);
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
       });
 
       it("gives a process that traps exits an EXIT message from the caller, but for kill", () => {
@@ -19592,7 +19609,7 @@ describe("Erlang", () => {
         assertBoxedTrue(exit(ref, reason));
         assertBoxedTrue(exit(ref, normal));
 
-        assert.deepStrictEqual(process.mailbox, [
+        assert.deepStrictEqual(process.mailbox.toArray(), [
           exitMessage(ERTS.INIT_PID, reason),
           exitMessage(ERTS.INIT_PID, normal),
         ]);
@@ -19633,7 +19650,7 @@ describe("Erlang", () => {
           const ref = aliasOf(current);
           assertBoxedTrue(exit(ref, normal));
           assertBoxedTrue(exit(ref, reason));
-          mailbox = [...current.mailbox];
+          mailbox = current.mailbox.toArray();
         });
 
         assert.isTrue(reached);
@@ -19652,7 +19669,7 @@ describe("Erlang", () => {
         Scheduler.sendToAlias(ref, atomA);
         Scheduler.sendToAlias(ref, atomB);
 
-        assert.deepStrictEqual(process.mailbox, [
+        assert.deepStrictEqual(process.mailbox.toArray(), [
           exitMessage(ERTS.INIT_PID, reason),
           atomA,
         ]);
@@ -19699,7 +19716,7 @@ describe("Erlang", () => {
         assertBoxedTrue(exit(dest, kill));
       }
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("raises ArgumentError if the destination is not a pid, a port or a reference", () => {
@@ -19797,7 +19814,7 @@ describe("Erlang", () => {
         }
       }
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("priority puts the message ahead only through a priority alias", () => {
@@ -19916,7 +19933,7 @@ describe("Erlang", () => {
         assertBoxedTrue(port(dest, kill));
       }
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("raises ArgumentError if the destination is invalid", () => {
@@ -20008,7 +20025,7 @@ describe("Erlang", () => {
         }
       }
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("priority puts the message ahead only through a priority alias", () => {
@@ -23761,7 +23778,7 @@ describe("Erlang", () => {
         Scheduler.send(ERTS.INIT_PID, atomA);
         assertRaises();
 
-        assert.deepStrictEqual(Scheduler.current().mailbox, [atomA]);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [atomA]);
       } finally {
         Scheduler.reset();
         ERTS.scheduler = null;
@@ -25319,7 +25336,7 @@ describe("Erlang", () => {
 
       assertBoxedTrue(link(pid));
 
-      assert.deepStrictEqual(caller.mailbox, [
+      assert.deepStrictEqual(caller.mailbox.toArray(), [
         Type.tuple([Type.atom("EXIT"), pid, Type.atom("noproc")]),
       ]);
 
@@ -25333,7 +25350,7 @@ describe("Erlang", () => {
 
       assertBoxedTrue(link(pid));
 
-      assert.deepStrictEqual(caller.mailbox, [
+      assert.deepStrictEqual(caller.mailbox.toArray(), [
         Type.tuple([Type.atom("EXIT"), pid, Type.atom("noproc")]),
       ]);
     });
@@ -25345,7 +25362,7 @@ describe("Erlang", () => {
       assertBoxedTrue(link(closedPort));
       assertBoxedTrue(link(otherCreationPort));
 
-      assert.deepStrictEqual(caller.mailbox, [
+      assert.deepStrictEqual(caller.mailbox.toArray(), [
         Type.tuple([Type.atom("EXIT"), closedPort, Type.atom("noproc")]),
         Type.tuple([Type.atom("EXIT"), otherCreationPort, Type.atom("noproc")]),
       ]);
@@ -25357,7 +25374,7 @@ describe("Erlang", () => {
 
       assertBoxedTrue(link(remotePid));
 
-      assert.deepStrictEqual(caller.mailbox, [
+      assert.deepStrictEqual(caller.mailbox.toArray(), [
         Type.tuple([Type.atom("EXIT"), remotePid, Type.atom("noconnection")]),
       ]);
 
@@ -25519,7 +25536,7 @@ describe("Erlang", () => {
         for (const options of validOptions) {
           assertBoxedTrue(link(target, options));
 
-          assert.deepStrictEqual(caller.mailbox, [
+          assert.deepStrictEqual(caller.mailbox.toArray(), [
             Type.tuple([Type.atom("EXIT"), target, Type.atom(reason)]),
           ]);
 
@@ -25562,7 +25579,7 @@ describe("Erlang", () => {
         const message = Type.tuple([Type.atom("EXIT"), process.pid, atomB]);
 
         assert.deepStrictEqual(
-          caller.mailbox,
+          caller.mailbox.toArray(),
           isAhead ? [message, atomA] : [atomA, message],
         );
 
@@ -25593,7 +25610,7 @@ describe("Erlang", () => {
           Scheduler.send(caller.pid, atomA);
           link(target, options);
 
-          assert.deepStrictEqual(caller.mailbox, expected);
+          assert.deepStrictEqual(caller.mailbox.toArray(), expected);
 
           Scheduler.takeMessage(caller, () => true);
           Scheduler.takeMessage(caller, () => true);
@@ -32626,7 +32643,7 @@ describe("Erlang", () => {
     const downMessage = (ref, type, item, reason) =>
       Type.tuple([Type.atom("DOWN"), ref, type, item, reason]);
 
-    const mailbox = () => Scheduler.current().mailbox;
+    const mailbox = () => Scheduler.current().mailbox.toArray();
 
     it("monitors a live process, which sends DOWN with its exit reason when it ends", () => {
       const process = spawnWaiting();
@@ -32818,7 +32835,7 @@ describe("Erlang", () => {
       Scheduler.run();
       Scheduler.exitSignal(ERTS.INIT_PID, target, reason, "exit");
 
-      assert.deepStrictEqual(owner.mailbox, [
+      assert.deepStrictEqual(owner.mailbox.toArray(), [
         downMessage(ref, processAtom, target.pid, reason),
       ]);
     });
@@ -32960,7 +32977,7 @@ describe("Erlang", () => {
       Type.tuple([Type.atom("alias"), Type.atom(mode)]);
     const tagOption = (term) => Type.tuple([Type.atom("tag"), term]);
 
-    const mailbox = () => Scheduler.current().mailbox;
+    const mailbox = () => Scheduler.current().mailbox.toArray();
 
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
@@ -37457,8 +37474,6 @@ describe("Erlang", () => {
 
         Scheduler.removeMessage();
 
-        // The message is still in the array, so the port has to skip it.
-        assert.strictEqual(Scheduler.current().mailboxHead, 1);
         assertInfo(ERTS.INIT_PID, "messages", Type.list([atomB, atomC]));
         assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
       });
@@ -38562,7 +38577,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(read_timer(ref), Type.integer(60));
 
       clock.tick(61);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("returns false if the timer has fired", () => {
@@ -38654,7 +38669,7 @@ describe("Erlang", () => {
       }
 
       clock.tick(101);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("returns ok and sends the milliseconds left with {async, true}", () => {
@@ -38667,7 +38682,7 @@ describe("Erlang", () => {
 
       clock.tick(101);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         buildReply(ref, Type.integer(100)),
         message,
       ]);
@@ -38681,7 +38696,7 @@ describe("Erlang", () => {
         Type.atom("ok"),
       );
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         buildReply(ref, Type.boolean(false)),
       ]);
     });
@@ -38704,7 +38719,7 @@ describe("Erlang", () => {
         );
       }
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("error frame carries args and error_info without a cause", () => {
@@ -39451,7 +39466,7 @@ describe("Erlang", () => {
     // Sends the message to a destination that drops it, and checks that nothing else happens.
     function assertDropped(dest) {
       assert.strictEqual(send(dest, message), message);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     }
 
     function assertInvalidDestination(dest) {
@@ -39482,15 +39497,15 @@ describe("Erlang", () => {
 
     it("sends to the process itself", () => {
       assert.strictEqual(send(Erlang["self/0"](), message), message);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("sends to another process", () => {
       const process = runProcess(() => Scheduler.pause(() => null));
 
       assert.strictEqual(send(process.pid, message), message);
-      assert.deepStrictEqual(process.mailbox, [message]);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("wakes a process waiting for a message", () => {
@@ -39517,8 +39532,8 @@ describe("Erlang", () => {
       const process = registerProcess(name);
 
       assert.strictEqual(send(name, message), message);
-      assert.deepStrictEqual(process.mailbox, [message]);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("sends to the name of the process itself", () => {
@@ -39526,7 +39541,7 @@ describe("Erlang", () => {
       Scheduler.register(name, Scheduler.current());
 
       assert.strictEqual(send(name, message), message);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("sends to a registered name on the local node", () => {
@@ -39535,15 +39550,15 @@ describe("Erlang", () => {
       const dest = Type.tuple([name, Erlang["node/0"]()]);
 
       assert.strictEqual(send(dest, message), message);
-      assert.deepStrictEqual(process.mailbox, [message]);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("sends to an alias", () => {
       const ref = Erlang["alias/1"](Type.list());
 
       assert.strictEqual(send(ref, message), message);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("drops a message to an alias of an ended process", () => {
@@ -39620,7 +39635,7 @@ describe("Erlang", () => {
       Scheduler.unregister(name);
 
       assertInvalidDestination(name);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("raises ArgumentError if the destination is the name of an ended process", () => {
@@ -39733,7 +39748,7 @@ describe("Erlang", () => {
       Type.list([noconnect, nosuspend, priority, noconnect]),
     ];
 
-    const mailbox = () => Scheduler.current().mailbox;
+    const mailbox = () => Scheduler.current().mailbox.toArray();
 
     beforeEach(() => {
       Scheduler.reset();
@@ -39768,7 +39783,7 @@ describe("Erlang", () => {
       Scheduler.run();
 
       assert.deepStrictEqual(send(process.pid, message, Type.list()), ok);
-      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
       assert.deepStrictEqual(mailbox(), []);
     });
 
@@ -39995,10 +40010,10 @@ describe("Erlang", () => {
       assert.strictEqual(Scheduler.readTimer(ref), 100);
 
       clock.tick(99);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
       clock.tick(2);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
       assert.isNull(Scheduler.readTimer(ref));
     });
 
@@ -40009,16 +40024,16 @@ describe("Erlang", () => {
       send_after(integer10, process.pid, message);
       clock.tick(11);
 
-      assert.deepStrictEqual(process.mailbox, [message]);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("doesn't send the message before it returns if the time is 0", () => {
       send_after(integer0, ERTS.INIT_PID, message);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
       clock.tick(1);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("gives each timer its own reference", () => {
@@ -40047,7 +40062,7 @@ describe("Erlang", () => {
       send_after(integer10, name, message);
       clock.tick(11);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("sets a timer for an unregistered name, and drops the message", () => {
@@ -40061,7 +40076,7 @@ describe("Erlang", () => {
 
       clock.tick(11);
       assert.isNull(Scheduler.readTimer(ref));
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("accepts a time that ends by the end of the clock", () => {
@@ -40272,18 +40287,18 @@ describe("Erlang", () => {
       send_after(Type.integer(1_100), ERTS.INIT_PID, message, absolute);
 
       clock.tick(99);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
       clock.tick(2);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("sends the message at once, but after it returns, if an absolute time has passed", () => {
       send_after(Type.integer(900), ERTS.INIT_PID, message, absolute);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
       clock.tick(1);
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     it("accepts an absolute time at the start and at the end of the clock", () => {
@@ -40308,10 +40323,12 @@ describe("Erlang", () => {
         send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
 
         clock.tick(99);
-        assert.deepStrictEqual(Scheduler.current().mailbox, []);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
         clock.tick(2);
-        assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
+          message,
+        ]);
       });
 
       it("doesn't change a relative time", () => {
@@ -40833,7 +40850,7 @@ describe("Erlang", () => {
 
       Scheduler.run();
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [pid]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [pid]);
     });
 
     it("fails only the spawned process if the fun raises", () => {
@@ -41014,7 +41031,7 @@ describe("Erlang", () => {
 
       Scheduler.run();
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [message]);
     });
 
     // Client-only: on the BEAM the order of two processes isn't defined, and the result is dropped.
@@ -41275,7 +41292,7 @@ describe("Erlang", () => {
       const pid = spawnLink(erlang, Type.atom("exit"), Type.list([boom]));
       Scheduler.run();
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         Type.tuple([Type.atom("EXIT"), pid, boom]),
       ]);
     });
@@ -41465,7 +41482,7 @@ describe("Erlang", () => {
 
       Scheduler.run();
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         Type.tuple([
           Type.atom("DOWN"),
           ref,
@@ -41494,7 +41511,7 @@ describe("Erlang", () => {
         const [pid, ref] = Type.tupleToArray(result);
         Scheduler.run();
 
-        assert.deepStrictEqual(Scheduler.current().mailbox.splice(0), [
+        assert.deepStrictEqual(drainMailbox(Scheduler.current()), [
           Type.tuple([Type.atom("EXIT"), pid, boom]),
           Type.tuple([Type.atom("DOWN"), ref, Type.atom("process"), pid, boom]),
         ]);
@@ -41748,7 +41765,7 @@ describe("Erlang", () => {
 
         Scheduler.run();
 
-        assert.deepStrictEqual(Scheduler.current().mailbox, [
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
           down(tag, pid, ref),
         ]);
       });
@@ -41774,7 +41791,7 @@ describe("Erlang", () => {
           Scheduler.run();
 
           assert.deepStrictEqual(
-            Scheduler.current().mailbox,
+            Scheduler.current().mailbox.toArray(),
             [down(Type.atom("DOWN"), pid, ref)],
             mode,
           );
@@ -41805,7 +41822,7 @@ describe("Erlang", () => {
 
           Scheduler.run();
 
-          assert.deepStrictEqual(Scheduler.current().mailbox, [
+          assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
             down(expectedTag ?? Type.atom("DOWN"), pid, ref),
           ]);
         }
@@ -41842,7 +41859,7 @@ describe("Erlang", () => {
         ]);
 
         assert.deepStrictEqual(
-          parent.mailbox,
+          parent.mailbox.toArray(),
           isAhead ? [down, atomA] : [atomA, down],
         );
       }
@@ -42268,11 +42285,11 @@ describe("Erlang", () => {
       assert.strictEqual(Scheduler.readTimer(ref), 100);
 
       clock.tick(99);
-      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
       clock.tick(2);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         Type.tuple([Type.atom("timeout"), ref, message]),
       ]);
     });
@@ -42284,7 +42301,7 @@ describe("Erlang", () => {
       const ref = start_timer(integer10, name, message);
       clock.tick(11);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         Type.tuple([Type.atom("timeout"), ref, message]),
       ]);
     });
@@ -42378,7 +42395,7 @@ describe("Erlang", () => {
 
       clock.tick(101);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         Type.tuple([Type.atom("timeout"), ref, message]),
       ]);
     });
@@ -42395,7 +42412,7 @@ describe("Erlang", () => {
 
       clock.tick(101);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
         Type.tuple([Type.atom("timeout"), ref, message]),
       ]);
     });
@@ -42928,7 +42945,7 @@ describe("Erlang", () => {
         assert.strictEqual(Scheduler.lookup(process.pid), process);
 
         assert.strictEqual(Erlang["send/2"](oldPid, atomA), atomA);
-        assert.deepStrictEqual(process.mailbox, []);
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
       });
 
       it("isn't the root process", () => {
@@ -42939,7 +42956,7 @@ describe("Erlang", () => {
         assertBoxedTrue(Erlang["exit/2"](oldPid, Type.atom("kill")));
 
         assert.strictEqual(Erlang["send/2"](oldPid, atomA), atomA);
-        assert.deepStrictEqual(Scheduler.current().mailbox, []);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
       });
     });
 
@@ -44294,7 +44311,7 @@ describe("Erlang", () => {
 
       send(ref, integer2);
 
-      assert.deepStrictEqual(Scheduler.current().mailbox, [integer1]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [integer1]);
     });
 
     it("returns false for an alias that is gone", () => {
@@ -44321,7 +44338,7 @@ describe("Erlang", () => {
 
       send(ref, integer1);
 
-      assert.deepStrictEqual(process.mailbox, [integer1]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [integer1]);
     });
 
     it("returns false for a reference of no alias, also of another node", () => {
@@ -45067,7 +45084,7 @@ describe("Erlang", () => {
 
       assertBoxedTrue(unlink(process.pid));
 
-      assert.deepStrictEqual(caller.mailbox, [
+      assert.deepStrictEqual(caller.mailbox.toArray(), [
         Type.tuple([Type.atom("EXIT"), process.pid, Type.atom("boom")]),
       ]);
     });

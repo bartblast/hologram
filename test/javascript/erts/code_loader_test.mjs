@@ -869,7 +869,7 @@ describe("CodeLoader", () => {
         assert.isNull(children[kind].exitReason, kind);
       }
 
-      const [message] = children.trapping.mailbox;
+      const [message] = children.trapping.mailbox.toArray();
       const [tag, pid, reason] = Type.tupleToArray(message);
       assert.deepStrictEqual(tag, Type.atom("EXIT"));
       assert.isTrue(Type.isPid(pid));
@@ -1110,7 +1110,7 @@ describe("CodeLoader", () => {
       assert.deepStrictEqual(own.exitReason, Type.atom("ok"));
       assert.isNull(Scheduler.lookup(own.pid));
 
-      assert.deepStrictEqual(loader.mailbox, [
+      assert.deepStrictEqual(loader.mailbox.toArray(), [
         Type.atom("before"),
         Type.atom("from_on_load"),
         Type.tuple([Type.atom("EXIT"), older.pid, Type.atom("killed")]),
@@ -1334,7 +1334,7 @@ describe("CodeLoader", () => {
               return answer(...args);
             } catch (thrown) {
               error = thrown;
-              messages = [...loader.mailbox];
+              messages = loader.mailbox.toArray();
 
               return null;
             } finally {
@@ -1499,7 +1499,7 @@ describe("CodeLoader", () => {
           answers.loaded,
         );
 
-        assert.deepStrictEqual(root.mailbox, [
+        assert.deepStrictEqual(root.mailbox.toArray(), [
           Type.tuple([Type.atom("EXIT"), own.pid, Type.atom("my_reason")]),
         ]);
       });

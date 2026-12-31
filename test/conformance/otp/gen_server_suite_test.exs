@@ -62,9 +62,6 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
            "client the server has already crashed by then", [:undef_handle_continue]},
         {"upgrades code while it runs, which a browser never does", [:undef_code_change]}
       ],
-      not_run: [
-        {"runs for longer than the time limit (#3196)", [:call_with_huge_message_queue]}
-      ],
       own_process: true
     )
   end

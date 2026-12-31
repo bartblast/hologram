@@ -14,6 +14,7 @@ import ProcessExit from "../errors/process_exit.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
+import WaitingCall from "./waiting_call.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
 // call sites, and the loop in run() calls one block after another, so a process's calls live on its
@@ -44,9 +45,10 @@ import Utils from "../utils.mjs";
 //    call it pushes the same first. The frame layout is the compiled code's choice: the runtime only
 //    places the bottom entry, the exit block, the one callEntry() puts below a call from JS, and the
 //    frame markers (see 8), which compiled code pops like any continuation. Blocks are the only JS
-//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. A
-//    saved value may be a JS number too, like a handler's label. It's never taken for a
-//    continuation's label, because a block pops its own saved values before it returns stack.pop().
+//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. That's
+//    why a port that waits (see 11) has its WaitingCall there, not the functions in it. A saved
+//    value may be a JS number too, like a handler's label. It's never taken for a continuation's
+//    label, because a block pops its own saved values before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -92,9 +94,14 @@ import Utils from "../utils.mjs";
 // 11. String.replace/3, elixir_erl_pass:no_parens_remote/2 and file:format_error/1 are ported by hand
 //    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
 //    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
-//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. They are used like the ones
-//    in 10, but on the BEAM the four aren't implemented in C, so a tail call of one drops the
-//    caller's frame first, as in 8.
+//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3, IO.warn/1,2
+//    and IO.warn_once/3 can wait for an output device of the app's own and for the app's String.Chars
+//    code, which makes the text of a label or a message, and the last one for its message function
+//    too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2 and warnOnce, run
+//    the port itself, with one more argument that tells it whether it can wait. The port then returns
+//    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
+//    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
+//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -221,11 +228,16 @@ import Utils from "../utils.mjs";
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
-// looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
-// the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
-// messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
-// that resets the cursor too), so the next receive starts at the first message.
-// takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
+// looks only at the new messages, a priority one included, although that one goes in before the
+// ordinary ones (see erts/mailbox.mjs). Every receive ends with removeMessage() or resetReceive() (or
+// an error that resets the cursor too), so the next receive starts at the first message. Only an error
+// raised by the fun of prim_eval:'receive'/2 leaves the cursor where it was.
+// takeMessage() is a whole receive with timeout 0 in one call, for demonitor's flush option.
+//
+// A receive that matches a reference the process has just made doesn't look at the messages older than
+// the reference. reserveMarker() marks the end of the mailbox before the reference is made,
+// bindMarker() ties the marker to the reference, useMarker() moves the cursor to the marker before the
+// receive starts, and clearMarker() drops the marker after it.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
 // of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
@@ -294,6 +306,28 @@ const FORMAT_FILE_ERROR_FRAME = {
   hidden: false,
   site: 0,
 };
+
+// The call stack frame of Scheduler.inspect1, inspect2 and inspect3 while they wait. On the BEAM
+// IO.inspect/1,2 tail call IO.inspect/3, so it's the one of all three.
+const INSPECT_FRAME = {
+  module: "IO",
+  moduleIsAtom: false,
+  function: "inspect",
+  arityOrArgs: 3,
+  file: null,
+  line: null,
+  errorInfo: null,
+  hidden: false,
+  site: 0,
+};
+
+// The call stack frame of Scheduler.warn1 and warn2 while they wait. On the BEAM IO.warn/1 tail calls
+// IO.warn/2, so it's the one of both.
+const WARN_FRAME = {...INSPECT_FRAME, function: "warn", arityOrArgs: 2};
+
+// The call stack frame of Scheduler.warnOnce while its message function runs. Then it tail calls
+// IO.warn/2, as on the BEAM, which has the frame above.
+const WARN_ONCE_FRAME = {...INSPECT_FRAME, function: "warn_once"};
 
 // The call stack frame of Scheduler.noParensRemote.
 const NO_PARENS_REMOTE_FRAME = {
@@ -371,19 +405,7 @@ function deliver(process, message, isPriority = false) {
     return;
   }
 
-  if (isPriority) {
-    const offset = process.priorityCount;
-    process.mailbox.splice(process.mailboxHead + offset, 0, message);
-    ++process.priorityCount;
-
-    // A receive that is past the message's place has to look at it too. Match and guard code can't
-    // send, so a compiled receive is never in the middle of looking at a message here. The one of
-    // prim_eval:'receive'/2 can be, since it calls a fun to match. It then skips the priority message,
-    // or removes it in place of the one that matched, and the BEAM does the same.
-    process.receiveIndex = Math.min(process.receiveIndex, offset);
-  } else {
-    process.mailbox.push(message);
-  }
+  process.mailbox.add(message, isPriority);
 
   if (process.waitingForMessage) {
     Scheduler.resume(process);
@@ -908,6 +930,43 @@ function callNoParensRemote(stack) {
   return Scheduler.apply(module, name, Type.list());
 }
 
+// Makes the call a port waits for, and goes on in finishWaitingCall() with its result. A tail call
+// takes the port's place instead, so nothing of the port is left on the stack.
+function enterWaitingCall(stack, waitingCall) {
+  if (waitingCall.finish === null) {
+    Scheduler.dropFrame();
+  } else {
+    stack.push(waitingCall, finishWaitingCall);
+  }
+
+  return waitingCall.enter(Scheduler);
+}
+
+// The continuation of enterWaitingCall(): ends the port's block, or makes the next call it waits for.
+function finishWaitingCall(stack) {
+  const result = stack.pop().finish(state.x[0]);
+
+  return result instanceof WaitingCall
+    ? enterWaitingCall(stack, result)
+    : finishPlainCall(result);
+}
+
+// Makes the entry block of the port of the IO module with the "name/arity", which may return a
+// WaitingCall when it's given true after its own args (see 11 in the header). In code that can't pause
+// it's given false, so it makes a plain call instead. The port runs with a frame of its own, like in
+// any plain call, and the given one is on the call stack while the call it waits for runs.
+function waitingPortEntry(key, arity, frame) {
+  return (stack) => {
+    const result = Elixir_IO[key](...state.x.slice(0, arity), canPause());
+
+    return result instanceof WaitingCall
+      ? Scheduler.tracedEntry(frame, () => enterWaitingCall(stack, result))(
+          stack,
+        )
+      : finishPlainCall(result);
+  };
+}
+
 // The continuation of callNoParensRemote().
 function tagNoParensResult() {
   return finishPlainCall(Type.tuple([Type.atom("ok"), state.x[0]]));
@@ -986,6 +1045,30 @@ function logIgnoredExit(from, reason) {
 // it has none (see 10 and 11 in the header).
 function schedulerEntry(moduleText, key) {
   switch (moduleText) {
+    case "Elixir.IO":
+      switch (key) {
+        case "inspect/1":
+          return Scheduler.inspect1;
+
+        case "inspect/2":
+          return Scheduler.inspect2;
+
+        case "inspect/3":
+          return Scheduler.inspect3;
+
+        case "warn/1":
+          return Scheduler.warn1;
+
+        case "warn/2":
+          return Scheduler.warn2;
+
+        case "warn_once/3":
+          return Scheduler.warnOnce;
+
+        default:
+          return null;
+      }
+
     case "Elixir.String":
       return key === "replace/3" ? Scheduler.replaceString : null;
 
@@ -1080,41 +1163,6 @@ function processOutcome(process) {
 // Raises for code that canPause() is false for. The action is what it can't do.
 function raiseCantPause(action) {
   Interpreter.raiseCantWaitHereError(action);
-}
-
-// Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
-// taken out of the array once they are more than half of it.
-function removeFirstMessage(process) {
-  const mailbox = process.mailbox;
-  mailbox[process.mailboxHead] = undefined;
-  ++process.mailboxHead;
-
-  // The priority messages are the first ones.
-  if (process.priorityCount > 0) {
-    --process.priorityCount;
-  }
-
-  if (process.mailboxHead === mailbox.length) {
-    mailbox.length = 0;
-    process.mailboxHead = 0;
-  } else if (process.mailboxHead * 2 > mailbox.length) {
-    mailbox.splice(0, process.mailboxHead);
-    process.mailboxHead = 0;
-  }
-}
-
-// Drops the live message at the offset from the first one of the process's mailbox.
-function removeMessageAt(process, offset) {
-  if (offset === 0) {
-    removeFirstMessage(process);
-    return;
-  }
-
-  process.mailbox.splice(process.mailboxHead + offset, 1);
-
-  if (offset < process.priorityCount) {
-    --process.priorityCount;
-  }
 }
 
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
@@ -1378,10 +1426,23 @@ function unwind(process, error, base) {
 }
 
 export default class Scheduler {
+  // The entry blocks of IO.inspect/1,2,3, which can wait for an output device of the app's own, and
+  // for the String.Chars code of a label.
+  static inspect1 = waitingPortEntry("inspect/1", 1, INSPECT_FRAME);
+  static inspect2 = waitingPortEntry("inspect/2", 2, INSPECT_FRAME);
+  static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
+
   // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
   static processTable = processTable;
 
   static state = state;
+
+  // The entry blocks of IO.warn/1,2 and IO.warn_once/3, which can wait for an output device of the
+  // app's own, and for the String.Chars code of the message. The last one can wait for its message
+  // function too.
+  static warn1 = waitingPortEntry("warn/1", 1, WARN_FRAME);
+  static warn2 = waitingPortEntry("warn/2", 2, WARN_FRAME);
+  static warnOnce = waitingPortEntry("warn_once/3", 3, WARN_ONCE_FRAME);
 
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
@@ -1533,6 +1594,11 @@ export default class Scheduler {
     return Scheduler.awaitPromise(promise, stack.pop());
   }
 
+  // For receive: binds a marker that reserveMarker() gave to the reference (recv_marker_bind).
+  static bindMarker(marker, ref) {
+    Scheduler.current().mailbox.bindMarker(marker, ref);
+  }
+
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
   // a fun followed by its env values) in the current process. Runs it to its end, and returns its
   // result or throws its error.
@@ -1655,6 +1721,12 @@ export default class Scheduler {
     return timeLeft;
   }
 
+  // For receive: drops the current process's marker of the reference, if it has one
+  // (recv_marker_clear).
+  static clearMarker(ref) {
+    Scheduler.current().mailbox.clearMarker(ref);
+  }
+
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
@@ -1760,8 +1832,9 @@ export default class Scheduler {
 
     const next = () => Scheduler.apply(module, name, argsList);
 
-    // Every receive ends with the cursor at the first message, so this finds any message there is.
-    return Scheduler.peekMessage() === undefined
+    // Any message counts, also one before the receive cursor, which can be past the first message (see
+    // the header).
+    return Scheduler.current().mailbox.length === 0
       ? Scheduler.waitForMessage(next)
       : next();
   }
@@ -1915,7 +1988,7 @@ export default class Scheduler {
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
   static nextMessage() {
-    ++Scheduler.current().receiveIndex;
+    Scheduler.current().mailbox.next();
   }
 
   // The entry block of elixir_erl_pass:no_parens_remote/2, which is what the dot operator without
@@ -1944,8 +2017,7 @@ export default class Scheduler {
   // For receive: the message at the current process's receive cursor, or undefined when the cursor
   // is past the last message (loop_rec).
   static peekMessage() {
-    const process = Scheduler.current();
-    return process.mailbox[process.mailboxHead + process.receiveIndex];
+    return Scheduler.current().mailbox.peek();
   }
 
   // Made public to make tests easier
@@ -1988,14 +2060,12 @@ export default class Scheduler {
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
-  // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
-  // Ends the receive, so its timeout is dropped.
+  // moves the cursor back to the first message (remove_message). Takes nothing out when the cursor is
+  // past the last message. Ends the receive, so its timeout is dropped.
   static removeMessage() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-
-    removeMessageAt(process, process.receiveIndex);
-    process.receiveIndex = 0;
+    process.mailbox.remove();
   }
 
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
@@ -2022,6 +2092,12 @@ export default class Scheduler {
       entry ??
       finishPlainCall(Elixir_String["replace/3"](subject, pattern, replacement))
     );
+  }
+
+  // For receive: marks the end of the current process's mailbox, before a reference is made. Returns the
+  // marker, or null when the mailbox is empty (recv_marker_reserve).
+  static reserveMarker() {
+    return Scheduler.current().mailbox.reserveMarker();
   }
 
   static reset() {
@@ -2075,7 +2151,7 @@ export default class Scheduler {
   static resetReceive() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-    process.receiveIndex = 0;
+    process.mailbox.reset();
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
@@ -2255,28 +2331,19 @@ export default class Scheduler {
     }
   }
 
-  // Takes the first message for which matches() is true out of the live process's mailbox, without a
-  // receive. Returns whether there was one. A receive cursor past the message moves back with it.
-  static takeMessage(process, matches) {
-    const mailbox = process.mailbox;
+  // Takes the first message for which matches() is true out of the live process's mailbox, like a
+  // receive on the reference with timeout 0. Returns whether there was one. It starts at the marker of
+  // the reference, or at the receive cursor when there's no marker, and moves the cursor back to the
+  // first message in both cases. A message taken out also ends the timeout of the receive whose fun
+  // made the call (see prim_eval:'receive'/2), so its time counts from its next wait, as on the BEAM.
+  static takeMessage(process, matches, ref) {
+    const isTaken = process.mailbox.take(matches, ref);
 
-    for (let index = process.mailboxHead; index < mailbox.length; ++index) {
-      if (!matches(mailbox[index])) {
-        continue;
-      }
-
-      const offset = index - process.mailboxHead;
-
-      removeMessageAt(process, offset);
-
-      if (offset < process.receiveIndex) {
-        --process.receiveIndex;
-      }
-
-      return true;
+    if (isTaken) {
+      dropReceiveTimer(process);
     }
 
-    return false;
+    return isTaken;
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
@@ -2328,11 +2395,16 @@ export default class Scheduler {
     return true;
   }
 
+  // For receive: moves the current process's receive cursor to the marker of the reference, so that the
+  // receive looks only at the messages newer than that. Does nothing without a marker (recv_marker_use).
+  static useMarker(ref) {
+    Scheduler.current().mailbox.useMarker(ref);
+  }
+
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on, unless a priority one moves
-  // the cursor back (see the header). Raises in the root process and in a call from JS, which can't
-  // wait, and ends the receive then.
+  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
+  // and in a call from JS, which can't wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout
