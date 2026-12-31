@@ -10,10 +10,18 @@ import {NEWLINE_VERBS} from "./regex_newlines.mjs";
 // shorthands with D, S and W, the POSIX classes with P and the digit ones with T.
 const ASCII_OPTION_KINDS = {a: "DPSTW", aP: "PT"};
 
+// The options that an option letter stands for, when it's not only the one with its name.
+const OPTIONS_OF_LETTERS = {
+  a: ["aD", "aP", "aS", "aT", "aW"],
+  aP: ["aP", "aT"],
+  xx: ["x", "xx"],
+};
+
 // Returns a copy of the flags updated by an option setting's letters. The ones
 // that the ASCII option letters keep from ucp are in ascii, which can be missing
 // when there are none, and which (?^ doesn't reset. The x, J and n letters only
-// affect parsing and are already handled by the parser.
+// affect parsing and are already handled by the parser. Only flags with letters, see
+// startLetters(), keep the letters of all the options in effect.
 export function applyOptionSetting(flags, node) {
   const next = {...flags};
 
@@ -42,6 +50,10 @@ export function applyOptionSetting(flags, node) {
     next.ascii = [...(flags.ascii ?? []), ...set].filter(
       (kind) => !unset.includes(kind),
     );
+  }
+
+  if (flags.letters !== undefined) {
+    next.letters = applyOptionLetters(flags.letters, node);
   }
 
   return next;
@@ -92,7 +104,8 @@ export function isFoundByServer(
 //
 // hasLimit tells whether a match limit is given. The short needed character, which PCRE2
 // doesn't look for, counts only without one and in a text too short to reach the default
-// limit, since otherwise the server can give a limit error.
+// limit, since otherwise the server can give a limit error. A pattern without a risky length
+// can't reach it.
 export function neededCharacterPosition(
   settings,
   subject,
@@ -115,7 +128,7 @@ export function neededCharacterPosition(
 
   if (subject.length - position >= byteLimit) return Infinity;
 
-  const isShort = !hasLimit && subject.length < riskyLength;
+  const isShort = !hasLimit && !(subject.length >= riskyLength);
 
   let lastStart = Infinity;
 
@@ -143,6 +156,28 @@ export function neededCharacterPosition(
   }
 
   return lastStart;
+}
+
+// Returns the letters of the options in effect after an option setting. Setting or unsetting
+// x also unsets xx.
+function applyOptionLetters(letters, {reset, set, unset}) {
+  const [added, removed] = [set, unset].map((part) =>
+    (part.match(/a[DPSTW]?|xx|./g) ?? []).flatMap(
+      (letter) => OPTIONS_OF_LETTERS[letter] ?? letter,
+    ),
+  );
+
+  if (added.includes("x") !== added.includes("xx") || removed.includes("x")) {
+    removed.push("xx");
+  }
+
+  const kept = reset
+    ? letters.filter((letter) => !"imnsxx".includes(letter))
+    : letters;
+
+  return [...new Set([...kept, ...added])].filter(
+    (letter) => !removed.includes(letter),
+  );
 }
 
 function asciiKinds(letters) {
@@ -223,16 +258,20 @@ function lastStartBeforeByte(subject, position, byte, isAfterStart) {
 // to the interpreter (see putCrlfStarts() for both), laterCharacter is a
 // regexp for what has to come after the first character of a match (see
 // putLaterCharacter()), skipsTornStart is true when the parser found that PCRE2
-// skips the starts inside a character (see putTornStarts()), minLength is the
+// skips the starts inside a character (see putTornStarts()), skipsStartInsideLine is true
+// when PCRE2 tries only the first start and the ones after a newline, which matters only to
+// the interpreter (see putNeededCharacter()), minLength is the
 // least number of characters that PCRE2 finds a match to have (see
 // putMinimumLength()), neededAfterStart is true when PCRE2 looks for the needed character
 // only after the first one of a match, neededByte is the last UTF-8 byte of the needed
 // character when that takes more than one and its case matters, neededCharacter is a regexp
 // for the character that the parser found in every match (see putNeededCharacter()),
 // noStartOptimize is true
-// when a NO_START_OPT verb is present, riskyLength is the length of the shortest
+// when a NO_START_OPT verb is present, requiredByte is the byte that PCRE2 compares with the
+// one that a lookahead at the start asks for, given only for a pattern with a verb (see
+// knownCodeUnits()), riskyLength is the length of the shortest
 // text on which a match could exceed the default match limit (see putRiskyLength()),
-// shortNeededCharacter is like neededCharacter, but only for texts below that length,
+// shortNeededCharacter is like neededCharacter, but only for texts below that length, if any,
 // and matchLimit and matchLimitRecursion hold the lowest value among their verbs.
 // The limits matter only to the interpreter, which takes the lower of a limit verb
 // and the run limit, and uses a limit verb in place of the default when no run
@@ -282,6 +321,8 @@ export function startOptionSettings(ast) {
       settings.notempty = true;
     } else if (item.name === "NOTEMPTY_ATSTART") {
       settings.notemptyAtStart = true;
+    } else if (item.name === "requiredByte") {
+      settings.requiredByte = item.value;
     } else if (item.name === "riskyLength") {
       settings.riskyLength = item.value;
     } else if (item.name === "shortNeededCaselessCharacter") {
@@ -292,6 +333,8 @@ export function startOptionSettings(ast) {
       settings.skipsLfAfterSkip = true;
     } else if (item.name === "skipsStartInsideCrlf") {
       settings.skipsStartInsideCrlf = true;
+    } else if (item.name === "skipsStartInsideLine") {
+      settings.skipsStartInsideLine = true;
     } else if (item.name === "skipsTornStart") {
       settings.skipsTornStart = true;
     } else if (item.name === "UCP") {

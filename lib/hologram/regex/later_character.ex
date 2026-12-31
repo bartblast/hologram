@@ -57,7 +57,7 @@ defmodule Hologram.Regex.LaterCharacter do
 
     with true <- CrlfStarts.start_optimized?(items, opts),
          asserted when is_known(asserted) <- asserted_letter(ast, options, false),
-         {first, required} when is_known(required) and not is_known(first) <-
+         {first, required, _byte} when is_known(required) and not is_known(first) <-
            pattern_code_units(ast, options),
          true <- same_letter?(asserted, required) do
       {:concatenation, [start_option(required, :anchored in opts) | items]}
@@ -70,6 +70,10 @@ defmodule Hologram.Regex.LaterCharacter do
   Returns the first code unit that PCRE2 knows every match of the given tree to start with, and the last
   one that it knows every match to have after it. Each is `nil` when PCRE2 knows of none.
 
+  The third value is the byte that PCRE2 compares with the one that a lookahead at the start asks for:
+  it keeps the value of the last one it required, also when it finds that a match can go without it.
+  It's 0 when there was none, or when the pattern has no positive lookahead.
+
   They can be the first and the last byte of a character that takes more than one. Reads the same
   options as `put/3`, except for `:anchored`.
   """
@@ -77,16 +81,17 @@ defmodule Hologram.Regex.LaterCharacter do
           optional(atom) => any,
           ucp: boolean,
           unicode: boolean
-        }) :: {code_unit | nil, code_unit | nil}
+        }) :: {code_unit | nil, code_unit | nil, byte}
   def known_code_units(ast, opts, settings) do
     if ast
        |> CrlfStarts.list_items()
        |> CrlfStarts.start_optimized?(opts) do
-      {first, required} = pattern_code_units(ast, CrlfStarts.start_options(opts, settings))
+      {first, required, required_byte} =
+        pattern_code_units(ast, CrlfStarts.start_options(opts, settings))
 
-      {or_else(first, nil), or_else(required, nil)}
+      {or_else(first, nil), or_else(required, nil), required_byte}
     else
-      {nil, nil}
+      {nil, nil, 0}
     end
   end
 
@@ -214,13 +219,20 @@ defmodule Hologram.Regex.LaterCharacter do
       first: nil,
       options: options,
       required: :none,
+      # The value of the last required code unit, also when it's no longer required
+      required_byte: 0,
       saved_first: nil,
-      saved_required: :none
+      saved_required: :none,
+      saved_required_byte: 0
     }
 
     branch
     |> CrlfStarts.list_items()
-    |> Enum.reduce(state, &read_item/2)
+    |> Enum.reduce(state, fn item, state ->
+      new_state = read_item(item, state)
+
+      %{new_state | required_byte: required_byte(new_state.required, new_state.required_byte)}
+    end)
   end
 
   # Returns the first and last byte of the character that an item stands for, or nil when it's not a
@@ -258,12 +270,12 @@ defmodule Hologram.Regex.LaterCharacter do
       |> Enum.map_reduce({options, context}, fn branch, {options, context} ->
         state = branch_code_units(branch, options, context)
 
-        {{state.first, state.required}, {state.options, state.context}}
+        {{state.first, state.required, state.required_byte}, {state.options, state.context}}
       end)
 
-    {first, required} = Enum.reduce(rest, group, &merge_branch/2)
+    {first, required, required_byte} = Enum.reduce(rest, group, &merge_branch/2)
 
-    {first, required, new_context}
+    {first, required, required_byte, new_context}
   end
 
   defp group_content(node), do: elem(node, tuple_size(node) - 1)
@@ -280,7 +292,7 @@ defmodule Hologram.Regex.LaterCharacter do
   defp mark_repeat(code_unit, _context), do: code_unit
 
   # The first code unit of a branch is one that the branch requires too
-  defp merge_branch({branch_first, branch_required}, {first, required}) do
+  defp merge_branch({branch_first, branch_required, _byte}, {first, required, required_byte}) do
     {merged_first, required} =
       cond do
         first == branch_first -> {first, required}
@@ -293,7 +305,11 @@ defmodule Hologram.Regex.LaterCharacter do
         do: or_else(branch_required, branch_first),
         else: branch_required
 
-    {merged_first, merge_required(required, branch_required)}
+    {
+      merged_first,
+      merge_required(required, branch_required),
+      required_byte(required, required_byte)
+    }
   end
 
   # Only whether a repeat comes before them can differ
@@ -307,17 +323,27 @@ defmodule Hologram.Regex.LaterCharacter do
 
   defp or_else(_code_unit, default), do: default
 
-  # Returns the first and the required code unit of a pattern. After an (*ACCEPT) PCRE2 requires none.
+  # Returns the first and the required code unit of a pattern. With an (*ACCEPT) PCRE2 requires none,
+  # but it keeps the first one.
   defp pattern_code_units(ast, options) do
-    names = scan_pattern(ast)
+    scan = scan_pattern(ast)
 
-    if names.accept? do
-      {:none, :none}
-    else
-      context = %{after_repeat?: false, shared_names: names.shared}
-      {first, required, _context} = group_code_units(ast, options, context)
+    context = %{after_repeat?: false, shared_names: scan.shared}
 
-      {first, required}
+    # A pattern's branches are an item of their own after a start option
+    last_item =
+      ast
+      |> CrlfStarts.list_items()
+      |> List.last()
+
+    pattern = if match?({:alternation, _branches}, last_item), do: last_item, else: ast
+
+    {first, required, required_byte, _context} = group_code_units(pattern, options, context)
+
+    cond do
+      scan.accept? -> {first, :none, 0}
+      scan.lookahead? -> {first, required, required_byte}
+      true -> {first, required, 0}
     end
   end
 
@@ -348,7 +374,7 @@ defmodule Hologram.Regex.LaterCharacter do
 
   # Returns the state after a group.
   defp read_group(node, options, state) do
-    {first, required, context} = group_code_units(node, options, state.context)
+    {first, required, _byte, context} = group_code_units(node, options, state.context)
     saved_state = %{save(state) | context: context}
 
     if state.first == nil and first != nil do
@@ -387,7 +413,7 @@ defmodule Hologram.Regex.LaterCharacter do
 
   # Only for the repeats in it, since a match can go without it
   defp read_item({:conditional, condition, yes, nil}, state) do
-    {_first, _required, context} =
+    {_first, _required, _byte, context} =
       condition
       |> yes_branch(yes)
       |> group_code_units(state.options, state.context)
@@ -403,7 +429,7 @@ defmodule Hologram.Regex.LaterCharacter do
 
   # Also reads the content of the other lookarounds, for the repeats in them
   defp read_item({:lookaround, direction, negated?, _atomic?, content, _lengths}, state) do
-    {first, required, context} = group_code_units(content, state.options, state.context)
+    {first, required, _byte, context} = group_code_units(content, state.options, state.context)
     saved_state = %{save(state) | context: context}
 
     if direction == "ahead" and not negated? and is_known(first) and is_known(required),
@@ -437,6 +463,9 @@ defmodule Hologram.Regex.LaterCharacter do
     %{state | first: first, saved_first: first}
   end
 
+  # No first code unit can come after an (*ACCEPT)
+  defp read_item({:verb, "accept", _name}, state), do: %{state | first: state.first || :none}
+
   defp read_item({:verb, _verb, _name}, state), do: state
 
   defp read_item(node, state) when elem(node, 0) in [:class, :literal] do
@@ -444,11 +473,6 @@ defmodule Hologram.Regex.LaterCharacter do
   end
 
   defp read_item({:match_start_reset}, state), do: save(state)
-
-  # A pattern's branches are an item of their own after a start option
-  defp read_item({:alternation, _branches} = node, state) do
-    read_group(node, state.options, state)
-  end
 
   defp read_item(node, state) do
     if CrlfStarts.group?(node) do
@@ -464,7 +488,12 @@ defmodule Hologram.Regex.LaterCharacter do
   defp read_repeat(item, 0, state) do
     new_state = read_item(item, state)
 
-    %{new_state | first: new_state.saved_first, required: new_state.saved_required}
+    %{
+      new_state
+      | first: new_state.saved_first,
+        required: new_state.saved_required,
+        required_byte: new_state.saved_required_byte
+    }
   end
 
   defp read_repeat(item, 1, state), do: read_item(item, state)
@@ -500,7 +529,18 @@ defmodule Hologram.Regex.LaterCharacter do
     Bitwise.bxor(letter, byte) == ?a - ?A and (asserted_caseless? or required_caseless?)
   end
 
-  defp save(state), do: %{state | saved_first: state.first, saved_required: state.required}
+  defp required_byte({byte, _caseless?, _after_repeat?}, _last_byte), do: byte
+
+  defp required_byte(_none, last_byte), do: last_byte
+
+  defp save(state) do
+    %{
+      state
+      | saved_first: state.first,
+        saved_required: state.required,
+        saved_required_byte: state.required_byte
+    }
+  end
 
   defp scan_node({:group, number, name, content}, state) when name != nil do
     numbers = Map.put_new(state.numbers, name, number)
@@ -508,6 +548,10 @@ defmodule Hologram.Regex.LaterCharacter do
     shared = if numbers[name] == number, do: state.shared, else: MapSet.put(state.shared, name)
 
     scan_node(content, %{state | numbers: numbers, shared: shared})
+  end
+
+  defp scan_node({:lookaround, "ahead", false, _atomic?, content, _lengths}, state) do
+    scan_node(content, %{state | lookahead?: true})
   end
 
   defp scan_node({:verb, "accept", _name}, state), do: %{state | accept?: true}
@@ -522,10 +566,10 @@ defmodule Hologram.Regex.LaterCharacter do
 
   defp scan_node(_value, state), do: state
 
-  # Returns whether the pattern has an (*ACCEPT), after which PCRE2 requires no code unit, and the
-  # names that groups with different numbers share.
+  # Returns whether the pattern has an (*ACCEPT), after which PCRE2 requires no code unit, whether it
+  # has a positive lookahead, and the names that groups with different numbers share.
   defp scan_pattern(ast) do
-    scan_node(ast, %{accept?: false, numbers: %{}, shared: MapSet.new()})
+    scan_node(ast, %{accept?: false, lookahead?: false, numbers: %{}, shared: MapSet.new()})
   end
 
   defp set_character(nil, %{first: nil} = state) do
@@ -534,7 +578,8 @@ defmodule Hologram.Regex.LaterCharacter do
       | first: :none,
         required: :none,
         saved_first: :none,
-        saved_required: state.required
+        saved_required: state.required,
+        saved_required_byte: state.required_byte
     }
   end
 
@@ -549,7 +594,8 @@ defmodule Hologram.Regex.LaterCharacter do
       | first: character.first,
         required: required,
         saved_first: :none,
-        saved_required: state.required
+        saved_required: state.required,
+        saved_required_byte: state.required_byte
     }
   end
 

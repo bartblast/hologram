@@ -3,7 +3,7 @@
 "use strict";
 
 import {describeItem, itemMatches} from "./regex_auto_possessifier.mjs";
-import {isGroup, listItems, startFlags} from "./regex_crlf_starts.mjs";
+import {isGroup, startFlags} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
 
 // The pattern is first converted to simpler nodes, see convert(). Each has the items that its
@@ -139,7 +139,7 @@ export function putRiskyLength(ast, opts, settings) {
         name: "riskyLength",
         value: shortestRiskyLength(patternCost),
       },
-      ...listItems(ast),
+      ...ERTS.regex.listItems(ast),
     ],
   };
 }

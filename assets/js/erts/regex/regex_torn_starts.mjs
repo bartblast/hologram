@@ -4,9 +4,9 @@ import {
   firstCodeUnit,
   isStartOptimized,
   knownStarts,
-  listItems,
   startFlags,
 } from "./regex_crlf_starts.mjs";
+import {ERTS} from "./regex_deps.mjs";
 
 // Returns the given tree of a Unicode pattern with \C or a UTF verb, with a start option in front
 // when PCRE2 skips the starts inside a character. It's worked out here so that the engine, which
@@ -23,7 +23,7 @@ import {
 //
 // WARNING: must give the same tree as Hologram.Regex.TornStarts.put/3.
 export function putTornStarts(ast, opts, settings) {
-  const items = listItems(ast);
+  const items = ERTS.regex.listItems(ast);
   if (!isStartOptimized(items, opts)) return ast;
 
   const flags = startFlags(opts, settings);
