@@ -42363,12 +42363,386 @@ describe("Erlang", () => {
       }
     });
 
+    // Note: Elixir test is named "returns the previous dirty_cpu_schedulers_online"
+    it("returns 1 for a dirty_cpu_schedulers_online of 1", () => {
+      const result = system_flag(
+        Type.atom("dirty_cpu_schedulers_online"),
+        Type.integer(1),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("returns the previous plain values and sets the given ones", () => {
+      const limit = "outstanding_system_requests_limit";
+      const accounting = "microstate_accounting";
+      const [on, off] = [Type.boolean(true), Type.boolean(false)];
+      const reset = Type.atom("reset");
+
+      for (const [name, value, expected] of [
+        [accounting, on, off],
+        [accounting, on, on],
+        [accounting, reset, on],
+        [accounting, off, on],
+        [accounting, reset, off],
+        [accounting, off, off],
+        [limit, Type.integer(1), Type.integer(2)],
+        [limit, Type.integer(134217727), Type.integer(1)],
+        [limit, Type.integer(2), Type.integer(134217727)],
+        ["trace_control_word", Type.integer(4294967295), Type.integer(0)],
+        ["trace_control_word", Type.integer(0), Type.integer(4294967295)],
+      ]) {
+        assert.deepStrictEqual(system_flag(Type.atom(name), value), expected);
+      }
+    });
+
+    it("changes the system info of the plain values", () => {
+      for (const [name, value] of [
+        ["outstanding_system_requests_limit", 5],
+        ["trace_control_word", 7],
+      ]) {
+        const flag = Type.atom(name);
+        system_flag(flag, Type.integer(value));
+
+        assert.deepStrictEqual(system_info(flag), Type.integer(value));
+      }
+    });
+
+    it("gives fixed answers for the flags that keep nothing", () => {
+      for (const [name, value, expected] of [
+        ["debug_flags", "abc", "true"],
+        ["reset_seq_trace", "abc", "true"],
+        ["scheduler_bind_type", "unbound", "unbound"],
+        ["scheduling_statistics", "enable", "true"],
+        ["scheduling_statistics", "disable", "true"],
+        ["scheduling_statistics", "clear", "true"],
+        ["time_offset", "finalize", "volatile"],
+      ]) {
+        assert.deepStrictEqual(
+          system_flag(Type.atom(name), Type.atom(value)),
+          Type.atom(expected),
+        );
+      }
+    });
+
+    // Client-only: the BEAM takes the setting for the allocators that are on.
+    it("returns that the sbct setting of erts_alloc isn't supported", () => {
+      const result = system_flag(
+        Type.atom("erts_alloc"),
+        Type.tuple([
+          Type.atom("binary_alloc"),
+          Type.atom("sbct"),
+          Type.integer(256000),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("notsup"));
+    });
+
+    it("returns that an unknown erts_alloc setting isn't supported", () => {
+      for (const [allocator, value] of [
+        ["binary_alloc", 1],
+        ["driver_alloc", 1],
+        ["eheap_alloc", 1],
+        ["ets_alloc", 1],
+        ["fix_alloc", 1],
+        ["literal_alloc", 1],
+        ["ll_alloc", 1],
+        ["sl_alloc", 1],
+        ["std_alloc", 1],
+        ["sys_alloc", -1],
+        ["temp_alloc", 2n ** 70n],
+        ["test_alloc", 1],
+      ]) {
+        const result = system_flag(
+          Type.atom("erts_alloc"),
+          Type.tuple([
+            Type.atom(allocator),
+            Type.atom("abc"),
+            Type.integer(value),
+          ]),
+        );
+
+        assert.deepStrictEqual(result, Type.atom("notsup"));
+      }
+    });
+
+    // The unit tests have no compiled :erlang functions, so these two are stubs. The real ones run in
+    // test/elixir/hologram/compiler/bytecode/cpu_topology_test.exs.
+    describe("CPU topology", () => {
+      const internalFlag = Type.atom("internal_cpu_topology");
+      const undefinedAtom = Type.atom("undefined");
+
+      const topology = (...cpus) =>
+        Type.list(
+          cpus.map((ids) =>
+            Type.tuple([
+              Type.atom("cpu"),
+              ...ids.map((id) => Type.integer(id)),
+            ]),
+          ),
+        );
+
+      const formatted = (list) => Type.tuple([Type.atom("formatted"), list]);
+
+      let originalFormat, originalSet, set;
+
+      beforeEach(() => {
+        originalFormat = Erlang["format_cpu_topology/1"];
+        originalSet = Erlang["set_cpu_topology/1"];
+        set = sinon.spy(() => atomA);
+
+        Erlang["format_cpu_topology/1"] = formatted;
+        Erlang["set_cpu_topology/1"] = set;
+      });
+
+      afterEach(() => {
+        for (const [name, original] of [
+          ["format_cpu_topology/1", originalFormat],
+          ["set_cpu_topology/1", originalSet],
+        ]) {
+          if (original === undefined) {
+            delete Erlang[name];
+          } else {
+            Erlang[name] = original;
+          }
+        }
+      });
+
+      // Client-only
+      it("passes a cpu_topology on to :erlang.set_cpu_topology/1", () => {
+        const result = system_flag(Type.atom("cpu_topology"), atomB);
+
+        assert.deepStrictEqual(result, atomA);
+        sinon.assert.calledOnceWithExactly(set, atomB);
+      });
+
+      it("returns the previous internal_cpu_topology and sets the given one", () => {
+        const topology1 = topology([-1, 0, -1, 0, 0, 0]);
+        const topology2 = topology([-1, 0, -1, 0, 0, 65535]);
+
+        system_flag(internalFlag, topology1);
+
+        assert.deepStrictEqual(system_flag(internalFlag, topology2), topology1);
+
+        assert.deepStrictEqual(
+          system_flag(internalFlag, undefinedAtom),
+          topology2,
+        );
+      });
+
+      it("keeps an internal_cpu_topology sorted", () => {
+        for (const [cpus, expected] of [
+          // By processor, core and thread
+          [
+            [
+              [-1, 1, -1, 0, 0, 0],
+              [-1, 0, -1, 1, 0, 1],
+              [-1, 0, -1, 0, 1, 2],
+              [-1, 0, -1, 0, 0, 3],
+            ],
+            [3, 2, 1, 0],
+          ],
+          // By processor before node
+          [
+            [
+              [0, 1, -1, 0, 0, 0],
+              [1, 0, -1, 0, 0, 1],
+            ],
+            [1, 0],
+          ],
+          // By the node in the processor
+          [
+            [
+              [-1, 0, 1, 0, 0, 0],
+              [-1, 0, 0, 0, 0, 1],
+            ],
+            [1, 0],
+          ],
+          // A processor in a node, and one with a node in it
+          [
+            [
+              [-1, 1, 1, 0, 0, 0],
+              [0, 0, -1, 0, 0, 1],
+            ],
+            [1, 0],
+          ],
+          [[[1, 0, 1, 0, 0, 0]], [0]],
+          [[[-1, 0, -1, 0, 0, -1]], [-1]],
+        ]) {
+          system_flag(internalFlag, topology(...cpus));
+          const result = system_flag(internalFlag, undefinedAtom);
+
+          const logicalIds = Type.listToArray(result).map((cpu) =>
+            Type.integerToNumber(Type.tupleGet(cpu, 6)),
+          );
+
+          assert.deepStrictEqual(logicalIds, expected);
+        }
+      });
+
+      // Client-only: format_cpu_topology/1 is a stub.
+      it("changes the system info of the CPU topology", () => {
+        const items = [
+          Type.atom("cpu_topology"),
+          Type.tuple([Type.atom("cpu_topology"), Type.atom("defined")]),
+          Type.tuple([Type.atom("cpu_topology"), Type.atom("used")]),
+        ];
+
+        const internal = topology([-1, 0, -1, 0, 0, 0]);
+        system_flag(internalFlag, internal);
+
+        for (const item of items) {
+          assert.deepStrictEqual(system_info(item), formatted(internal));
+        }
+
+        assert.deepStrictEqual(
+          system_info(
+            Type.tuple([Type.atom("cpu_topology"), Type.atom("detected")]),
+          ),
+          undefinedAtom,
+        );
+
+        system_flag(internalFlag, undefinedAtom);
+
+        for (const item of items) {
+          assert.deepStrictEqual(system_info(item), undefinedAtom);
+        }
+      });
+
+      // Client-only: the BEAM takes the bits of another term as a number.
+      it("raises ArgumentError on an internal_cpu_topology with a non-integer id", () => {
+        const [cpu] = Type.listToArray(topology([-1, 0, -1, 0, 0, 0]));
+
+        for (const id of [atomA, float1]) {
+          assertBoxedError(
+            () =>
+              system_flag(
+                internalFlag,
+                Type.list([Type.tuple([...cpu.slice(0, 6), id])]),
+              ),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+      });
+
+      it("raises ArgumentError on an invalid internal_cpu_topology", () => {
+        const valid = [-1, 0, -1, 0, 0, 0];
+        const [cpu] = Type.listToArray(topology(valid));
+
+        const kept = topology([-1, 0, -1, 0, 0, 9]);
+        system_flag(internalFlag, kept);
+
+        for (const value of [
+          atomA,
+          Type.list(),
+          Type.list([integer1]),
+          Type.list([Type.tuple([Type.atom("cpu"), integer1])]),
+          Type.list([Type.tuple([atomA, ...cpu.slice(1)])]),
+          Type.improperList([cpu, atomA]),
+          topology([-2, 0, -1, 0, 0, 0]),
+          topology([-1, 0, -1, 0, 0, 65536]),
+          // The same logical id
+          topology(valid, [-1, 0, -1, 1, 0, 0]),
+          // The same place
+          topology(valid, [-1, 0, -1, 0, 0, 1]),
+          // A node only for some processors
+          topology(valid, [0, 1, -1, 0, 0, 1]),
+          topology(valid, [-1, 1, 0, 0, 0, 1]),
+          topology([0, 0, -1, 0, 0, 0], [-1, 1, -1, 0, 0, 1]),
+          // A processor in two nodes
+          topology([0, 0, -1, 0, 0, 0], [1, 0, -1, 0, 0, 1]),
+          // A processor in a node, with a node in it
+          topology([0, 0, -1, 0, 0, 0], [1, 1, 1, 0, 0, 1]),
+        ]) {
+          assertBoxedError(
+            () => system_flag(internalFlag, value),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+
+        assert.deepStrictEqual(system_flag(internalFlag, undefinedAtom), kept);
+      });
+    });
+
     // Client-only: the BEAM can have more schedulers.
-    it("raises ArgumentError on a schedulers_online of 2", () => {
+    it("raises ArgumentError on 2 online schedulers", () => {
+      for (const name of ["dirty_cpu_schedulers_online", "schedulers_online"]) {
+        assertBoxedError(
+          () => system_flag(Type.atom(name), Type.integer(2)),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM binds its schedulers on some platforms.
+    it("raises ErlangError on a scheduler_bind_type other than unbound", () => {
+      const args = [Type.atom("scheduler_bind_type"), Type.atom("spread")];
+
       assertBoxedError(
-        () => system_flag(Type.atom("schedulers_online"), Type.integer(2)),
-        "ArgumentError",
-        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        () => system_flag(...args),
+        "ErlangError",
+        "Erlang error: :notsup",
+      );
+
+      let caught;
+
+      try {
+        system_flag(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("system_flag", Type.list(args)),
+      ]);
+    });
+
+    it("raises ArgumentError on an invalid plain value", () => {
+      const allocator = (...elements) => Type.tuple(elements);
+      const sysAlloc = Type.atom("sys_alloc");
+      const limit = "outstanding_system_requests_limit";
+
+      for (const [name, value] of [
+        ["dirty_cpu_schedulers_online", integer0],
+        ["dirty_cpu_schedulers_online", atomA],
+        ["dirty_cpu_schedulers_online", float1],
+        ["erts_alloc", atomA],
+        ["erts_alloc", allocator(sysAlloc, atomA)],
+        ["erts_alloc", allocator(sysAlloc, atomA, atomB)],
+        ["erts_alloc", allocator(sysAlloc, integer1, integer1)],
+        ["erts_alloc", allocator(integer1, atomA, integer1)],
+        ["erts_alloc", allocator(Type.atom("alloc_util"), atomA, integer1)],
+        ["erts_alloc", allocator(Type.atom("mseg_alloc"), atomA, integer1)],
+        ["microstate_accounting", atomA],
+        ["microstate_accounting", integer1],
+        [limit, integer0],
+        [limit, Type.integer(134217728)],
+        [limit, Type.integer(-1)],
+        [limit, atomA],
+        [limit, float1],
+        ["scheduling_statistics", atomA],
+        ["scheduling_statistics", Type.boolean(true)],
+        ["trace_control_word", Type.integer(-1)],
+        ["trace_control_word", Type.integer(4294967296)],
+        ["trace_control_word", atomA],
+        ["trace_control_word", float1],
+      ]) {
+        assertBoxedError(
+          () => system_flag(Type.atom(name), value),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        );
+      }
+
+      assert.deepStrictEqual(system_info(Type.atom(limit)), Type.integer(2));
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("trace_control_word")),
+        integer0,
       );
     });
 
@@ -42498,16 +42872,11 @@ describe("Erlang", () => {
 
     // Client-only
     it("raises a not yet ported error for a flag the client doesn't have", () => {
-      for (const [flag, value] of [
-        ["multi_scheduling", Type.atom("block")],
-        ["time_offset", Type.atom("finalize")],
-      ]) {
-        assert.throw(
-          () => system_flag(Type.atom(flag), value),
-          HologramInterpreterError,
-          "Function :erlang.system_flag/2 is not yet ported",
-        );
-      }
+      assert.throw(
+        () => system_flag(Type.atom("multi_scheduling"), Type.atom("block")),
+        HologramInterpreterError,
+        "Function :erlang.system_flag/2 is not yet ported",
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -42541,6 +42910,20 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(4000));
     });
 
+    // Note: Elixir test is named "returns the CPU topology"
+    it("returns no CPU topology when none was set", () => {
+      const item = Type.atom("cpu_topology");
+
+      for (const term of [
+        item,
+        ...["defined", "detected", "used"].map((kind) =>
+          Type.tuple([item, Type.atom(kind)]),
+        ),
+      ]) {
+        assert.deepStrictEqual(system_info(term), Type.atom("undefined"));
+      }
+    });
+
     it("returns the creation of the client's own identifiers", () => {
       const result = system_info(Type.atom("creation"));
 
@@ -42559,6 +42942,13 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("debug_compiled"));
 
       assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
+    // Note: Elixir test is named "returns the number of online dirty CPU schedulers"
+    it("returns one online dirty CPU scheduler", () => {
+      const result = system_info(Type.atom("dirty_cpu_schedulers_online"));
+
+      assert.deepStrictEqual(result, Type.integer(1));
     });
 
     it("returns the emulator type", () => {
@@ -42704,6 +43094,28 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.charlist("29"));
     });
 
+    it("returns the default outstanding_system_requests_limit", () => {
+      const result = system_info(
+        Type.atom("outstanding_system_requests_limit"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns that schedulers aren't bound to CPUs", () => {
+      const unbound = Type.atom("unbound");
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("scheduler_bind_type")),
+        unbound,
+      );
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("scheduler_bindings")),
+        Type.tuple([unbound]),
+      );
+    });
+
     it("returns one scheduler", () => {
       const result = system_info(Type.atom("schedulers"));
 
@@ -42726,6 +43138,12 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("time_warp_mode"));
 
       assert.deepStrictEqual(result, Type.atom("multi_time_warp"));
+    });
+
+    it("returns the default trace_control_word", () => {
+      const result = system_info(Type.atom("trace_control_word"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
     });
 
     it("returns the word size", () => {
@@ -42756,6 +43174,22 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid system info item"),
       );
+    });
+
+    it("raises ArgumentError on an invalid cpu_topology tuple", () => {
+      const cpuTopology = Type.atom("cpu_topology");
+
+      for (const item of [
+        Type.tuple([cpuTopology]),
+        Type.tuple([cpuTopology, atomA]),
+        Type.tuple([cpuTopology, Type.atom("used"), atomA]),
+      ]) {
+        assertBoxedError(
+          () => system_info(item),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+      }
     });
 
     it("raises ArgumentError on unknown word size kind", () => {

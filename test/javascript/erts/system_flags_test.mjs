@@ -78,9 +78,22 @@ describe("SystemFlags", () => {
   it("reset()", () => {
     SystemFlags.setProcessDefault("fullsweep_after", Type.integer(0));
 
+    SystemFlags.cpuTopology = {
+      internal: Type.list([Type.integer(1)]),
+      formatted: Type.list([Type.integer(2)]),
+    };
+
+    SystemFlags.microstateAccounting = true;
+    SystemFlags.outstandingSystemRequestsLimit = 5;
+    SystemFlags.traceControlWord = 5;
+
     SystemFlags.reset();
 
     assert.isNull(SystemFlags.changedProcessFlags());
+    assert.isNull(SystemFlags.cpuTopology);
+    assert.isFalse(SystemFlags.microstateAccounting);
+    assert.strictEqual(SystemFlags.outstandingSystemRequestsLimit, 2);
+    assert.strictEqual(SystemFlags.traceControlWord, 0);
 
     assert.deepStrictEqual(
       SystemFlags.processDefault("fullsweep_after"),

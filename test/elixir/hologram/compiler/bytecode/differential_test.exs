@@ -727,7 +727,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
   # garbage_collect/0,1,2, which call one. The args are made on the BEAM, so they can't name a process
   # of the client, and garbage_collect/1,2 only raise here. receives_test.exs runs the calls that
-  # succeed.
+  # succeed. set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes
+  # the BEAM of the other tests. cpu_topology_test.exs runs it.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -755,6 +756,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           binary_to_integer: 1,
           binary_to_integer: 2,
           convert_time_unit: 3,
+          format_cpu_topology: 1,
           fun_info: 1,
           garbage_collect: 0,
           garbage_collect: 1,
@@ -2653,6 +2655,18 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       {:binary_to_integer, 2} =>
         for({binary, base} <- [{<<5::3>>, 10} | integers], do: [binary, base]),
       {:convert_time_unit, 3} => convert_time_unit_args(),
+      {:format_cpu_topology, 1} => [
+        [:undefined],
+        [[]],
+        [[{:cpu, -1, 0, -1, 0, 0, 0}]],
+        [[{:cpu, -1, 0, -1, 0, 0, 0}, {:cpu, -1, 0, -1, 1, 0, 1}]],
+        [[{:cpu, -1, 0, -1, 0, 0, 0}, {:cpu, -1, 0, -1, 0, 1, 1}, {:cpu, -1, 1, -1, 0, 0, 2}]],
+        [[{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, -1, 0, 0, 1}]],
+        [[{:cpu, -1, 0, 0, 0, 0, 0}, {:cpu, -1, 0, 1, 0, 0, 1}]],
+        [[{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, 1, 0, 0, 1}]],
+        [:abc],
+        [[:abc]]
+      ],
       {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
       {:garbage_collect, 1} => [[:abc], [1]],
       {:garbage_collect, 2} => [

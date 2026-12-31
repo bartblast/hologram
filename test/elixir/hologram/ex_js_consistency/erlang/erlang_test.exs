@@ -241,6 +241,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Sets the flags of the {flag, value, ...} tuples one after another, and returns what each call gives.
+  defp set_flags_on_peer(cases) do
+    calls = Enum.map(cases, &{elem(&1, 0), elem(&1, 1)})
+
+    eval_on_peer(
+      quote do
+        for {flag, value} <- unquote(Macro.escape(calls)) do
+          :erlang.system_flag(flag, value)
+        end
+      end
+    )
+  end
+
   # The texts are UTF-8 bytes, cut at 99 even in the middle of a character.
   defp term_error_result(texts) do
     errors =
@@ -23635,6 +23648,224 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == for({_flag, default, value} <- cases, do: [default, value])
     end
 
+    # Note: JS test is named "returns 1 for a dirty_cpu_schedulers_online of 1"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the previous dirty_cpu_schedulers_online" do
+      count = :erlang.system_info(:dirty_cpu_schedulers_online)
+
+      assert :erlang.system_flag(:dirty_cpu_schedulers_online, count) == count
+    end
+
+    @tag timeout: 120_000
+    test "returns the previous plain values and sets the given ones" do
+      cases = [
+        {:microstate_accounting, true, false},
+        {:microstate_accounting, true, true},
+        {:microstate_accounting, :reset, true},
+        {:microstate_accounting, false, true},
+        {:microstate_accounting, :reset, false},
+        {:microstate_accounting, false, false},
+        {:outstanding_system_requests_limit, 134_217_727, 1},
+        {:outstanding_system_requests_limit, 2, 134_217_727},
+        {:trace_control_word, 4_294_967_295, 0},
+        {:trace_control_word, 0, 4_294_967_295}
+      ]
+
+      # The BEAM's default limit depends on the machine, so it's changed first.
+      assert [default_limit | old_values] =
+               set_flags_on_peer([{:outstanding_system_requests_limit, 1} | cases])
+
+      assert is_integer(default_limit)
+      assert old_values == Enum.map(cases, &elem(&1, 2))
+    end
+
+    @tag timeout: 120_000
+    test "changes the system info of the plain values" do
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, value} <- [outstanding_system_requests_limit: 5, trace_control_word: 7] do
+              :erlang.system_flag(flag, value)
+              :erlang.system_info(flag)
+            end
+          end
+        )
+
+      assert result == [5, 7]
+    end
+
+    @tag timeout: 120_000
+    test "gives fixed answers for the flags that keep nothing" do
+      cases = [
+        {:debug_flags, :abc, true},
+        {:reset_seq_trace, :abc, true},
+        {:scheduler_bind_type, :unbound, :unbound},
+        {:scheduling_statistics, :enable, true},
+        {:scheduling_statistics, :disable, true},
+        {:scheduling_statistics, :clear, true},
+        {:time_offset, :finalize, :volatile}
+      ]
+
+      assert set_flags_on_peer(cases) == Enum.map(cases, &elem(&1, 2))
+    end
+
+    test "returns that an unknown erts_alloc setting isn't supported" do
+      for {allocator, value} <- [
+            binary_alloc: 1,
+            driver_alloc: 1,
+            eheap_alloc: 1,
+            ets_alloc: 1,
+            fix_alloc: 1,
+            literal_alloc: 1,
+            ll_alloc: 1,
+            sl_alloc: 1,
+            std_alloc: 1,
+            sys_alloc: -1,
+            temp_alloc: 2 ** 70,
+            test_alloc: 1
+          ] do
+        assert :erlang.system_flag(:erts_alloc, {allocator, :abc, value}) == :notsup
+      end
+    end
+
+    # The first old value isn't checked, since the BEAM detects the topology on some platforms.
+    @tag timeout: 120_000
+    test "returns the previous internal_cpu_topology and sets the given one" do
+      topology_1 = [{:cpu, -1, 0, -1, 0, 0, 0}]
+      topology_2 = [{:cpu, -1, 0, -1, 0, 0, 65_535}]
+
+      assert [_detected, ^topology_1, ^topology_2] =
+               set_flags_on_peer([
+                 {:internal_cpu_topology, topology_1},
+                 {:internal_cpu_topology, topology_2},
+                 {:internal_cpu_topology, :undefined}
+               ])
+    end
+
+    @tag timeout: 120_000
+    test "keeps an internal_cpu_topology sorted" do
+      cases = [
+        # By processor, core and thread
+        {[
+           {:cpu, -1, 1, -1, 0, 0, 0},
+           {:cpu, -1, 0, -1, 1, 0, 1},
+           {:cpu, -1, 0, -1, 0, 1, 2},
+           {:cpu, -1, 0, -1, 0, 0, 3}
+         ], [3, 2, 1, 0]},
+        # By processor before node
+        {[{:cpu, 0, 1, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}], [1, 0]},
+        # By the node in the processor
+        {[{:cpu, -1, 0, 1, 0, 0, 0}, {:cpu, -1, 0, 0, 0, 0, 1}], [1, 0]},
+        # A processor in a node, and one with a node in it
+        {[{:cpu, -1, 1, 1, 0, 0, 0}, {:cpu, 0, 0, -1, 0, 0, 1}], [1, 0]},
+        {[{:cpu, 1, 0, 1, 0, 0, 0}], [0]},
+        {[{:cpu, -1, 0, -1, 0, 0, -1}], [-1]}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {topology, _expected} <- unquote(Macro.escape(cases)) do
+              :erlang.system_flag(:internal_cpu_topology, topology)
+
+              :internal_cpu_topology
+              |> :erlang.system_flag(:undefined)
+              |> Enum.map(&elem(&1, 6))
+            end
+          end
+        )
+
+      assert result == Enum.map(cases, &elem(&1, 1))
+    end
+
+    @tag timeout: 120_000
+    test "raises ArgumentError on an invalid internal_cpu_topology" do
+      cpu = {:cpu, -1, 0, -1, 0, 0, 0}
+      kept = [{:cpu, -1, 0, -1, 0, 0, 9}]
+
+      values = [
+        :a,
+        [],
+        [1],
+        [{:cpu, 1}],
+        [{:a, -1, 0, -1, 0, 0, 0}],
+        [cpu | :a],
+        [{:cpu, -2, 0, -1, 0, 0, 0}],
+        [{:cpu, -1, 0, -1, 0, 0, 65_536}],
+        # The same logical id
+        [cpu, {:cpu, -1, 0, -1, 1, 0, 0}],
+        # The same place
+        [cpu, {:cpu, -1, 0, -1, 0, 0, 1}],
+        # A node only for some processors
+        [cpu, {:cpu, 0, 1, -1, 0, 0, 1}],
+        [cpu, {:cpu, -1, 1, 0, 0, 0, 1}],
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, -1, 0, 0, 1}],
+        # A processor in two nodes
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}],
+        # A processor in a node, with a node in it
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, 1, 0, 0, 1}]
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:internal_cpu_topology, unquote(Macro.escape(kept)))
+
+            messages =
+              for value <- unquote(Macro.escape(values)) do
+                try do
+                  :erlang.system_flag(:internal_cpu_topology, value)
+                rescue
+                  error in ArgumentError -> error.message
+                end
+              end
+
+            {messages, :erlang.system_flag(:internal_cpu_topology, :undefined)}
+          end
+        )
+
+      message = build_argument_error_msg(2, "invalid value for this system flag")
+
+      assert result == {List.duplicate(message, length(values)), kept}
+    end
+
+    test "raises ArgumentError on an invalid plain value" do
+      limit = :erlang.system_info(:outstanding_system_requests_limit)
+
+      for {flag, value} <- [
+            {:dirty_cpu_schedulers_online, 0},
+            {:dirty_cpu_schedulers_online, :a},
+            {:dirty_cpu_schedulers_online, 1.0},
+            {:erts_alloc, :a},
+            {:erts_alloc, {:sys_alloc, :a}},
+            {:erts_alloc, {:sys_alloc, :a, :b}},
+            {:erts_alloc, {:sys_alloc, 1, 1}},
+            {:erts_alloc, {1, :a, 1}},
+            {:erts_alloc, {:alloc_util, :a, 1}},
+            {:erts_alloc, {:mseg_alloc, :a, 1}},
+            {:microstate_accounting, :a},
+            {:microstate_accounting, 1},
+            {:outstanding_system_requests_limit, 0},
+            {:outstanding_system_requests_limit, 134_217_728},
+            {:outstanding_system_requests_limit, -1},
+            {:outstanding_system_requests_limit, :a},
+            {:outstanding_system_requests_limit, 1.0},
+            {:scheduling_statistics, :a},
+            {:scheduling_statistics, true},
+            {:trace_control_word, -1},
+            {:trace_control_word, 4_294_967_296},
+            {:trace_control_word, :a},
+            {:trace_control_word, 1.0}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this system flag"),
+                     {:erlang, :system_flag, [flag, value]}
+      end
+
+      assert :erlang.system_info(:outstanding_system_requests_limit) == limit
+      assert :erlang.system_info(:trace_control_word) == 0
+    end
+
     test "raises ArgumentError on a negative backtrace_depth" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "invalid value for this system flag"),
@@ -23743,6 +23974,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:context_reductions) == 4000
     end
 
+    # Note: JS test is named "returns no CPU topology when none was set"
+    # The BEAM detects the topology on some platforms, while the client can't.
+    test "returns the CPU topology" do
+      for item <- [:cpu_topology, {:cpu_topology, :detected}, {:cpu_topology, :used}] do
+        result = :erlang.system_info(item)
+
+        assert result == :undefined or match?([{_tag, _value} | _rest], result)
+      end
+
+      assert :erlang.system_info({:cpu_topology, :defined}) == :undefined
+    end
+
     # Note: JS test is named "returns the creation of the client's own identifiers"
     # The BEAM gives 0 while it has no distribution, and the client a creation of its page load.
     test "returns the creation" do
@@ -23750,6 +23993,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_integer(result)
       assert result >= 0
+    end
+
+    # Note: JS test is named "returns one online dirty CPU scheduler"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the number of online dirty CPU schedulers" do
+      result = :erlang.system_info(:dirty_cpu_schedulers_online)
+
+      assert is_integer(result)
+      assert result >= 1
     end
 
     test "returns the emulator type" do
@@ -23855,6 +24107,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert List.to_integer(result) <= 29
     end
 
+    # The BEAM's number depends on the machine, while the client has the one of a BEAM with one scheduler.
+    test "returns the default outstanding_system_requests_limit" do
+      result = :erlang.system_info(:outstanding_system_requests_limit)
+
+      assert is_integer(result)
+      assert result >= 2
+    end
+
+    test "returns that schedulers aren't bound to CPUs" do
+      assert :erlang.system_info(:scheduler_bind_type) == :unbound
+
+      # One element per scheduler
+      bindings = :erlang.system_info(:scheduler_bindings)
+
+      assert bindings == Tuple.duplicate(:unbound, tuple_size(bindings))
+    end
+
     # Note: JS test is named "returns one scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of schedulers" do
@@ -23881,6 +24150,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:time_warp_mode) == :multi_time_warp
     end
 
+    test "returns the default trace_control_word" do
+      assert :erlang.system_info(:trace_control_word) == 0
+    end
+
     test "returns the word size" do
       assert :erlang.system_info(:wordsize) == 8
     end
@@ -23897,6 +24170,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),
                    {:erlang, :system_info, [123]}
+    end
+
+    test "raises ArgumentError on an invalid cpu_topology tuple" do
+      for item <- [{:cpu_topology}, {:cpu_topology, :a}, {:cpu_topology, :used, :a}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid system info item"),
+                     {:erlang, :system_info, [item]}
+      end
     end
 
     test "raises ArgumentError on unknown word size kind" do

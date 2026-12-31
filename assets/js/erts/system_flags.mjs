@@ -5,6 +5,20 @@ import Type from "../type.mjs";
 // The state that :erlang.system_flag/2 changes, for the whole page. The backtrace_depth flag is in
 // CallStack, where the stacktraces read it.
 export default class SystemFlags {
+  // The CPU topology set with the cpu_topology flag, or null: the sorted list the internal_cpu_topology
+  // flag keeps, and what :erlang.format_cpu_topology/1 makes of it, as {internal: ..., formatted: ...}.
+  static cpuTopology = null;
+
+  // Only kept, since the client has no microstate accounting.
+  static microstateAccounting = false;
+
+  // Only kept, since the client doesn't hold system requests back. It's the default of a BEAM with one
+  // scheduler.
+  static outstandingSystemRequestsLimit = 2;
+
+  // Only kept, since the client has no traces to use it in.
+  static traceControlWord = 0;
+
   // The defaults of process flags that were changed, as boxed values by the flag's name: a flag that
   // isn't there still has the BEAM's own default.
   static #processDefaults = new Map();
@@ -43,6 +57,10 @@ export default class SystemFlags {
 
   static reset() {
     $.#processDefaults.clear();
+    $.cpuTopology = null;
+    $.microstateAccounting = false;
+    $.outstandingSystemRequestsLimit = 2;
+    $.traceControlWord = 0;
   }
 
   static setProcessDefault(name, value) {

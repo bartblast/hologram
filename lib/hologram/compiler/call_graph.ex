@@ -800,6 +800,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :start_timer, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :system_flag, 2}, {:erlang, :_next_heap_size, 1}},
     {{:erlang, :system_flag, 2}, {:erlang, :_process_flag_value, 2}},
+    {{:erlang, :system_flag, 2}, {:erlang, :format_cpu_topology, 1}},
+    {{:erlang, :system_flag, 2}, {:erlang, :set_cpu_topology, 1}},
     {{:erlang, :system_info, 1}, {:erlang, :_heap_sizes, 0}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},

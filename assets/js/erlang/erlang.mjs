@@ -9858,21 +9858,10 @@ const Erlang = {
 
     // The flags the BEAM has and the client doesn't
     const UNPORTED_FLAGS = [
-      "cpu_topology",
-      "debug_flags",
-      "dirty_cpu_schedulers_online",
-      "erts_alloc",
-      "internal_cpu_topology",
-      "microstate_accounting",
       "multi_scheduling",
-      "outstanding_system_requests_limit",
-      "reset_seq_trace",
-      "scheduler_bind_type",
       "scheduler_wall_time",
-      "scheduling_statistics",
       "sequential_tracer",
       "system_logger",
-      "trace_control_word",
     ];
 
     const raiseBadarg = (cause) =>
@@ -9885,25 +9874,33 @@ const Erlang = {
         cause,
       );
 
-    // Returns the value as a BigInt when it's a non-negative small integer, and raises otherwise.
-    const smallValue = () => {
+    // Returns the value as a BigInt when it's an integer from the range, and raises otherwise.
+    const integerValue = (min, max) => {
       const number = Type.isInteger(value) ? Type.integerToBigInt(value) : -1n;
 
-      if (number < 0n || number > MAX_SMALL) {
+      if (number < min || number > max) {
         raiseBadarg();
       }
 
       return number;
     };
 
+    // Returns the value as a BigInt when it's a non-negative small integer, and raises otherwise.
+    const smallValue = () => integerValue(0n, MAX_SMALL);
+
     // Changes the default that new processes get for the process flag of the same name.
     const setProcessDefault = (newValue) => {
-      const oldValue = ERTS.systemFlags.processDefault(name);
-      ERTS.systemFlags.setProcessDefault(name, newValue);
+      const oldValue = systemFlags.processDefault(name);
+      systemFlags.setProcessDefault(name, newValue);
 
       return oldValue;
     };
 
+    // Whether the value is the atom with one of the given names
+    const isAtomValue = (...names) =>
+      Type.isAtom(value) && names.includes(Type.atomToString(value));
+
+    const {systemFlags} = ERTS;
     const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
 
     if (name === "backtrace_depth") {
@@ -9917,11 +9914,146 @@ const Erlang = {
       return Type.integer(previousDepth);
     }
 
+    // As on the BEAM, the compiled function takes over from here, so an error has its frame and not one of
+    // system_flag/2. It turns the topology into the list that the internal_cpu_topology flag takes.
+    if (name === "cpu_topology") {
+      ERTS.callStack.hideErlangFrame("system_flag");
+
+      return Interpreter.moduleProxy(Type.atom("erlang"))["set_cpu_topology/1"](
+        value,
+      );
+    }
+
+    // Both take any value. The client has no debug flags, and no seq_trace tokens to clear.
+    if (name === "debug_flags" || name === "reset_seq_trace") {
+      return Type.boolean(true);
+    }
+
+    // The client has none of these allocators. The BEAM gives notsup too for an allocator that's turned
+    // off, once it has checked the value.
+    if (name === "erts_alloc") {
+      const ALLOCATORS = [
+        "binary_alloc",
+        "driver_alloc",
+        "eheap_alloc",
+        "ets_alloc",
+        "fix_alloc",
+        "literal_alloc",
+        "ll_alloc",
+        "sl_alloc",
+        "std_alloc",
+        "sys_alloc",
+        "temp_alloc",
+        "test_alloc",
+      ];
+
+      if (Type.isTuple(value) && Type.tupleSize(value) === 3) {
+        const allocator = Type.tupleGet(value, 0);
+
+        if (
+          Type.isAtom(allocator) &&
+          ALLOCATORS.includes(Type.atomToString(allocator)) &&
+          Type.isAtom(Type.tupleGet(value, 1)) &&
+          Type.isInteger(Type.tupleGet(value, 2))
+        ) {
+          return Type.atom("notsup");
+        }
+      }
+
+      raiseBadarg();
+    }
+
     // process_flag/2 cuts a higher one to its low 16 bits instead, as the BEAM does.
     if (name === "fullsweep_after") {
       const count = smallValue();
 
       return setProcessDefault(Type.integer(count > 65535n ? 65535n : count));
+    }
+
+    // A list of {cpu, Node, Processor, ProcessorNode, Core, Thread, Logical}, where -1 stands for none
+    if (name === "internal_cpu_topology") {
+      const oldValue =
+        systemFlags.cpuTopology?.internal ?? Type.atom("undefined");
+
+      if (isAtomValue("undefined")) {
+        systemFlags.cpuTopology = null;
+
+        return oldValue;
+      }
+
+      if (!Type.isProperList(value) || Type.isEmptyList(value)) {
+        raiseBadarg();
+      }
+
+      const isId = (term) =>
+        Type.isInteger(term) &&
+        Type.integerToBigInt(term) >= -1n &&
+        Type.integerToBigInt(term) <= 65535n;
+
+      const cpus = Type.listToArray(value).map((term) => {
+        if (!Type.isRecordTuple(term, "cpu", 7) || !term.slice(1).every(isId)) {
+          raiseBadarg();
+        }
+
+        const [node, processor, processorNode, core, thread, logical] = term
+          .slice(1)
+          .map((id) => Type.integerToNumber(id));
+
+        return {
+          term,
+          node,
+          processor,
+          processorNode,
+          logical,
+          position: [processor, node, processorNode, core, thread],
+        };
+      });
+
+      // The first difference between the positions, or 0 for the same position
+      const comparePositions = (cpu1, cpu2) =>
+        cpu1.position
+          .map((id, index) => id - cpu2.position[index])
+          .find((difference) => difference !== 0) ?? 0;
+
+      cpus.sort(comparePositions);
+
+      const hasNodes = cpus[0].node >= 0 || cpus[0].processorNode >= 0;
+
+      // A processor is in one node, or has nodes in it, for all processors or for none. As on the BEAM,
+      // the first one can have both.
+      const isValidNext = (cpu, previous) => {
+        if (comparePositions(cpu, previous) === 0) {
+          return false;
+        }
+
+        if (!hasNodes) {
+          return cpu.node < 0 && cpu.processorNode < 0;
+        }
+
+        return (
+          (cpu.processor !== previous.processor ||
+            cpu.node === previous.node) &&
+          cpu.node >= 0 !== cpu.processorNode >= 0
+        );
+      };
+
+      if (
+        new Set(cpus.map(({logical}) => logical)).size !== cpus.length ||
+        !cpus.slice(1).every((cpu, index) => isValidNext(cpu, cpus[index]))
+      ) {
+        raiseBadarg();
+      }
+
+      const internal = Type.list(cpus.map(({term}) => term));
+
+      // Formatted here, so :erlang.system_info/1 doesn't bring the function into each bundle.
+      const formatted = Interpreter.moduleProxy(Type.atom("erlang"))[
+        "format_cpu_topology/1"
+      ](internal);
+
+      systemFlags.cpuTopology = {internal, formatted};
+
+      return oldValue;
     }
 
     if (name === "max_heap_size") {
@@ -9936,7 +10068,7 @@ const Erlang = {
       );
 
       const minSize = Type.integerToBigInt(
-        ERTS.systemFlags.processDefault("min_heap_size"),
+        systemFlags.processDefault("min_heap_size"),
       );
 
       if (size !== 0n && size < minSize) {
@@ -9944,6 +10076,20 @@ const Erlang = {
       }
 
       return setProcessDefault(newValue);
+    }
+
+    if (name === "microstate_accounting") {
+      if (!isAtomValue("true", "false", "reset")) {
+        raiseBadarg();
+      }
+
+      const oldValue = systemFlags.microstateAccounting;
+
+      if (!isAtomValue("reset")) {
+        systemFlags.microstateAccounting = Type.isTrue(value);
+      }
+
+      return Type.boolean(oldValue);
     }
 
     // Unlike in process_flag/2, a size can go below the current one. The BEAM keeps these two as signed
@@ -9958,8 +10104,33 @@ const Erlang = {
       return setProcessDefault(Type.integer(size));
     }
 
-    // All Elixir code runs on the main thread, so the count can only be set to the 1 it already is.
-    if (name === "schedulers_online") {
+    if (name === "outstanding_system_requests_limit") {
+      const oldValue = systemFlags.outstandingSystemRequestsLimit;
+
+      systemFlags.outstandingSystemRequestsLimit = Number(
+        integerValue(1n, 2n ** 27n - 1n),
+      );
+
+      return Type.integer(oldValue);
+    }
+
+    // The BEAM raises this one too where it can't bind schedulers to CPUs, like on macOS.
+    if (name === "scheduler_bind_type") {
+      if (!isAtomValue("unbound")) {
+        Interpreter.raiseBifError("notsup", "erlang", "system_flag", [
+          flag,
+          value,
+        ]);
+      }
+
+      return value;
+    }
+
+    // All Elixir code runs on the main thread, so the counts can only be set to the 1 they already are.
+    if (
+      name === "dirty_cpu_schedulers_online" ||
+      name === "schedulers_online"
+    ) {
       if (!Interpreter.isStrictlyEqual(value, Type.integer(1))) {
         raiseBadarg();
       }
@@ -9967,24 +10138,44 @@ const Erlang = {
       return Type.integer(1);
     }
 
-    // The BEAM knows time_offset only with the value finalize.
-    if (
-      UNPORTED_FLAGS.includes(name) ||
-      (name === "time_offset" &&
-        Interpreter.isStrictlyEqual(value, Type.atom("finalize")))
-    ) {
+    // The client keeps no scheduling statistics.
+    if (name === "scheduling_statistics") {
+      if (!isAtomValue("enable", "disable", "clear")) {
+        raiseBadarg();
+      }
+
+      return Type.boolean(true);
+    }
+
+    // The time warp mode is multi_time_warp, where the offset can't be finalized. The BEAM knows the
+    // flag only with this value.
+    if (name === "time_offset" && isAtomValue("finalize")) {
+      return Type.atom("volatile");
+    }
+
+    if (name === "trace_control_word") {
+      const oldValue = systemFlags.traceControlWord;
+      systemFlags.traceControlWord = Number(integerValue(0n, 2n ** 32n - 1n));
+
+      return Type.integer(oldValue);
+    }
+
+    if (UNPORTED_FLAGS.includes(name)) {
       Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
     }
 
     raiseBadarg("badopt");
   },
   // End system_flag/2
-  // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2]
+  // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2, :erlang.format_cpu_topology/1, :erlang.set_cpu_topology/1]
 
   // Start system_info/1
   // TODO: support the remaining system info items.
   "system_info/1": (item) => {
     const {systemFlags} = ERTS;
+
+    const cpuTopology = () =>
+      systemFlags.cpuTopology?.formatted ?? Type.atom("undefined");
 
     if (Type.isAtom(item)) {
       const name = Type.atomToString(item);
@@ -10002,6 +10193,10 @@ const Erlang = {
         // distribution gives 0, which is the one its own identifiers carry.
         case "creation":
           return Type.integer(ERTS.nodeTable.clientCreation);
+
+        // Undefined until it's set, since the client can't detect it.
+        case "cpu_topology":
+          return cpuTopology();
 
         case "debug_compiled":
           return Type.boolean(false);
@@ -10085,7 +10280,18 @@ const Erlang = {
         case "otp_release":
           return Type.charlist("29");
 
+        case "outstanding_system_requests_limit":
+          return Type.integer(systemFlags.outstandingSystemRequestsLimit);
+
+        case "scheduler_bind_type":
+          return Type.atom("unbound");
+
+        // One element per scheduler
+        case "scheduler_bindings":
+          return Type.tuple([Type.atom("unbound")]);
+
         // All Elixir code runs on the main thread.
+        case "dirty_cpu_schedulers_online":
         case "schedulers":
         case "schedulers_online":
           return Type.integer(1);
@@ -10098,6 +10304,9 @@ const Erlang = {
         case "time_warp_mode":
           return Type.atom("multi_time_warp");
 
+        case "trace_control_word":
+          return Type.integer(systemFlags.traceControlWord);
+
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
           return Type.integer(8);
@@ -10107,6 +10316,21 @@ const Erlang = {
         `the ${Interpreter.inspectAtomAs("literal", name)} system info item is not yet implemented in Hologram`,
         {isUnported: true},
       );
+    }
+
+    if (Type.isRecordTuple(item, "cpu_topology", 2)) {
+      const kind = Type.tupleGet(item, 1);
+
+      if (
+        Interpreter.isStrictlyEqual(kind, Type.atom("defined")) ||
+        Interpreter.isStrictlyEqual(kind, Type.atom("used"))
+      ) {
+        return cpuTopology();
+      }
+
+      if (Interpreter.isStrictlyEqual(kind, Type.atom("detected"))) {
+        return Type.atom("undefined");
+      }
     }
 
     // In bytes, like the wordsize item. Both sizes are the same on a 64-bit BEAM.
