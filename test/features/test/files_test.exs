@@ -239,6 +239,30 @@ defmodule HologramFeatureTests.FilesTest do
       |> assert_result({:ok, 6})
     end
 
+    feature "a file deleted after the drop isn't there", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "notes.txt")
+      File.write!(path, "note")
+
+      session =
+        session
+        |> visit(Page2)
+        |> drop([path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Check types", dropped_path)
+      |> assert_result({true, true, false})
+
+      File.rm!(path)
+
+      session
+      |> click_with_path("Check types", dropped_path)
+      |> assert_result({false, false, false})
+      |> click_with_path("Read file", dropped_path)
+      |> assert_result({:error, :enoent})
+    end
+
     feature "walking a folder", %{session: session, tmp_dir: tmp_dir} do
       folder_path = Path.join(tmp_dir, "album")
 

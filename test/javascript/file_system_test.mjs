@@ -193,6 +193,7 @@ describe("FileSystem", () => {
 
   describe("errors of the browser", () => {
     const reasons = {
+      AbortError: "eio",
       InvalidModificationError: "eexist",
       NoModificationAllowedError: "ebusy",
       NotAllowedError: "eacces",
@@ -521,6 +522,92 @@ describe("FileSystem", () => {
       assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
     });
 
+    // A File whose content, and the one of each part of it that isn't empty, fails to be read.
+    const unreadableFile = (name, content, errorName) => {
+      const unreadable = file(name, content);
+
+      const fail = () => Promise.reject(new DOMException("", errorName));
+
+      unreadable.slice = (start, end) => {
+        const part = file(name, content).slice(start, end);
+
+        if (part.size > 0) {
+          part.arrayBuffer = fail;
+        }
+
+        return part;
+      };
+
+      if (content !== "") {
+        unreadable.arrayBuffer = fail;
+      }
+
+      return unreadable;
+    };
+
+    // Firefox gives a File for a deleted file, which fails with an AbortError. In Chrome a File without
+    // an entry fails with a NotFoundError.
+    for (const errorName of ["AbortError", "NotFoundError"]) {
+      it(`a deleted file whose File fails with ${errorName}`, async () => {
+        const deleted = unreadableFile("notes.txt", "note", errorName);
+
+        DroppedFileRegistry.put("id_1", droppedFile(deleted));
+        DroppedFileRegistry.put("id_2", droppedFolder("photos", [deleted]));
+        DroppedFileRegistry.put("id_3", deleted);
+
+        for (const path of [
+          `${DROPS}/id_1/notes.txt`,
+          `${DROPS}/id_2/photos/notes.txt`,
+          `${DROPS}/id_3/notes.txt`,
+        ]) {
+          assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
+
+          assert.deepStrictEqual(
+            await FileSystem.readFile(path),
+            error("enoent"),
+          );
+        }
+      });
+    }
+
+    it("a deleted file that was empty is still there in Firefox", async () => {
+      const deleted = unreadableFile("notes.txt", "", "AbortError");
+      DroppedFileRegistry.put("id_1", droppedFile(deleted));
+
+      assert.deepStrictEqual(
+        await FileSystem.info(`${DROPS}/id_1/notes.txt`),
+        info(0, "regular", modifiedAt, 0o100444),
+      );
+    });
+
+    it("a file that is there but can't be read", async () => {
+      const unreadable = unreadableFile(
+        "notes.txt",
+        "note",
+        "NotReadableError",
+      );
+      DroppedFileRegistry.put("id_1", droppedFile(unreadable));
+
+      const path = `${DROPS}/id_1/notes.txt`;
+
+      assert.deepStrictEqual(
+        await FileSystem.info(path),
+        info(4, "regular", modifiedAt, 0o100444),
+      );
+
+      assert.deepStrictEqual(await FileSystem.readFile(path), error("eio"));
+    });
+
+    it("listing a folder doesn't read its files", async () => {
+      const deleted = unreadableFile("a.png", "aa", "AbortError");
+      DroppedFileRegistry.put("id_2", droppedFolder("photos", [deleted]));
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory(`${DROPS}/id_2/photos`),
+        ok(charlists(["a.png"])),
+      );
+    });
+
     it("a folder that can't be read anymore", async () => {
       const folder = droppedFolder("photos", []);
 
@@ -539,6 +626,20 @@ describe("FileSystem", () => {
   });
 
   describe("info()", () => {
+    it("doesn't read a file of OPFS", async () => {
+      const file = new File(["a"], "a.txt");
+
+      file.slice = () => {
+        throw new Error("read");
+      };
+
+      opfs.files.get("hologram_files").set("a.txt", file);
+
+      const [status] = Type.tupleToArray(await FileSystem.info("/a.txt"));
+
+      assert.deepStrictEqual(status, Type.atom("ok"));
+    });
+
     // The first and the last second the BEAM gives, 1902-01-01 00:00:00 and 9999-12-31 23:59:59
     for (const [lastModified, expected] of [
       [Date.UTC(1901, 11, 20), -2145916800],

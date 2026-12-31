@@ -54,9 +54,13 @@ export default class FileSystem {
       const readOnly = names[0] === $.#MEMORY_NAME;
       const mode = file ? 0o100644 : 0o40755;
 
-      const {lastModified, size} = file
-        ? await handle.getFile()
-        : {lastModified: 0, size: 0};
+      const content = file ? await handle.getFile() : null;
+
+      if (content && readOnly) {
+        await $.#checkDroppedFile(content);
+      }
+
+      const {lastModified, size} = content ?? {lastModified: 0, size: 0};
 
       const seconds = Math.floor(lastModified / 1000);
 
@@ -111,7 +115,7 @@ export default class FileSystem {
 
   static readFile(path) {
     return $.#attempt(async () => {
-      const {file, handle} = await $.#locate(path);
+      const {file, handle, names} = await $.#locate(path);
 
       if (!file) {
         throw $.#error("eisdir");
@@ -119,7 +123,12 @@ export default class FileSystem {
 
       const content = await handle.getFile();
 
-      return Bitstring.fromBytes(new Uint8Array(await content.arrayBuffer()));
+      const buffer =
+        names[0] === $.#MEMORY_NAME
+          ? await $.#readDroppedFile(content)
+          : await content.arrayBuffer();
+
+      return Bitstring.fromBytes(new Uint8Array(buffer));
     });
   }
 
@@ -155,6 +164,20 @@ export default class FileSystem {
 
       return Type.charlist(ERTS.workingDirectory);
     });
+  }
+
+  // Throws "enoent" for a dropped file that was deleted. Firefox still gives a File for it, with the size
+  // and time from the drop, and only reading it fails, so this reads the first byte. A file that was
+  // empty has no byte to read, so in Firefox it's still there after it was deleted.
+  static async #checkDroppedFile(file) {
+    try {
+      await $.#readDroppedFile(file.slice(0, 1));
+    } catch (error) {
+      // A file that can't be read for another reason, like its permissions, is there.
+      if (!(error instanceof DOMException)) {
+        throw error;
+      }
+    }
   }
 
   static async #attempt(operation) {
@@ -366,6 +389,18 @@ export default class FileSystem {
     const content = $.#memoryHandle(new Map([["drops", $.#dropsHandle()]]));
 
     return $.#memoryHandle(new Map([[$.#MEMORY_NAME, content]]));
+  }
+
+  // Gives the content of a dropped file, or of a part of it.
+  static async #readDroppedFile(blob) {
+    try {
+      return await blob.arrayBuffer();
+    } catch (error) {
+      // The file was deleted: Firefox gives an AbortError, and Chrome a NotFoundError.
+      throw ["AbortError", "NotFoundError"].includes(error.name)
+        ? $.#error("enoent")
+        : error;
+    }
   }
 
   static async #rootHandle() {
