@@ -8634,11 +8634,24 @@ const Erlang = {
     const systemMicroseconds =
       Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
 
+    // With the worker pool on, each thread only gives values that leave its own slot when divided by the
+    // number of slots, so that no two threads give the same one.
+    const threads = ERTS.threads;
+    const step = threads === null ? 1n : BigInt(threads.SLOT_COUNT);
+    const slot = threads === null ? 0n : BigInt(threads.ownSlot);
+
+    const inStep = (value) => value - (value % step) + slot;
+
+    let microseconds = inStep(systemMicroseconds);
+
     // Each value must be above the one before, also when the clock stands still or goes back.
-    const microseconds =
-      systemMicroseconds > ERTS.lastNowMicroseconds
-        ? systemMicroseconds
-        : ERTS.lastNowMicroseconds + 1n;
+    if (microseconds <= ERTS.lastNowMicroseconds) {
+      microseconds = inStep(ERTS.lastNowMicroseconds);
+
+      if (microseconds <= ERTS.lastNowMicroseconds) {
+        microseconds += step;
+      }
+    }
 
     ERTS.lastNowMicroseconds = microseconds;
 
@@ -10281,7 +10294,11 @@ const Erlang = {
 
   // Start unique_integer/0
   "unique_integer/0": () => {
-    return Type.integer(ERTS.uniqueIntegerSequence.next());
+    return Type.integer(
+      ERTS.threads === null
+        ? ERTS.uniqueIntegerSequence.next()
+        : ERTS.threads.uniqueInteger(),
+    );
   },
   // End unique_integer/0
   // Deps: []

@@ -21,6 +21,7 @@ defineRuntimeGlobals();
 
 describe("Threads", () => {
   const originalHandlers = Threads.handlers;
+  const originalLastNowMicroseconds = ERTS.lastNowMicroseconds;
   const originalScheduler = ERTS.scheduler;
 
   // What the handlers were given, oldest first, each as [slot, peerSlot, name of the body].
@@ -68,12 +69,13 @@ describe("Threads", () => {
       // Returns once the envelope has arrived, and was handled if it doesn't have to wait.
       send: async (
         body,
-        {clock = 0, entries = [], now = 0, spawns = []} = {},
+        {clock = 0, entries = [], lastNow, now = 0, spawns = []} = {},
       ) => {
         port2.postMessage({
           body: body,
           clock: clock,
           knows: {entries: entries, spawns: spawns},
+          lastNow: lastNow,
           now: now,
         });
 
@@ -121,6 +123,7 @@ describe("Threads", () => {
 
     Threads.handlers = {entry: handler, message: handler, spawn: handler};
 
+    ERTS.lastNowMicroseconds = 0n;
     ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
   });
@@ -136,6 +139,7 @@ describe("Threads", () => {
     Threads.beforePost = null;
     Threads.handlers = originalHandlers;
     ERTS.clockOffset = 0;
+    ERTS.lastNowMicroseconds = originalLastNowMicroseconds;
     ERTS.scheduler = originalScheduler;
     ERTS.threads = null;
   });
@@ -258,6 +262,19 @@ describe("Threads", () => {
         {body: message("a"), clock: 7, knows: knows, now: 230.5},
         {body: message("b"), clock: 7, knows: knows, now: 230.5},
       ]);
+    });
+
+    it("sends the last value of now/0 once there is one", async () => {
+      const peer = connectPeer(1);
+
+      Threads.post(1, message("a"));
+      Erlang["now/0"]();
+      Threads.post(1, message("b"));
+
+      const [envelope1, envelope2] = await peer.receive(2);
+
+      assert.notProperty(envelope1, "lastNow");
+      assert.strictEqual(envelope2.lastNow, ERTS.lastNowMicroseconds);
     });
 
     it("sends serialized terms that read back the same", async () => {
@@ -915,6 +932,17 @@ describe("Threads", () => {
       assert.strictEqual(ERTS.clockOffset, 30.5);
     });
 
+    it("moves the last value of now/0 up to the sender's, and never down", async () => {
+      const peer = connectPeer(1);
+
+      await peer.send(message("a"), {lastNow: 500n});
+      assert.strictEqual(ERTS.lastNowMicroseconds, 500n);
+
+      await peer.send(message("b"), {lastNow: 499n});
+      await peer.send(message("c"));
+      assert.strictEqual(ERTS.lastNowMicroseconds, 500n);
+    });
+
     it("doesn't move the monotonic time down when it goes on while an envelope is handled", async () => {
       const peer = connectPeer(1);
 
@@ -1041,6 +1069,53 @@ describe("Threads", () => {
       await peer.send(message("a"), {clock: 1e15});
 
       assert.strictEqual(Threads.tick(), 1e15 + 1);
+    });
+  });
+
+  describe("uniqueInteger()", () => {
+    it("is the clock and the thread's own slot", () => {
+      sinon.stub(performance, "now").returns(200);
+      Threads.ownSlot = 3;
+
+      assert.strictEqual(Threads.uniqueInteger(), 200_000n * 256n + 3n);
+      assert.strictEqual(Threads.uniqueInteger(), 200_001n * 256n + 3n);
+    });
+
+    it("differs between threads that haven't talked", () => {
+      sinon.stub(performance, "now").returns(200);
+
+      const integers = [0, 1, 255].flatMap((slot) => {
+        Threads.reset();
+        Threads.ownSlot = slot;
+
+        return [Threads.uniqueInteger(), Threads.uniqueInteger()];
+      });
+
+      assert.strictEqual(new Set(integers).size, 6);
+    });
+
+    it("is above every one that the sender of a message had made", async () => {
+      sinon.stub(performance, "now").returns(200);
+
+      // Plays the sender, whose slot is higher.
+      Threads.ownSlot = 255;
+      Threads.clock = 1e12;
+      const sent = Threads.uniqueInteger();
+      const clock = Threads.clock;
+      Threads.reset();
+
+      const peer = connectPeer(255);
+      assert.isBelow(Number(Threads.uniqueInteger()), Number(sent));
+
+      await peer.send(message("a"), {clock: clock});
+      assert.isTrue(Threads.uniqueInteger() > sent);
+    });
+
+    it("is exact past the safe integers", () => {
+      Threads.clock = 2 ** 50;
+      Threads.ownSlot = 1;
+
+      assert.strictEqual(Threads.uniqueInteger(), (2n ** 50n + 1n) * 256n + 1n);
     });
   });
 });

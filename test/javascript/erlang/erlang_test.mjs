@@ -60,6 +60,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -34039,6 +34040,61 @@ describe("Erlang", () => {
         assert.equal(toMicroseconds(now()), lastMicroseconds + 1n);
         assert.equal(toMicroseconds(now()), lastMicroseconds + 2n);
       });
+
+      describe("with the worker pool on", () => {
+        // A multiple of the number of slots.
+        const base = 256n * 6_700_000_000_000n;
+
+        beforeEach(() => {
+          ERTS.lastNowMicroseconds = 0n;
+          ERTS.threads = Threads;
+        });
+
+        afterEach(() => {
+          Threads.reset();
+          ERTS.threads = null;
+        });
+
+        it("returns the system time rounded down to a multiple of 256, plus the slot", () => {
+          setSystemTime((base + 200n) * 1_000n);
+          Threads.ownSlot = 3;
+
+          assert.equal(toMicroseconds(now()), base + 3n);
+        });
+
+        it("returns the next value of the slot when the clock stands still", () => {
+          setSystemTime((base + 200n) * 1_000n);
+          Threads.ownSlot = 3;
+          now();
+
+          assert.equal(toMicroseconds(now()), base + 256n + 3n);
+          assert.equal(toMicroseconds(now()), base + 512n + 3n);
+        });
+
+        it("returns the first value of the slot above the last one of another slot", () => {
+          setSystemTime(base * 1_000n);
+          Threads.ownSlot = 3;
+
+          ERTS.lastNowMicroseconds = base + 512n + 2n;
+          assert.equal(toMicroseconds(now()), base + 512n + 3n);
+
+          ERTS.lastNowMicroseconds = base + 768n + 4n;
+          assert.equal(toMicroseconds(now()), base + 1_024n + 3n);
+        });
+
+        it("returns different values in threads that haven't talked", () => {
+          setSystemTime(base * 1_000n);
+
+          const values = [0, 1, 255].flatMap((slot) => {
+            Threads.ownSlot = slot;
+            ERTS.lastNowMicroseconds = 0n;
+
+            return [now(), now(), now()].map(toMicroseconds);
+          });
+
+          assert.equal(new Set(values).size, 9);
+        });
+      });
     });
   });
 
@@ -43965,6 +44021,29 @@ describe("Erlang", () => {
       assert.isTrue(Type.isInteger(integer2));
 
       assert.isFalse(Interpreter.isEqual(integer1, integer2));
+    });
+
+    describe("client-only behaviour", () => {
+      afterEach(() => {
+        Threads.reset();
+        ERTS.threads = null;
+      });
+
+      it("counts up by one without the worker pool", () => {
+        const integer = unique_integer();
+
+        assert.strictEqual(unique_integer(), integer + 1);
+        assert.strictEqual(unique_integer(), integer + 2);
+      });
+
+      it("comes from the threads' clock with the worker pool on", () => {
+        ERTS.threads = Threads;
+        Threads.ownSlot = 3;
+        Threads.clock = 1e12;
+
+        assert.strictEqual(unique_integer(), (1e12 + 1) * 256 + 3);
+        assert.strictEqual(unique_integer(), (1e12 + 2) * 256 + 3);
+      });
     });
   });
 

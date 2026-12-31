@@ -52,7 +52,7 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
 | `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
 | `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
-| `:erlang.now/0` | Split like in `timestamp()`, with `us` = the last value + 1 when `os.system_time() div 1000` isn't above the last value, which `ERTS.lastNowMicroseconds` keeps for the whole page load |
+| `:erlang.now/0` | Split like in `timestamp()`, with `us` = the last value + 1 when `os.system_time() div 1000` isn't above the last value, which `ERTS.lastNowMicroseconds` keeps for the whole page load. With the worker pool on, `us` is rounded to a multiple of 256 plus the thread's slot |
 | `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |

@@ -182,8 +182,9 @@ export default class ERTS {
   // the difference between the two clocks it comes from changes a bit from one reading to the next.
   static keptTimeOffset = null;
 
-  // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
-  // whole page load.
+  // The last value :erlang.now/0 gave, in microseconds, or a higher one that another thread had used when
+  // it sent a message here (see erts/threads.mjs). Never reset, since its values are unique for the whole
+  // page load.
   static lastNowMicroseconds = 0n;
 
   // Ties what term_to_binary/2 writes with the local option to this page load, see
@@ -250,6 +251,8 @@ export default class ERTS {
   // bundle.
   static unicodeLiterals = null;
 
+  // The values of :erlang.unique_integer/0 in a build without the worker pool. With the pool they come
+  // from Threads.uniqueInteger().
   static uniqueIntegerSequence = new Sequence();
 
   // The RegexUnicode with the data of only the properties the app's fixed regexes use, set by a script

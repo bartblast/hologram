@@ -13,7 +13,7 @@ const CONFIRM_INTERVAL = 256;
 // the page stands in for it, so the page can have more than one slot, each with ports of its own. Two
 // slots of the page talk over their channel like any others.
 //
-// What goes over a channel is an envelope, {body, clock, knows, now}:
+// What goes over a channel is an envelope, {body, clock, knows, lastNow, now}:
 //
 // - body: a plain object with a type, whose handler is in Threads.handlers. Three types mean something
 //   here too: a "spawn" starts a process on the slot it's sent to, an "entry" is a change to the state the
@@ -23,6 +23,8 @@ const CONFIRM_INTERVAL = 256;
 //   [origin, count] pairs, with the own slot of the thread that made them, and the spawns are
 //   [pair, count] ones, with ProcessNumber.slotPair() of the spawner and the home. Only the counts that
 //   changed since the last envelope on the channel are there.
+// - lastNow: the highest value of :erlang.now/0 that the sender has used or got, in microseconds. Left out
+//   when there is none.
 // - now: the sender's monotonic time in milliseconds.
 //
 // A port keeps the order of two threads' messages, and knows keeps the order across three. An envelope
@@ -31,6 +33,9 @@ const CONFIRM_INTERVAL = 256;
 // of its target. The envelopes after it on the channel wait as well, and the other channels go on. What an
 // envelope waits for was always sent before it, so channels can't wait for each other in a circle.
 export default class Threads {
+  // How many slots there can be, the page's included.
+  static SLOT_COUNT = 256;
+
   // Called before a body is posted or an entry is made, and can post entries itself, which then come
   // first. Null when nothing has to come first. See SharedState.
   static beforePost = null;
@@ -212,6 +217,13 @@ export default class Threads {
     return $.clock;
   }
 
+  // Returns the next value for :erlang.unique_integer/0, a BigInt. No other thread can make the same one,
+  // since it has the thread's slot in it, and it's above every one that this thread, or the sender of
+  // anything that arrived here, had made.
+  static uniqueInteger() {
+    return BigInt($.tick()) * BigInt($.SLOT_COUNT) + BigInt($.ownSlot);
+  }
+
   // Whether everything that the envelope's sender had seen before it has arrived.
   static #canHandle({slot}, {body, knows}) {
     return (
@@ -247,12 +259,16 @@ export default class Threads {
     );
   }
 
-  static #handle(channel, {body, clock, knows, now}) {
+  static #handle(channel, {body, clock, knows, lastNow = 0n, now}) {
     $.clock = Math.max($.clock, clock);
 
     // The monotonic time must not go back from a message's sender to its receiver. The time is read once,
     // since the offset could go down if it moved on between two reads.
     ERTS.clockOffset += Math.max(now - $.#monotonicTime(), 0);
+
+    if (lastNow > ERTS.lastNowMicroseconds) {
+      ERTS.lastNowMicroseconds = lastNow;
+    }
 
     knows.spawns.forEach(([pair, count]) => $.#setSpawnCount(pair, count));
 
@@ -363,6 +379,9 @@ export default class Threads {
           $.#spawnCounts.get(pair),
         ]),
       },
+      ...(ERTS.lastNowMicroseconds > 0n && {
+        lastNow: ERTS.lastNowMicroseconds,
+      }),
       now: $.#monotonicTime(),
     });
 
