@@ -3,14 +3,17 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
   sinon,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_List from "../../../../assets/js/elixir/inspect/list.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
+import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -142,6 +145,66 @@ describe("Elixir_Inspect_List", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.List.inspect/2", args),
       );
+    });
+
+    it("raises FunctionClauseError for a term of another type", () => {
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        const args = [term, Type.integer(4096)];
+
+        assertTermRefused(
+          "Inspect.List",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "List.ascii_printable?/2",
+              args,
+            ),
+            frames: [
+              ["List", "ascii_printable?", args],
+              ["Inspect.List", "inspect", 2],
+            ],
+          },
+        );
+      }
+    });
+
+    it("raises FunctionClauseError for a term of another type when charlists aren't inferred", () => {
+      const opts = inspectOptsFixture({charlists: Type.atom("as_lists")});
+
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        const args = [
+          Type.bitstring("["),
+          term,
+          Type.bitstring("]"),
+          opts,
+          Interpreter.buildFunctionCapture(
+            Type.alias("Inspect.Algebra"),
+            Type.atom("to_doc_with_opts"),
+            2,
+          ),
+          Type.keywordList([[Type.atom("separator"), Type.bitstring(",")]]),
+        ];
+
+        assertTermRefused("Inspect.List", inspect, [term, opts], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.container_doc_with_opts/6",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "container_doc_with_opts", args],
+            ["my_module", "my_fun", 1],
+          ],
+        });
+      }
     });
   });
 });
