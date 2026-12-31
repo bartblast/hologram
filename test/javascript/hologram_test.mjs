@@ -425,6 +425,7 @@ describe("Hologram", () => {
       LiveReload.requestedPageDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
+      ERTS.pageOrigin = null;
       ERTS.workerPool = null;
       ScriptRegistry.failureHandler = null;
       ScriptRegistry.loadHandler = null;
@@ -637,6 +638,25 @@ describe("Hologram", () => {
       PageCode.defineLoadedScripts();
 
       assert.deepStrictEqual(addScript.args, [[documentScript], [laterScript]]);
+    });
+
+    it("gives the processes started outside others the page whose components the registry holds, and its user", async () => {
+      const originalComponentsEpoch = PageEpochs.componentsEpoch;
+      await startFreshDocument("with-page-origin");
+
+      try {
+        // As while a history restore waits for its page's code.
+        PageEpochs.componentsEpoch = 3;
+        PageEpochs.registryEpoch = 4;
+        sandbox.stub(PageUser, "actorKeyChanges").returns(2);
+
+        assert.deepStrictEqual(ERTS.pageOrigin(), {
+          epoch: 3,
+          actorKeyChanges: 2,
+        });
+      } finally {
+        PageEpochs.componentsEpoch = originalComponentsEpoch;
+      }
     });
 
     it("sets no load handler without a pool of workers", async () => {

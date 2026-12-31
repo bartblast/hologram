@@ -117,8 +117,13 @@ export default class Hologram {
     });
   }
 
+  // Gives the code outside the page's runtime what it reaches the runtime through.
   static #exposeGlobals() {
     console.inspect = (term) => console.log(Interpreter.inspect(term));
+
+    // The page whose components the registry holds, since they are what is rendered and what gets
+    // initialized outside the processes.
+    ERTS.pageOrigin = () => PageUser.originOf(PageEpochs.componentsEpoch);
 
     ActionScheduler.takeOverShim();
     globalThis.Hologram.dispatchAction = ActionScheduler.dispatch;

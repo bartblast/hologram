@@ -50,6 +50,10 @@ import Mailbox from "./mailbox.mjs";
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
 //   of a process that has ended.
+// - origin: the page and the user it works for, inherited from the process that spawned it, as
+//   {epoch, actorKeyChanges} (see PageUser.originOf()), which is never changed. Null for a process that
+//   works for no page. For the root process it's undefined, but while it runs a callback JavaScript
+//   calls (see Scheduler.withOrigin()).
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs and once
 //   it has ended. The root process's is here only while another process is switched in, since it's the
 //   one installed outside the scheduler loop.
@@ -89,6 +93,7 @@ export default class Process {
     this.timers = null;
     this.registeredName = null;
     this.groupLeader = null;
+    this.origin = null;
     this.frames = [];
     this.dictionary = null;
     this.handler = null;

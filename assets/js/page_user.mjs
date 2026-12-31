@@ -110,6 +110,12 @@ export default class PageUser {
     );
   }
 
+  // The origin of a process that works for the page of the given epoch (see erts/process.mjs): the page,
+  // and the user as of now. Plain data, so that it can be posted to a worker.
+  static originOf(epoch) {
+    return {epoch: epoch, actorKeyChanges: $.actorKeyChanges()};
+  }
+
   // Records whether the user changed between the count a mount counts from (see changesBeforeMount)
   // and now, when the mount has taken in its data (see #mountedChange).
   static noteMount(epoch, changesBefore) {

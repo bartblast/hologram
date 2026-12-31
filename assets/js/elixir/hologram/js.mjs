@@ -254,7 +254,15 @@ function unboxCut(term, results, walk) {
 // Unboxing the result is code of the runtime, and the few steps of it that run the app's JS give a
 // boxed error, which is never marked. The report of an error is built before it leaves, as the JS gets
 // the original of a JS error, which no catcher above can settle.
+//
+// The function works for the page and the user that the code that made it works for, whenever JS calls
+// it. So a listener added on one page doesn't act on the next one.
 function unboxFun(term, callerModule) {
+  const origin = ERTS.scheduler?.originForSpawn() ?? null;
+
+  const callFun = (boxedArgs) =>
+    Interpreter.callAnonymousFunction(term, boxedArgs);
+
   return (...jsArgs) => {
     try {
       return HologramBoxedError.withReport(() => {
@@ -263,7 +271,10 @@ function unboxFun(term, callerModule) {
         return JsError.runRuntime(() => {
           const result = Interpreter.withNoWaitPlace(
             () => "a callback JavaScript calls",
-            () => Interpreter.callAnonymousFunction(term, boxedArgs),
+            () =>
+              ERTS.scheduler === null
+                ? callFun(boxedArgs)
+                : ERTS.scheduler.withOrigin(origin, () => callFun(boxedArgs)),
           );
 
           return unbox(result, callerModule);

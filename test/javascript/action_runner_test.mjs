@@ -40,6 +40,7 @@ import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
@@ -997,6 +998,22 @@ describe("ActionRunner", () => {
               assert.isNull(Batches.current());
               assert.isFalse(Overlay.names("MyApp.Task", "a1"));
               sinon.assert.notCalled(renderStub);
+            });
+
+            it("works for the action's page and the user of now", () => {
+              sinon.stub(PageUser, "actorKeyChanges").returns(5);
+              let origin = null;
+
+              actionFuns.a = build(() => {
+                origin = Scheduler.current().origin;
+
+                return result();
+              });
+
+              // An action the page's own scripts dispatched can have an older count.
+              ActionRunner.execute(actionNamed("a", cid1), 7, 4);
+
+              assert.deepStrictEqual(origin, {epoch: 7, actorKeyChanges: 5});
             });
 
             it("has a PID of its own on each run", () => {

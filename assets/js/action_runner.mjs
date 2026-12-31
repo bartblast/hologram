@@ -118,6 +118,7 @@ export default class ActionRunner {
         args,
         context,
         batch,
+        epoch,
       );
     } catch (error) {
       // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is
@@ -523,7 +524,10 @@ export default class ActionRunner {
   // the action waits. The batch is in the slot whenever the process runs, and out of it while the
   // process waits, since other actions can run in full before it goes on. The end needs no slot: the
   // action names its batch then.
-  static #callAction(componentModule, args, context, batch) {
+  //
+  // The process works for the action's page and the user of now, which run() has just checked the
+  // action is for. The count the action was stamped with can be an older one (see PageUser.isCurrent).
+  static #callAction(componentModule, args, context, batch, epoch) {
     // TODO: in #2305, remove this branch and give the unit tests that need it a scheduler.
     if (ERTS.scheduler === null) {
       return Interpreter.callNamedFunction(
@@ -542,6 +546,7 @@ export default class ActionRunner {
     );
 
     return ERTS.scheduler.start(actionFun, args, {
+      origin: PageUser.originOf(epoch),
       switchIn: () => Hologram.dataLayer?.resumeBatch(batch),
       switchOut: () => Hologram.dataLayer?.suspendBatch(),
     });
