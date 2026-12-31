@@ -22,8 +22,10 @@ on:
 # - `MIX_OS_CONCURRENCY_LOCK` set to 0 turns off the lock Mix takes so that commands running at
 #   the same time don't write to the same deps and build folders. The lock has a bug: a command
 #   that gets the same port as the lock's last holder waits for itself forever, which hangs the
-#   job. Turning it off is safe, because no job runs Mix commands at the same time. A step that
-#   does must set the variable to 1 in its own `env`.
+#   job. Turning it off is safe, because only lib_compile_task_tests runs Mix commands at the same
+#   time, and they don't write to the same folders: each has a build folder of its own, and the
+#   deps are compiled before they start. A step whose commands share a folder must set the
+#   variable to 1 in its own `env`.
 #   TODO: remove `MIX_OS_CONCURRENCY_LOCK` when every Elixir version in the matrix is 1.21 or
 #   newer, since 1.21 fixes the bug.
 env:
@@ -294,38 +296,30 @@ jobs:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
     timeout-minutes: 35
-    name: Lib Compile Task Tests (${{ matrix.part }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
+    name: Lib Compile Task Tests (part ${{ matrix.part }} of ${{ matrix.parts }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}
     strategy:
       fail-fast: false
       # Mix.Tasks.Compile.HologramTest (tagged :compile_task) is most of the lib suite's serial
-      # phase, so it runs in a job of its own on every tier, alongside the rest of the suite. The
-      # split is by tag rather than with --partitions, which sorts the test files and deals them
-      # out in turn: the module's job would then also get every Nth other file.
+      # phase, so it runs in jobs of its own on every tier, alongside the rest of the suite.
       #
-      # --partitions deals out whole files, so it can't split the module itself. Every tier
-      # splits it by tag instead, into the kept compile state tests (tagged :kept_compile_state)
-      # with the data layer tests (tagged :data_layer), and the rest. Each part pays for
-      # its own setup_all compile. In the one CI run measured, a part took 11 to 23 minutes:
-      # the kept compile state and data layer tests 11 to 18, with Windows the slowest tier, and
-      # the other tests 16 to 23, with Ubuntu on Elixir 1.20.5 and OTP 28.5 the slowest.
+      # .github/scripts/compile_task_tests.sh deals the module's tests out in turn, by their order
+      # in the file, and runs two processes side by side in each job, since the tests are serial
+      # and one process leaves most of the runner's cores idle. The split is by line because
+      # --partitions deals out whole files, and because it needs no upkeep: a new test lands in a
+      # share by itself, and the shares stay about even, which tags on describes can't give, since
+      # one describe holds about half of the tests. Each process pays for its own setup_all
+      # compile.
       #
-      # A part's time follows the number of full builds its tests make, not the number of tests.
-      # When a part becomes much slower than the other jobs of a run, first look for tests that
-      # make a full build they don't need, and for modules the tests don't need that the module's
-      # @ignored_modules could leave out. A test on the fake app starts from
-      # restore_initial_build/1 when it can.
-      # Only then add a part, since every job takes a slot of the 40-job limit: tag another big
-      # describe (for example "incremental builds after source edits") and run it as a third part
-      # on that tier. The other tests part is the one that grows.
+      # A job's time follows the number of full builds its tests make, not the number of tests.
+      # When the jobs grow much slower than the other jobs of a run, first look for tests that make
+      # a full build they don't need, and for modules and libraries the tests don't need that the
+      # module's @ignored_modules and @ignored_apps could leave out. A test on the fake app starts
+      # from restore_initial_build/1 when it can.
+      # Only then add a part to the slow tier, since every job takes a slot of the 40-job limit:
+      # raise parts in every entry of the tier and add an entry for the new part.
       #
-      # Every tier must list both parts: a missing one runs its tests in no job and nothing
-      # fails. The other tests part excludes the tags of the first part, so a new describe lands
-      # there. A tag has to be in both filters: a test whose tag is only in the exclude runs in
-      # no job, and one whose tag is only in the --only filter runs in both.
-      #
-      # The module's file is named in the test step rather than selected with
-      # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
-      # before it excludes the tests in them.
+      # Every tier must list each part from 1 to its parts value, which has to be the same in all
+      # its entries: otherwise some tests run in no job and nothing fails.
       #
       # The tiers, not the partitions, must stay in sync with the lib_tests matrix. See the
       # notes on the bounds there.
@@ -334,43 +328,43 @@ jobs:
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
-            part: kept compile state and data layer
-            filter: "--only kept_compile_state --only data_layer"
+            part: 1
+            parts: 2
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
-            part: other tests
-            filter: "--exclude kept_compile_state --exclude data_layer"
+            part: 2
+            parts: 2
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
-            part: kept compile state and data layer
-            filter: "--only kept_compile_state --only data_layer"
+            part: 1
+            parts: 2
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
-            part: other tests
-            filter: "--exclude kept_compile_state --exclude data_layer"
+            part: 2
+            parts: 2
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
-            part: kept compile state and data layer
-            filter: "--only kept_compile_state --only data_layer"
+            part: 1
+            parts: 2
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
-            part: other tests
-            filter: "--exclude kept_compile_state --exclude data_layer"
+            part: 2
+            parts: 2
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
-            part: kept compile state and data layer
-            filter: "--only kept_compile_state --only data_layer"
+            part: 1
+            parts: 2
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
-            part: other tests
-            filter: "--exclude kept_compile_state --exclude data_layer"
+            part: 2
+            parts: 2
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -433,10 +427,13 @@ jobs:
 
       # Step: Execute lib compile task tests. The module holds no database test, and
       # --exclude database tells the suite's test helper not to boot the database, so this job
-      # needs no server.
+      # needs no server. The script names the module's file rather than selecting it with
+      # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
+      # before it excludes the tests in them.
       - name: Run lib compile task tests
         timeout-minutes: 30
-        run: mix test --warnings-as-errors --exclude database ${{ matrix.filter }} test/elixir/mix/tasks/compile/hologram_test.exs
+        shell: bash
+        run: bash .github/scripts/compile_task_tests.sh ${{ matrix.part }} ${{ matrix.parts }}
 
   lib_database_tests:
     runs-on: ${{ matrix.os }}

@@ -95,19 +95,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Reflection.Module7, as: ReflectionModule7
   alias Hologram.Test.IncrementalBuild
 
-  # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
-  # across two jobs on every tier (see lib_compile_task_tests in .github/workflows/ci.yml).
+  # The module is most of the lib suite's serial phase, so CI runs it in jobs of its own, which deal
+  # its tests out by line (see lib_compile_task_tests in .github/workflows/ci.yml).
   @moduletag :compile_task
 
   @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
 
+  # Two processes can run the module's tests at the same time in one checkout, each with a run number
+  # of its own (see .github/scripts/compile_task_tests.sh).
   @test_dir Path.join([
               Reflection.tmp_dir(),
               "tests",
               "mix",
               "tasks",
               "compile.hologram",
-              "run_1"
+              "run_#{System.get_env("COMPILE_TASK_TEST_RUN", "1")}"
             ])
 
   @build_dir Path.join(@test_dir, "build")
@@ -3412,6 +3414,34 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert MapSet.difference(macro_fields, fixture_fields) == MapSet.new()
   end
 
+  # The script finds the tests by this pattern. It would run a test the pattern misses in every
+  # process, and in none the test before a line that matches but starts no test.
+  test "the pattern in compile_task_tests.sh finds the line of every test and no other line" do
+    script =
+      Reflection.root_dir()
+      |> Path.join(".github/scripts/compile_task_tests.sh")
+      |> File.read!()
+
+    [_match, pattern] = Regex.run(~r/^test_pattern='(.+)'$/m, script)
+    regex = Regex.compile!(pattern)
+
+    numbered_lines =
+      __ENV__.file
+      |> File.stream!()
+      |> Enum.with_index(1)
+
+    matched_lines = for {line, number} <- numbered_lines, line =~ regex, do: number
+
+    # The tests a loop defines share a line.
+    test_lines =
+      __MODULE__.__ex_unit__().tests
+      |> Enum.map(& &1.tags.line)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    assert matched_lines == test_lines
+  end
+
   # The one test that leaves nothing of the test project out (see @kept_fixtures).
   @tag timeout: 600_000
   test "builds every page and every struct type of the whole test project", %{opts: opts} do
@@ -4148,10 +4178,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "data layer" do
-    # CI runs these tests in a job apart from most of the module's other tests (see
-    # lib_compile_task_tests in .github/workflows/ci.yml).
-    @describetag :data_layer
-
     test "an edit of a module no page reaches writes neither data layer dump", %{opts: opts} do
       run(opts)
       fake_edit(@unreached_module)
@@ -5988,10 +6014,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
-    # CI runs these tests in a job apart from most of the module's other tests (see
-    # lib_compile_task_tests in .github/workflows/ci.yml).
-    @describetag :kept_compile_state
-
     setup do
       # Reset on the way out too: a test here can leave faked entries in the cache that nothing
       # rereads, such as a library module's, which no compile checks against its beam.
@@ -6417,7 +6439,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
     end
 
-    @tag :skip_on_windows
     test "a run with nothing changed reads only the BEAM files whose stamp isn't kept", %{
       opts: opts
     } do
@@ -6436,7 +6457,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({CompiledErlang, :read_beam, 2}, fn -> run(opts) end) ==
                num_not_kept
 
-      assert num_not_kept < map_size(infos)
+      # Windows keeps no stamps.
+      if not match?({:win32, _name}, :os.type()) do
+        assert num_not_kept < map_size(infos)
+      end
     end
 
     test "a run into an empty build dir holds only the reached modules in the graph", %{
