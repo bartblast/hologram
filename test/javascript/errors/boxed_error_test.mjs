@@ -13,11 +13,14 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import JsError from "../../../assets/js/errors/js_error.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -1483,6 +1486,213 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("cause", () => {
+    const original = new TypeError("offline");
+
+    const jsErrorStruct = (value) =>
+      Type.struct("Hologram.JSError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("message"), Type.bitstring("offline")],
+        [Type.atom("name"), Type.bitstring("TypeError")],
+        [Type.atom("value"), value],
+      ]);
+
+    const nativeValue = (type, value) =>
+      Type.struct("Hologram.JS.NativeValue", [
+        [Type.atom("type"), Type.atom(type)],
+        [Type.atom("value"), value],
+      ]);
+
+    // The struct wrap() makes for the thrown value.
+    const structFor = (thrown) =>
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      JsError.wrap(thrown).value;
+
+    const assertCause = (error) => {
+      assert.deepStrictEqual(Object.getOwnPropertyDescriptor(error, "cause"), {
+        value: original,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+
+      assert.strictEqual(error.cause, original);
+
+      const names = Object.getOwnPropertyNames(error);
+      assert.deepStrictEqual(names.slice(-2), ["message", "cause"]);
+
+      // ChromeDriver reads the message from this preview.
+      assert.include(previewedProperties(error), "message");
+    };
+
+    afterEach(() => {
+      HologramBoxedError.deferring = false;
+      sinon.restore();
+    });
+
+    it("is the thrown JS error, defined after the message", () => {
+      assertCause(new HologramBoxedError(structFor(original)));
+    });
+
+    it("is there when the message is read from an error with no report yet", () => {
+      const error = JsError.wrap(original);
+
+      assert.isFalse(Object.hasOwn(error, "cause"));
+      assert.include(error.message, "offline");
+      assertCause(error);
+    });
+
+    it("stays after the message when rederived", () => {
+      const error = new HologramBoxedError(structFor(original));
+      error.rederive();
+
+      assertCause(error);
+    });
+
+    it("stays after the message when rederived with the flag on, then settled", () => {
+      const error = new HologramBoxedError(structFor(original));
+
+      HologramBoxedError.deferring = true;
+      error.rederive();
+      assert.isFalse(Object.hasOwn(error, "message"));
+
+      HologramBoxedError.settle(error, false);
+
+      assertCause(error);
+    });
+
+    it("follows the value when rederived", () => {
+      const error = new HologramBoxedError(structFor(original));
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      error.value = Type.errorStruct("MyType", "my message");
+      error.rederive();
+
+      assert.isFalse(Object.hasOwn(error, "cause"));
+    });
+
+    it("is there when the error is in its raw form", () => {
+      sinon.stub(Interpreter, "blameError").throws(new TypeError("my fault"));
+
+      const error = new HologramBoxedError(structFor(original));
+
+      assert.include(error.message, "message derivation failed: my fault");
+      assertCause(error);
+    });
+
+    it("survives a reraise", () => {
+      const reraise = () =>
+        Erlang["raise/3"](
+          Type.atom("error"),
+          structFor(original),
+          Type.list([
+            Type.tuple([
+              Type.alias("MyModule"),
+              Type.atom("my_fun"),
+              Type.integer(1),
+              Type.list(),
+            ]),
+          ]),
+        );
+
+      let reraised;
+
+      try {
+        reraise();
+      } catch (error) {
+        reraised = error;
+      }
+
+      assert.include(reraised.message, "MyModule.my_fun/1");
+      assertCause(reraised);
+    });
+
+    it("survives an update of the struct", () => {
+      const struct = Erlang_Maps["put/3"](
+        Type.atom("message"),
+        Type.bitstring("my message"),
+        structFor(original),
+      );
+
+      const error = new HologramBoxedError(struct);
+
+      assert.include(error.message, "my message");
+      assertCause(error);
+    });
+
+    it("is there for a thrown object that isn't an instance of Error", () => {
+      class MyThrown {}
+      const thrown = new MyThrown();
+
+      const error = new HologramBoxedError(structFor(thrown));
+
+      assert.strictEqual(error.cause, thrown);
+    });
+
+    describe("isn't there", () => {
+      const ref = () => ERTS.registerNativeObject(original);
+
+      const cases = [
+        ["a thrown string", () => structFor("my text")],
+        ["a thrown undefined", () => structFor(undefined)],
+        ["a thrown plain object", () => structFor({a: 1})],
+        ["a thrown function", () => structFor(() => 1)],
+        ["another exception", () => Type.errorStruct("MyType", "my message")],
+        [
+          "another exception with a native value",
+          () =>
+            Type.struct("MyType", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("message"), Type.bitstring("my message")],
+              [Type.atom("value"), nativeValue("object", ref())],
+            ]),
+        ],
+        ["a raw reason", () => Type.atom("badarg")],
+        [
+          "an object that isn't in the registry",
+          () => jsErrorStruct(nativeValue("object", ERTS.uniqueReference())),
+        ],
+        [
+          "a native value that holds no reference",
+          () => jsErrorStruct(nativeValue("object", Type.nil())),
+        ],
+        [
+          "a native value with no fields",
+          () => jsErrorStruct(Type.struct("Hologram.JS.NativeValue", [])),
+        ],
+        [
+          "a struct with no value field",
+          () =>
+            Type.struct("Hologram.JSError", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("message"), Type.bitstring("my message")],
+            ]),
+        ],
+      ];
+
+      for (const [name, buildValue] of cases) {
+        it(`for ${name}`, () => {
+          const error = new HologramBoxedError(buildValue());
+
+          assert.isTrue(Object.hasOwn(error, "message"));
+          assert.isFalse("cause" in error);
+        });
+      }
+
+      for (const kind of ["throw", "exit"]) {
+        it(`for the ${kind} kind`, () => {
+          const error = new HologramBoxedError(
+            structFor(original),
+            Type.atom(kind),
+          );
+
+          assert.isTrue(Object.hasOwn(error, "message"));
+          assert.isFalse("cause" in error);
+        });
+      }
+    });
+  });
+
   describe("deferring", () => {
     const badarg = Type.atom("badarg");
     const errorKind = Type.atom("error");
@@ -1848,6 +2058,35 @@ describe("HologramBoxedError", () => {
         );
 
         assert.strictEqual(thrown, fault);
+        assert.isTrue(HologramBoxedError.deferring);
+      });
+
+      it("builds the report of an error that leaves it when the flag was off", () => {
+        HologramBoxedError.deferring = false;
+        const error = HologramBoxedError.underived(struct);
+
+        const thrown = thrownBy(() =>
+          HologramBoxedError.withoutDeferring(() => {
+            throw error;
+          }),
+        );
+
+        assert.strictEqual(thrown, error);
+        assert.isTrue(Object.hasOwn(error, "message"));
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+
+      it("leaves the report of an error to the catcher when the flag was on", () => {
+        const error = HologramBoxedError.underived(struct);
+
+        const thrown = thrownBy(() =>
+          HologramBoxedError.withoutDeferring(() => {
+            throw error;
+          }),
+        );
+
+        assert.strictEqual(thrown, error);
+        assert.isFalse(Object.hasOwn(error, "message"));
         assert.isTrue(HologramBoxedError.deferring);
       });
 

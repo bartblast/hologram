@@ -2,6 +2,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import CallStack from "../erts/call_stack.mjs";
+import ERTS from "../erts.mjs";
 import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessExit from "./process_exit.mjs";
@@ -34,6 +35,8 @@ const derivations = new WeakMap();
 //   * type and text - the two parts message is composed of: what was raised (the exception module,
 //     or the kind for a throw or an exit) and what it says about itself
 //   * message - the report a browser prints when the error goes uncaught
+//   * cause - the JS error a Hologram.JSError was made from, which a browser prints after the report,
+//     with its own stack. It's set along with the message, and other errors don't have it
 //
 // A throw or an exit has no struct and no blamedStruct.
 //
@@ -241,13 +244,16 @@ export default class HologramBoxedError extends Error {
   }
 
   // Calls the function with the deferring flag off, for code that can let an error out to the
-  // browser under an active catcher, like a DOM event listener. Returns the function's result.
+  // browser under an active catcher, like a DOM event listener. Returns the function's result. An
+  // error made with underived() can leave the function without its report, so it's settled here.
   static withoutDeferring(fn) {
     const previous = $.deferring;
     $.deferring = false;
 
     try {
       return fn();
+    } catch (error) {
+      throw $.settle(error, previous);
     } finally {
       $.deferring = previous;
     }
@@ -316,12 +322,25 @@ export default class HologramBoxedError extends Error {
   }
 
   // Works out all the parts, then sets the message to the report and returns it. The parts come
-  // first, because #report() replaces what a part raises with a shorter message.
+  // first, because #report() replaces what a part raises with a shorter message. The cause is defined
+  // after the message, also when the report is built again (see the end of the file).
   #buildReport() {
+    delete this.cause;
+
     this.#part("text");
     this.#part("type");
 
     this.message = this.#guardDerivation(() => $.#report(this));
+
+    const original = this.#originalError();
+
+    if (original !== null) {
+      Object.defineProperty(this, "cause", {
+        value: original,
+        writable: true,
+        configurable: true,
+      });
+    }
 
     return this.message;
   }
@@ -353,6 +372,36 @@ export default class HologramBoxedError extends Error {
       $.#isDeriving = wasDeriving;
       $.isRawForm = wasRawForm;
     }
+  }
+
+  // Returns the JS object that a Hologram.JSError was made from, or null for any other error. It's found
+  // through the struct, so an error that raises the struct again has it too. It's also null for a thrown
+  // value that isn't an object, which the message shows already, and for a struct that came from a web
+  // worker, as the object is there.
+  #originalError() {
+    if (
+      !HologramBoxedError.isError(this) ||
+      !Type.isStruct(this.value, "Hologram.JSError")
+    ) {
+      return null;
+    }
+
+    const nativeValue = Type.mapGet(this.value, Type.atom("value"));
+
+    if (
+      nativeValue === undefined ||
+      !Type.isNativeValueStruct(nativeValue) ||
+      Type.mapGet(nativeValue, Type.atom("type")) !== Type.atom("object")
+    ) {
+      return null;
+    }
+
+    const ref = Type.mapGet(nativeValue, Type.atom("value"));
+
+    // App code can build the struct itself, with anything in it.
+    return ref !== undefined && Type.isReference(ref)
+      ? ERTS.nativeObjectRegistry.get(ref)
+      : null;
   }
 
   // Returns the given part, working it out first, along with the parts before it, unless it's there
@@ -741,9 +790,10 @@ export default class HologramBoxedError extends Error {
 }
 
 // ChromeDriver takes the text of an uncaught error from a preview of its first five own properties,
-// which are stack, kind, value, stacktrace and message, as the message is defined last. With one more
-// before it, the text is empty in the browser's log, so the name isn't an own property. Private fields
-// count too, and come first, so the class has none. Private methods don't count.
+// which are stack, kind, value, stacktrace and message. With one more before the message, the text is
+// empty in the browser's log, so the name isn't an own property, and the cause is defined after the
+// message. Private fields count too, and come first, so the class has none. Private methods don't
+// count.
 Object.defineProperty(HologramBoxedError.prototype, "name", {
   value: "HologramBoxedError",
   writable: true,
