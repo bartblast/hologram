@@ -7119,10 +7119,19 @@ describe("Scheduler", () => {
 
         Scheduler.run();
         Scheduler.startTimer(ref, receiving.pid, a, 100);
+
+        // Each reading of the clock takes a while, so with one reading per timer the receive would
+        // have less time left than the message, also once rounded up to whole milliseconds.
+        const fakeNow = performance.now;
+        let elapsed = 0;
+        performance.now = () => fakeNow.call(performance) + (elapsed += 0.7);
+
         Scheduler.suspend(root, receiving);
         Scheduler.unsuspend(root, receiving);
+        performance.now = () => fakeNow.call(performance) + elapsed;
 
         clock.tick(101);
+        performance.now = fakeNow;
         Scheduler.run();
         assert.strictEqual(receiving.result, a);
       });
