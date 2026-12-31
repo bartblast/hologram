@@ -177,10 +177,9 @@ export default class ErrorCode {
     }
 
     if (functionArityStr === "message/1" && Type.isException(args[0])) {
-      return (
-        (moduleExName === "Elixir.Exception" ? $.#ownMessage(args[0]) : null) ??
-        Bitstring.fromText(HologramBoxedError.rawMessage(args[0]))
-      );
+      return moduleExName === "Elixir.Exception"
+        ? $.#exceptionMessage(args[0])
+        : Bitstring.fromText(HologramBoxedError.rawMessage(args[0]));
     }
 
     throw new HologramRuntimeError(
@@ -233,6 +232,36 @@ export default class ErrorCode {
     return stub;
   }
 
+  // What the stub of Exception.message/1 gives: the message that the exception's own module builds, or
+  // the raw message when its message/1 isn't on the page or fails. The raw message names the failure,
+  // which is anything thrown or a result that isn't a string.
+  static #exceptionMessage(struct) {
+    const alias = Type.mapGet(struct, Type.atom("__struct__"));
+    const moduleProxy = Interpreter.moduleProxy(alias);
+    let failure = null;
+
+    if (
+      moduleProxy !== undefined &&
+      Object.hasOwn(moduleProxy, "message/1") &&
+      !$.#stubs.has(moduleProxy["message/1"])
+    ) {
+      try {
+        const message = moduleProxy["message/1"](struct);
+
+        if (Type.isBinary(message)) return message;
+
+        failure = {returned: message};
+      } catch (error) {
+        // Nothing may go on after an exit signal that ended the process.
+        if (ProcessExit.is(error)) throw error;
+
+        failure = {error};
+      }
+    }
+
+    return Bitstring.fromText(HologramBoxedError.rawMessage(struct, failure));
+  }
+
   // Loads the script with a blocking request and runs it. An answer that isn't the script, like an
   // HTML page after a deploy, leaves the slot empty, as a failed request does. So does an error raised
   // before the boot data gave the script's path, but the next error can still send the request then.
@@ -266,32 +295,6 @@ export default class ErrorCode {
       }
 
       // For any other error, the empty slot tells that the script isn't loaded.
-    }
-  }
-
-  // The message that the exception's own module builds, or null when its message/1 isn't on the page,
-  // raises or returns no string.
-  static #ownMessage(struct) {
-    const alias = Type.mapGet(struct, Type.atom("__struct__"));
-    const moduleProxy = Interpreter.moduleProxy(alias);
-
-    if (
-      moduleProxy === undefined ||
-      !Object.hasOwn(moduleProxy, "message/1") ||
-      $.#stubs.has(moduleProxy["message/1"])
-    ) {
-      return null;
-    }
-
-    try {
-      const message = moduleProxy["message/1"](struct);
-
-      return Type.isBinary(message) ? message : null;
-    } catch (error) {
-      // Nothing may go on after an exit signal that ended the process.
-      if (ProcessExit.is(error)) throw error;
-
-      return null;
     }
   }
 

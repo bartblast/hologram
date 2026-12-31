@@ -469,33 +469,83 @@ describe("ErrorCode", () => {
         assert.equal(message("Elixir_Exception", struct), "my own message");
       });
 
-      const unusable = {
+      const defineMessage = (fun) =>
+        Interpreter.defineErlangFunction(
+          "Elixir.MyException",
+          "message",
+          1,
+          fun,
+        );
+
+      const throwing = (buildError) => () => {
+        throw buildError();
+      };
+
+      const absent = {
         "isn't on the page": () => {},
         "is a stub": () =>
           ErrorCode.defineStubs({"Elixir.MyException": ["message/1"]}),
-        raises: () =>
-          Interpreter.defineErlangFunction(
-            "Elixir.MyException",
-            "message",
-            1,
-            () => {
-              throw new HologramBoxedError(Type.atom("badarg"));
-            },
-          ),
-        "returns no string": () =>
-          Interpreter.defineErlangFunction(
-            "Elixir.MyException",
-            "message",
-            1,
-            () => Type.atom("abc"),
-          ),
       };
 
-      for (const [name, define] of Object.entries(unusable)) {
+      for (const [name, define] of Object.entries(absent)) {
         it(`gives the raw message for Exception.message/1 when the exception's own message/1 ${name}`, () => {
           define();
 
           assert.equal(message("Elixir_Exception", struct), "my field");
+        });
+      }
+
+      // What the exception's own message/1 fails with, and the text that names it.
+      const messageFailures = {
+        "raises an exception": [
+          throwing(
+            () =>
+              new HologramBoxedError(Type.errorStruct("MyRaised", "my raised")),
+          ),
+          "** (MyRaised) my raised",
+        ],
+        "raises a raw reason": [
+          throwing(() => new HologramBoxedError(Type.atom("badarg"))),
+          "** (error) :badarg",
+        ],
+        "raises a raw reason with an exception of its own": [
+          throwing(
+            () =>
+              new HologramBoxedError(
+                Type.tuple([Type.atom("badkey"), Type.atom("id"), Type.map()]),
+              ),
+          ),
+          "** (error) {:badkey, :id, %{}}",
+        ],
+        throws: [
+          throwing(
+            () => new HologramBoxedError(Type.integer(42), Type.atom("throw")),
+          ),
+          "** (throw) 42",
+        ],
+        "faults with a JS error": [
+          throwing(() => new TypeError("my fault")),
+          "my fault",
+        ],
+        "throws undefined": [throwing(() => undefined), "undefined"],
+        "returns no string": [
+          () => Type.atom("abc"),
+          "message/1 returned :abc, not a string",
+        ],
+        "returns a struct": [
+          () => Type.struct("MyApp.Other", [[Type.atom("a"), Type.integer(1)]]),
+          "message/1 returned %{__struct__: MyApp.Other, a: 1}, not a string",
+        ],
+      };
+
+      for (const [name, [fun, faultText]] of Object.entries(messageFailures)) {
+        it(`names the failure for Exception.message/1 when the exception's own message/1 ${name}`, () => {
+          defineMessage(fun);
+
+          assert.equal(
+            message("Elixir_Exception", struct),
+            `my field (message derivation failed: ${faultText})`,
+          );
         });
       }
 
@@ -504,14 +554,6 @@ describe("ErrorCode", () => {
 
         const reportOf = (type, text) =>
           `\n\n** (${type}) ${text}\nJavaScript stacktrace:`;
-
-        const defineMessage = (fun) =>
-          Interpreter.defineErlangFunction(
-            "Elixir.MyException",
-            "message",
-            1,
-            fun,
-          );
 
         beforeEach(() => CallStack.reset());
 
@@ -537,20 +579,50 @@ describe("ErrorCode", () => {
           );
         });
 
-        it("has the raw message when the exception's own message/1 raises", () => {
-          defineMessage(() => {
-            throw new HologramBoxedError(Type.atom("badarg"));
-          });
+        for (const [name, [fun, faultText]] of Object.entries(
+          messageFailures,
+        )) {
+          it(`names the failure when the exception's own message/1 ${name}`, () => {
+            defineMessage(fun);
 
-          assert.equal(report(struct), reportOf("MyException", "my field"));
+            assert.equal(
+              report(struct),
+              reportOf(
+                "MyException",
+                `my field (message derivation failed: ${faultText})`,
+              ),
+            );
+          });
+        }
+
+        it("names the failure of the exception's own message/1 also when the type can't be worked out", () => {
+          defineMessage(throwing(() => new TypeError("my fault")));
+
+          sinon
+            .stub(Interpreter, "getErrorType")
+            .throws(new TypeError("my type fault"));
+
+          assert.equal(
+            report(struct),
+            reportOf(
+              "MyException",
+              "my field (message derivation failed: my fault) (message derivation failed: my type fault)",
+            ),
+          );
         });
 
-        it("has the raw message when the exception's own message/1 overflows the stack", () => {
+        it("names the failure when the exception's own message/1 overflows the stack", () => {
           const overflow = (term) => [overflow(term)];
 
           defineMessage(overflow);
 
-          assert.equal(report(struct), reportOf("MyException", "my field"));
+          assert.equal(
+            report(struct),
+            reportOf(
+              "MyException",
+              "my field (message derivation failed: Maximum call stack size exceeded)",
+            ),
+          );
         });
 
         describe("whose value can't be inspected", () => {
@@ -616,6 +688,116 @@ describe("ErrorCode", () => {
               });
             }
           }
+
+          describe("in the exception's own message/1", () => {
+            const caseClause = Type.struct("CaseClauseError", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("term"), faulty],
+            ]);
+
+            const caseClauseText = `%{__struct__: CaseClauseError, __exception__: true, term: ${faultyText}}`;
+
+            // Has no message field, so its text is the inspected struct.
+            const faultyException = Type.struct("MyException", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("term"), faulty],
+            ]);
+
+            const faultyExceptionText = `%{__struct__: MyException, __exception__: true, term: ${faultyText}}`;
+
+            beforeEach(() => {
+              buildFault = () => new TypeError("my fault");
+            });
+
+            it("names the failure of message/1 when inspecting fails too", () => {
+              defineMessage(throwing(() => new TypeError("my own fault")));
+
+              const text = `${faultyExceptionText} (message derivation failed: my own fault)`;
+
+              assert.equal(message("Elixir_Exception", faultyException), text);
+
+              assert.equal(
+                report(faultyException),
+                reportOf("MyException", text),
+              );
+            });
+
+            it("names the failure of inspecting for a call of Exception.message/1", () => {
+              assert.equal(
+                message("Elixir_Exception", caseClause),
+                `${caseClauseText} (message derivation failed: my fault)`,
+              );
+            });
+
+            it("names a failure in a nested Exception.message/1 where its result is used", () => {
+              defineMessage(() =>
+                Type.bitstring(
+                  `got <${message("Elixir_Exception", caseClause)}>`,
+                ),
+              );
+
+              assert.equal(
+                report(struct),
+                reportOf(
+                  "MyException",
+                  `got <${caseClauseText} (message derivation failed: my fault)>`,
+                ),
+              );
+            });
+
+            it("names no failure in a nested Exception.message/1 whose result is dropped", () => {
+              defineMessage(() => {
+                message("Elixir_Exception", caseClause);
+
+                return Type.bitstring("my own message");
+              });
+
+              assert.equal(
+                report(struct),
+                reportOf("MyException", "my own message"),
+              );
+            });
+
+            it("names both failures when Exception.normalize/3 and message/1 fail differently", () => {
+              defineMessage(() => {
+                globalThis.Elixir_Exception["normalize/3"](
+                  Type.atom("error"),
+                  Type.tuple([Type.atom("badarg"), faulty]),
+                  Type.list(),
+                );
+
+                return Type.atom("abc");
+              });
+
+              assert.equal(
+                report(struct),
+                reportOf(
+                  "MyException",
+                  "my field (message derivation failed: message/1 returned :abc, not a string) (message derivation failed: my fault)",
+                ),
+              );
+            });
+
+            it("names a failure once when Exception.normalize/3 and message/1 both run into it", () => {
+              defineMessage(() => {
+                globalThis.Elixir_Exception["normalize/3"](
+                  Type.atom("error"),
+                  Type.tuple([Type.atom("badarg"), faulty]),
+                  Type.list(),
+                );
+
+                return Type.bitstring(Interpreter.inspect(faulty));
+              });
+
+              assert.equal(
+                report(struct),
+                reportOf(
+                  "MyException",
+                  "my field (message derivation failed: my fault)",
+                ),
+              );
+            });
+          });
 
           describe("because of an exit signal, in an error that ends its process", () => {
             const calls = {
@@ -689,6 +871,7 @@ describe("ErrorCode", () => {
             );
 
             buildFault = () => new TypeError("my fault");
+            defineMessage(() => faulty);
             Erlang_Persistent_Term["put/2"](key, inspectFun);
 
             try {
@@ -697,6 +880,14 @@ describe("ErrorCode", () => {
                 reportOf(
                   "CaseClauseError",
                   "a value that can't be inspected (message derivation failed: my fault)",
+                ),
+              );
+
+              assert.equal(
+                report(struct),
+                reportOf(
+                  "MyException",
+                  "my field (message derivation failed: message/1 returned a value that can't be inspected, not a string)",
                 ),
               );
             } finally {

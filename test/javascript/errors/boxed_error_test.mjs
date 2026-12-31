@@ -934,6 +934,56 @@ describe("HologramBoxedError", () => {
     }
   });
 
+  describe("message that isn't valid UTF-8", () => {
+    const invalid = Bitstring.fromBytes([97, 255]);
+
+    const structs = {
+      "message field": Type.struct("MyType", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("message"), invalid],
+      ]),
+      "result of message/1": Type.struct("MyDerivedError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]),
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+      globalThis.Elixir_MyDerivedError = {"message/1": () => invalid};
+    });
+
+    afterEach(() => {
+      sinon.restore();
+      delete globalThis.Elixir_MyDerivedError;
+    });
+
+    for (const [name, struct] of Object.entries(structs)) {
+      it(`has U+FFFD for the invalid bytes of the ${name}`, () => {
+        const error = new HologramBoxedError(struct);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.text, "a\uFFFD");
+      });
+
+      it(`keeps the text of the ${name} when only the type fails`, () => {
+        sinon
+          .stub(Interpreter, "getErrorType")
+          .throws(new TypeError("my fault"));
+
+        const error = new HologramBoxedError(struct);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(error.value, struct);
+
+        assert.equal(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.text,
+          "a\uFFFD (message derivation failed: my fault)",
+        );
+      });
+    }
+  });
+
   describe("rawMessage()", () => {
     it("gives the message field", () => {
       const struct = Type.errorStruct("MyType", "my message");
@@ -986,7 +1036,7 @@ describe("HologramBoxedError", () => {
 
         assert.equal(
           HologramBoxedError.rawMessage(struct),
-          "a value that can't be inspected",
+          "a value that can't be inspected (message derivation failed: ** (error) a value that can't be inspected)",
         );
       });
     });

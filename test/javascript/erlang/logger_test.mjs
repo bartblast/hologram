@@ -10,6 +10,7 @@ import {
   sinon,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Logger from "../../../assets/js/erlang/logger.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -538,6 +539,21 @@ describe("Erlang_Logger", () => {
         assert.include(
           logError(terminateReport({reason})),
           "terminating\n** (stop) %{__exception__: true}\n",
+        );
+      });
+
+      // The server prints the invalid bytes as they are.
+      it("crash whose message isn't valid UTF-8", () => {
+        const struct = Type.struct("ArgumentError", [
+          [atom("__exception__"), Type.boolean(true)],
+          [atom("message"), Bitstring.fromBytes([97, 255])],
+        ]);
+
+        const reason = tuple([struct, Type.list([frame])]);
+
+        assert.include(
+          logError(terminateReport({reason})),
+          `terminating\n** (ArgumentError) a\uFFFD\n${frameLine}\n`,
         );
       });
 

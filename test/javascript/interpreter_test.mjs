@@ -22412,6 +22412,15 @@ describe("Interpreter", () => {
       // cleanup
       delete globalThis.Elixir_MyDerivedError;
     });
+
+    it("gives U+FFFD for the invalid bytes of the message", () => {
+      const struct = Type.struct("MyError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("message"), Bitstring.fromBytes([97, 255])],
+      ]);
+
+      assert.equal(Interpreter.resolveErrorMessage(struct), "a\uFFFD");
+    });
   });
 
   describe("resolveCompiledFun()", () => {
