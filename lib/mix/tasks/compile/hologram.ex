@@ -1424,14 +1424,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       # What needs the file system's script goes by the code of those chunks too, and by the code of
       # the old runtime, which is served until then as well.
       initial_file_system_types =
-        cache.chunks
-        |> initial_chunks(chunks, chunks_to_build)
-        |> Compiler.list_file_system_types()
+        initial_file_system_types(cache.chunks, chunks, chunks_to_build)
 
-      initial_file_scripts =
-        cache.runtime
-        |> initial_runtime_mfas(runtime_mfas)
-        |> file_scripts()
+      initial_file_scripts = initial_file_scripts(cache.runtime)
 
       dump_chunk_registry_plt(bundles, %{
         batch_context
@@ -2381,7 +2376,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp dropped_chunk_bundles_info(nil, _chunks), do: %{}
 
   defp dropped_chunk_bundles_info(kept_chunks, chunks) do
-    Map.drop(kept_chunks.bundle_infos, Map.keys(chunks))
+    kept_chunks.bundle_infos
+    |> Map.drop(Map.keys(chunks))
+    |> mark_file_system_use(kept_chunks)
   end
 
   # The file system's script (see Hologram.Compiler.put_file_system_chunk/1) when the given MFAs use
@@ -2477,14 +2474,28 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The MFAs of the chunks whose bundles are served until the first batch (see
-  # initial_chunk_bundles_info/4), by signature.
-  defp initial_chunks(nil, _chunks, _chunks_to_build), do: %{}
+  # The file system's script when the runtime served until the first batch replaces it uses the
+  # client's file system. No runtime is kept after a compile that failed while rebuilding it (see
+  # keep_runtime_state/4), and what the old one uses isn't known then, so it's taken as using it.
+  defp initial_file_scripts(nil), do: [:file_system]
 
-  defp initial_chunks(_kept_chunks, chunks, chunks_to_build) when chunks_to_build == %{},
-    do: chunks
+  defp initial_file_scripts(kept_runtime), do: file_scripts(kept_runtime.mfas)
 
-  defp initial_chunks(kept_chunks, _chunks, _chunks_to_build), do: kept_chunks.mfas_by_signature
+  # The types and exception callbacks whose chunks use the client's file system, by the code of the
+  # bundles served until the first batch (see initial_chunk_bundles_info/4).
+  defp initial_file_system_types(nil, _chunks, _chunks_to_build), do: []
+
+  defp initial_file_system_types(_kept_chunks, chunks, chunks_to_build)
+       when chunks_to_build == %{},
+       do: Compiler.list_file_system_types(chunks)
+
+  defp initial_file_system_types(kept_chunks, _chunks, _chunks_to_build) do
+    for {signature, bundle_info} <- mark_file_system_use(kept_chunks.bundle_infos, kept_chunks),
+        bundle_info.file_system?,
+        key <- signature,
+        uniq: true,
+        do: key
+  end
 
   # The bundle of each kept page, and the bundle each page still to rebuild had, if it had one that
   # can still be served: one whose file is gone, or that belongs to another static dir, would have
@@ -2503,12 +2514,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       end
     end)
   end
-
-  # The functions of the runtime served until the first batch replaces it: the kept one's, or the new
-  # one's when no runtime is kept.
-  defp initial_runtime_mfas(nil, runtime_mfas), do: runtime_mfas
-
-  defp initial_runtime_mfas(kept_runtime, _runtime_mfas), do: kept_runtime.mfas
 
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
   # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle and the
@@ -3274,7 +3279,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp outdated_chunk_bundles_info(nil, _chunks), do: %{}
 
   defp outdated_chunk_bundles_info(kept_chunks, chunks) do
-    for {signature, bundle_info} <- kept_chunks.bundle_infos,
+    for {signature, bundle_info} <- mark_file_system_use(kept_chunks.bundle_infos, kept_chunks),
         Map.has_key?(chunks, signature),
         into: %{} do
       {signature, Map.put(bundle_info, :outdated?, true)}
@@ -3482,6 +3487,21 @@ defmodule Mix.Tasks.Compile.Hologram do
     Migrator.covered?(migrations, model)
   rescue
     _exception -> false
+  end
+
+  # The given kept chunk bundles, each with whether its code uses the client's file system. A bundle
+  # that a compile that failed marked keeps its mark, since the kept MFAs can be newer than its code.
+  defp mark_file_system_use(bundle_infos, kept_chunks) do
+    Map.new(bundle_infos, fn {signature, bundle_info} ->
+      marked_bundle_info =
+        Map.put_new_lazy(bundle_info, :file_system?, fn ->
+          kept_chunks.mfas_by_signature
+          |> Map.get(signature, [])
+          |> Compiler.uses_file_system?()
+        end)
+
+      {signature, marked_bundle_info}
+    end)
   end
 
   # Only on the VM's first run: live reload would repeat it on each save.

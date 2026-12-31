@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 12
+  @dump_version 13
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -58,7 +58,9 @@ defmodule Hologram.Compiler.Cache do
   # the chunks and for the pages are kept here too (see
   # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
   # exactly when the chunks are. A chunk with MFAs and no bundle info, or with one marked as
-  # outdated, is one still to build: the mark is for the old bundle of a chunk to rebuild. The
+  # outdated, is one still to build: the mark is for the old bundle of a chunk to rebuild. An old
+  # bundle, or one of a chunk the app no longer has, also says whether its code uses the client's file
+  # system, since the MFAs kept here can be newer than its code. The
   # regex engine's chunk and the regex compiler's are among them, with the signatures
   # :regex_engine and :regex_compiler and no MFAs, and so are the ones with their Unicode data,
   # :regex_unicode and, when the app's fixed regexes use a property, :regex_used_unicode, which

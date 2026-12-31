@@ -9149,6 +9149,53 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute {:type, type} in loaders_after
     end
 
+    test "the chunk registry names the file system's chunk for a type while the kept chunk served for it since compiles that failed reads files",
+         %{opts: opts} do
+      run(opts)
+
+      {type, _old_bundle_info} = put_kept_chunk_bundle_under_old_digest(opts)
+      chunks = cache_state().chunks
+      [signature] = signatures_carrying(chunks, @chunk_only_impl)
+
+      mfas_by_signature =
+        Map.update!(chunks.mfas_by_signature, signature, &[{:file, :read_file, 1} | &1])
+
+      Cache.put_chunks(%{chunks | mfas_by_signature: mfas_by_signature})
+
+      fake_edit(@chunk_only_impl)
+      Cache.put_pending_pages([Module1])
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      # Twice, so that the second one has to carry over what the first one kept.
+      for _run <- 1..2 do
+        assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+      end
+
+      {record_loaders, recorded_loaders} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        opts
+        |> list_file_system_loaders()
+        |> record_loaders.()
+
+        MapSet.to_list(remaining_pages)
+      end
+
+      bundles_built = fn _built ->
+        opts
+        |> list_file_system_loaders()
+        |> record_loaders.()
+      end
+
+      run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
+
+      assert [loaders_before, loaders_after] = recorded_loaders.()
+      assert {:type, type} in loaders_before
+      refute {:type, type} in loaders_after
+    end
+
     test "the chunk registry names the file system's chunk for every page while the kept runtime served reads files",
          %{opts: opts} do
       run(opts)
@@ -9163,6 +9210,64 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       fake_edit(@chunk_only_impl)
       Cache.put_pending_pages([Module1])
+
+      {record_pages, recorded_pages} = record_calls()
+
+      # The kept state has no runtime while the batches run, so this reads the registry alone.
+      record_loading_pages = fn ->
+        items = load_chunk_registry_items(opts)
+        [digest] = items[{:type, :file_system}]
+        pages = for {{:page, page_module}, digests} <- items, digest in digests, do: page_module
+        sorted_pages = Enum.sort(pages)
+
+        record_pages.(sorted_pages)
+      end
+
+      next_batch = fn remaining_pages, _links ->
+        record_loading_pages.()
+        MapSet.to_list(remaining_pages)
+      end
+
+      bundles_built = fn _built -> record_loading_pages.() end
+
+      run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
+
+      assert [pages_before, pages_after] = recorded_pages.()
+      assert pages_before == page_modules
+      assert pages_after == []
+    end
+
+    test "the chunk registry names the file system's chunk for every page while the runtime served since compiles that failed reads files",
+         %{opts: opts} do
+      run(opts)
+
+      page_modules =
+        cache_state().pages_plt
+        |> PLT.keys()
+        |> Enum.sort()
+
+      runtime = cache_state().runtime
+      file_mfa = {:file, :read_file, 1}
+
+      # The eager MFAs too, so that the runtime is rebuilt, which the compiles that fail never get to.
+      Cache.put_runtime(%{
+        runtime
+        | eager_mfas: Enum.sort([file_mfa | runtime.eager_mfas]),
+          mfas: Enum.sort([file_mfa | runtime.mfas])
+      })
+
+      fake_edit(@chunk_only_impl)
+      Cache.put_pending_pages([Module1])
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      # Twice, so that the second one has to carry over what the first one kept.
+      for _run <- 1..2 do
+        assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+      end
+
+      assert cache_state().runtime == nil
 
       {record_pages, recorded_pages} = record_calls()
 
@@ -9549,7 +9654,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
 
       assert cache_state().chunks.bundle_infos ==
-               Map.update!(chunks.bundle_infos, signature, &Map.put(&1, :outdated?, true))
+               Map.update!(
+                 chunks.bundle_infos,
+                 signature,
+                 &Map.merge(&1, %{file_system?: false, outdated?: true})
+               )
 
       assert cache_state().chunks.mfas_by_signature == chunks.mfas_by_signature
 
