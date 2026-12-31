@@ -263,6 +263,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "[3, 7]")
     end
 
+    feature "IO.warn_once/3", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback IO.warn_once"))
+      |> assert_text(css("#call_result"), ":ok")
+    end
+
     feature "URI.encode/2", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -293,12 +300,12 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
 
     feature "callback that awaits passed to code that can't wait", %{session: session} do
-      expected_msg = can_not_wait_message("a callback passed to IO.warn_once/3")
+      expected_msg = can_not_wait_message("a callback passed to Hologram.DB.transaction/2")
 
       assert_client_error session, MisuseError, expected_msg, fn ->
         session
         |> visit(AsyncPage)
-        |> click(button("Callback IO.warn_once"))
+        |> click(button("Callback DB.transaction"))
       end
     end
 
