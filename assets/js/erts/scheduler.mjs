@@ -1400,14 +1400,14 @@ export default class Scheduler {
   }
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
-  // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist
-  // or the terms are invalid. For a port the scheduler has an entry block for (see 10 and 11 in the
-  // header), that's the entry. Never raises.
+  // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist,
+  // gets too many args or the terms are invalid. For a port the scheduler has an entry block for (see
+  // 10 and 11 in the header), that's the entry. Never raises.
   static applyEntry(module, name, argsList) {
     if (
       !Type.isAtom(module) ||
       !Type.isAtom(name) ||
-      !Type.isProperList(argsList)
+      Interpreter.applyArgsError(argsList, Interpreter.MAX_APPLY3_ARGS) !== null
     ) {
       return null;
     }
@@ -1745,9 +1745,10 @@ export default class Scheduler {
       !canPause() ||
       !Type.isAtom(module) ||
       !Type.isAtom(name) ||
+      Interpreter.hasTooManyArgs(argsList, Interpreter.MAX_HIBERNATE_ARGS) ||
       !Type.isProperList(argsList)
     ) {
-      // The port raises the badarg, or the error that the process can't sleep here.
+      // The port raises the badarg or the system_limit, or the error that the process can't sleep here.
       return finishPlainCall(Erlang["hibernate/3"](module, name, argsList));
     }
 

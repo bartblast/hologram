@@ -10,6 +10,7 @@ import {
 import {buildRegexUnicode} from "./support/regex_unicode.mjs";
 import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
 
+import Erlang from "../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -709,6 +710,61 @@ describe("ERTS", () => {
       const ref2 = ERTS.uniqueReference();
 
       assert.isFalse(Interpreter.isEqual(ref1, ref2));
+    });
+
+    describe("ID words", () => {
+      const referenceCounter = ERTS.referenceCounter;
+
+      afterEach(() => {
+        ERTS.referenceCounter = referenceCounter;
+      });
+
+      // Returns the ID words of the reference made after the counter had the given halves.
+      const idWordsAfter = (high, low) => {
+        ERTS.referenceCounter = {high, low};
+
+        return ERTS.uniqueReference().idWords;
+      };
+
+      it("hold the counter's low 18 bits, its next 14 bits and its high 32 bits", () => {
+        assert.deepStrictEqual(
+          idWordsAfter(0x89abcdef, 0xfffffffe),
+          [0x3ffff, 0xfffc0000, 0x89abcdef],
+        );
+
+        assert.deepStrictEqual(
+          idWordsAfter(0xffffffff, 0x80040006),
+          [7, 0x80040000, 0xffffffff],
+        );
+      });
+
+      it("carry from one word to the next", () => {
+        assert.deepStrictEqual(idWordsAfter(5, 0x3ffff), [0, 0x40000, 5]);
+        assert.deepStrictEqual(idWordsAfter(5, 0xffffffff), [0, 0, 6]);
+      });
+
+      it("make a later reference greater, also when a word carries", () => {
+        for (const low of [0, 0x3fffe, 0x7ffffffe, 0xfffffffe]) {
+          ERTS.referenceCounter = {high: 0x7fffffff, low};
+
+          const refs = [1, 2, 3].map(() => ERTS.uniqueReference());
+
+          assert.isAtLeast(refs[0].idWords[2], 0x7fffffff);
+          assert.isTrue(Interpreter.compareTerms(refs[0], refs[1]) < 0);
+          assert.isTrue(Interpreter.compareTerms(refs[1], refs[2]) < 0);
+        }
+      });
+
+      it("are within the limits the BEAM has for its own references", () => {
+        const ref = ERTS.uniqueReference();
+        const [first, middle] = ref.idWords;
+
+        assert.isAtMost(first, 0x3ffff);
+        assert.strictEqual(middle & 0x3ffff, 0);
+
+        const copy = Erlang["list_to_ref/1"](Erlang["ref_to_list/1"](ref));
+        assert.deepStrictEqual(copy, ref);
+      });
     });
   });
 });

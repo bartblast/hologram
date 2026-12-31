@@ -58,6 +58,13 @@ const deferredPairs = [];
 let noWaitPlace = null;
 
 export default class Interpreter {
+  // The most arguments erlang:apply/2 and erlang:apply/3 take, as on the BEAM.
+  static MAX_APPLY2_ARGS = 1022;
+  static MAX_APPLY3_ARGS = 1023;
+
+  // The most arguments erlang:hibernate/3 takes, as on the BEAM since OTP 28.
+  static MAX_HIBERNATE_ARGS = 256;
+
   // The lambda of a compiled fun restored before its code was there. Calling the fun looks the code
   // up (see canCallFun()).
   static PENDING_LAMBDA = Symbol("pending lambda");
@@ -238,15 +245,20 @@ export default class Interpreter {
   }
 
   // What :erlang.apply/3 does before calling the function, shared by the apply/3 port and
-  // asyncApply(): raises badarg for invalid args, and leaves on the call stack the frames the BEAM
-  // shows. Runs inside the frame of apply/3.
+  // asyncApply(): raises for invalid args or too many of them, and leaves on the call stack the frames
+  // the BEAM shows. Runs inside the frame of apply/3.
   static prepareApply(module, fun, args) {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+    const errorReason =
+      !Type.isAtom(module) || !Type.isAtom(fun)
+        ? "badarg"
+        : Interpreter.applyArgsError(args, Interpreter.MAX_APPLY3_ARGS);
+
+    if (errorReason !== null) {
       CallStack.revealApplyCaller(true);
 
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [
         module,
         fun,
         args,
@@ -268,6 +280,20 @@ export default class Interpreter {
     }
 
     CallStack.hideErlangFrame("apply");
+  }
+
+  // The reason erlang:apply/2,3 fails with for the args list, "system_limit" or "badarg", or null when
+  // the list is fine. The limit is the most args the function takes. The BEAM counts the args before
+  // it looks at an improper list's tail, so the tail isn't one of them, unlike in hasTooManyArgs().
+  // It's O(1), since it runs on every apply.
+  static applyArgsError(args, limit) {
+    const isProper = Type.isProperList(args);
+
+    if (Interpreter.hasTooManyArgs(args, isProper ? limit : limit + 1)) {
+      return "system_limit";
+    }
+
+    return isProper ? null : "badarg";
   }
 
   // The attempted clauses FunctionClauseError.blame/2 sets for the given args
@@ -1325,6 +1351,12 @@ export default class Interpreter {
       case "tuple":
         return 7;
     }
+  }
+
+  // Whether the term is a list of more args than the limit. An improper list's tail counts as one.
+  // It's O(1), since a list knows its length.
+  static hasTooManyArgs(args, limit) {
+    return Type.isList(args) && Type.listLength(args) > limit;
   }
 
   // Returns the JS text Kernel.inspect/2 gives for the term, see Inspector.

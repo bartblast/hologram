@@ -62,23 +62,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_session_SUITE",
        "tracer_SUITE"
      ]},
-    {"#2820, processes and messages",
-     [
-       "erl_link_SUITE",
-       "gc_SUITE",
-       "hibernate_SUITE",
-       "message_queue_data_SUITE",
-       "monitor_SUITE",
-       "node_container_SUITE",
-       "prim_eval_SUITE",
-       "process_SUITE",
-       "process_max_heap_size_SUITE",
-       "receive_SUITE",
-       "register_SUITE",
-       "signal_SUITE",
-       "statistics_SUITE",
-       "system_info_SUITE"
-     ]},
+    {"#2710, memory limits for processes", ["process_max_heap_size_SUITE"]},
     {"#2842, property tests", ["hash_property_test_SUITE"]}
   ]
 
