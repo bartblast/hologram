@@ -351,9 +351,11 @@ describe("Erlang_Code", () => {
       it("module loaded with a file", () => {
         const file = Type.charlist("/my_dir/lists.beam");
         CodeTable.files.set("lists", file);
-        CodeTable.takeModule("lists");
+        const instance = CodeTable.takeModule("lists");
+        const result = which(Type.atom("lists"));
+        CodeTable.putModule("lists", instance);
 
-        assert.deepStrictEqual(which(Type.atom("lists")), file);
+        assert.deepStrictEqual(result, file);
       });
     });
 
