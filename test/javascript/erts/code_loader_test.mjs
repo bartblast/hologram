@@ -11,11 +11,13 @@ import {
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -1135,6 +1137,29 @@ describe("CodeLoader", () => {
       assert.equal(call(NAME), "v1");
     });
 
+    it("ends as the drop of the version ends it, when the end of the function's process does too", () => {
+      let loaderProcess = null;
+
+      const {answer, loader} = loadWith(
+        () => {
+          Scheduler.link(Scheduler.current(), loaderProcess);
+
+          const inVersion = Scheduler.spawn(wait, []);
+          inVersion.stack.push(CodeTable.state.pendingModules.get(NAME).marker);
+          Scheduler.link(inVersion, loaderProcess);
+
+          return Type.atom("my_reason");
+        },
+        () => {
+          loaderProcess = Scheduler.current();
+        },
+      );
+
+      assert.isNull(answer);
+      assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+      assert.isFalse(CodeLoader.hasPendingCode(NAME));
+    });
+
     it("gets a JavaScript error of the function, with its own messages back", () => {
       let error = null;
       let messages = null;
@@ -1166,6 +1191,351 @@ describe("CodeLoader", () => {
       assert.instanceOf(error, TypeError);
       assert.deepStrictEqual(messages, [Type.atom("before")]);
       assert.isFalse(CodeLoader.hasPendingCode(NAME));
+    });
+
+    describe("from the root process", () => {
+      const loadFromRoot = (onLoad, name = NAME) => {
+        prepare(name, "v1", (stack) => {
+          Scheduler.state.x[0] = onLoad();
+          return stack.pop();
+        });
+
+        return CodeLoader.answer("load_module/5", [
+          CodeLoader.prepare(name, Type.bitstring("")),
+          Type.atom(name),
+          Type.list(),
+          Type.boolean(false),
+          Type.boolean(false),
+        ]);
+      };
+
+      const exit = (process, reason) =>
+        Erlang["exit/2"](process.pid, Type.atom(reason));
+
+      const assertStopped = (callable, reason) => {
+        const root = Scheduler.current();
+        let error = null;
+
+        try {
+          callable();
+        } catch (thrown) {
+          error = thrown;
+        }
+
+        assert.instanceOf(error, ProcessExit);
+        assert.deepStrictEqual(error.reason, Type.atom(reason));
+        assert.equal(Scheduler.current(), root);
+        assert.isNull(root.exitReason);
+        assert.equal(Scheduler.processTable.size, 0);
+
+        for (const name of [NAME, OTHER_NAME]) {
+          assert.isFalse(CodeLoader.hasPendingCode(name));
+          assert.isFalse(CodeTable.isLoaded(name));
+          assert.isFalse(CodeTable.files.has(name));
+        }
+      };
+
+      it("stops the root's code when the function ends it", () => {
+        const root = Scheduler.current();
+        let own = null;
+
+        assertStopped(
+          () =>
+            loadFromRoot(() => {
+              own = Scheduler.current();
+              exit(root, "my_reason");
+
+              return Type.atom("ok");
+            }),
+          "my_reason",
+        );
+
+        assert.deepStrictEqual(own.exitReason, Type.atom("my_reason"));
+      });
+
+      it("stops the root's code when the function ends a process it's linked to", () => {
+        const older = spawnLinked();
+
+        assertStopped(
+          () =>
+            loadFromRoot(() => {
+              exit(older, "my_reason");
+              return Type.atom("ok");
+            }),
+          "my_reason",
+        );
+      });
+
+      it("stops the root's code when the function links itself to it and ends itself", () => {
+        const root = Scheduler.current();
+
+        assertStopped(
+          () =>
+            loadFromRoot(() => {
+              Scheduler.link(Scheduler.current(), root);
+              exit(Scheduler.current(), "my_reason");
+
+              return Type.atom("ok");
+            }),
+          "my_reason",
+        );
+      });
+
+      it("stops the root's code when the function of a module that the function loads ends it", () => {
+        const root = Scheduler.current();
+        let isGoingOn = false;
+
+        assertStopped(
+          () =>
+            loadFromRoot(() => {
+              loadFromRoot(() => {
+                exit(root, "my_reason");
+                return Type.atom("ok");
+              }, OTHER_NAME);
+
+              isGoingOn = true;
+
+              return Type.atom("ok");
+            }),
+          "my_reason",
+        );
+
+        assert.isFalse(isGoingOn);
+      });
+
+      const pendingInstance = () => CodeTable.state.pendingModules.get(NAME);
+
+      it("keeps the first reason when the end of the loading ends more processes linked to the root", () => {
+        const root = Scheduler.current();
+
+        assertStopped(
+          () =>
+            loadFromRoot(() => {
+              // Killed as it runs the dropped version.
+              const inVersion = Scheduler.spawn(wait, []);
+              inVersion.stack.push(pendingInstance().marker);
+              Scheduler.link(inVersion, root);
+
+              // Ends with the function's process.
+              const linked = spawnLinked();
+              Scheduler.link(linked, root);
+
+              exit(root, "my_reason");
+
+              return Type.atom("ok");
+            }),
+          "my_reason",
+        );
+      });
+
+      it("goes on when the root traps the exit signal", () => {
+        const root = Scheduler.current();
+        root.trapExit = true;
+        let own = null;
+
+        assert.deepStrictEqual(
+          loadFromRoot(() => {
+            own = Scheduler.current();
+            exit(root, "my_reason");
+
+            return Type.atom("ok");
+          }),
+          answers.loaded,
+        );
+
+        assert.deepStrictEqual(root.mailbox, [
+          Type.tuple([Type.atom("EXIT"), own.pid, Type.atom("my_reason")]),
+        ]);
+      });
+    });
+
+    it("goes on when the function of a module that the function loads ends itself", () => {
+      let innerAnswer = null;
+
+      const {answer, loader} = loadWith(() => {
+        prepare(OTHER_NAME, "v1", (stack) => {
+          Erlang["exit/2"](self(), Type.atom("kill"));
+          return stack.pop();
+        });
+
+        innerAnswer = CodeLoader.answer("load_module/5", [
+          CodeLoader.prepare(OTHER_NAME, Type.bitstring("")),
+          Type.atom(OTHER_NAME),
+          Type.list(),
+          Type.boolean(false),
+          Type.boolean(false),
+        ]);
+
+        return Type.atom("ok");
+      });
+
+      assert.deepStrictEqual(innerAnswer, answers.failed);
+      assert.deepStrictEqual(answer, answers.loaded);
+      assert.isNull(loader.exitReason);
+    });
+  });
+
+  describe("on_load function that finishes the loading of its own module", () => {
+    const finishers = {
+      "erlang:finish_after_on_load/2": Erlang["finish_after_on_load/2"],
+      "erts_code_purger:finish_after_on_load/2":
+        Erlang_Erts_Code_Purger["finish_after_on_load/2"],
+    };
+
+    const loadFinishing = (finish, isKept, finishFunction = () => {}) => {
+      prepare(NAME, "v2", (stack) => {
+        finish(Type.atom(NAME), Type.boolean(isKept));
+        finishFunction();
+        Scheduler.state.x[0] = Type.atom("ok");
+
+        return stack.pop();
+      });
+
+      return CodeLoader.answer("load_module/5", [
+        CodeLoader.prepare(NAME, Type.bitstring("")),
+        Type.atom(NAME),
+        Type.charlist("v2.beam"),
+        Type.boolean(false),
+        Type.boolean(false),
+      ]);
+    };
+
+    // Returns the args of the error that the given function raises, which has to be the badarg of
+    // erlang:finish_after_on_load/2.
+    const badargArgs = (callable) => {
+      let error = null;
+
+      try {
+        callable();
+      } catch (thrown) {
+        error = thrown;
+      }
+
+      assert.instanceOf(error, HologramBoxedError);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("badarg"));
+
+      const [module, functionName, args] = Type.tupleToArray(
+        Type.listToArray(Interpreter.boxStacktrace(error))[0],
+      );
+
+      assert.deepStrictEqual(module, Type.atom("erlang"));
+      assert.deepStrictEqual(functionName, Type.atom("finish_after_on_load"));
+
+      return Type.listToArray(args);
+    };
+
+    const stacktraces = globalThis.Hologram.config.stacktraces;
+
+    beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = stacktraces;
+    });
+
+    for (const [title, finish] of Object.entries(finishers)) {
+      it(`raises badarg and leaves the module loaded when ${title} keeps it`, () => {
+        load(NAME, "v1");
+        const v1File = Type.charlist("v1.beam");
+        CodeTable.files.set(NAME, v1File);
+
+        assert.deepStrictEqual(
+          badargArgs(() => loadFinishing(finish, true)),
+          [Type.atom(NAME), Type.boolean(true)],
+        );
+
+        assert.equal(call(NAME), "v2");
+        assert.isFalse(CodeLoader.hasPendingCode(NAME));
+        assert.isTrue(CodeTable.hasOldCode(NAME));
+        assert.equal(CodeTable.files.get(NAME), v1File);
+        assert.equal(Scheduler.processTable.size, 0);
+
+        // Both versions can still be deleted.
+        CodeTable.purge(NAME);
+        assert.isTrue(CodeTable.deleteModule(NAME));
+        assert.isFalse(CodeTable.isLoaded(NAME));
+      });
+    }
+
+    it("raises badarg and leaves the former version when erts_code_purger:finish_after_on_load/2 drops it", () => {
+      load(NAME, "v1");
+
+      assert.deepStrictEqual(
+        badargArgs(() =>
+          loadFinishing(
+            finishers["erts_code_purger:finish_after_on_load/2"],
+            false,
+          ),
+        ),
+        [Type.atom(NAME), Type.boolean(false)],
+      );
+
+      assert.equal(call(NAME), "v1");
+      assert.isFalse(CodeLoader.hasPendingCode(NAME));
+      assert.isFalse(CodeTable.hasOldCode(NAME));
+      assert.equal(Scheduler.processTable.size, 0);
+    });
+
+    it("loads the module when erlang:finish_after_on_load/2 is given false, which drops nothing", () => {
+      assert.deepStrictEqual(
+        loadFinishing(finishers["erlang:finish_after_on_load/2"], false),
+        Type.tuple([Type.atom("module"), Type.atom(NAME)]),
+      );
+
+      assert.equal(call(NAME), "v2");
+      assert.isTrue(CodeTable.files.has(NAME));
+    });
+
+    it("gives a JavaScript error of the function ahead of the badarg", () => {
+      assert.throws(
+        () =>
+          loadFinishing(
+            finishers["erlang:finish_after_on_load/2"],
+            true,
+            () => {
+              throw new TypeError("my message");
+            },
+          ),
+        TypeError,
+        "my message",
+      );
+
+      assert.equal(call(NAME), "v2");
+    });
+
+    it("stops the root's code ahead of the badarg when it also ends the root process", () => {
+      const root = Scheduler.current();
+
+      assert.throws(
+        () =>
+          loadFinishing(finishers["erlang:finish_after_on_load/2"], true, () =>
+            Erlang["exit/2"](root.pid, Type.atom("my_reason")),
+          ),
+        ProcessExit,
+      );
+
+      assert.equal(call(NAME), "v2");
+    });
+
+    it("raises badarg in a spawned process too", () => {
+      let args = null;
+
+      const loader = spawnRunning((stack) => {
+        args = badargArgs(() =>
+          loadFinishing(
+            finishers["erts_code_purger:finish_after_on_load/2"],
+            false,
+          ),
+        );
+
+        return stack.pop();
+      });
+
+      assert.equal(loader.status, "done");
+      assert.deepStrictEqual(args, [Type.atom(NAME), Type.boolean(false)]);
+      assert.isFalse(CodeTable.isLoaded(NAME));
     });
   });
 

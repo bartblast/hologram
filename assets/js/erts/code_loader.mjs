@@ -29,6 +29,9 @@ const preparedCodes = new WeakSet();
 // The marker of the version that each function of one belongs to, by the function's entry block.
 const markersByEntry = new WeakMap();
 
+// The processes that stand in for the root process while an on_load function runs (see runOnLoad()).
+const rootStandIns = new WeakSet();
+
 function buildError(reason) {
   return Type.tuple([
     Type.atom("error"),
@@ -188,6 +191,23 @@ function finishAll(items, isEnsuring) {
   return Type.atom("ok");
 }
 
+// Ends the loading of the given module's pending version, like CodeLoader.finishOnLoad(). Returns whether
+// there was one. The given ProcessExit of the root process, null for none, is thrown ahead of one that the
+// drop throws, since the first signal that ends a process gives its reason.
+function finishPending(name, isKept, rootExit) {
+  if (!CodeLoader.hasPendingCode(name)) {
+    return false;
+  }
+
+  try {
+    CodeLoader.finishOnLoad(name, isKept);
+  } catch (error) {
+    throw rootExit ?? error;
+  }
+
+  return true;
+}
+
 // Whether the server refuses to replace the given module.
 function isLocked(name) {
   return ERTS.codeTable.isSticky(name) && ERTS.codeTable.isLoaded(name);
@@ -270,7 +290,8 @@ function preparedCodesOf(references) {
 // The scheduler doesn't run that process: it stands in for the caller during the function.
 // TODO: in #2995, let the scheduler run it, so that the function can wait. Until then what the function
 // puts in the process dictionary stays with the caller, and process_info/2 gives the caller's dictionary
-// and stacktrace for the function's process.
+// and stacktrace for the function's process. A function called from the root process also stops when it
+// ends the root process, and its module isn't loaded, where on the BEAM it goes on and can still load it.
 function runOnLoad(name, file) {
   const {scheduler} = ERTS;
   const {state} = scheduler;
@@ -282,8 +303,21 @@ function runOnLoad(name, file) {
   const process = scheduler.spawn(null, []);
   process.status = "running";
 
+  // The function goes on when a signal ends its process outside the scheduler's loop (see below), so the
+  // process keeps its stack. Without it the scheduler couldn't unwind a ProcessExit of the root.
+  const {stack} = process;
+  Object.defineProperty(process, "stack", {get: () => stack, set: () => {}});
+
+  // Outside the scheduler's loop a ProcessExit is always the root's, also in a load inside another one.
+  const isForRoot = formerProcess === null || rootStandIns.has(formerProcess);
+
+  if (isForRoot) {
+    rootStandIns.add(process);
+  }
+
   let result = null;
   let isKept = false;
+  let wasPending = false;
   let ownExit = null;
   let endReason = null;
 
@@ -298,6 +332,10 @@ function runOnLoad(name, file) {
         result = exitReason(error);
       } else if (error?.name === "ProcessExit") {
         result = error.reason;
+
+        if (isForRoot) {
+          ownExit = error;
+        }
       } else if (process.exitReason === null) {
         // A JavaScript error, like one in Hologram's own code.
         result = Type.atom("error");
@@ -317,7 +355,7 @@ function runOnLoad(name, file) {
           scheduler.exitSignal(process.pid, process, result, "exit");
         } catch (error) {
           // The caller was linked to a process that went down with this one.
-          ownExit = error;
+          ownExit ??= error;
         }
       }
     }
@@ -334,10 +372,10 @@ function runOnLoad(name, file) {
       });
     }
 
-    CodeLoader.finishOnLoad(name, isKept);
+    wasPending = finishPending(name, isKept, isForRoot ? ownExit : null);
   }
 
-  if (isKept) {
+  if (isKept && wasPending) {
     ERTS.codeTable.files.set(name, file);
   }
 
@@ -348,6 +386,15 @@ function runOnLoad(name, file) {
   // Now that the caller is the running process again, the signal stops its code.
   if (endReason !== null) {
     scheduler.exitSignal(loader.pid, loader, endReason, "exit");
+  }
+
+  // The function finished the loading itself, and the module stays as that left it. On the BEAM this
+  // error ends OTP's purger, and the node with it.
+  if (!wasPending) {
+    Interpreter.raiseBifError("badarg", "erlang", "finish_after_on_load", [
+      Type.atom(name),
+      Type.boolean(isKept),
+    ]);
   }
 
   return isKept;
