@@ -19,6 +19,7 @@ import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
+import GlobalNames from "../../../assets/js/erts/global_names.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -7760,6 +7761,79 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("global names of ended processes", () => {
+    const name1 = Type.atom("my_name_1");
+    const name2 = Type.atom("my_name_2");
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    // Spawns a process that takes both names and then runs the given block.
+    function spawnNamed(next) {
+      return Scheduler.spawn(() => {
+        const pid = Scheduler.current().pid;
+        GlobalNames.register(name1, pid);
+        GlobalNames.register(name2, pid);
+
+        return next;
+      }, []);
+    }
+
+    function assertFree() {
+      assert.isNull(GlobalNames.lookup(name1));
+      assert.isNull(GlobalNames.lookup(name2));
+      assert.strictEqual(GlobalNames.byPid.size, 0);
+    }
+
+    it("frees all names of a process that is done", () => {
+      const process = spawnNamed(pauser);
+      Scheduler.run();
+
+      assert.strictEqual(GlobalNames.lookup(name1), process.pid);
+      assert.strictEqual(GlobalNames.lookup(name2), process.pid);
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assertFree();
+    });
+
+    it("frees the names of a process that failed", () => {
+      const process = spawnNamed(buildThrower(new Error("my error")));
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assertFree();
+    });
+
+    it("frees the names of a process that was killed", () => {
+      const process = spawnNamed(pauser);
+      Scheduler.run();
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.strictEqual(process.status, "exited");
+      assertFree();
+    });
+
+    it("keeps the names of other processes", () => {
+      const rootName = Type.atom("root_name");
+      GlobalNames.register(rootName, ERTS.INIT_PID);
+
+      spawnNamed(identity);
+      Scheduler.run();
+
+      assert.deepStrictEqual(GlobalNames.names(), [rootName]);
+    });
+  });
+
   describe("ETS tables of ended processes", () => {
     const data = Type.atom("my_data");
     const tableName = Type.atom("my_table");
@@ -9840,6 +9914,18 @@ describe("Scheduler", () => {
 
       assert.strictEqual(EtsTables.find(name, "read"), "id");
       assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("frees the global names", () => {
+      const name = Type.atom("my_name");
+      GlobalNames.register(name, ERTS.INIT_PID);
+
+      assert.strictEqual(GlobalNames.lookup(name), ERTS.INIT_PID);
+
+      Scheduler.reset();
+
+      assert.isNull(GlobalNames.lookup(name));
+      assert.strictEqual(GlobalNames.byPid.size, 0);
     });
 
     it("empties the run queue", () => {

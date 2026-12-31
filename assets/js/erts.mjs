@@ -4,6 +4,7 @@ import ApplicationEnv from "./erts/application_env.mjs";
 import BinaryPatternRegistry from "./erts/binary_pattern_registry.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import EtsTables from "./erts/ets_tables.mjs";
+import GlobalNames from "./erts/global_names.mjs";
 import MatchSpecRegistry from "./erts/match_spec_registry.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -85,6 +86,11 @@ export default class ERTS {
   // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
   static get etsTables() {
     return EtsTables;
+  }
+
+  // Lazy getter for the same reason as etsTables.
+  static get globalNames() {
+    return GlobalNames;
   }
 
   // Entries are released once no ref for them is in memory (see RefTable).
