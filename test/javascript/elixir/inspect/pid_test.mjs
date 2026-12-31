@@ -2,7 +2,10 @@
 
 import {
   assert,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
@@ -26,6 +29,26 @@ describe("Elixir_Inspect_PID", () => {
 
       assert.deepStrictEqual(inspect(term, inspectOptsFixture()), expected);
       assert.deepStrictEqual(inspect(term, Type.nil()), expected);
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      const {port, reference} = identifierFixtures();
+
+      for (const term of [Type.atom("a"), port, reference]) {
+        assertTermRefused(
+          "Inspect.PID",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not a pid"),
+            frames: [
+              ["erlang", "pid_to_list", [term]],
+              ["Inspect.PID", "inspect", 2],
+            ],
+          },
+        );
+      }
     });
   });
 });

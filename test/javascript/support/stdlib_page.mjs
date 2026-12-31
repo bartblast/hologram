@@ -4,9 +4,9 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
-// defineApplicationControl(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
-// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
-// and the replacements in start()).
+// defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineSystemFlags(), defineTimeZoneCommand(),
+// defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -154,6 +154,26 @@ function defineApplicationControl() {
   );
 }
 
+// Replaces compile:file/1 with one that compiles nothing, since the client has neither the compiler nor
+// files. The suites call it in their init callbacks for a module in their data dir, which is on the page
+// already when the suite's test names it in :called (see Hologram.Test.StdlibCase). It returns what the
+// real one does: the module when the page has it, and the bare error for a file it can't compile. It
+// takes only a string without an extension or with .erl, as the suites give.
+function defineFileCompiler() {
+  replaceFunction("compile", "file", 1, (path) => {
+    const module = Type.listToArray(path)
+      .map((codePoint) => String.fromCodePoint(Type.integerToNumber(codePoint)))
+      .join("")
+      .split("/")
+      .at(-1)
+      .replace(/\.erl$/, "");
+
+    return Interpreter.moduleJsName(module) in globalThis
+      ? Type.tuple([Type.atom("ok"), Type.atom(module)])
+      : Type.atom("error");
+  });
+}
+
 // Replaces the two functions behind the BEAM's debug switch, which only OTP's tests use, so they aren't
 // ported. A case turns the switch on and then sets things the client doesn't have, like the reductions
 // a process has left, while what it checks can still hold. So setting succeeds and does nothing, and the
@@ -162,7 +182,9 @@ function defineApplicationControl() {
 // as 4000, a full slice on the BEAM, since the client never pauses in the middle of a function to use
 // them up. The count of the places where a regex yields always reads as undefined, as on a regular build
 // of the BEAM, since only a debug build keeps it. The status of a process is the one the scheduler has,
-// or undefined once the process has ended. Any other state raises, since the client has no answer.
+// or undefined once the process has ended. The links and the monitors of a process are the scheduler's
+// too (see linkRows() and monitorRows()), so the cases can check that none is left behind. Any other
+// state raises, since the client has no answer.
 function defineInternalState() {
   replaceFunction("erts_debug", "get_internal_state", 1, (item) => {
     if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
@@ -178,6 +200,22 @@ function defineInternalState() {
       const process = Type.isPid(pid) ? Scheduler.lookup(pid) : null;
 
       return Type.atom(process === null ? "undefined" : process.status);
+    }
+
+    if (Type.isRecordTuple(item, "link_list", 2)) {
+      const rows = internalStateRows(Type.tupleGet(item, 1), linkRows);
+
+      if (rows !== null) {
+        return rows;
+      }
+    }
+
+    if (Type.isRecordTuple(item, "monitor_list", 2)) {
+      const rows = internalStateRows(Type.tupleGet(item, 1), monitorRows);
+
+      if (rows !== null) {
+        return rows;
+      }
     }
 
     if (!Interpreter.isStrictlyEqual(item, AVAILABLE_INTERNAL_STATE)) {
@@ -211,6 +249,65 @@ function defineMemoryInfo() {
   replaceFunction("erlang", "memory", 1, (type) =>
     Interpreter.raiseBifError("notsup", "erlang", "memory", [type], null),
   );
+}
+
+// Returns the list of the rows the function gives for the process with the PID. It's empty for a process
+// that has ended, and for the client's own node, which has no connection to itself that could hold links
+// or monitors. Returns null for anything else, which the BEAM raises badarg for.
+function internalStateRows(item, processRows) {
+  if (Type.isPid(item)) {
+    const process = Scheduler.lookup(item);
+
+    return Type.list(process === null ? [] : processRows(process));
+  }
+
+  return Interpreter.isStrictlyEqual(
+    item,
+    Type.atom(ERTS.nodeTable.CLIENT_NODE),
+  )
+    ? Type.list()
+    : null;
+}
+
+// Returns the links of the process as the BEAM's {erl_link, type, pid, state, id} tuples. The id is the
+// link's address in memory there, so any number that differs from the others stands for it.
+function linkRows(process) {
+  return [...(process.links?.values() ?? [])].map(({pid}, index) =>
+    Type.tuple([
+      Type.atom("erl_link"),
+      Type.atom("process"),
+      pid,
+      Type.atom("linked"),
+      Type.integer(index),
+    ]),
+  );
+}
+
+// Returns the monitors the process made, then the ones on it, as the BEAM's
+// {erl_monitor, type, direction, ref, other, name} tuples. The other is the PID on the monitor's other
+// side, or the monitored item when that isn't a process, like clock_service. The name is the one the
+// process was monitored by, or an empty list.
+function monitorRows(process) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const row = ({item, ref, type}, direction, other) =>
+    Type.tuple([
+      Type.atom("erl_monitor"),
+      type,
+      Type.atom(direction),
+      ref,
+      other,
+      // A process monitored by its name has the item {name, node}.
+      Type.isTuple(item) ? Type.tupleGet(item, 0) : Type.list(),
+    ]);
+
+  return [
+    ...[...(process.monitors?.values() ?? [])].map((monitor) =>
+      row(monitor, "origin", monitor.target?.pid ?? monitor.item),
+    ),
+    ...[...(process.monitoredBy ?? [])].map((monitor) =>
+      row(monitor, "target", monitor.owner.pid),
+    ),
+  ];
 }
 
 // Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
@@ -248,7 +345,8 @@ function defineProtocolImpls() {
 
 // Replaces erlang:statistics/1, which the client doesn't have yet, with one that answers only for
 // runtime. pseudoknot_SUITE times itself with it and checks nothing about the time. The page's clock
-// stands for the CPU time, which the browser doesn't tell. To be removed once #2312 ports the function.
+// stands for the CPU time, which the browser doesn't tell. To be removed once #2312 ports the function,
+// since it would hide the real one from statistics_SUITE.
 function defineRuntimeStatistics() {
   let lastTime = 0;
 
@@ -263,6 +361,25 @@ function defineRuntimeStatistics() {
 
     return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
   });
+}
+
+// Lets max_heap_size be set to its default, no limit, which it already has. process_SUITE does that after
+// each case, and the ported erlang:system_flag/2, which gets every other call, doesn't have the flag. To be
+// removed once #3199 ports it.
+function defineSystemFlags() {
+  const maxHeapSize = Type.map([
+    [Type.atom("error_logger"), Type.boolean(true)],
+    [Type.atom("include_shared_binaries"), Type.boolean(false)],
+    [Type.atom("kill"), Type.boolean(true)],
+    [Type.atom("size"), Type.integer(0)],
+  ]);
+
+  replaceSomeCalls("erlang", "system_flag", 2, (flag, value) =>
+    Interpreter.isStrictlyEqual(flag, Type.atom("max_heap_size")) &&
+    Interpreter.isStrictlyEqual(value, maxHeapSize)
+      ? maxHeapSize
+      : null,
+  );
 }
 
 // Answers the OS command the suites ask for the time zone's name with, since the browser can't run one,
@@ -729,6 +846,12 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
     ]),
   );
 
+  // What ct:sleep/1 scales its time by. The compiled one asks a process of Common Test's. The answer is
+  // the one for a time that isn't scaled.
+  replaceFunction("test_server_ctrl", "get_timetrap_parameters", 0, () =>
+    Type.tuple([Type.integer(1), Type.boolean(false)]),
+  );
+
   // The compiled one reads a table Common Test creates when it starts. The page has no config file, so
   // the answer is always the default.
   replaceFunction(
@@ -741,10 +864,12 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   // These come last, so that they replace the compiled functions.
   defineAllocatorInfo();
   defineApplicationControl();
+  defineFileCompiler();
   defineInternalState();
   defineMemoryInfo();
   defineProtocolImpls();
   defineRuntimeStatistics();
+  defineSystemFlags();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();

@@ -2030,6 +2030,112 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "request_system_task/3" do
+    # The client-only tests have no counterpart here:
+    # "throws for a request that is not ported"
+    # "throws when the build doesn't ship the scheduler, after checking the arguments"
+
+    @gc_request {:garbage_collect, 1, :major}
+
+    defp assert_system_task_badarg(pid, priority, request) do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :request_system_task, [pid, priority, request]}
+
+      refute_received _message
+    end
+
+    defp idle_pid, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+    test "sends the caller true for another process" do
+      assert :erts_internal.request_system_task(idle_pid(), :inherit, @gc_request) == :ok
+      assert_receive {:garbage_collect, 1, true}
+    end
+
+    test "sends the caller true for the caller itself" do
+      assert :erts_internal.request_system_task(self(), :inherit, @gc_request) == :ok
+      assert_receive {:garbage_collect, 1, true}
+    end
+
+    test "sends the caller false for a process that has ended" do
+      assert :erts_internal.request_system_task(dead_pid(), :inherit, @gc_request) == :ok
+      assert_receive {:garbage_collect, 1, false}
+    end
+
+    test "sends the caller false for a process of the client's node from another creation" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert :erts_internal.request_system_task(pid, :inherit, @gc_request) == :ok
+      assert_receive {:garbage_collect, 1, false}
+    end
+
+    test "takes every priority" do
+      pid = idle_pid()
+
+      for priority <- [:inherit, :low, :normal, :high, :max] do
+        assert :erts_internal.request_system_task(pid, priority, @gc_request) == :ok
+        assert_receive {:garbage_collect, 1, true}
+      end
+    end
+
+    test "takes a minor collection, any term as the ID and a fourth element" do
+      pid = idle_pid()
+      id = [:a, 1.5]
+
+      for request <- [{:garbage_collect, id, :minor}, {:garbage_collect, id, :major, :x}] do
+        assert :erts_internal.request_system_task(pid, :inherit, request) == :ok
+        assert_receive {:garbage_collect, ^id, true}
+      end
+    end
+
+    test "raises ArgumentError if the target is not a local PID" do
+      for target <- [remote_pid(), :a, 1] do
+        assert_system_task_badarg(target, :inherit, @gc_request)
+      end
+    end
+
+    test "raises ArgumentError if the priority is not valid" do
+      for priority <- [:abc, 1, "low"], pid <- [idle_pid(), dead_pid()] do
+        assert_system_task_badarg(pid, priority, @gc_request)
+      end
+    end
+
+    test "raises ArgumentError if the request is not valid" do
+      bad_requests = [
+        :garbage_collect,
+        [:garbage_collect, 1, :major],
+        {},
+        {:garbage_collect},
+        {:garbage_collect, 1},
+        {:garbage_collect, 1, :major, 1, 1},
+        {:garbage_collect, 1, :major, 1, 1, 1},
+        {:garbage_collect, 1, :abc},
+        {:garbage_collect, 1, 1},
+        {:abc, 1, :major},
+        {1, 1, :major}
+      ]
+
+      for request <- bad_requests, pid <- [idle_pid(), dead_pid()] do
+        assert_system_task_badarg(pid, :inherit, request)
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erts_internal.request_system_task(arg, :inherit, @gc_request)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :request_system_task, [1, :inherit, @gc_request],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "spawn_request/4" do
     # The client-only tests have no counterpart here:
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"

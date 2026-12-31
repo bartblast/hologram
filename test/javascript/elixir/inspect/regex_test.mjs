@@ -3,9 +3,12 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   inspectOptsFixture,
+  raiseWithFrames,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
@@ -203,14 +206,91 @@ describe("Elixir_Inspect_Regex", () => {
       );
     });
 
-    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [Type.integer(1), Type.list()];
+    describe("raises FunctionClauseError", () => {
+      const originalEngine = ERTS.regex;
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", args),
-      );
+      afterEach(() => {
+        ERTS.regex = originalEngine;
+      });
+
+      for (const [engineInfo, engine] of [
+        ["with the regex engine", originalEngine],
+        ["without the regex engine", null],
+      ]) {
+        it(engineInfo, () => {
+          ERTS.regex = engine;
+
+          for (const args of [
+            [atom("a"), inspectOptsFixture()],
+            [Type.map(), inspectOptsFixture()],
+            [regexFixture("a", atom("a")), inspectOptsFixture()],
+            [regexFixture("a"), list()],
+          ]) {
+            assertBoxedError(
+              () => inspect(...args),
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", args),
+            );
+          }
+        });
+      }
+    });
+
+    it("refuses a query term an inspect_fun gives for a document with its struct in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        const opts = inspectOptsFixture({
+          inspect_fun: Type.compiledFunction(
+            atom("my_module"),
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            12345,
+            [],
+            () => term,
+          ),
+        });
+
+        const error = raiseWithFrames(() =>
+          inspect(regexFixture("a", list([atom("anchored")])), opts),
+        );
+
+        const [{module, function: name, arityOrArgs}] = error.stacktrace;
+
+        assert.deepStrictEqual(
+          [module, name, arityOrArgs],
+          ["Inspect.Algebra", "concat", list([struct, Type.bitstring(")")])],
+        );
+      });
+    });
+
+    it("refuses query terms with their structs in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        const opts = inspectOptsFixture();
+        const regex = regexFixture("a");
+
+        for (const [args, boxedArgs] of [
+          [
+            [term, opts],
+            [struct, opts],
+          ],
+          [
+            [regex, term],
+            [regex, struct],
+          ],
+        ]) {
+          assertTermRefused("Inspect.Regex", inspect, args, {
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Regex.inspect/2",
+              boxedArgs,
+            ),
+            frames: [
+              ["Inspect.Regex", "inspect", boxedArgs],
+              ["my_module", "my_fun", 1],
+            ],
+          });
+        }
+      });
     });
   });
 });

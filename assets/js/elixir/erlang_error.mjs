@@ -238,28 +238,10 @@ const putErrorInfo = (options, errorInfo) => {
     );
   }
 
-  const result = [Type.tuple([key, errorInfo])];
-  let rest = options;
-
-  while (!Type.isEmptyList(rest)) {
-    const option = Type.isList(rest) ? Type.listHead(rest) : null;
-
-    if (option === null || !Type.isTupleOfSize(option, 2)) {
-      Interpreter.raiseFunctionClauseError(
-        "Keyword",
-        "delete_key",
-        2,
-        [rest, key],
-        NORMALIZE_CALLER,
-      );
-    }
-
-    if (Type.tupleGet(option, 0) !== key) result.push(option);
-
-    rest = Type.listTail(rest);
-  }
-
-  return Type.list(result);
+  return Type.cons(
+    Type.tuple([key, errorInfo]),
+    Interpreter.keywordDeleteKey(options, key, NORMALIZE_CALLER),
+  );
 };
 
 const topFrame = (stacktrace) => {

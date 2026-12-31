@@ -283,6 +283,7 @@ const Erlang = {
     const wasActive = scheduler.demonitor(current, ref);
 
     // The BEAM flushes only when the monitor was gone, since an active one can't have sent its DOWN.
+    // The flush is a receive there too (erts_internal:flush_monitor_messages/3).
     if (hasFlush && !wasActive) {
       scheduler.takeMessage(
         current,
@@ -290,6 +291,7 @@ const Erlang = {
           Type.isTuple(message) &&
           Type.tupleSize(message) === 5 &&
           Interpreter.isStrictlyEqual(Type.tupleGet(message, 1), ref),
+        ref,
       );
     }
 
@@ -1011,7 +1013,8 @@ const Erlang = {
   // Deps: []
 
   // Shared by the functions that take an iolist apart. Returns the bitstrings the given iolist is made
-  // of, in order, as an array, or null when the term isn't an iolist. isChunk tells which terms count
+  // of, in order, as an array, or null when the term isn't an iolist. The bytes between two bitstrings
+  // make one chunk, since a bitstring per byte is slow for a long list. isChunk tells which terms count
   // as a bitstring in it, as only list_to_bitstring/1 takes the ones with leftover bits.
   // Start _iolist_chunks/2
   "_iolist_chunks/2": (ioList, isChunk) => {
@@ -1020,6 +1023,16 @@ const Erlang = {
     }
 
     const chunks = [];
+
+    // The bytes that came after the last chunk
+    let bytes = [];
+
+    const flushBytes = () => {
+      if (bytes.length > 0) {
+        chunks.push(Bitstring.fromBytes(bytes));
+        bytes = [];
+      }
+    };
 
     // What's left of the lists that are still open, the innermost last. The walk
     // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
@@ -1033,21 +1046,15 @@ const Erlang = {
         rest = Type.listTail(rest);
 
         if (Type.isInteger(item)) {
-          const value = Type.integerToBigInt(item);
+          const value = Type.integerToNumber(item);
 
-          if (value < 0n || value > 255n) {
+          if (value < 0 || value > 255) {
             return null;
           }
 
-          const segment = Type.bitstringSegment(item, {
-            type: "integer",
-            size: Type.integer(8),
-            unit: 1n,
-            endianness: "big",
-          });
-
-          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
+          bytes.push(value);
         } else if (isChunk(item)) {
+          flushBytes();
           chunks.push(item);
         } else if (Type.isList(item)) {
           pending.push(rest);
@@ -1059,11 +1066,14 @@ const Erlang = {
 
       // An improper list's tail is never a list, so only a bitstring is allowed there.
       if (isChunk(rest)) {
+        flushBytes();
         chunks.push(rest);
       } else if (!Type.isList(rest)) {
         return null;
       }
     }
+
+    flushBytes();
 
     return chunks;
   },
@@ -4029,9 +4039,14 @@ const Erlang = {
     // The BEAM shows no frame of apply's own once it has called the fun, but
     // keeps the caller's when apply fails, even after a tail call, and with it
     // the frame the caller returns to, like a failed tail fun call.
-    if (!Type.isProperList(args)) {
+    const errorReason = Interpreter.applyArgsError(
+      args,
+      Interpreter.MAX_APPLY2_ARGS,
+    );
+
+    if (errorReason !== null) {
       ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
     }
 
     if (!Type.isAnonymousFunction(fun)) {
@@ -4057,9 +4072,14 @@ const Erlang = {
 
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
-    if (!Type.isProperList(args)) {
+    const errorReason = Interpreter.applyArgsError(
+      args,
+      Interpreter.MAX_APPLY2_ARGS,
+    );
+
+    if (errorReason !== null) {
       ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
     }
 
     if (!Type.isAnonymousFunction(fun)) {
@@ -5055,6 +5075,11 @@ const Erlang = {
 
       creation = nodeCreation(nodeResult, creation);
 
+      const isOwn = ERTS.nodeTable.isLocal(nodeResult.name, creation);
+
+      // OTP limits the first ID word of the node's own references to 18 bits in every format.
+      if (isOwn && idWords[0] > 0x3ffff) raiseInvalid();
+
       // OTP gives the node's own references 3 ID words: zeros fill up a shorter
       // one, and the words past the third are dropped.
       const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
@@ -5063,9 +5088,7 @@ const Erlang = {
         term: ERTS.copiedReference(
           nodeResult.name,
           creation,
-          ERTS.nodeTable.isLocal(nodeResult.name, creation)
-            ? ownIdWords
-            : idWords,
+          isOwn ? ownIdWords : idWords,
         ),
         newOffset: currentOffset,
       };
@@ -5097,8 +5120,9 @@ const Erlang = {
     // NEW_PORT_EXT creation == 0 is "reserved"). Empirically OTP does not
     // validate any of these - it accepts the full 32-bit / 64-bit values as
     // written and accepts creation == 0 - so we deliberately do not validate
-    // either. What OTP does validate is the 2-bit creation of the old formats and
-    // the size of the node's own ids, see below.
+    // either. What OTP does validate is the 2-bit creation of the old formats, the
+    // first ID word of a reference, see above, and the size of the node's own ids,
+    // see below.
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
@@ -6983,12 +7007,25 @@ const Erlang = {
   // For code that can't pause, where the process can't sleep. It raises also when a message is
   // waiting, since the port can't drop the JS calls above it, as running the function would need.
   "hibernate/3": (module, fun, args) => {
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      Interpreter.raiseBifError("badarg", "erlang", "hibernate", [
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "erlang", "hibernate", [
         module,
         fun,
         args,
       ]);
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun)) {
+      raise("badarg");
+    }
+
+    // The BEAM counts the args as it walks the list, so a list that is too long raises this also
+    // when it's improper.
+    if (Interpreter.hasTooManyArgs(args, Interpreter.MAX_HIBERNATE_ARGS)) {
+      raise("system_limit");
+    }
+
+    if (!Type.isProperList(args)) {
+      raise("badarg");
     }
 
     Interpreter.raiseCantWaitHereError(
@@ -7769,9 +7806,6 @@ const Erlang = {
       .split(".")
       .map((digits) => Number(BigInt.asUintN(64, BigInt(digits))));
 
-    // For its own references the BEAM also limits the last number to 18 bits, and the low 16 bits
-    // of the one before it to its scheduler count. The browser's own references use all 32 bits of
-    // both, so those limits would refuse the text ref_to_list/1 gives for them.
     if (numbers.some((number) => number > 0xffffffff)) {
       raiseBadarg();
     }
@@ -7793,6 +7827,12 @@ const Erlang = {
     // first 3 of them when there's no such alias. The client's aliases have 3 words, like its other
     // references.
     if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
+      raiseBadarg();
+    }
+
+    // The BEAM limits the first ID word of its own references to 18 bits, and the low 16 bits of the
+    // second one, a scheduler ID, to its scheduler count, which is 1 on the client.
+    if (isOwn && (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > 1)) {
       raiseBadarg();
     }
 
@@ -9177,8 +9217,7 @@ const Erlang = {
       // process, register it, send it a message or set its flags.
       return {
         links: null,
-        mailbox: [],
-        mailboxHead: 0,
+        mailbox: {length: 0, toArray: () => []},
         registeredName: null,
         status: "running",
         trapExit: false,
@@ -9220,10 +9259,8 @@ const Erlang = {
         Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
       links: (process) =>
         Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
-      message_queue_len: (process) =>
-        Type.integer(process.mailbox.length - process.mailboxHead),
-      messages: (process) =>
-        Type.list(process.mailbox.slice(process.mailboxHead)),
+      message_queue_len: (process) => Type.integer(process.mailbox.length),
+      messages: (process) => Type.list(process.mailbox.toArray()),
       reductions: (_process) => Type.integer(0),
       registered_name: (process) => process.registeredName ?? Type.list(),
       stack_size: (_process) => Type.integer(0),
@@ -9906,6 +9943,11 @@ const Erlang = {
         // The BEAM's fixed budget of reductions per scheduled run
         case "context_reductions":
           return Type.integer(4000);
+
+        // The creation the client's own PIDs, ports and references carry. A BEAM without
+        // distribution gives 0, which is the one its own identifiers carry.
+        case "creation":
+          return Type.integer(ERTS.nodeTable.clientCreation);
 
         case "debug_compiled":
           return Type.boolean(false);

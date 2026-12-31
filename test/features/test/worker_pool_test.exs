@@ -1,0 +1,277 @@
+defmodule HologramFeatureTests.WorkerPoolTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias HologramFeatureTests.WorkerPool.BlockedPage
+  alias HologramFeatureTests.WorkerPool.Page1
+  alias HologramFeatureTests.WorkerPool.Page2
+
+  # Takes the runtime's classes the way a page's script gets them, and leaves in globalThis.__test__
+  # what the tests need. The runtime never requested a script with this digest, so it isn't passed on to
+  # the workers.
+  #
+  # The functions are given by the page's module and their name, and the args as integers. What they
+  # return is a promise of the boxed result.
+  @setup_script """
+  let deps;
+
+  globalThis.Hologram.pendingScripts.push({
+    digest: "worker-pool-test",
+    define: (scriptDeps) => {
+      deps = scriptDeps;
+    },
+  });
+
+  document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));
+
+  const {ERTS, Interpreter, Type} = deps;
+  const pool = ERTS.workerPool;
+
+  const mfa = (module, fun, args) => [
+    Type.alias(module),
+    Type.atom(fun),
+    Type.list(args.map((arg) => Type.integer(arg))),
+  ];
+
+  globalThis.__test__ = {
+    ERTS,
+    pool,
+
+    callInWorker: (id, module, fun, ...args) =>
+      pool.call(id, ...mfa(module, fun, args)),
+
+    callOnPage: async (module, fun, ...args) => {
+      const scheduler = Interpreter.scheduler();
+
+      return scheduler.start(
+        {entry: () => scheduler.apply(...mfa(module, fun, args))},
+        [],
+      );
+    },
+
+    inspect: (term) => Interpreter.inspect(term),
+
+    isDefinedOnPage: (module, functionArity) => {
+      const moduleProxy = Interpreter.moduleProxy(Type.alias(module));
+
+      return moduleProxy !== undefined && Object.hasOwn(moduleProxy, functionArity);
+    },
+  };
+  """
+
+  feature "a worker calls a function of the page's module", %{session: session} do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      const {callInWorker, inspect, pool} = globalThis.__test__;
+
+      return callInWorker(pool.startWorker(), "#{inspect(Page1)}", "multiply", 6, 7).then(inspect);
+      """)
+
+    assert result == "42"
+  end
+
+  feature "as many workers start as the device has cores", %{session: session} do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      return (async () => {
+        const {callInWorker, inspect, pool} = globalThis.__test__;
+
+        const ids = Array.from({length: navigator.hardwareConcurrency}, () => pool.startWorker());
+        const nextId = pool.startWorker();
+
+        const products = await Promise.all(
+          ids.map((id) => callInWorker(id, "#{inspect(Page1)}", "multiply", id, 10)),
+        );
+
+        return {
+          coreCount: navigator.hardwareConcurrency,
+          nextId: nextId,
+          products: products.map(inspect),
+        };
+      })();
+      """)
+
+    expected_products = Enum.map(0..(result["coreCount"] - 1), &inspect(&1 * 10))
+
+    assert result["nextId"] == nil
+    assert result["products"] == expected_products
+  end
+
+  # The listener runs right after the runtime's own, which defines the page's functions. The worker has
+  # only been sent the page's script at that time.
+  feature "a call made right after a navigation finds the new page's function", %{
+    session: session
+  } do
+    defined_before? =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      const {callInWorker, isDefinedOnPage, pool} = globalThis.__test__;
+      const isDefined = () => isDefinedOnPage("#{inspect(Page2)}", "add/2");
+
+      const id = pool.startWorker();
+      const isDefinedBefore = isDefined();
+
+      document.addEventListener("hologram:scriptLoaded", () => {
+        if (globalThis.__sum__ === undefined && isDefined()) {
+          globalThis.__sum__ = callInWorker(id, "#{inspect(Page2)}", "add", 1, 2);
+        }
+      });
+
+      return isDefinedBefore;
+      """)
+
+    refute defined_before?
+
+    sum =
+      session
+      |> click(link("Page 2 link"))
+      |> await_page_mount(Page2)
+      |> script_result("return globalThis.__sum__.then(globalThis.__test__.inspect);")
+
+    assert sum == "3"
+  end
+
+  feature "a worker has the page's startup values", %{session: session} do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      return (async () => {
+        const {ERTS, callInWorker, callOnPage, inspect, pool} = globalThis.__test__;
+        const id = pool.startWorker();
+
+        const inWorker = (fun) => callInWorker(id, "#{inspect(Page1)}", fun);
+        const onPage = (fun) => callOnPage("#{inspect(Page1)}", fun);
+
+        const readValues = async (call) => ({
+          creation: (await call("own_pid")).segments[2],
+          hasEmptyStacktrace: inspect(await call("empty_stacktrace?")),
+          localBinary: inspect(await call("local_binary")),
+          timeOffset: inspect(await call("time_offset")),
+        });
+
+        return {
+          clientCreation: ERTS.nodeTable.clientCreation,
+          page: await readValues(onPage),
+          worker: await readValues(inWorker),
+        };
+      })();
+      """)
+
+    assert result["worker"] == result["page"]
+    assert result["worker"]["creation"] == result["clientCreation"]
+    assert result["worker"]["hasEmptyStacktrace"] == "false"
+  end
+
+  # A worker's own clock starts with the worker, so without the page's offset it would be more than a
+  # second behind.
+  feature "a worker's monotonic time is the page's", %{session: session} do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> await_script("return performance.now() > 1000;")
+      |> script_result("""
+      return (async () => {
+        const {callInWorker, callOnPage, pool} = globalThis.__test__;
+        const id = pool.startWorker();
+
+        // The worker is running from here on, so the readings are close to each other.
+        await callInWorker(id, "#{inspect(Page1)}", "monotonic_time");
+
+        const before = await callOnPage("#{inspect(Page1)}", "monotonic_time");
+        const inWorker = await callInWorker(id, "#{inspect(Page1)}", "monotonic_time");
+        const after = await callOnPage("#{inspect(Page1)}", "monotonic_time");
+
+        // In milliseconds
+        return {
+          sinceBefore: Number(inWorker - before) / 1_000_000,
+          untilAfter: Number(after - inWorker) / 1_000_000,
+        };
+      })();
+      """)
+
+    # The page and the worker work out the offset from clocks that move in whole milliseconds.
+    assert result["sinceBefore"] >= -10
+    assert result["untilAfter"] >= -10
+  end
+
+  # The error bundle builds the message, and the worker imports it at the first error.
+  feature "an error raised in a worker reaches the page with its full message", %{
+    session: session
+  } do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      const {callInWorker, pool} = globalThis.__test__;
+
+      return callInWorker(pool.startWorker(), "#{inspect(Page1)}", "wrong_byte_size").then(
+        () => null,
+        (error) => ({text: error.text, type: error.type}),
+      );
+      """)
+
+    assert result == %{
+             "text" => build_argument_error_msg(1, "not a bitstring"),
+             "type" => "ArgumentError"
+           }
+  end
+
+  feature "the page goes on when its policy blocks workers", %{session: session} do
+    session = visit_with_pool(session, BlockedPage)
+
+    result =
+      script_result(session, """
+      return (async () => {
+        const {callInWorker, pool} = globalThis.__test__;
+
+        const errorName = await callInWorker(
+          pool.startWorker(),
+          "#{inspect(BlockedPage)}",
+          "multiply",
+          6,
+          7,
+        ).then(
+          () => null,
+          (error) => error.name,
+        );
+
+        return {
+          errorName: errorName,
+          isAvailable: pool.isAvailable(),
+          nextId: pool.startWorker(),
+        };
+      })();
+      """)
+
+    assert result == %{"errorName" => "WorkerLostError", "isAvailable" => false, "nextId" => nil}
+
+    session
+    |> click(button("Multiply"))
+    |> assert_text(css("#result"), "42")
+  end
+
+  # A new document would start the ids again, so the mark shows that it's still the same one.
+  feature "no worker starts by itself", %{session: session} do
+    session
+    |> visit_with_pool(Page1)
+    |> mark_document()
+    |> click(button("Spawn process"))
+    |> assert_text(css("#result"), inspect({:from_process, 42}))
+    |> click(link("Page 2 link"))
+    |> await_page_mount(Page2)
+    |> assert_script_result("return globalThis.__hologramMarkedDocument === true;", true)
+    |> assert_script_result("return globalThis.__test__.pool.nextId;", 0)
+  end
+
+  defp visit_with_pool(session, page_module) do
+    session
+    |> visit(page_module)
+    |> await_page_mount(page_module)
+    |> execute_script(@setup_script)
+  end
+end

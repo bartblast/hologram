@@ -13,6 +13,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
   @bad_timeouts [-1, 4_294_967_296, 2 ** 64, :abc, 0.0]
 
+  @marker_keys [
+    :recv_marker_bind,
+    :recv_marker_clear,
+    :recv_marker_reserve,
+    :recv_marker_use
+  ]
+
   @would_wait_crash "HologramInterpreterError: receive has no matching message and would have " <>
                       "to wait, which compiled code can't do yet"
 
@@ -69,23 +76,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     end
 
     test "recv_marker_bind" do
-      assert compile([{:recv_marker_bind, {:x, 1}, {:x, 0}}]) == compile([])
+      js = compile([{:recv_marker_bind, {:y, 0}, {:x, 0}}])
+
+      assert js =~ "\nInterpreter.receiveMarkerBind(y0, x0);\n"
     end
 
     test "recv_marker_clear" do
-      assert compile([{:recv_marker_clear, {:x, 1}}]) == compile([])
+      js = compile([{:recv_marker_clear, {:x, 1}}])
+
+      assert js =~ "\nInterpreter.receiveMarkerClear(x1);\n"
     end
 
     test "recv_marker_reserve" do
       js = compile([{:recv_marker_reserve, {:y, 0}}])
 
-      assert js =~ "\nconst c0 = 0;\n"
       assert js =~ "\nlet y0;\n"
-      assert js =~ "\ny0 = c0;\n"
+      assert js =~ "\ny0 = Interpreter.receiveMarkerReserve();\n"
     end
 
     test "recv_marker_use" do
-      assert compile([{:recv_marker_use, {:x, 1}}]) == compile([])
+      js = compile([{:recv_marker_use, {:x, 1}}])
+
+      assert js =~ "\nInterpreter.receiveMarkerUse(x1);\n"
     end
 
     test "remove_message" do
@@ -512,6 +524,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
              ) == [{:ok, [[[[frames: 19, wait: 12, f: 6]]], [[frames: 19, f: 7]]]}]
     end
 
+    test "a receive that matches a new reference waits for its message", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_marker).
+      -export([f/1]).
+      f(X) ->
+        Parent = self(),
+        self() ! old,
+        Ref = make_ref(),
+        spawn(fun() ->
+          Parent ! skipped,
+          receive after 5 -> Parent ! {Ref, X} end
+        end),
+        Y = receive {Ref, Z} -> Z end,
+        {Y, receive M1 -> M1 end, receive M2 -> M2 end}.
+      """
+
+      assert_keys(compile_erlang(source), @marker_keys)
+      assert_waits_like_beam(source, [{:f, [1]}], tmp_dir)
+    end
+
     test "a receive that never gets its message leaves the process waiting", %{tmp_dir: tmp_dir} do
       binary =
         compile_erlang("""
@@ -676,6 +708,59 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                       "or to a function that can't wait, like DB.transaction/2."
                 }}
              ]
+    end
+  end
+
+  describe "erlang:garbage_collect/1,2" do
+    @describetag :tmp_dir
+
+    test "answers for a live process, one that has ended and the caller", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_garbage_collect).
+      -export([f/1]).
+      f(Options) ->
+        self() ! before,
+        Live = spawn(fun() -> receive stop -> ok end end),
+        Dead = spawn(fun() -> receive stop -> ok end end),
+        Monitor = erlang:monitor(process, Dead),
+        Dead ! stop,
+        receive {'DOWN', Monitor, process, Dead, normal} -> ok end,
+        Results = [{erlang:garbage_collect(Pid), collect(Pid, Options)}
+                   || Pid <- [Live, Dead, self()]],
+        IsAlive = is_process_alive(Live),
+        Live ! stop,
+        {Results, IsAlive, receive M -> M end, receive M2 -> M2 after 0 -> none end}.
+      collect(Pid, Options) ->
+        case erlang:garbage_collect(Pid, Options) of
+          async -> receive {garbage_collect, Id, Result} -> {async, Id, Result} end;
+          Result -> Result
+        end.
+      """
+
+      calls =
+        for options <- [
+              [],
+              [type: :major],
+              [type: :minor],
+              [async: {:id, 1}],
+              [async: 1, type: :minor]
+            ],
+            do: {:f, [options]}
+
+      {:erlang, binary, _file} = :code.get_object_code(:erlang)
+      beam_file = BeamFile.read(binary)
+
+      # Only the functions the calls run, so they don't replace the hand ports of the others.
+      functions =
+        Enum.filter(
+          beam_file.functions,
+          &({&1.name, &1.arity} in [garbage_collect: 1, garbage_collect: 2, get_gc_opts: 2])
+        )
+
+      assert run_js(compile_erlang(source), calls, tmp_dir,
+               other_modules: [%{beam_file | functions: functions}],
+               pausable: :all
+             ) == run_beam(compile_erlang(source), calls)
     end
   end
 
@@ -961,6 +1046,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         end)
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # The function doesn't exist with 256 args, so the process that sleeps is ended before it wakes.
+    test "raises system_limit in the caller for more than 256 args", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_hibernate3_system_limit).
+      -export([f/1]).
+      f(Args) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          X = try erlang:hibernate(receives_test_hibernate3_system_limit, woken, Args)
+              catch C:E -> {C, E}
+              end,
+          Parent ! {returned, X}
+        end),
+        Result = receive M -> M after 500 -> sleeps end,
+        exit(Pid, kill),
+        Result.
+      """
+
+      calls =
+        for {count, tail} <- [{256, []}, {257, []}, {255, :b}, {256, :b}] do
+          {:f, [List.duplicate(:a, count) ++ tail]}
+        end
+
+      assert_waits_like_beam(source, calls, tmp_dir)
     end
 
     test "stacktraces hold the caller's frames for a badarg", %{tmp_dir: tmp_dir} do
@@ -1461,14 +1572,138 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         {Y, receive M -> M end}.
       """
 
-      assert_keys(compile_erlang(source), [
-        :recv_marker_bind,
-        :recv_marker_clear,
-        :recv_marker_reserve,
-        :recv_marker_use
-      ])
+      assert_keys(compile_erlang(source), @marker_keys)
 
       assert_runs_like_beam(source, [{:f, [1]}], tmp_dir)
+    end
+
+    # The older messages are taken by pattern, since the BEAM doesn't always put a priority message a
+    # process sends itself before the ordinary ones.
+    test "a receive that matches a new reference leaves the older messages", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_marker_older).
+      -export([f/1]).
+      f(X) ->
+        Alias = alias([priority]),
+        self() ! {ordinary, 1},
+        erlang:send(Alias, {priority, 1}, [priority]),
+        self() ! {ordinary, 2},
+        erlang:send(Alias, {priority, 2}, [priority]),
+        Ref = make_ref(),
+        self() ! {ordinary, 3},
+        self() ! {Ref, X},
+        Y = receive {Ref, Z} -> Z end,
+        unalias(Alias),
+        {Y, all(priority), all(ordinary), receive M -> M after 0 -> none end}.
+      all(Kind) -> receive {Kind, N} -> [N | all(Kind)] after 0 -> [] end.
+      """
+
+      assert_keys(compile_erlang(source), @marker_keys)
+      assert_runs_like_beam(source, [{:f, [1]}], tmp_dir)
+    end
+
+    test "a receive that matches a new reference doesn't look at the older messages", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(receives_test_marker_skips).
+      -export([f/1]).
+      f(X) ->
+        Alias = alias([priority]),
+        self() ! old,
+        erlang:send(Alias, old, [priority]),
+        Ref = make_ref(),
+        self() ! new,
+        self() ! {Ref, X},
+        receive {Ref, Y} -> Y end.
+      """
+
+      # Interpreter.receivePeek() can't be wrapped, since the module's JS takes it before this runs.
+      setup_js = """
+      const peekMessage = Scheduler.peekMessage;
+      Scheduler.peekMessage = () => {
+        const message = peekMessage();
+        if (message !== undefined && Interpreter.isStrictlyEqual(message, Type.atom("old"))) {
+          throw new Error("looked at an older message");
+        }
+        return message;
+      };
+      """
+
+      assert_runs_like_beam(source, [{:f, [1]}], tmp_dir, setup_js: setup_js)
+    end
+
+    test "nested receives that match new references", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_marker_nested).
+      -export([inner_first/1, outer_first/1]).
+      inner_first(X) ->
+        self() ! old,
+        Ref1 = make_ref(),
+        self() ! between,
+        Ref2 = make_ref(),
+        self() ! {Ref2, X},
+        self() ! {Ref1, [X]},
+        Y = receive {Ref1, A} -> receive {Ref2, B} -> {A, B} end end,
+        {Y, all()}.
+      outer_first(X) ->
+        self() ! old,
+        Ref1 = make_ref(),
+        self() ! {Ref1, X},
+        Y = receive
+              {Ref1, A} ->
+                self() ! between,
+                Ref2 = make_ref(),
+                self() ! {Ref2, [X]},
+                receive {Ref2, B} -> {A, B} end
+            end,
+        {Y, all()}.
+      all() -> receive M -> [M | all()] after 0 -> [] end.
+      """
+
+      assert_keys(compile_erlang(source), @marker_keys)
+      assert_runs_like_beam(source, [{:inner_first, [1]}, {:outer_first, [1]}], tmp_dir)
+    end
+
+    test "a local function that receives on a new reference it's given", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_marker_local).
+      -export([f/1]).
+      f(X) ->
+        self() ! old,
+        Ref = make_ref(),
+        self() ! {Ref, X},
+        Y = [wait(Ref)],
+        {Y, receive M -> M end}.
+      wait(Ref) -> receive {Ref, X} -> X end.
+      """
+
+      assert_keys(compile_erlang(source), @marker_keys)
+      assert_runs_like_beam(source, [{:f, [1]}], tmp_dir)
+    end
+
+    # More calls fail than a mailbox keeps markers.
+    test "a receive after errors left markers behind", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_marker_error).
+      -export([f/2]).
+      f(Failing, X) ->
+        self() ! old,
+        Errors = [catch call(fail, Y) || Y <- Failing],
+        Z = call(ok, X),
+        {length(Errors), Z, all()}.
+      call(Kind, X) ->
+        Ref = make_ref(),
+        self() ! {Ref, X},
+        check(Kind),
+        receive {Ref, Y} -> Y end.
+      check(ok) -> ok;
+      check(fail) -> throw(failed).
+      all() -> receive {_, X} -> [X | all()]; X -> [X | all()] after 0 -> [] end.
+      """
+
+      assert_keys(compile_erlang(source), @marker_keys)
+      assert_runs_like_beam(source, [{:f, [[1], :a]}, {:f, [Enum.to_list(1..20), :a]}], tmp_dir)
     end
 
     test "a message left by one call isn't seen by the next", %{tmp_dir: tmp_dir} do

@@ -306,17 +306,6 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().compile_state_changed?
     end
 
-    test "is set by put_page_state/2", %{path: path} do
-      dump_compile_state(path, false)
-
-      put_page_state(Module1, %{
-        bundle_info: %{digest: "a", js_inputs: %{}},
-        modules: MapSet.new()
-      })
-
-      assert get().compile_state_changed?
-    end
-
     test "is set by delete_page/1", %{path: path} do
       dump_compile_state(path, false)
 
@@ -413,7 +402,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert dump_compile_state(path, false) == :written
 
       assert read_compile_state_dump(path) ==
-               {10,
+               {12,
                 %{
                   app_versions: [hologram: "1.0.0"],
                   bundle_inputs: %{client_stacktraces?: true},
@@ -473,7 +462,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       dump_compile_state(path, false)
 
-      {10, compile_state} = read_compile_state_dump(path)
+      {12, compile_state} = read_compile_state_dump(path)
       refute Map.has_key?(compile_state, :page_mfas)
     end
 
@@ -501,7 +490,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert dump_compile_state(path, false) == :written
 
-      {10, compile_state} = read_compile_state_dump(path)
+      {12, compile_state} = read_compile_state_dump(path)
       assert compile_state.pending_pages == MapSet.new([Module3])
     end
 
@@ -511,7 +500,7 @@ defmodule Hologram.Compiler.CacheTest do
       File.write!(path, "stale")
 
       assert dump_compile_state(path, true) == :written
-      assert {10, _compile_state} = read_compile_state_dump(path)
+      assert {12, _compile_state} = read_compile_state_dump(path)
     end
 
     test "creates the path's directory", %{path: path} do
@@ -531,7 +520,7 @@ defmodule Hologram.Compiler.CacheTest do
              |> Path.dirname()
              |> File.ls!() == ["compile_state.bin"]
 
-      assert {10, _compile_state} = read_compile_state_dump(path)
+      assert {12, _compile_state} = read_compile_state_dump(path)
     end
   end
 
@@ -909,11 +898,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {10, compile_state} = read_compile_state_dump(path)
+      {12, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({10, Map.delete(compile_state, :chunks)})
+        SerializationUtils.serialize({12, Map.delete(compile_state, :chunks)})
       )
 
       stop_cache()
@@ -929,11 +918,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {10, compile_state} = read_compile_state_dump(path)
+      {12, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({10, Map.delete(compile_state, :data_layer)})
+        SerializationUtils.serialize({12, Map.delete(compile_state, :data_layer)})
       )
 
       stop_cache()
@@ -949,11 +938,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {10, compile_state} = read_compile_state_dump(path)
+      {12, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({10, Map.delete(compile_state, :template_refs)})
+        SerializationUtils.serialize({12, Map.delete(compile_state, :template_refs)})
       )
 
       stop_cache()
@@ -1083,18 +1072,6 @@ defmodule Hologram.Compiler.CacheTest do
 
     assert put_page(Module1, page_state, mfas) == :ok
     assert PLT.get(get().pages_plt, Module1) == {:ok, page_state}
-    assert PLT.get(get().page_mfas_plt, Module1) == {:ok, mfas}
-  end
-
-  test "put_page_state/2" do
-    page_state = %{bundle_info: %{digest: "a", js_inputs: %{}}, modules: MapSet.new([Module1])}
-    mfas = [{Module1, :fun_1, 0}]
-    put_page(Module1, page_state, mfas)
-
-    new_page_state = %{page_state | modules: MapSet.new([Module1, Module2])}
-
-    assert put_page_state(Module1, new_page_state) == :ok
-    assert PLT.get(get().pages_plt, Module1) == {:ok, new_page_state}
     assert PLT.get(get().page_mfas_plt, Module1) == {:ok, mfas}
   end
 

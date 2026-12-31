@@ -19,7 +19,7 @@ groups() ->
      {skips, [], [in_skips, {skips_inner, [], [in_skips_inner]}]},
      {twice, [], [in_twice]}].
 
-init_per_suite([]) ->
+init_per_suite([{data_dir, _}]) ->
     log(init_suite),
     put(my_key, 1),
     [{path, []}].

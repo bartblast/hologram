@@ -27,7 +27,8 @@ defmodule Hologram.Compiler.Bytecode.OtpTargetsTest do
     |> list()
   end
 
-  # An Erlang call of a start function with the given code as the argument that holds the module.
+  # An Erlang call of a function that takes a callback module, with the given code as the argument that
+  # holds the module.
   defp start_call({module, function, arity}, index, argument) do
     args =
       "A"
@@ -38,9 +39,9 @@ defmodule Hologram.Compiler.Bytecode.OtpTargetsTest do
     "'#{module}':#{function}(#{args})"
   end
 
-  describe "list/1, calls that start a server" do
-    test "each start function" do
-      for {mfa, {index, kind}} <- OtpBehaviours.start_functions() do
+  describe "list/1, calls that take a callback module" do
+    test "each function that takes a callback module" do
+      for {mfa, {index, kind}} <- OtpBehaviours.callback_module_functions() do
         argument = if kind == :new_handler, do: "{my_server, B}", else: "my_server"
 
         # A tail call and one that isn't
@@ -86,7 +87,13 @@ defmodule Hologram.Compiler.Bytecode.OtpTargetsTest do
       end
     end
 
+    test "special process that hands sys a system message" do
+      code = "receive {system, X, Y} -> sys:handle_system_msg(Y, X, A, my_process, [], B) end"
+      assert targets(code) == [{:otp, :my_process}]
+    end
+
     test "module or handler from a variable" do
+      assert targets("sys:handle_system_msg(my_message, my_from, A, B, [], my_state)") == []
       assert targets("gen_server:start_link(A, my_arg, [])") == []
       assert targets("gen_server:start_link({local, my_name}, A, my_arg, [])") == []
       assert targets("gen_event:add_handler(my_manager, {A, my_id}, B)") == []

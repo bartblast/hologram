@@ -1,5 +1,6 @@
 defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
   use Hologram.Page
+  use Hologram.DB
   use Hologram.JS
 
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
@@ -125,6 +126,9 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     </p>
     <p>
       <button $click="callback_compiled_erlang_remote"> Callback compiled Erlang remote </button>
+    </p>
+    <p>
+      <button $click="callback_db_transaction"> Callback DB.transaction </button>
     </p>
     <p>
       <button $click="callback_enum_reduce"> Callback Enum.reduce </button>
@@ -448,6 +452,13 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
+  # DB.transaction/2 is ported by hand, and the callback it calls can't wait.
+  def action(:callback_db_transaction, _params, component) do
+    result = DB.transaction(fn -> {:ok, await_sum(1, 2)} end)
+
+    put_state(component, :result, result)
+  end
+
   def action(:callback_enum_reduce, _params, component) do
     result = Enum.reduce([1, 2, 3], 100, fn x, acc -> await_sum(x, acc) end)
 
@@ -495,7 +506,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     put_state(component, :result, result)
   end
 
-  # IO.warn_once/3 is ported by hand, so the callback it calls can't wait.
+  # IO.warn_once/3 is ported by hand, but the callback it calls can wait.
   def action(:callback_warn_once, _params, component) do
     result = IO.warn_once(:my_key, fn -> "sum: #{await_sum(1, 2)}" end, 0)
 

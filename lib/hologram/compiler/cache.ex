@@ -12,7 +12,8 @@ defmodule Hologram.Compiler.Cache do
   # dir may have rewritten. What each page, the runtime and the chunks were built from is kept
   # too, so that a compile rebuilds only the pages an edit reaches, with the pages a compile set
   # out to build and has not built yet, so that the next compile rebuilds them whether or not its
-  # own edit reaches them. So are the modules each page's and component's template uses, so that a
+  # own edit reaches them, and the removed pages it has not reported yet, so that the next compile
+  # reports them. So are the modules each page's and component's template uses, so that a
   # compile validates only the templates its edit can affect, and each module's stack trace
   # metadata, so that a compile rebuilds only the entries of the modules it changed. So is what
   # the data layer was derived from, so that a compile derives again only the pages' part an edit
@@ -42,27 +43,31 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 10
+  @dump_version 12
 
-  # What the chunk bundles were built from: the bundle info of each chunk on disk and the MFAs of
-  # each chunk as bundled, folded (see Hologram.Compiler.fold_chunks/4), by signature, the modules
-  # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
-  # with an implementation of a client protocol, and the ones of those whose chunks were merged into
-  # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). The gate's held types
-  # are the struct types any page can hold, with an implementation of any protocol, and the own
-  # types are the app's own exceptions and struct types with an implementation: the chunks'
-  # reflection functions were listed for both, and for the types the graph alone gives (see
-  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were off for the
-  # chunks and for the pages are kept here too (see
+  # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
+  # file can be gone, and the MFAs of each chunk as bundled, folded (see
+  # Hologram.Compiler.fold_chunks/4), by signature, the modules of all the chunks' MFAs, the size
+  # each chunk was folded by, keyed by its MFAs, the struct types with an implementation of a
+  # client protocol, and the ones of those whose chunks were merged into the one every page
+  # preloads (see Hologram.Compiler.merge_held_chunks/2). The gate_held_types are the struct
+  # types any page can hold, with an implementation of any protocol, and the own types are the
+  # app's own exceptions and struct types with an implementation: the chunks' reflection functions
+  # were listed for both, and for the types the graph alone gives (see
+  # Hologram.Compiler.CallGraph.add_chunk_reflection_mfas/6). The option rules that were off for
+  # the chunks and for the pages are kept here too (see
   # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
-  # exactly when the chunks are. A chunk with MFAs and no bundle info is one still to build. The
-  # regex engine's chunk and the regex compiler's are among them, with the signatures :regex_engine
-  # and :regex_compiler and no MFAs, and so are the ones with their Unicode data, :regex_unicode and,
-  # when the app's fixed regexes use a property, :regex_used_unicode, which was built with the used
-  # regex properties (see Hologram.Compiler.put_regex_chunks/2). So is the chunk with the runtime's
-  # atoms, with the signature :runtime_atoms, unless the runtime looks up atoms (see
-  # Hologram.Compiler.put_runtime_atoms_chunk/2). The chunks of the exception callbacks are among them
-  # too, with signatures of their own (see Hologram.Compiler.CallGraph.chunk_key).
+  # exactly when the chunks are. A chunk with MFAs and no bundle info, or with one marked as
+  # outdated, is one still to build: the mark is for the old bundle of a chunk to rebuild. The
+  # regex engine's chunk and the regex compiler's are among them, with the signatures
+  # :regex_engine and :regex_compiler and no MFAs, and so are the ones with their Unicode data,
+  # :regex_unicode and, when the app's fixed regexes use a property, :regex_used_unicode, which
+  # was built with the used regex properties (see Hologram.Compiler.put_regex_chunks/2). So is the
+  # chunk with the runtime's atoms, with the signature :runtime_atoms, unless the runtime looks up
+  # atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2). The chunks of the exception callbacks
+  # are among them too, with signatures of their own (see Hologram.Compiler.CallGraph.chunk_key).
+  # A bundle info whose signature the MFAs don't have is of a chunk the app no longer has, which
+  # no compile has reported yet, marked as outdated or not.
   @type chunks_state :: %{
           bundle_infos: %{CallGraph.chunk_signature() => map},
           gate_held_types: MapSet.t(module),
@@ -115,27 +120,23 @@ defmodule Hologram.Compiler.Cache do
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
   # code makes regex patterns, :regex_compiler when it compiles one from a string, and
-  # :runtime_atoms when it looks up atoms. The waiting MFAs are the page's async MFAs, and the
-  # reached copies the copy MFAs of the page's modules that they reached in the waiting graph the
-  # page was built with (see Hologram.Compiler.list_reached_copy_mfas/4). The impl modules are the
-  # ones the dynamic call gate read for the page beyond its own reach (see
-  # Hologram.Compiler.CallGraph.list_page_reach/5), the impl inputs digest tells what else that
-  # reading starts from (see Hologram.Compiler.impl_inputs_digest/1), and the reflection MFAs are
-  # the reflection functions among the page's MFAs, which an edit of those modules can change. The
-  # page looks up atoms when its own MFAs hold the port that does it (see
-  # Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has the list that the port
-  # needs, which every page's has when the runtime or a chunk holds the port. All these are kept
-  # here because the page's MFA list isn't dumped: the first edit in a new VM checks them too.
+  # :runtime_atoms when it looks up atoms. The component modules are the page and its components,
+  # the ones the runtime holds included (see Hologram.Compiler.CallGraph.list_page_reach/5). The
+  # waiting MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules
+  # that they reached in the waiting graph the page was built with (see
+  # Hologram.Compiler.list_reached_copy_mfas/4). The page looks up atoms when its own MFAs hold the
+  # port that does it (see Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has
+  # the list that the port needs, which every page's has when the runtime or a chunk holds the port.
+  # All these are kept here because the page's MFA list isn't dumped: the first edit in a new VM
+  # checks them too.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],
-          impl_inputs_digest: String.t(),
-          impl_modules: MapSet.t(module),
+          component_modules: MapSet.t(module),
           lists_atoms?: boolean,
           looks_up_atoms?: boolean,
           modules: MapSet.t(module),
           reached_copies: MapSet.t(mfa),
-          reflection_mfas: [mfa],
           waiting_mfas: [mfa]
         }
 
@@ -209,7 +210,8 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Forgets the given pages as pending. The compile task calls it once it has built their bundles.
+  Forgets the given pages as pending. The compile task calls it once it has built their bundles, and
+  for the pages that no longer exist right before it reports them as removed.
   """
   @spec delete_pending_pages([module]) :: :ok
   def delete_pending_pages(page_modules) do
@@ -417,11 +419,6 @@ defmodule Hologram.Compiler.Cache do
     {:reply, :ok, new_state}
   end
 
-  def handle_call({:put_page_state, page_module, page_state}, _from, state) do
-    PLT.put(state.pages_plt, page_module, page_state)
-    {:reply, :ok, %{state | compile_state_changed?: true}}
-  end
-
   def handle_call({:put_pending_pages, page_modules}, _from, state) do
     {:reply, :ok, put_dumped_field(state, :pending_pages, MapSet.new(page_modules))}
   end
@@ -603,20 +600,10 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Keeps the given state of a page whose bundle is kept, in place of the one kept before, and leaves
-  its MFA list as it is. For a compile that finds the page's bundle still right though what is
-  recorded next to it moved (see `Hologram.Compiler.partition_pages_to_rebuild/3`). The bundle info
-  must be the kept one: the paths of the files the bundle read are not taken again.
-  """
-  @spec put_page_state(module, page_state) :: :ok
-  def put_page_state(page_module, page_state) do
-    GenServer.call(server(), {:put_page_state, page_module, page_state})
-  end
-
-  @doc """
   Keeps the pages a compile is about to build, in place of the ones kept before, so that whatever it
   leaves unbuilt (a scheduler that stops the compile before their batch, or a failure) is rebuilt by
-  the next compile.
+  the next compile. The pages that no longer exist are given too, so that the next compile reports
+  them as removed when this one fails before it does.
   """
   @spec put_pending_pages([module]) :: :ok
   def put_pending_pages(page_modules) do

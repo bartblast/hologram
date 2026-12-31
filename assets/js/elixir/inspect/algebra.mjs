@@ -19,9 +19,9 @@ const Elixir_Inspect_Algebra = {
       !Type.mapHas(opts, optionName)
     ) {
       Interpreter.raiseFunctionClauseError("Inspect.Algebra", "color_doc", 3, [
-        doc,
+        Inspector.boxedTerm(doc),
         colorKey,
-        opts,
+        Inspector.boxedTerm(opts),
       ]);
     }
 

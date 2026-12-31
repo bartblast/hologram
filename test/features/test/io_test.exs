@@ -261,6 +261,30 @@ defmodule HologramFeatureTests.IOTest do
         |> click(button("Inspect to unknown device"))
       end
     end
+
+    feature "prints to the app's own process as the group leader", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> click(button("Inspect to group leader"))
+      |> assert_text(
+        css("#result"),
+        inspect({{:a, 1.5, "b"}, [~s(my label: {:a, 1.5, "b"}\n)]})
+      )
+    end
+
+    feature "prints to the app's own process given by its PID", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> click(button("Inspect to process"))
+      |> assert_text(css("#result"), inspect({{:a, 1.5, "b"}, [~s({:a, 1.5, "b"}\n)]}))
+    end
+
+    feature "raises when the app's own process ends before it replies", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> click(button("Inspect to ending process"))
+      |> assert_text(css("#result"), "{:rescued, :terminated}")
+    end
   end
 
   describe "IO.puts" do
@@ -358,6 +382,23 @@ defmodule HologramFeatureTests.IOTest do
         ]
       ])
     end
+
+    feature "prints to the app's own process", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> click(button("Warn to process"))
+      |> assert_text(
+        css("#result"),
+        inspect({:ok, ["warning: abc\n└─ lib/example.ex:7: (file)\n\n"]})
+      )
+    end
+
+    feature "prints a struct whose String.Chars implementation waits", %{session: session} do
+      session
+      |> visit(IOPage)
+      |> click(button("Warn with waiting struct"))
+      |> assert_text(css("#result"), inspect({:ok, ["warning: waited(abc)\n\n"]}))
+    end
   end
 
   describe "IO.warn_once/3" do
@@ -376,6 +417,20 @@ defmodule HologramFeatureTests.IOTest do
           "abc\n  (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3"
         ]
       ])
+    end
+
+    feature "prints to the app's own process the text of a function that waits", %{
+      session: session
+    } do
+      line = line_of("result = IO.warn_once(:my_key, &await_message/0, 2)")
+
+      expected_text =
+        "warning: abc\n  (hologram_feature_tests 0.1.0) #{@page_path}:#{line}: HologramFeatureTests.IOPage.action/3\n\n"
+
+      session
+      |> visit(IOPage)
+      |> click(button("Warn with waiting function"))
+      |> assert_text(css("#result"), inspect({:ok, [expected_text]}))
     end
   end
 

@@ -25,9 +25,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     * `:bundles_built` - called after each batch is on disk and named by the page digest PLT dump,
       with the page modules built, preceded by `:runtime` when the runtime bundle and the error
       bundle were built, which are always built together, by `:data_model` when the data model
-      bundles on disk changed and by `:chunks` when the chunk bundles were built, in that order.
-      Called with `[:data_model]` alone when a compile builds nothing else but changes the data
-      model bundles, and not at all when it builds and changes nothing. Defaults to doing nothing.
+      bundles on disk changed and by `:chunks` when chunk bundles were built or the app no longer
+      has one, in that order. With the first batch, the pages that no longer exist since the last
+      compile come after the ones built. Called too when a compile builds nothing but has one of
+      these to tell, and not at all when it has none. Defaults to doing nothing.
 
   ## Data model
 
@@ -79,9 +80,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       in line with, which the next compile diffs the beams against.
 
     * the compile state dump - the after picture: what each page, the runtime bundle, the error
-      bundle and the chunk bundles were built from, the pages still to build, what the compile
-      derived for the bundles and what the data layer was derived from. The next compile keeps the
-      bundles the diff does not reach.
+      bundle and the chunk bundles were built from, the pages still to build, the removed pages
+      still to report, what the compile derived for the bundles and what the data layer was derived
+      from. The next compile keeps the bundles the diff does not reach.
 
     * the page digest dump - the digest of each page's bundle, which the router serves.
 
@@ -183,8 +184,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   @abandoned_empty_lock_grace_period_s 5
 
   # What a batch after the first is given of what every page shares: nothing, since the first one
-  # built it (see build_page_batches/4).
-  @later_batch_shared %{data_model?: false, entry_files_info: []}
+  # built it, and nothing removed, since the first one reported it (see build_page_batches/4).
+  @later_batch_shared %{
+    chunks_dropped?: false,
+    entry_files_info: [],
+    first_batch?: false,
+    removed_pages: []
+  }
 
   @ls_build_dirs [".elixir_ls", ".elixir-tools", ".expert", ".lexical"]
 
@@ -661,7 +667,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       # What the chunks hold is derived from the graph alone, since the graph holds every struct
       # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
       # graph as it was keeps it. With no chunk state kept (after a change of the bundle inputs, or
-      # after a compile that failed while bundling) it is derived again.
+      # when the compile started from a build dir with no compile state it can use) it is derived
+      # again.
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
@@ -856,20 +863,24 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The struct types any page can hold whatever its own code names, through a broadcast, the
       # runtime or a synced row. Cut to the ones with an implementation to follow, so that the value
-      # doesn't change with every other struct type broadcasting code starts to name.
+      # doesn't change with every other struct type broadcasting code starts to name. The chunks'
+      # reflection functions are listed for them (see list_chunk_mfas_by_signature/4).
       gate_held_types =
         impl_seeds.types
         |> MapSet.union(row_types)
         |> Compiler.list_types_with_impl(new_module_info_plt)
 
-      # The types the app's own code can pass to a function that broadcasts whatever it is given. Only
-      # the chunks' reflection functions are listed for them: the pages would grow with them.
+      # The types the app's own code can pass to a function that broadcasts whatever it is given. The
+      # chunks' reflection functions are listed for them too. They are a set of their own because they
+      # come from something else: the gate_held_types are found in the call graph and the synced rows,
+      # whichever app defines them, and these are all the ones the app itself defines, whether or not
+      # the graph or a row leads to them.
       own_types = list_own_types(editable_beams, editable_modules, new_module_info_plt, opts)
 
       # The types whose implementations every page preloads, in one chunk. They can move on an
       # unchanged graph, since a role module edit derives the data layer again without touching it,
       # and then the chunks are grouped again, on a runtime graph made for that if none was. So can
-      # the gate's held types and the app's own types, which the chunks' reflection functions are
+      # the gate_held_types and the app's own types, which the chunks' reflection functions are
       # listed for.
       held_types = MapSet.intersection(row_types, impl_types(cache.chunks, chunk_reach))
 
@@ -931,7 +942,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Which reflection functions each page can call (see Hologram.Compiler.DynamicCallGate): given
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
-        held_types: gate_held_types,
         ir_plt: ir_plt,
         pausable_execution?: call_graph.pausable_execution?,
         runtime: runtime_dynamic_calls
@@ -1002,7 +1012,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       {pages_to_rebuild, kept_pages} =
         Compiler.partition_pages_to_rebuild(page_modules, call_graph_for_pages,
           gate: gate,
-          impl_reaching_modules: impl_reaching_modules,
           js_fingerprints: js_fingerprints,
           list_atoms?: list_atoms?,
           mfa_sets: mfa_sets,
@@ -1030,9 +1039,13 @@ defmodule Mix.Tasks.Compile.Hologram do
           supervisor: sup
         })
 
+      removed_pages = list_removed_pages(cache, page_modules)
+
       # Pending until their bundles are built, so that the pages this compile does not get to are
-      # rebuilt by the next one, whether or not its own edit reaches them.
-      Cache.put_pending_pages(pages_to_rebuild)
+      # rebuilt by the next one, whether or not its own edit reaches them. The removed ones are
+      # pending until the first batch reports them (see finish_batch/5), so that the next compile
+      # does when this one fails before that: a page no compile has built has no state to tell of it.
+      Cache.put_pending_pages(pages_to_rebuild ++ removed_pages)
 
       old_page_states = list_old_page_states(pages_to_rebuild, cache.pages_plt)
 
@@ -1259,7 +1272,13 @@ defmodule Mix.Tasks.Compile.Hologram do
         used_regex_properties: used_regex_properties
       }
 
-      keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
+      keep_chunk_state(
+        cache.chunks,
+        kept_chunk_bundles_info,
+        chunks,
+        chunk_sizes,
+        chunk_analysis
+      )
 
       keep_runtime_state(
         cache.runtime,
@@ -1268,13 +1287,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         runtime_dynamic_calls
       )
 
-      keep_page_states(kept_pages, cache.pages_plt)
-
       # The after picture, for the first compile in the next VM: the bundles on disk, what they were
-      # built from, and the pages this compile is about to build, pending. Written before the before
-      # picture, so that a compile that dies between the two leaves the pending pages next to the
-      # infos they were computed from, or an older picture; either way the next compile rebuilds
-      # them. Written again once the batches are done.
+      # built from, and the pages this compile is about to build or report as removed, pending.
+      # Written before the before picture, so that a compile that dies between the two leaves the
+      # pending pages next to the infos they were computed from, or an older picture; either way the
+      # next compile rebuilds or reports them. Written again once the batches are done.
       #
       # The before picture marker says, until both are written, that the call graph dump and the
       # module info dump may not be one picture: a compile that stops between the two leaves the
@@ -1327,8 +1344,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> File.ls!()
         |> Enum.map(fn file_name -> Path.join(opts[:static_dir], file_name) end)
 
-      forget_removed_pages(cache, page_modules)
-
       # A kept bundle is the file an earlier compile wrote, with the digest it recorded, so it
       # belongs in the page digest PLT and among the artifacts the cleanup below keeps. So does the
       # bundle a page still to rebuild had: it is served until its new one replaces it, which is
@@ -1341,7 +1356,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       bundles =
         %{
           chunks:
-            initial_chunk_bundles_info(cache.chunks, kept_chunk_bundles_info, chunks_to_build),
+            initial_chunk_bundles_info(
+              cache.chunks,
+              kept_chunk_bundles_info,
+              chunks_to_build,
+              opts[:static_dir]
+            ),
           error: kept_runtime[:error_bundle_info],
           page_chunk_types:
             Map.new(kept_pages ++ old_page_states, fn {page_module, page_state} ->
@@ -1373,7 +1393,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         error_impl_types: error_impl_types,
         gate: gate,
         held_types: held_types,
-        impl_inputs_digest: Compiler.impl_inputs_digest(gate),
         ir_plt: ir_plt,
         kept_chunk_bundles_info: kept_chunk_bundles_info,
         links: links,
@@ -1413,7 +1432,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       bundles =
         build_batches(
           remaining_pages,
-          %{data_model?: true, entry_files_info: shared_entry_files_info},
+          %{
+            chunks_dropped?: chunks_dropped?(cache.chunks, chunks),
+            entry_files_info: shared_entry_files_info,
+            first_batch?: true,
+            removed_pages: removed_pages
+          },
           bundles,
           batch_context
         )
@@ -1594,10 +1618,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # Builds the pages still to rebuild in the batches the :next_batch option asks for, and with the
   # first one what every page shares - the runtime, the data model bundle and the chunks - given as
-  # %{data_model?: true, entry_files_info: ...}, and returns the bundles the page digest PLT names
-  # once the batches stop: the ones built, and for the pages the batches did not get to, the ones
-  # they had. What every page shares is built even when the first answer is :stop, since the pages
-  # kept and the pages built both load it.
+  # %{entry_files_info: ..., first_batch?: true}, along with what the compile finds removed, and
+  # returns the bundles the page digest PLT names once the batches stop: the ones built, and for the
+  # pages the batches did not get to, the ones they had. What every page shares is built even when the
+  # first answer is :stop, since the pages kept and the pages built both load it. The removed pages
+  # and chunks are reported then too.
   defp build_page_batches(remaining_pages, shared, bundles, context) do
     case next_batch(remaining_pages, context) do
       :stop ->
@@ -1670,7 +1695,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Whether the chunk analysis a compile could keep by its graph is still good: the kept chunks were
-  # grouped with these held types, and their reflection functions listed for these gate's held types and
+  # grouped with these held types, and their reflection functions listed for these gate_held_types and
   # these types of the app's own.
   defp chunk_analysis_kept?(false, _kept_chunks, _types), do: false
 
@@ -1743,7 +1768,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # What the :bundles_built option is told of what every page shares: the runtime first, then the
-  # data model bundle when the batch changed it, then the chunks.
+  # data model bundle when the batch changed it, then the chunks when it built any or
+  # the app no longer has one.
   defp built_shared_entries(shared, data_model_changed?) do
     bundle_names =
       MapSet.new(shared.entry_files_info, fn {_entry_name, _entry_file_path, bundle_name} ->
@@ -1753,7 +1779,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     for {entry, built?} <- [
           runtime: MapSet.member?(bundle_names, "runtime"),
           data_model: data_model_changed?,
-          chunks: MapSet.member?(bundle_names, "chunk")
+          chunks: shared.chunks_dropped? or MapSet.member?(bundle_names, "chunk")
         ],
         built? do
       entry
@@ -1764,17 +1790,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   # records them: their states in the cache, the chunk registry PLT and the page digest PLT that
   # name them, and the pages no longer pending. The first batch writes or keeps the data model
   # bundle once esbuild is done (see write_data_model_bundle/2). The runtime and data model bundles
-  # the batch replaces go once its dumps are written, since the asset path registry names them
-  # until the :bundles_built option is told what was built (see built_shared_entries/2). A batch
-  # with nothing to bundle tells it only of a data model bundle it changed, and of nothing when it
-  # changed none.
+  # the batch replaces go once its dumps are written, since the asset path registry names them until
+  # the :bundles_built option is told what was built (see finish_batch/5).
   defp bundle_batch([], %{entry_files_info: []} = shared, bundles, context) do
     data_model_written? = write_data_model_bundle(shared, context)
-    data_model_removed? = remove_replaced_data_model_bundles(shared, context)
-
-    if data_model_written? or data_model_removed? do
-      context.opts[:bundles_built].([:data_model])
-    end
+    finish_batch([], shared, data_model_written?, bundles, context)
 
     bundles
   end
@@ -1805,9 +1825,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     batch = %{
       chunk_types_by_page: list_batch_chunk_types(batch_reach_by_page, context),
-      impl_modules_by_page:
+      component_modules_by_page:
         Map.new(batch_reach_by_page, fn {page_module, reach} ->
-          {page_module, reach.impl_modules}
+          {page_module, reach.component_modules}
         end),
       mfas_by_page:
         Map.new(batch_reach_by_page, fn {page_module, reach} -> {page_module, reach.mfas} end)
@@ -1830,13 +1850,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     keep_built_chunk_bundles(built_chunk_bundles_info, context)
     Cache.delete_pending_pages(page_modules)
 
-    # After the state is kept, since no state brings this removal back: a retry runs it whatever is
-    # kept, and the old bundle it then finds is what tells it to report the change.
-    data_model_removed? = remove_replaced_data_model_bundles(shared, context)
-    data_model_changed? = data_model_written? or data_model_removed?
-
-    built_entries = built_shared_entries(shared, data_model_changed?) ++ page_modules
-    context.opts[:bundles_built].(built_entries)
+    finish_batch(page_modules, shared, data_model_written?, new_bundles, context)
 
     new_bundles
   end
@@ -1860,6 +1874,14 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp chunk_built_modules(nil), do: []
   defp chunk_built_modules(chunk_reach), do: chunk_reach.built_modules
+
+  # Whether the app no longer has a chunk that the kept state names a bundle for: one this compile
+  # drops, or one an earlier compile dropped and failed before reporting (see keep_chunk_state/5). Told
+  # from the state, since a compile in another OS process can have deleted the files already, while the
+  # tabs of this one still hold the chunk.
+  defp chunks_dropped?(kept_chunks, chunks) do
+    dropped_chunk_bundles_info(kept_chunks, chunks) != %{}
+  end
 
   # Every chunk's MFAs.
   defp chunk_mfas(chunk_mfas_by_signature) do
@@ -2073,10 +2095,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     )
   end
 
-  # The modules whose edit can move what is read of a page through the implementations it can enter,
-  # by the data layer and by the dynamic call gate: the ones reaching the edit, and the protocols of
-  # the new implementations (see list_new_impls/4), since a page dispatching one of those can enter
-  # the implementation, and no page's read holds it yet.
+  # The modules whose edit can move what the data layer reads of a page through the implementations it
+  # can enter: the ones reaching the edit, and the protocols of the new implementations (see
+  # list_new_impls/4), since a page dispatching one of those can enter the implementation, and no
+  # page's read holds it yet.
   defp impl_reaching_modules(reaching_modules, new_impls, module_info_plt) do
     new_impls
     |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
@@ -2328,6 +2350,38 @@ defmodule Mix.Tasks.Compile.Hologram do
     call_graph_for_pages
   end
 
+  # The kept bundles of the chunks the app no longer has, by signature. None without a state.
+  defp dropped_chunk_bundles_info(nil, _chunks), do: %{}
+
+  defp dropped_chunk_bundles_info(kept_chunks, chunks) do
+    Map.drop(kept_chunks.bundle_infos, Map.keys(chunks))
+  end
+
+  # Removes the data model bundles the first batch replaces, forgets the pages and the chunks that no
+  # longer exist, and tells the :bundles_built option of that and of what the batch built, or nothing
+  # when there's nothing to tell.
+  #
+  # Runs once the batch's state is kept, since no state brings the removal of the data model bundles
+  # back: a retry runs it whatever is kept, and the old bundle it then finds is what tells it to report
+  # the change. What is kept of a removed page (its state and its place among the pending pages) and of
+  # a dropped chunk (its bundle info) is what tells that it's gone, so it goes only here, or with the
+  # state of the chunks the batch built: a compile that fails while bundling leaves it for the next one
+  # to report.
+  defp finish_batch(page_modules, shared, data_model_written?, bundles, context) do
+    data_model_removed? = remove_replaced_data_model_bundles(shared, context)
+
+    Enum.each(shared.removed_pages, &Cache.delete_page/1)
+    Cache.delete_pending_pages(shared.removed_pages)
+    forget_dropped_chunks(shared, bundles, context)
+
+    built_entries =
+      built_shared_entries(shared, data_model_written? or data_model_removed?) ++ page_modules
+
+    entries = built_entries ++ shared.removed_pages
+
+    if entries != [], do: context.opts[:bundles_built].(entries)
+  end
+
   # The chunks as bundled, by signature, with their sizes (see Hologram.Compiler.fold_chunks/4). A
   # compile that kept the chunk analysis has both in the kept state. One that lists the chunks
   # again folds them with the kept sizes it can reuse (see reusable_chunk_sizes/3), so that a
@@ -2341,12 +2395,18 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.fold_chunks(listed, ir_plt, mfa_sets, opts)
   end
 
-  # No state for a page that no longer exists, whose bundle the artifact cleanup deletes.
-  defp forget_removed_pages(cache, page_modules) do
-    cache.pages_plt
-    |> PLT.keys()
-    |> Kernel.--(page_modules)
-    |> Enum.each(&Cache.delete_page/1)
+  # Keeps the chunk state without the bundles of the chunks the app no longer has. A batch that built a
+  # chunk has kept it so already (see keep_built_chunk_bundles/2), but one can drop a chunk and build
+  # none.
+  defp forget_dropped_chunks(%{chunks_dropped?: false}, _bundles, _context), do: :ok
+
+  defp forget_dropped_chunks(%{chunks_dropped?: true}, bundles, context) do
+    put_chunk_state(
+      bundles.chunks,
+      context.chunks,
+      context.chunk_sizes,
+      context.chunk_analysis
+    )
   end
 
   # Whether the module's source is in Hologram's lib dir, given with a trailing slash.
@@ -2358,15 +2418,30 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The bundle of each chunk the kept state names, served until the first batch replaces the ones
   # to rebuild. With no chunk to build no batch replaces any, so only the kept ones: a signature
-  # the app no longer has goes with the cleanup. None without a state.
-  defp initial_chunk_bundles_info(nil, _kept_chunk_bundles_info, _chunks_to_build), do: %{}
+  # the app no longer has goes with the cleanup. One that can't be served (see
+  # Hologram.Compiler.usable_bundle?/2) is left out, since the state can name a chunk whose file a
+  # compile in another OS process deleted. None without a state.
+  defp initial_chunk_bundles_info(nil, _kept_chunk_bundles_info, _chunks_to_build, _static_dir),
+    do: %{}
 
-  defp initial_chunk_bundles_info(_kept_chunks, kept_chunk_bundles_info, chunks_to_build)
+  defp initial_chunk_bundles_info(
+         _kept_chunks,
+         kept_chunk_bundles_info,
+         chunks_to_build,
+         _static_dir
+       )
        when chunks_to_build == %{},
        do: kept_chunk_bundles_info
 
-  defp initial_chunk_bundles_info(kept_chunks, _kept_chunk_bundles_info, _chunks_to_build) do
-    kept_chunks.bundle_infos
+  defp initial_chunk_bundles_info(
+         kept_chunks,
+         _kept_chunk_bundles_info,
+         _chunks_to_build,
+         static_dir
+       ) do
+    Map.filter(kept_chunks.bundle_infos, fn {_signature, bundle_info} ->
+      Compiler.usable_bundle?(bundle_info, static_dir)
+    end)
   end
 
   # The bundle of each kept page, and the bundle each page still to rebuild had, if it had one that
@@ -2404,8 +2479,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         page_state = %{
           bundle_info: bundle_info,
           chunk_types: batch.chunk_types_by_page[page_module],
-          impl_inputs_digest: context.impl_inputs_digest,
-          impl_modules: batch.impl_modules_by_page[page_module],
+          component_modules: batch.component_modules_by_page[page_module],
           lists_atoms?: context.list_atoms? or looks_up_atoms?,
           looks_up_atoms?: looks_up_atoms?,
           modules: modules,
@@ -2416,7 +2490,6 @@ defmodule Mix.Tasks.Compile.Hologram do
               context.mfa_sets,
               context.waiting_graph
             ),
-          reflection_mfas: Compiler.list_reflection_mfas(mfas),
           waiting_mfas: waiting_mfas
         }
 
@@ -2491,7 +2564,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # reads no files, so it's rebuilt when the names of those atoms changed. The one with the Unicode
   # data of the used regex properties is rebuilt when those changed too. Every struct type has a
   # chunk, and an exception's callbacks have their own, so an edit of a struct module that changes no
-  # waiting rebuilds the chunks that carry it and no other. None without a state.
+  # waiting rebuilds the chunks that carry it and no other. A bundle marked as outdated is never kept:
+  # the edit that outdated it is in the kept picture already, so nothing else would tell (see
+  # keep_chunk_state/5). None without a state.
   defp keep_chunk_bundles(nil, _chunks, _reaching_modules, _inputs), do: %{}
 
   defp keep_chunk_bundles(kept_chunks, chunks, reaching_modules, inputs) do
@@ -2504,6 +2579,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       for {signature, mfas} <- chunks,
           bundle_info = kept_chunks.bundle_infos[signature],
           bundle_info != nil,
+          not Map.get(bundle_info, :outdated?, false),
           kept_chunks.mfas_by_signature[signature] == mfas,
           modules = page_state_modules(mfas),
           MapSet.disjoint?(modules, reaching_modules),
@@ -2517,22 +2593,25 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # The kept chunk state is replaced before the batches by one that names the kept bundles alone: a
-  # compile that fails while bundling leaves the next one keeping those and rebuilding the rest.
-  # The batch that builds the rest records them next to the kept ones.
-  defp keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis) do
-    put_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
-  end
-
-  # The states of the kept pages the partition refreshed (see
-  # Hologram.Compiler.partition_pages_to_rebuild/3). The others aren't put again, since a put makes the
-  # compile state dump be written.
-  defp keep_page_states(kept_pages, pages_plt) do
-    Enum.each(kept_pages, fn {page_module, page_state} ->
-      if PLT.get(pages_plt, page_module) != {:ok, page_state} do
-        Cache.put_page_state(page_module, page_state)
-      end
-    end)
+  # The kept chunk state is replaced before the batches by one that names the kept bundles, and the old
+  # ones of the chunks to rebuild marked as outdated: a compile that fails while bundling leaves the
+  # next one keeping the former and rebuilding the rest. The batch that builds the rest records them
+  # next to the kept ones. An outdated bundle is named so that a chunk the app drops before it's
+  # rebuilt is reported too. The bundles of the chunks the app no longer has are named until the first
+  # batch reports them (see finish_batch/5), so that the next compile does when this one fails before
+  # that.
+  defp keep_chunk_state(
+         kept_chunks,
+         kept_chunk_bundles_info,
+         chunks,
+         chunk_sizes,
+         chunk_analysis
+       ) do
+    kept_chunks
+    |> dropped_chunk_bundles_info(chunks)
+    |> Map.merge(outdated_chunk_bundles_info(kept_chunks, chunks))
+    |> Map.merge(kept_chunk_bundles_info)
+    |> put_chunk_state(chunks, chunk_sizes, chunk_analysis)
   end
 
   # The runtime bundle carries the functions every page leaves out, so it is rebuilt when its MFAs,
@@ -2818,7 +2897,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # A page's old bundle stays until the cleanup at the end, and the runtime's until its batch is
   # done (see remove_replaced_runtime_bundles/2). The chunk bundles are put together (see
-  # put_built_chunk_bundles_info/2).
+  # put_built_chunk_bundles_info/3).
   defp put_built_bundles_info(bundles, built_bundles_info) do
     Enum.reduce(built_bundles_info, bundles, fn
       %{bundle_name: "chunk"}, acc ->
@@ -3129,6 +3208,18 @@ defmodule Mix.Tasks.Compile.Hologram do
     Keyword.put(opts, :first_compile?, not Cache.mark_compile_started())
   end
 
+  # The kept bundles of the chunks the app still has, by signature, marked as outdated. None without a
+  # state.
+  defp outdated_chunk_bundles_info(nil, _chunks), do: %{}
+
+  defp outdated_chunk_bundles_info(kept_chunks, chunks) do
+    for {signature, bundle_info} <- kept_chunks.bundle_infos,
+        Map.has_key?(chunks, signature),
+        into: %{} do
+      {signature, Map.put(bundle_info, :outdated?, true)}
+    end
+  end
+
   # Whether the module info dump on disk is the one the given stamp belongs to (see
   # Hologram.Compiler.module_info_dump_stamp/1): the one this VM wrote last, or the one the first
   # compile in a VM loaded, under the compiler lock, so that nothing wrote it since. A dump another
@@ -3290,11 +3381,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       not Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app())
   end
 
-  # The page callers of the exposed runtime functions and the callers of Exception.message/1 are left
-  # out: a page whose reach gains or loses one had a module it reaches edited, and is rebuilt for
-  # that, or one only an implementation it can enter reaches, and is checked for that (see the
-  # :impl_reaching_modules option of Hologram.Compiler.partition_pages_to_rebuild/3). A page that does
-  # not reach it lists the same MFAs either way.
+  # The page callers of the exposed runtime functions are left out: one opens functions only for a page
+  # that has it in its own reach. The page starts or stops reaching it through an edit on a path from
+  # the page's code, which reaches a module the page records, so the page is rebuilt then. A page that
+  # doesn't reach it lists the same MFAs either way.
   defp runtime_dynamic_calls_changed?(kept_runtime, runtime_dynamic_calls) do
     keys = [:exposed, :indirect_calls, :open]
 
@@ -3307,9 +3397,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sync handshake and the sync constants statement, and decides whether the build serves a
   # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or
   # the client error overlay is on (see Hologram.Compiler.live_reload?/0 and
-  # Hologram.client_error_overlay?/0), since nothing calls them with both off, and the scheduler when
+  # Hologram.client_error_overlay?/0), since nothing calls them with both off, the scheduler when
   # pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry,
-  # so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1), and the
+  # worker pool when its setting is on (see Hologram.worker_pool?/0) and the scheduler ships, since a
+  # worker runs its calls on it. Only the runtime depends on the pool's setting, so the bundle inputs
+  # don't carry it, and flipping it rebuilds the runtime alone (see keep_runtime_bundle?/3).
   defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
 
@@ -3318,7 +3411,10 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-    data_layer ++ dev_tools ++ scheduler
+    worker_pool =
+      if Hologram.worker_pool?() and Hologram.pausable_execution?(), do: [:worker_pool], else: []
+
+    data_layer ++ dev_tools ++ scheduler ++ worker_pool
   end
 
   defp compiler_enabled? do
@@ -3454,7 +3550,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
     # The struct types any page can hold whatever its own code names. They come from the graph, the
-    # gate's held types and the app's own types, so the chunks can be kept while none of these changed
+    # gate_held_types and the app's own types, so the chunks can be kept while none of these changed
     # (see chunk_analysis_kept?/3).
     types =
       context.impl_seeds.types
@@ -3493,6 +3589,17 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp page_off_rules_changed?(kept_chunks, off_rules) do
     kept_chunks.off_rules.pages != off_rules.pages
+  end
+
+  # The pages of the last compile that no longer exist, sorted: the ones it kept a state for, and the
+  # ones it left pending, which have none when no compile has built them.
+  defp list_removed_pages(cache, page_modules) do
+    cache.pages_plt
+    |> PLT.keys()
+    |> MapSet.new()
+    |> MapSet.union(cache.pending_pages)
+    |> MapSet.difference(MapSet.new(page_modules))
+    |> Enum.sort()
   end
 
   # What the runtime's dynamic calls open is taken from the runtime's MFAs, so a compile that kept
@@ -3761,9 +3868,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The data model bundles the first batch replaces, or every one for a build that serves none.
   # Returns whether it removed any. A compile that failed after writing the new bundle left the old
   # one here, so the retry finds it, and still reports the change to the tabs.
-  defp remove_replaced_data_model_bundles(%{data_model?: false}, _context), do: false
+  defp remove_replaced_data_model_bundles(%{first_batch?: false}, _context), do: false
 
-  defp remove_replaced_data_model_bundles(%{data_model?: true}, context) do
+  defp remove_replaced_data_model_bundles(%{first_batch?: true}, context) do
     kept_bundle_path = context.data_model_bundle && context.data_model_bundle.static_bundle_path
 
     Compiler.remove_data_model_bundles(context.opts[:static_dir], kept_bundle_path)
@@ -3945,7 +4052,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # wrote it. Only in the first batch, and once esbuild is done. The bundle it replaces stays until
   # the batch is done (see remove_replaced_data_model_bundles/2), since the asset path registry
   # names it until then.
-  defp write_data_model_bundle(%{data_model?: true}, %{data_model_bundle: bundle})
+  defp write_data_model_bundle(%{first_batch?: true}, %{data_model_bundle: bundle})
        when bundle != nil do
     Compiler.write_data_model_bundle!(bundle)
   end

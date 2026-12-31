@@ -58,6 +58,13 @@ const deferredPairs = [];
 let noWaitPlace = null;
 
 export default class Interpreter {
+  // The most arguments erlang:apply/2 and erlang:apply/3 take, as on the BEAM.
+  static MAX_APPLY2_ARGS = 1022;
+  static MAX_APPLY3_ARGS = 1023;
+
+  // The most arguments erlang:hibernate/3 takes, as on the BEAM since OTP 28.
+  static MAX_HIBERNATE_ARGS = 256;
+
   // The lambda of a compiled fun restored before its code was there. Calling the fun looks the code
   // up (see canCallFun()).
   static PENDING_LAMBDA = Symbol("pending lambda");
@@ -152,7 +159,7 @@ export default class Interpreter {
   static #copyScripts = new WeakMap();
 
   // The digests of the scripts whose copies a plain definition replaces again: a live reload
-  // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
+  // rebuilt or deleted their pages, so their copies can be stale (see releaseScriptCopies()).
   static #releasedScripts = new Set();
 
   // The reflection functions, which a missing one gets a hint for in #undefinedFunctionHint().
@@ -238,15 +245,20 @@ export default class Interpreter {
   }
 
   // What :erlang.apply/3 does before calling the function, shared by the apply/3 port and
-  // asyncApply(): raises badarg for invalid args, and leaves on the call stack the frames the BEAM
-  // shows. Runs inside the frame of apply/3.
+  // asyncApply(): raises for invalid args or too many of them, and leaves on the call stack the frames
+  // the BEAM shows. Runs inside the frame of apply/3.
   static prepareApply(module, fun, args) {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+    const errorReason =
+      !Type.isAtom(module) || !Type.isAtom(fun)
+        ? "badarg"
+        : Interpreter.applyArgsError(args, Interpreter.MAX_APPLY3_ARGS);
+
+    if (errorReason !== null) {
       CallStack.revealApplyCaller(true);
 
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [
         module,
         fun,
         args,
@@ -268,6 +280,20 @@ export default class Interpreter {
     }
 
     CallStack.hideErlangFrame("apply");
+  }
+
+  // The reason erlang:apply/2,3 fails with for the args list, "system_limit" or "badarg", or null when
+  // the list is fine. The limit is the most args the function takes. The BEAM counts the args before
+  // it looks at an improper list's tail, so the tail isn't one of them, unlike in hasTooManyArgs().
+  // It's O(1), since it runs on every apply.
+  static applyArgsError(args, limit) {
+    const isProper = Type.isProperList(args);
+
+    if (Interpreter.hasTooManyArgs(args, isProper ? limit : limit + 1)) {
+      return "system_limit";
+    }
+
+    return isProper ? null : "badarg";
   }
 
   // The attempted clauses FunctionClauseError.blame/2 sets for the given args
@@ -868,9 +894,9 @@ export default class Interpreter {
   }
 
   // Lets plain definitions replace again the waiting copies the script with the given digest
-  // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
-  // copies can be stale, as the function may have changed or left the copy set, and a page that
-  // still calls one was rebuilt with it, so it is loaded afresh when visited again.
+  // defined. Called for a page a live reload rebuilt or deleted while this tab stays on another
+  // page: its copies can be stale, as the function may have changed or left the copy set, and a page
+  // that still calls one was rebuilt with it, so it is loaded afresh when visited again.
   static releaseScriptCopies(scriptDigest) {
     Interpreter.#releasedScripts.add(scriptDigest);
   }
@@ -1326,6 +1352,12 @@ export default class Interpreter {
     }
   }
 
+  // Whether the term is a list of more args than the limit. An improper list's tail counts as one.
+  // It's O(1), since a list knows its length.
+  static hasTooManyArgs(args, limit) {
+    return Type.isList(args) && Type.listLength(args) > limit;
+  }
+
   // Returns the JS text Kernel.inspect/2 gives for the term, see Inspector.
   static inspect(term, opts = Type.keywordList()) {
     return Inspector.inspect(term, opts);
@@ -1417,8 +1449,36 @@ export default class Interpreter {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }
 
-  // Keyword.get/3 with its errors, which accessKeywordListElement() doesn't raise. The key and the
-  // default value are boxed.
+  // Based on: Keyword.delete_key/2
+  // Returns the keywords without the pairs with the key. The caller is the one that
+  // raiseFunctionClauseError() takes.
+  static keywordDeleteKey(keywords, key, caller) {
+    const result = [];
+    let rest = keywords;
+
+    while (!Type.isEmptyList(rest)) {
+      const item = Type.isList(rest) ? Type.listHead(rest) : null;
+
+      if (item === null || !Type.isTupleOfSize(item, 2)) {
+        Interpreter.raiseFunctionClauseError(
+          "Keyword",
+          "delete_key",
+          2,
+          [rest, key],
+          caller,
+        );
+      }
+
+      if (Type.tupleGet(item, 0) !== key) result.push(item);
+
+      rest = Type.listTail(rest);
+    }
+
+    return Type.list(result);
+  }
+
+  // Keyword.get/3 with its errors, which accessKeywordListElement() doesn't raise. The key is boxed,
+  // and so is the default value, except for a null that tells a missing key from a nil value.
   // Deps: [:lists.keyfind/3]
   static keywordGet(keywords, key, defaultValue) {
     if (!Type.isList(keywords) || !Type.isAtom(key)) {
@@ -2071,6 +2131,32 @@ export default class Interpreter {
     error.rederive();
 
     throw error;
+  }
+
+  // For compiled receive: ties the marker that receiveMarkerReserve() gave to the reference made after
+  // it (the recv_marker_bind instruction).
+  //
+  // Unlike the other receive functions, the marker ones do nothing in a build without the scheduler,
+  // since a function can make a reference there and return without reaching its receive.
+  static receiveMarkerBind(marker, ref) {
+    ERTS.scheduler?.bindMarker(marker, ref);
+  }
+
+  // For compiled receive: drops the marker of the reference (the recv_marker_clear instruction).
+  static receiveMarkerClear(ref) {
+    ERTS.scheduler?.clearMarker(ref);
+  }
+
+  // For compiled receive: marks the end of the mailbox before a reference is made (the
+  // recv_marker_reserve instruction). Returns the marker, or null when there's nothing to skip.
+  static receiveMarkerReserve() {
+    return ERTS.scheduler?.reserveMarker() ?? null;
+  }
+
+  // For compiled receive: makes the receive skip the messages older than the reference (the
+  // recv_marker_use instruction).
+  static receiveMarkerUse(ref) {
+    ERTS.scheduler?.useMarker(ref);
   }
 
   // For compiled receive: moves on to the next message (the loop_rec_end instruction).

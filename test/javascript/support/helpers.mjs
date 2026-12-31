@@ -28,6 +28,7 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
@@ -325,6 +326,59 @@ export function assertPortOnceInTrace(
 
   assert.deepStrictEqual(error.stacktrace[0].arityOrArgs, Type.list(args));
   assert.equal(error.stacktrace[1], callerFrame);
+}
+
+// Calls a function of an Inspect implementation or of Inspect.Algebra, inspect/2 by default, with a term
+// or options it refuses from my_module:my_fun/1, and checks the error and the top two frames of its trace,
+// each [module, function, args or arity]. The frame of my_fun/1 is ["my_module", "my_fun", 1].
+export function assertTermRefused(
+  moduleName,
+  callable,
+  args,
+  {errorType, message, frames, functionName = "inspect"},
+) {
+  assertBoxedError(() => callable(...args), errorType, message);
+
+  const frame = {file: null, line: null, errorInfo: null, hidden: false};
+
+  const error = raiseWithFrames(() => {
+    CallStack.push({
+      ...frame,
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+    });
+
+    CallStack.push({
+      ...frame,
+      module: moduleName,
+      function: functionName,
+      arityOrArgs: args.length,
+    });
+
+    callable(...args);
+  });
+
+  const boxFrames = (rows) =>
+    Type.list(
+      rows.map(([module, name, arityOrArgs]) =>
+        Type.tuple([
+          Type.bitstring(module),
+          Type.bitstring(name),
+          Array.isArray(arityOrArgs)
+            ? Type.list(arityOrArgs)
+            : typeof arityOrArgs === "number"
+              ? Type.integer(arityOrArgs)
+              : arityOrArgs,
+        ]),
+      ),
+    );
+
+  const topFrames = error.stacktrace
+    .slice(0, 2)
+    .map((entry) => [entry.module, entry.function, entry.arityOrArgs]);
+
+  assertBoxedStrictEqual(boxFrames(topFrames), boxFrames(frames));
 }
 
 // Asserts that what the callable queued with queueMicrotask raises one error, of the given class
@@ -749,6 +803,17 @@ export function encodedSubscriptionReceiptKey(channel, cid) {
   return Type.encodeMapKey(Type.tuple([channel, Type.bitstring(cid)]));
 }
 
+// Takes all the messages out of the process's mailbox, and returns them.
+export function drainMailbox({mailbox}) {
+  const messages = mailbox.toArray();
+
+  while (mailbox.length > 0) {
+    mailbox.remove();
+  }
+
+  return messages;
+}
+
 // Calls the callable with queueMicrotask holding what it is given, then runs what it was given,
 // each on its own, and returns the errors they raised, whatever queued them. For code that raises
 // outside the current call, which would otherwise end the test run as an uncaught error.
@@ -812,6 +877,17 @@ export function hideFormProperties(form) {
       }
     }
   }
+}
+
+// A pid, a port and a reference of the client.
+export function identifierFixtures() {
+  const {CLIENT_NODE, clientCreation} = NodeTable;
+
+  return {
+    pid: Type.pid(CLIENT_NODE, [11, 222, clientCreation]),
+    port: Type.port(CLIENT_NODE, [11, clientCreation]),
+    reference: Type.reference(CLIENT_NODE, clientCreation, [3, 2, 1]),
+  };
 }
 
 export function initComponentRegistryEntry(cid, module) {
@@ -1345,4 +1421,24 @@ export function syncFunFixture(paramNames, body) {
 // to run on the next tick of the event loop.
 export function waitForEventLoop() {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// Calls the function with a query term and the struct it stands for, while Inspector converts the term
+// to that struct, as the data layer makes it do, and any other object to null.
+export function withQueryTermFixture(callable) {
+  const originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+  const term = {cardinality: "set", entity: "MyApp.Task"};
+
+  const struct = Type.struct("Hologram.Query", [
+    [Type.atom("cardinality"), Type.atom("set")],
+    [Type.atom("entity"), Type.alias("MyApp.Task")],
+  ]);
+
+  Inspector.structFromQueryTerm = (value) => (value === term ? struct : null);
+
+  try {
+    return callable({struct, term});
+  } finally {
+    Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+  }
 }

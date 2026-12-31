@@ -1806,6 +1806,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{IO, :inspect, 1}, "inspect1"},
+            {{IO, :inspect, 2}, "inspect2"},
+            {{IO, :inspect, 3}, "inspect3"},
+            {{IO, :warn, 1}, "warn1"},
+            {{IO, :warn, 2}, "warn2"},
+            {{IO, :warn_once, 3}, "warnOnce"},
             {{Task, :await, 1}, "awaitTask"}
           ] do
         {module, name, arity} = mfa
@@ -1835,6 +1841,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{:file, :format_error, 1}, "formatFileError"},
+            {{IO, :inspect, 1}, "inspect1"},
+            {{IO, :inspect, 2}, "inspect2"},
+            {{IO, :inspect, 3}, "inspect3"},
+            {{IO, :warn, 1}, "warn1"},
+            {{IO, :warn, 2}, "warn2"},
+            {{IO, :warn_once, 3}, "warnOnce"},
             {{String, :replace, 3}, "replaceString"},
             {{Task, :await, 1}, "awaitTask"}
           ],
@@ -1876,6 +1888,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext, 3, {:extfunc, IO, :inspect, 3}},
+            {:call_ext_only, 3, {:extfunc, IO, :inspect, 3}},
+            {:call_ext, 2, {:extfunc, IO, :warn, 2}},
+            {:call_ext_only, 2, {:extfunc, IO, :warn, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
@@ -2530,6 +2546,39 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert Enum.uniq(results) == [{:ok, {1}}, {:ok, 1}]
     end
 
+    test "apply calls with too many args raise system_limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_limit).
+      -export([ext/3, ext_tail/3, funs/2, funs_tail/2, one/1]).
+      ext(M, F, A) -> {apply(M, F, A)}.
+      ext_tail(M, F, A) -> apply(M, F, A).
+      funs(F, A) -> {apply(F, A)}.
+      funs_tail(F, A) -> apply(F, A).
+      one(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      module = :calls_test_pausable_apply_limit
+
+      mfa_calls =
+        for name <- [:ext, :ext_tail],
+            fun <- [:one, :missing],
+            {count, tail} <- [{1_023, []}, {1_024, []}, {1_023, :b}, {1_024, :b}],
+            do: {name, [module, fun, List.duplicate(:a, count) ++ tail]}
+
+      fun_calls =
+        for name <- [:funs, :funs_tail],
+            {count, tail} <- [{1_022, []}, {1_023, []}, {1_022, :b}, {1_023, :b}],
+            do: {name, [:not_a_fun, List.duplicate(:a, count) ++ tail]}
+
+      calls = mfa_calls ++ fun_calls
+      expected = run_beam(binary, calls)
+
+      assert run_js(binary, calls, tmp_dir) == expected
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+      assert Enum.count(expected, &(&1 == {:error, :error, :system_limit})) == 12
+    end
+
     # trace/2 returns the reason and the stacktrace of the error a call raises.
     test "bad apply calls, also behind erlang:apply, have the frames of plain code", %{
       tmp_dir: tmp_dir
@@ -2592,7 +2641,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       };
       """
 
-      two_args = [[:a, [1]], [one, :a], [one, [1 | 2]], [one, [1, 2]]]
+      too_many_args = List.duplicate(1, 1_024)
+      two_args = [[:a, [1]], [one, :a], [one, [1 | 2]], [one, [1, 2]], [one, too_many_args]]
 
       three_args = [
         [1, :one, [1]],
@@ -2600,7 +2650,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         [module, :one, :a],
         [module, :one, [1, 2]],
         [module, :nofun, [1]],
-        [module, :local, [1]]
+        [module, :local, [1]],
+        [module, :one, too_many_args]
       ]
 
       three_args_vias = [:ext, :ext_tail, :direct, :direct_tail]
