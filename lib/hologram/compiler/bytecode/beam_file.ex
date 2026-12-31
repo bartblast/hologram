@@ -240,7 +240,7 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
       preloaded = %{beam_file | md5: md5, info: info}
 
-      if preloaded_locations?(), do: preloaded, else: strip_locations(preloaded)
+      if preloaded_locations?(module), do: preloaded, else: strip_locations(preloaded)
     else
       beam_file
     end
@@ -514,9 +514,12 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   # Whether the VM's copies of the preloaded modules have locations. All of them are built the same way,
   # and no API tells whether a module has a Line chunk, so an error raised in the Erlang code of one of
   # them shows it. The compile info can't stand in for it: on Windows the copies have none, but keep
-  # their locations.
-  defp preloaded_locations? do
-    :erlang.binary_to_integer("x")
+  # their locations. The text that isn't an integer is the module's name, since the compiler warns about
+  # a literal one.
+  defp preloaded_locations?(module) do
+    module
+    |> Atom.to_string()
+    |> :erlang.binary_to_integer()
   rescue
     ArgumentError ->
       [{:erlang, :binary_to_integer, _args, info} | _entries] = __STACKTRACE__
