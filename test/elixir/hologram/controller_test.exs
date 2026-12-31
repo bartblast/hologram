@@ -63,6 +63,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module118
   alias Hologram.Test.Fixtures.Controller.Module119
   alias Hologram.Test.Fixtures.Controller.Module12
+  alias Hologram.Test.Fixtures.Controller.Module120
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
   alias Hologram.Test.Fixtures.Controller.Module15
@@ -6231,6 +6232,15 @@ defmodule Hologram.ControllerTest do
       assert boot_data(conn.resp_body)["chunks"] == ["AAAAAAAA", "CCCCCCCC"]
     end
 
+    test "names the chunks the struct types in the page params need" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module120, :dummy_module_120_digest)
+
+      conn = request_page(Module120, "/hologram-test-fixtures-controller-module120/Elixir.Date")
+
+      assert boot_data_term(conn.resp_body, "pageParams") == %{my_param: Date}
+      assert boot_data(conn.resp_body)["chunks"] == ["BBBBBBBB", "CCCCCCCC"]
+    end
+
     test "names the chunks the page preloads" do
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module34, :dummy_module_34_digest)
 
@@ -9988,6 +9998,20 @@ defmodule Hologram.ControllerTest do
                "CCCCCCCC",
                "DDDDDDDD"
              ]
+    end
+
+    test "carries the chunks the struct types in the page params need" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module120, :dummy_module_120_digest)
+
+      conn =
+        "/hologram-test-fixtures-controller-module120/Elixir.Date"
+        |> subsequent_page_request_conn()
+        |> handle_subsequent_page_request(Module120)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["pageParams"] == serialized_term(%{my_param: Date})
+      assert response["chunks"] == ["BBBBBBBB", "CCCCCCCC"]
     end
 
     test "casts page params and carries them in the payload" do
