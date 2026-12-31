@@ -366,13 +366,7 @@ defmodule Hologram.Compiler.ClauseHeadEncoder do
   # which is the side `in` and a written-out chain nest on.
   defp encode_clause_blame(%IR.FunctionClause{blame: nil}, _context), do: nil
 
-  defp encode_clause_blame(%IR.FunctionClause{blame: blame} = clause, context) do
-    if Hologram.client_stacktraces?() do
-      encode_clause_blame_properties(blame, clause.guards, context)
-    end
-  end
-
-  defp encode_clause_blame_properties(blame, guards_ir, context) do
+  defp encode_clause_blame(%IR.FunctionClause{blame: blame, guards: guards_ir}, context) do
     params = Enum.map_join(blame.params, ", ", &JsCode.encode_as_string(&1, true))
 
     guards =
