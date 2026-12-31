@@ -23,11 +23,8 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
   @to_add [
     {"#2808, processes",
      [
-       "gen_event_SUITE",
-       "gen_fsm_SUITE",
        "gen_server_SUITE",
-       "gen_statem_SUITE",
-       "supervisor_SUITE"
+       "gen_statem_SUITE"
      ]},
     {"#2809, files, input and output",
      [
