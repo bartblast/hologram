@@ -32,7 +32,7 @@ import Utils from "../utils.mjs";
 //       * load - a script the page has loaded since the start
 //       * release - the digests of scripts that a live reload rebuilt or deleted
 //       * slot - the new state of a slot
-//       * atoms, env and appEnv - see SharedState
+//       * atoms, env, appEnv and persistentTerm - see SharedState
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
 // as text and the digests of the scripts it was loading, none when the error came before them. It

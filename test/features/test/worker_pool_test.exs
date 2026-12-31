@@ -202,7 +202,9 @@ defmodule HologramFeatureTests.WorkerPoolTest do
 
   # Each step waits until the change has arrived, as a change is only on its way when the call that made it
   # returns.
-  feature "the page and its workers share the env and the atoms", %{session: session} do
+  feature "the page and its workers share the env, the persistent terms and the atoms", %{
+    session: session
+  } do
     result =
       session
       |> visit_with_pool(Page1)
@@ -225,27 +227,27 @@ defmodule HologramFeatureTests.WorkerPoolTest do
           return text;
         };
 
-        await onPage("put_env", 1);
+        await onPage("put_shared_values", 1);
         await onPage("make_atom", 1);
 
         const worker1 = inWorker(pool.startWorker());
-        const inSnapshot = [inspect(await worker1("env")), inspect(await worker1("atom_exists?", 1))];
+        const inSnapshot = [inspect(await worker1("shared_values")), inspect(await worker1("atom_exists?", 1))];
 
         const worker2 = inWorker(pool.startWorker());
         const hadAtom = inspect(await onPage("atom_exists?", 2));
-        await worker1("put_env", 2);
+        await worker1("put_shared_values", 2);
         await worker1("make_atom", 2);
 
         const fromWorker = [
-          await waitFor(onPage, '{2, "2"}', "env"),
+          await waitFor(onPage, '{2, "2", 2}', "shared_values"),
           await waitFor(onPage, "true", "atom_exists?", 2),
-          await waitFor(worker2, '{2, "2"}', "env"),
+          await waitFor(worker2, '{2, "2", 2}', "shared_values"),
           await waitFor(worker2, "true", "atom_exists?", 2),
         ];
 
-        await onPage("put_env", 3);
+        await onPage("put_shared_values", 3);
         const fromPage = await Promise.all(
-          [worker1, worker2].map((worker) => waitFor(worker, '{3, "3"}', "env")),
+          [worker1, worker2].map((worker) => waitFor(worker, '{3, "3", 3}', "shared_values")),
         );
 
         return {fromPage, fromWorker, hadAtom, inSnapshot};
@@ -253,10 +255,10 @@ defmodule HologramFeatureTests.WorkerPoolTest do
       """)
 
     assert result == %{
-             "fromPage" => [~s({3, "3"}), ~s({3, "3"})],
-             "fromWorker" => [~s({2, "2"}), "true", ~s({2, "2"}), "true"],
+             "fromPage" => [~s({3, "3", 3}), ~s({3, "3", 3})],
+             "fromWorker" => [~s({2, "2", 2}), "true", ~s({2, "2", 2}), "true"],
              "hadAtom" => "false",
-             "inSnapshot" => [~s({1, "1"}), "true"]
+             "inSnapshot" => [~s({1, "1", 1}), "true"]
            }
   end
 

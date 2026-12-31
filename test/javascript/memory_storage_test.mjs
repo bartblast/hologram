@@ -13,6 +13,31 @@ describe("MemoryStorage", () => {
     MemoryStorage.data = {};
   });
 
+  it("only put() and delete() call the change hook, before the change", () => {
+    const changes = [];
+
+    MemoryStorage.changeHook = (key, value) =>
+      changes.push([key, value, MemoryStorage.get(key)]);
+
+    try {
+      MemoryStorage.delete("my_key");
+      MemoryStorage.put("my_key", 1);
+      MemoryStorage.putLocal("my_key", 2);
+      MemoryStorage.delete("my_key");
+      MemoryStorage.putLocal("my_key", 3);
+      MemoryStorage.deleteLocal("my_key");
+    } finally {
+      MemoryStorage.changeHook = null;
+    }
+
+    assert.isNull(MemoryStorage.get("my_key"));
+
+    assert.deepStrictEqual(changes, [
+      ["my_key", 1, null],
+      ["my_key", null, 2],
+    ]);
+  });
+
   describe("delete()", () => {
     it("key exists", () => {
       MemoryStorage.data = {my_key_1: 123, my_key_2: 234};

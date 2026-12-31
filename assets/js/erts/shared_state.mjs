@@ -4,6 +4,8 @@
 
 import ApplicationEnv from "./application_env.mjs";
 import Deserializer from "../deserializer.mjs";
+import HologramRuntimeError from "../errors/runtime_error.mjs";
+import MemoryStorage from "../memory_storage.mjs";
 import OsEnv from "./os_env.mjs";
 import Serializer from "../serializer.mjs";
 import Threads from "./threads.mjs";
@@ -13,7 +15,24 @@ import Type from "../type.mjs";
 const appEnvKeyParts = (key) =>
   Type.tupleToArray(Deserializer.deserialize(key));
 
-const newStamps = () => ({appEnv: new Map(), env: new Map()});
+const newStamps = () => ({
+  appEnv: new Map(),
+  env: new Map(),
+  persistentTerm: new Map(),
+});
+
+// Returns the key that MemoryStorage has the persistent term of a persistentTerm entry under.
+const persistentTermId = (key) =>
+  Type.encodeHashedKey(Deserializer.deserialize(key));
+
+// Serializes a term for the other threads. Raises when it can't be read back either, since each thread
+// would then keep its old value, and a new worker couldn't start.
+const serializeForThreads = (term) => {
+  const serialized = Serializer.serialize(term, "client");
+  Deserializer.deserialize(serialized);
+
+  return serialized;
+};
 
 // The stores whose changes the threads share, by the kind of their entries. An entry has the key and the
 // value as something a port can copy, and read() and write() convert them. A value of null stands for no
@@ -53,16 +72,46 @@ const STORES = {
       }
     },
   },
+
+  // The key is the serialized key of the persistent term.
+  persistentTerm: {
+    id: persistentTermId,
+
+    read: (key) => {
+      const entry = MemoryStorage.get(persistentTermId(key));
+
+      return entry === null
+        ? null
+        : Serializer.serialize(Type.tupleGet(entry, 1), "client");
+    },
+
+    write: (key, value) => {
+      const id = persistentTermId(key);
+
+      if (value === null) {
+        MemoryStorage.deleteLocal(id);
+      } else {
+        MemoryStorage.putLocal(
+          id,
+          Type.tuple([
+            Deserializer.deserialize(key),
+            Deserializer.deserialize(value),
+          ]),
+        );
+      }
+    },
+  },
 };
 
-// The state that the page and its web workers share: the OS environment, the application environment and
-// the names in the atom table. Each thread has a full copy, so that reads are plain and at once, and tells
-// the others of its changes in entries (see Threads). The entries of the kinds here have these fields:
+// The state that the page and its web workers share: the OS environment, the application environment, the
+// persistent terms and the names in the atom table. Each thread has a full copy, so that reads are plain
+// and at once, and tells the others of its changes in entries (see Threads). The entries of the kinds here
+// have these fields:
 //
-// - env, appEnv: key, value and clock. When two threads change a key at the same time, the change with the
-//   higher stamp wins in every thread. The stamp is the clock, and then the slot of the thread that made
-//   the change. The stamp of a deleted key stays, or an older change that arrives later would bring the
-//   key back.
+// - env, appEnv, persistentTerm: key, value and clock. When two threads change a key at the same time, the
+//   change with the higher stamp wins in every thread. The stamp is the clock, and then the slot of the
+//   thread that made the change. The stamp of a deleted key stays, or an older change that arrives later
+//   would bring the key back.
 // - atoms: names, the new names in the atom table of the thread.
 //
 // The atoms are collected and sent together: before anything else leaves the thread, so that the receiver
@@ -92,14 +141,32 @@ export default class SharedState {
 
   // Starts to share this thread's changes. A worker does it once it has its ports.
   static install() {
-    // Writes every change before it shares the first, since a value that can't be written raises.
+    // Serializes every change before it shares the first, since a value that can't be serialized raises.
     ApplicationEnv.changeHook = (changes) =>
       changes
         .map(([app, key, value]) => [
-          Serializer.serialize(Type.tuple([app, key]), "client"),
-          value === null ? null : Serializer.serialize(value, "client"),
+          serializeForThreads(Type.tuple([app, key])),
+          value === null ? null : serializeForThreads(value),
         ])
         .forEach(([key, value]) => $.#share("appEnv", key, value));
+
+    // The storage has each term as a {key, value} tuple.
+    MemoryStorage.changeHook = (id, entry) => {
+      const [term] = Type.tupleToArray(entry ?? MemoryStorage.get(id));
+      const key = serializeForThreads(term);
+
+      const value =
+        entry === null ? null : serializeForThreads(Type.tupleGet(entry, 1));
+
+      // The other threads would have the term under another key.
+      if (persistentTermId(key) !== id) {
+        throw new HologramRuntimeError(
+          "cannot share persistent term: its key changes when it's sent to another thread",
+        );
+      }
+
+      $.#share("persistentTerm", key, value);
+    };
 
     OsEnv.changeHook = (name, value) => $.#share("env", name, value);
     Threads.beforePost = $.#postAtoms;
@@ -111,6 +178,7 @@ export default class SharedState {
   // Made public to make tests easier
   static reset() {
     ApplicationEnv.changeHook = null;
+    MemoryStorage.changeHook = null;
     OsEnv.changeHook = null;
     Threads.beforePost = null;
     Type.newAtomHook = null;

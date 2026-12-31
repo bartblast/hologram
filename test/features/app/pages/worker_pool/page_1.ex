@@ -37,13 +37,13 @@ defmodule HologramFeatureTests.WorkerPool.Page1 do
     result = [
       atom_exists?(1),
       empty_stacktrace?(),
-      env(),
       local_binary(),
       make_atom(1),
       monotonic_time(),
       multiply(6, 7),
       own_pid(),
-      put_env(1),
+      put_shared_values(1),
+      shared_values(),
       time_offset(),
       wrong_byte_size()
     ]
@@ -72,10 +72,6 @@ defmodule HologramFeatureTests.WorkerPool.Page1 do
     _error -> __STACKTRACE__ == []
   end
 
-  def env do
-    {Application.get_env(:hologram_feature_tests, :worker_pool), System.get_env("WORKER_POOL")}
-  end
-
   def local_binary, do: :erlang.term_to_binary({:my_term, 123}, [:local])
 
   # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -87,9 +83,18 @@ defmodule HologramFeatureTests.WorkerPool.Page1 do
 
   def own_pid, do: self()
 
-  def put_env(number) do
+  def put_shared_values(number) do
     Application.put_env(:hologram_feature_tests, :worker_pool, number)
     System.put_env("WORKER_POOL", Integer.to_string(number))
+    :persistent_term.put(:worker_pool, number)
+  end
+
+  def shared_values do
+    {
+      Application.get_env(:hologram_feature_tests, :worker_pool),
+      System.get_env("WORKER_POOL"),
+      :persistent_term.get(:worker_pool, nil)
+    }
   end
 
   def time_offset, do: :erlang.time_offset()

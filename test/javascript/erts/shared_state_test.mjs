@@ -4,6 +4,7 @@
 
 import {
   assert,
+  assertBoxedFalse,
   defineRuntimeGlobals,
   sinon,
   waitForEventLoop,
@@ -11,7 +12,9 @@ import {
 
 import ApplicationEnv from "../../../assets/js/erts/application_env.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
+import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
@@ -74,7 +77,14 @@ describe("SharedState", () => {
     return connectPeer(slot === 0 ? 1 : 0);
   };
 
-  // The two stores, each with one key.
+  const erase = Erlang_Persistent_Term["erase/1"];
+  const get = Erlang_Persistent_Term["get/2"];
+  const put = Erlang_Persistent_Term["put/2"];
+
+  // Can't be read back, as the serializer separates the parts of a PID with this character.
+  const unreadablePid = Type.pid("a\x7Fb@host", [1, 2, 3]);
+
+  // The stores, each with one key.
   const stores = {
     appEnv: {
       key: serialize(Type.tuple([app, key])),
@@ -89,6 +99,13 @@ describe("SharedState", () => {
       get: () => OsEnv.get("NAME") ?? null,
       put: (text) => OsEnv.put("NAME", text),
       serialized: (text) => text,
+    },
+    persistentTerm: {
+      key: serialize(key),
+      delete: () => erase(key),
+      get: () => get(key, null)?.value ?? null,
+      put: (text) => put(key, Type.atom(text)),
+      serialized: (text) => serialize(Type.atom(text)),
     },
   };
 
@@ -107,8 +124,11 @@ describe("SharedState", () => {
   beforeEach(() => {
     peerPorts = [];
 
-    // The values of the tests, so that they add nothing to what a test counts.
-    ["mine", "other", "other_1", "other_2"].forEach((name) => Type.atom(name));
+    // The values of the tests, and what the functions they call return, so that they add nothing to what a
+    // test counts.
+    ["false", "mine", "ok", "other", "other_1", "other_2", "true"].forEach(
+      (name) => Type.atom(name),
+    );
 
     Scheduler.reset();
     Threads.reset();
@@ -117,6 +137,7 @@ describe("SharedState", () => {
     ERTS.threads = Threads;
 
     ApplicationEnv.clear();
+    MemoryStorage.data = {};
     OsEnv.clear();
     SharedState.install();
   });
@@ -127,6 +148,7 @@ describe("SharedState", () => {
     peerPorts.forEach((port) => port.close());
 
     ApplicationEnv.clear();
+    MemoryStorage.data = {};
     OsEnv.clear();
     Scheduler.reset();
     Threads.reset();
@@ -261,7 +283,7 @@ describe("SharedState", () => {
     });
   }
 
-  it("a value that can't be written raises, and changes nothing", async () => {
+  it("an application env value that can't be written or read back raises, and changes nothing", async () => {
     const receive = becomeSlot(0);
     ApplicationEnv.put(app, key, Type.atom("mine"));
 
@@ -280,6 +302,12 @@ describe("SharedState", () => {
       HologramRuntimeError,
     );
 
+    // It can be written, but not read back.
+    assert.throws(
+      () => ApplicationEnv.put(app, key, unreadablePid),
+      HologramRuntimeError,
+    );
+
     assert.equal(stores.appEnv.get(), "mine");
 
     const kinds = (await receive(1)).map(({kind}) => kind);
@@ -287,6 +315,113 @@ describe("SharedState", () => {
       kinds.filter((kind) => kind === "appEnv"),
       1,
     );
+  });
+
+  describe("persistent terms", () => {
+    const persistentTermEntries = async (receive, count) =>
+      (await receive(count)).filter(({kind}) => kind === "persistentTerm");
+
+    it("raise for a key or a value that can't be written, and don't change", async () => {
+      const receive = becomeSlot(0);
+      put(key, Type.atom("mine"));
+
+      assert.throws(() => put(key, () => null), HologramRuntimeError);
+      assert.throws(() => put(() => null, key), HologramRuntimeError);
+
+      assert.equal(stores.persistentTerm.get(), "mine");
+      assert.lengthOf(Object.keys(MemoryStorage.data), 1);
+      assert.lengthOf(await persistentTermEntries(receive, 1), 1);
+    });
+
+    it("raise for a value that can't be read back or a key that changes when it is, and don't change", async () => {
+      const receive = becomeSlot(0);
+
+      // The serializer separates the parts of a capture with this character too.
+      const capture = Type.functionCapture("MyModule", "my\x7Ffun", 1, []);
+
+      put(key, Type.atom("mine"));
+
+      assert.throws(() => put(key, unreadablePid), HologramRuntimeError);
+      assert.throws(() => put(unreadablePid, key), HologramRuntimeError);
+      assert.throws(() => put(capture, key), HologramRuntimeError);
+
+      assert.equal(stores.persistentTerm.get(), "mine");
+      assert.lengthOf(Object.keys(MemoryStorage.data), 1);
+      assert.lengthOf(await persistentTermEntries(receive, 1), 1);
+    });
+
+    // Otherwise a term that another thread put at the same time would be gone, though erase/1 said that
+    // there was none.
+    it("post nothing when there is no term to erase", async () => {
+      const receive = becomeSlot(0);
+
+      assertBoxedFalse(erase(key));
+      applyChange("persistentTerm", 1, 1, "other");
+
+      assert.equal(stores.persistentTerm.get(), "other");
+      assert.deepStrictEqual(await persistentTermEntries(receive, 0), []);
+    });
+
+    it("of another thread are in get/0 and info/0, with their keys", () => {
+      put(key, Type.atom("mine"));
+
+      const otherKey = Type.tuple([app, Type.bitstring("other")]);
+
+      SharedState.applyEntry({
+        kind: "persistentTerm",
+        key: serialize(otherKey),
+        value: serialize(Type.integer(123)),
+        clock: 1,
+        origin: 1,
+      });
+
+      assert.sameDeepMembers(
+        Type.listToArray(Erlang_Persistent_Term["get/0"]()),
+        [
+          Type.tuple([key, Type.atom("mine")]),
+          Type.tuple([otherKey, Type.integer(123)]),
+        ],
+      );
+
+      assert.deepStrictEqual(
+        Type.mapGet(Erlang_Persistent_Term["info/0"](), Type.atom("count")),
+        Type.integer(2),
+      );
+    });
+
+    it("keep keys apart that only their hashes tell apart", () => {
+      const key1 = Type.reference("a@host", 1, [5]);
+      const key2 = Type.reference("a@host", 1, [5, 0]);
+
+      put(key1, Type.integer(1));
+      put(key2, Type.integer(2));
+
+      SharedState.applyEntry({
+        kind: "persistentTerm",
+        key: serialize(key1),
+        value: null,
+        clock: Threads.clock + 1,
+        origin: 1,
+      });
+
+      assert.isNull(get(key1, null));
+      assert.deepStrictEqual(get(key2, null), Type.integer(2));
+    });
+
+    it("put by put_new/2 are posted, but not when the key is there", async () => {
+      const receive = becomeSlot(0);
+      const putNew = Erlang_Persistent_Term["put_new/2"];
+
+      putNew(key, Type.atom("mine"));
+      putNew(key, Type.atom("mine"));
+
+      const entries = await persistentTermEntries(receive, 1);
+
+      assert.deepStrictEqual(
+        entries.map(({key, value}) => [key, value]),
+        [[stores.persistentTerm.key, serialize(Type.atom("mine"))]],
+      );
+    });
   });
 
   it("a change that can't be posted raises, and leaves nothing for the snapshot", () => {
@@ -375,6 +510,7 @@ describe("SharedState", () => {
 
       SharedState.reset();
       ApplicationEnv.clear();
+      MemoryStorage.data = {};
       OsEnv.clear();
       Threads.reset();
       Threads.ownSlot = 2;
@@ -387,6 +523,9 @@ describe("SharedState", () => {
       OsEnv.put("DELETED", "b");
       OsEnv.delete("DELETED");
       ApplicationEnv.put(app, key, Type.atom("mine"));
+      put(key, Type.atom("mine"));
+      put(app, Type.atom("mine"));
+      erase(app);
       applyChange("env", 1, 1e15, "other");
 
       const {clock} = Threads;
@@ -398,21 +537,51 @@ describe("SharedState", () => {
         ["PUT", "a"],
       ]);
       assert.equal(stores.appEnv.get(), "mine");
+      assert.equal(stores.persistentTerm.get(), "mine");
+      assert.lengthOf(Object.keys(MemoryStorage.data), 1);
 
       const change = {kind: "env", value: "late", clock: 1, origin: 1};
       ["DELETED", "NAME", "PUT"].forEach((name) =>
         SharedState.applyEntry({...change, key: name}),
       );
       applyChange("appEnv", 1, 1, "other");
+      applyChange("persistentTerm", 1, 1, "other");
+      SharedState.applyEntry({
+        ...change,
+        kind: "persistentTerm",
+        key: serialize(app),
+        value: serialize(Type.atom("other")),
+      });
 
       assert.deepStrictEqual(OsEnv.entries(), [
         ["NAME", "other"],
         ["PUT", "a"],
       ]);
       assert.equal(stores.appEnv.get(), "mine");
+      assert.equal(stores.persistentTerm.get(), "mine");
+      assert.lengthOf(Object.keys(MemoryStorage.data), 1);
 
       SharedState.applyEntry({...change, key: "PUT", clock: clock + 1});
       assert.equal(OsEnv.get("PUT"), "late");
+    });
+
+    it("have persistent terms with keys of many types", () => {
+      const keys = [
+        Type.bitstring("my_key"),
+        Type.float(-0.0),
+        Type.map([[app, Type.list([key])]]),
+        Type.pid("a@host", [1, 2, 3]),
+        Type.reference("a@host", 1, [5, 0]),
+        Type.tuple([app, Type.integer(1)]),
+      ];
+
+      keys.forEach((term, index) => put(term, Type.integer(index)));
+      restoreInWorker(SharedState.snapshot());
+
+      assert.deepStrictEqual(
+        keys.map((term) => get(term, null)),
+        keys.map((_term, index) => Type.integer(index)),
+      );
     });
 
     it("leave out the env that each thread starts with, unless it was changed", () => {
