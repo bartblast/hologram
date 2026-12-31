@@ -10537,6 +10537,8 @@ A match spec with a guard or body nested too deep gives an error in the browser,
 
 In the browser, `:crypto` hashes with SHA-224, SHA-256, SHA-384 and SHA-512, and encrypts and decrypts with AES in CTR and ECB mode, with keys of 128, 192 or 256 bits. ECB mode can't pad data there yet, so give it whole blocks of 16 bytes, and leave out the `:padding` option or set it to `:none`. Other hashes and ciphers, like `:sha` or `:aes_256_gcm`, raise an error that says they aren't ported yet. JavaScript can't guarantee that encryption takes the same time for every key, and that time can give away parts of a key. For real secrets, the browser's own Web Crypto API is the safer choice.
 
+In the browser, `:zlib` unpacks data with `:zlib.uncompress/1`, `:zlib.unzip/1` and `:zlib.gunzip/1`. The functions that compress, like `:zlib.gzip/1`, and the ones that work on a stream, like `:zlib.open/0`, don't work there yet.
+
 #### Functions That Run Only on the Server
 
 Some functions can do their work only on the server, because they need a network socket or a database connection. Hologram leaves them, and the code that only they need, out of the browser's bundles:
