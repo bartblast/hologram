@@ -21,6 +21,7 @@ import Bitstring from "../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Hologram from "../../assets/js/elixir/hologram.mjs";
 import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -3733,6 +3734,62 @@ describe("Renderer derived fields", () => {
       assert.strictEqual(
         fieldOf(registeredProps(), "current_user"),
         previousUser,
+      );
+    });
+  });
+
+  // Client-only, with no Elixir counterpart, since the server does nothing in this function.
+  describe("Hologram.dispatch_action/3", () => {
+    const scheduleAction = () =>
+      Elixir_Hologram["schedule_action/1"](
+        Type.actionStruct({name: Type.atom("my_action"), target: CID}),
+      );
+
+    const assertRefused = (node, place) =>
+      assertBoxedError(
+        () => render(node),
+        "Hologram.MisuseError",
+        `can't call Hologram.dispatch_action/3 in ${place}. Call it in an action, in a process or in a callback JavaScript calls. In init/2, use put_action/3 instead.`,
+      );
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      ERTS.pageOrigin = () => ({epoch: 1, actorKeyChanges: 0});
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      ERTS.pageOrigin = null;
+    });
+
+    it("raises in a derived field", () => {
+      defineComponent("MyApp.DispatchingField", {
+        derived: [derivedEntry("value", Type.atom("any"), [], scheduleAction)],
+      });
+
+      assertRefused(
+        componentNode("MyApp.DispatchingField"),
+        "derived field :value in MyApp.DispatchingField",
+      );
+    });
+
+    it("raises in init/2", () => {
+      defineComponent("MyApp.DispatchingInit", {init: scheduleAction});
+
+      assertRefused(
+        statefulNode("MyApp.DispatchingInit"),
+        "MyApp.DispatchingInit.init/2",
+      );
+    });
+
+    it("raises in a template", () => {
+      defineComponent("MyApp.DispatchingTemplate", {template: scheduleAction});
+
+      assertRefused(
+        componentNode("MyApp.DispatchingTemplate"),
+        "the template of MyApp.DispatchingTemplate",
       );
     });
   });

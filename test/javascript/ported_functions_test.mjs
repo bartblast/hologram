@@ -13,6 +13,7 @@ describe("PortedFunctions", () => {
   const MODULES = [
     "Elixir_Code",
     "Elixir_Exception",
+    "Elixir_Hologram",
     "Elixir_Hologram_JS",
     "Elixir_Hologram_Router_Helpers",
     "Elixir_IO",

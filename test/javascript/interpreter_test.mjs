@@ -4688,6 +4688,21 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("currentNoWaitPlace()", () => {
+    it("gives the text of the place the running code is in", () => {
+      const result = Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => Interpreter.currentNoWaitPlace(),
+      );
+
+      assert.equal(result, "my place");
+    });
+
+    it("gives null when the running code is in none", () => {
+      assert.isNull(Interpreter.currentNoWaitPlace());
+    });
+  });
+
   describe("define functions register the function's name as an atom", () => {
     const fun = () => null;
 

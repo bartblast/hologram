@@ -1058,6 +1058,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Exception, :format_stacktrace, 1},
     {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
+    {Hologram, :schedule_action, 1},
     {Hologram.Auth, :can?, 3},
     {Hologram.Auth, :can?, 4},
     # The grant verbs and the role checks, hand-written for the client the way the data verbs below

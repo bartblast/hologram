@@ -3,10 +3,39 @@ defmodule HologramTest do
 
   import Hologram
 
+  alias Hologram.Component.Action
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.PhoenixEndpoint
 
   @build_env_key {Hologram, :build_env}
+
+  # The action the given function schedules. The server does nothing with it, so it's read from a trace
+  # of the call.
+  defp scheduled_action(fun) do
+    mfa = {Hologram, :schedule_action, 1}
+    test_pid = self()
+
+    # A process can't trace its own calls, so another one gets the trace message.
+    tracer =
+      spawn_link(fn ->
+        receive do
+          {:trace_ts, ^test_pid, :call, {Hologram, :schedule_action, [action]}, _timestamp} ->
+            send(test_pid, {:scheduled_action, action})
+        end
+      end)
+
+    :erlang.trace_pattern(mfa, true, [{:meta, tracer}])
+
+    try do
+      fun.()
+    after
+      :erlang.trace_pattern(mfa, false, [:meta])
+    end
+
+    assert_receive {:scheduled_action, action}
+
+    action
+  end
 
   describe "client_error_overlay?/0" do
     setup do
@@ -75,6 +104,39 @@ defmodule HologramTest do
       Application.put_env(:hologram, :client_stacktraces, false)
 
       refute client_stacktraces?()
+    end
+  end
+
+  describe "dispatch_action/3" do
+    test "returns :ok" do
+      assert dispatch_action("my_cid", :my_action) == :ok
+    end
+
+    test "schedules an action with no params by default" do
+      assert scheduled_action(fn -> dispatch_action("my_cid", :my_action) end) ==
+               %Action{delay: 0, name: :my_action, params: %{}, target: "my_cid"}
+    end
+
+    test "takes the params as a keyword list" do
+      assert scheduled_action(fn -> dispatch_action("my_cid", :my_action, a: 1, b: 2) end) ==
+               %Action{name: :my_action, params: %{a: 1, b: 2}, target: "my_cid"}
+    end
+
+    test "takes the params as a map" do
+      assert scheduled_action(fn -> dispatch_action("my_cid", :my_action, %{a: 1, b: 2}) end) ==
+               %Action{name: :my_action, params: %{a: 1, b: 2}, target: "my_cid"}
+    end
+
+    test "raises when the cid is not a string" do
+      assert_raise FunctionClauseError, fn ->
+        dispatch_action(wrap_term(:my_cid), :my_action)
+      end
+    end
+
+    test "raises when the name is not an atom" do
+      assert_raise FunctionClauseError, fn ->
+        dispatch_action("my_cid", wrap_term("my_action"))
+      end
     end
   end
 
@@ -447,6 +509,10 @@ defmodule HologramTest do
 
       refute pausable_execution?()
     end
+  end
+
+  test "schedule_action/1" do
+    assert schedule_action(%Action{name: :my_action, target: "my_cid"}) == :ok
   end
 
   describe "secret_key_base/0" do
