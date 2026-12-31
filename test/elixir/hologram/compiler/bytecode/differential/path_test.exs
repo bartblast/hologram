@@ -49,7 +49,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.PathTest do
           ],
           do: "#{dir}/#{pattern}"
 
-    wrong_patterns = ["#{dir}/a\0*", <<dir::binary, "/", 255, "*">>, ~c"*" ++ [-1], 123, {:a}]
+    wrong_patterns = ["#{dir}/a\0*", <<dir::binary, "/", 255, "*">>, [?*, -1], 123, {:a}]
     paths = patterns ++ [String.to_charlist("#{dir}/many/*"), [dir, "/one/*"]] ++ wrong_patterns
 
     # The terms the run makes up are left out: one like ~c"*" lists the working directory, which is
