@@ -485,12 +485,15 @@ export default class CodeLoader {
   // its result. The function can't wait for a message. The caller checks that there is such a version.
   static callOnLoad(name) {
     const instance = ERTS.codeTable.state.pendingModules.get(name);
+
+    // The function can call itself this way.
+    const wasRunning = instance.isOnLoadRunning;
     instance.isOnLoadRunning = true;
 
     try {
       return instance.onLoad();
     } finally {
-      instance.isOnLoadRunning = false;
+      instance.isOnLoadRunning = wasRunning;
     }
   }
 

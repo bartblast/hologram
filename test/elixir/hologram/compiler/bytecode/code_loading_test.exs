@@ -556,11 +556,26 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
       calling = with_on_load.(2, "case value() of 2 -> ok end")
       failing = Enum.map(["failed", "error(failed)", "throw(ok)"], &with_on_load.(2, &1))
 
+      # Calls itself, then loads its module, which gives an error while it still runs.
+      nesting =
+        with_on_load.(2, """
+        case put(is_nested, true) of
+          true -> ok;
+          undefined ->
+            ok = erlang:call_on_load_function(#{@new}),
+            Result = code:load_binary(#{@new}, "new.beam", #{inspect(plain, binaries: :as_binaries, limit: :infinity)}),
+            erase(is_nested),
+            {error, deadlock} = Result,
+            ok
+        end\
+        """)
+
       calls =
-        for(binary <- [succeeding, calling | failing], do: {:loads, [@new, binary]}) ++
+        for(binary <- [succeeding, calling, nesting | failing], do: {:loads, [@new, binary]}) ++
           for binary <- [succeeding | failing], do: {:fails, [@new, plain, binary]}
 
-      assert_loads_like_beam(source, calls, [plain, succeeding, calling | failing], tmp_dir)
+      binaries = [plain, succeeding, calling, nesting | failing]
+      assert_loads_like_beam(source, calls, binaries, tmp_dir)
     end
 
     @tag :capture_log

@@ -126,6 +126,29 @@ describe("CodeLoader", () => {
       assert.isFalse(CodeLoader.isOnLoadRunning(NAME));
     });
 
+    it("still runs after a nested call of the function returns", () => {
+      const isRunningIn = [];
+      let isNested = false;
+
+      const code = prepare(NAME, "v1", (stack) => {
+        if (!isNested) {
+          isNested = true;
+          CodeLoader.callOnLoad(NAME);
+          isRunningIn.push(CodeLoader.isOnLoadRunning(NAME));
+        }
+
+        Scheduler.state.x[0] = Type.atom("ok");
+
+        return stack.pop();
+      });
+
+      CodeLoader.finishLoading([code]);
+      CodeLoader.callOnLoad(NAME);
+
+      assert.deepStrictEqual(isRunningIn, [true]);
+      assert.isFalse(CodeLoader.isOnLoadRunning(NAME));
+    });
+
     it("doesn't run any more when the function raises", () => {
       const code = prepare(NAME, "v1", () => {
         throw new Error("my error");
