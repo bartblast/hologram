@@ -1,8 +1,8 @@
 "use strict";
 
-// The functions below, except _crc32/2 and gunzip/1, are a translation of parts of zlib to JavaScript,
-// so they are an altered version of it, not the original software. _crc32_combine/3 follows zlib 1.3.2,
-// the others zlib 1.2.11. zlib's license notice:
+// The functions below, except _crc32/2, _decompress/4 and the public ones, are a translation of parts
+// of zlib to JavaScript, so they are an altered version of it, not the original software.
+// _crc32_combine/3 follows zlib 1.3.2, the others zlib 1.2.11. zlib's license notice:
 //
 // Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 //
@@ -27,6 +27,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -143,6 +144,74 @@ const Erlang_Zlib = {
     return (shifted ^ second) >>> 0;
   },
   // End _crc32_combine/3
+  // Deps: []
+
+  // Decompresses data for the public function with the given name, and returns the binary it holds.
+  // iovec is what :erlang.iolist_to_iovec/1 returns for data. decode(bytes, output, grow) runs the
+  // decoder of the format. It takes output and grow, and returns output and outputOffset, like
+  // _inflate_blocks/5. A RangeError that it throws is raised as data_error, and an output whose
+  // buffer can't be allocated as system_limit.
+  // Start _decompress/4
+  "_decompress/4": (functionName, data, iovec, decode) => {
+    // As much as text usually grows, so most outputs don't have to be moved. There's no smaller
+    // buffer to fall back to when this one can't be allocated.
+    const INITIAL_RATIO = 4;
+
+    // The BEAM's top frame is often of an internal function with a reference in its args, so all
+    // errors have the public function's frame instead.
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "zlib", functionName, [data], null);
+
+    let isTooLarge = false;
+
+    // Not every engine throws a RangeError for a buffer it can't allocate, see :binary.copy/2. It's
+    // raised in the catch below, since grow is called with the decoder's frame on the call stack.
+    const allocate = (build) => {
+      try {
+        return build();
+      } catch (error) {
+        isTooLarge = true;
+        throw error;
+      }
+    };
+
+    // Always at least doubles, even when only the needed size could be allocated, since growing by
+    // less would copy a large output too many times.
+    const grow = (full, neededSize) => {
+      const grown = allocate(
+        () => new Uint8Array(Math.max(neededSize, full.length * 2)),
+      );
+
+      grown.set(full);
+
+      return grown;
+    };
+
+    // There's no binary when the data is empty.
+    const [binary = Type.bitstring("")] = Type.listToArray(iovec);
+    const bytes = Bitstring.toBytes(binary);
+
+    let content;
+
+    try {
+      const initial = allocate(
+        () => new Uint8Array(bytes.length * INITIAL_RATIO),
+      );
+
+      const result = decode(bytes, initial, grow);
+
+      // A copy, so the room that's left isn't kept in memory.
+      content = allocate(() => result.output.slice(0, result.outputOffset));
+    } catch (error) {
+      if (isTooLarge) raise("system_limit");
+      if (error instanceof RangeError) raise("data_error");
+
+      throw error;
+    }
+
+    return Bitstring.fromBytes(content);
+  },
+  // End _decompress/4
   // Deps: []
 
   // Compresses the bytes into a zlib stream at a level from 1 to 9, and returns it as
@@ -1262,6 +1331,81 @@ const Erlang_Zlib = {
   },
   // End gunzip/1
   // Deps: [:erlang.iolist_to_iovec/1]
+
+  // Checks the header and the checksum itself, since sharing that code with _inflate/2 as a function
+  // of its own makes the pages that only call :erlang.binary_to_term/1 bigger.
+  // Start uncompress/1
+  "uncompress/1": (data) => {
+    // Checked first, as on the BEAM, so shorter data can't ask for a preset dictionary.
+    const MIN_SIZE = 8;
+
+    const fail = Erlang_Zlib["_inflate_fail/1"];
+
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "zlib", "uncompress", [data], null);
+
+    let iovec;
+
+    try {
+      iovec = Erlang["iolist_to_iovec/1"](data);
+    } catch (error) {
+      // The BEAM raises it from this function, with no details.
+      if (HologramBoxedError.isError(error)) raise("badarg");
+
+      throw error;
+    }
+
+    const decode = (bytes, initial, grow) => {
+      if (bytes.length < MIN_SIZE) fail("truncated input");
+
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+      const [method, flags] = bytes;
+
+      if (view.getUint16(0) % 31 !== 0) fail("invalid header");
+      if ((method & 15) !== 8) fail("unknown compression method");
+      if (method >> 4 > 7) fail("invalid window size");
+
+      if (flags & 32) {
+        raise(["need_dictionary", Type.integer(view.getUint32(2))]);
+      }
+
+      const result = Erlang_Zlib["_inflate_blocks/5"](
+        bytes,
+        2,
+        initial,
+        0,
+        grow,
+      );
+
+      const content = result.output.subarray(0, result.outputOffset);
+
+      // Reading the checksum throws a RangeError when the stream is truncated.
+      if (
+        view.getUint32(result.offset) !== Erlang_Zlib["_adler32/2"](content, 1)
+      ) {
+        fail("wrong checksum");
+      }
+
+      return result;
+    };
+
+    return Erlang_Zlib["_decompress/4"]("uncompress", data, iovec, decode);
+  },
+  // End uncompress/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._adler32/2, :zlib._decompress/4, :zlib._inflate_blocks/5, :zlib._inflate_fail/1]
+
+  // Start unzip/1
+  "unzip/1": (data) => {
+    return Erlang_Zlib["_decompress/4"](
+      "unzip",
+      data,
+      Erlang["iolist_to_iovec/1"](data),
+      (bytes, output, grow) =>
+        Erlang_Zlib["_inflate_blocks/5"](bytes, 0, output, 0, grow),
+    );
+  },
+  // End unzip/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._decompress/4, :zlib._inflate_blocks/5]
 };
 
 export default Erlang_Zlib;

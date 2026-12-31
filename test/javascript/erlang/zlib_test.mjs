@@ -7,12 +7,16 @@ import {
   assert,
   assertBoxedError,
   buildArgumentErrorMsg,
+  buildErlangErrorMsg,
   defineRuntimeGlobals,
+  raiseWithFrames,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1169,6 +1173,327 @@ describe("Erlang_Zlib", () => {
           () => gunzip(data),
           HologramInterpreterError,
           "Function :zlib.gunzip/1 is not yet ported for gzip data.",
+        );
+      }
+    });
+  });
+
+  // Runs the function with onAllocate called with the size of each Uint8Array made from a size.
+  const withAllocations = (onAllocate, fun) => {
+    const original = globalThis.Uint8Array;
+
+    globalThis.Uint8Array = new Proxy(original, {
+      construct(target, args) {
+        if (typeof args[0] === "number") onAllocate(args[0]);
+
+        return Reflect.construct(target, args);
+      },
+    });
+
+    try {
+      return fun();
+    } finally {
+      globalThis.Uint8Array = original;
+    }
+  };
+
+  const recordAllocations = (fun) => {
+    const sizes = [];
+    withAllocations((size) => sizes.push(size), fun);
+
+    return sizes;
+  };
+
+  const withAllocationLimit = (limit, failure, fun) =>
+    withAllocations((size) => {
+      if (size >= limit) throw failure;
+    }, fun);
+
+  // Returns what the port raises when the ports it calls have call stack frames, as in a page.
+  const raiseInPorts = (name, data) => {
+    const sandbox = sinon.createSandbox();
+
+    for (const key of [name, "_decompress/4", "_inflate_blocks/5"]) {
+      const [functionName, arity] = key.split("/");
+
+      const port = Interpreter.defineErlangFunction(
+        "zlib",
+        functionName,
+        Number(arity),
+        Erlang_Zlib[key],
+        false,
+      );
+
+      sandbox.replace(Erlang_Zlib, key, port);
+    }
+
+    try {
+      return raiseWithFrames(() => Erlang_Zlib[name](data));
+    } finally {
+      sandbox.restore();
+    }
+  };
+
+  // The cases of uncompress/1 and unzip/1 with the same expected result, given the function, the
+  // Node.js function that compresses for it, and the size of the checksum after the blocks.
+  const testDecompression = (name, compress, checksumSize) => {
+    const testedFun = Erlang_Zlib[name];
+    const text = "item 1, item 4, item 9, ".repeat(20);
+
+    const assertDataError = (bytes) =>
+      assertBoxedError(
+        () => testedFun(Bitstring.fromBytes(bytes)),
+        "ErlangError",
+        buildErlangErrorMsg(":data_error"),
+      );
+
+    const assertDecompresses = (data, expected) => {
+      const result = testedFun(data);
+
+      assert.isTrue(Type.isBinary(result));
+      assert.equal(Buffer.compare(Bitstring.toBytes(result), expected), 0);
+    };
+
+    for (const [title, content, options] of [
+      ["empty output", ""],
+      ["text", "Hologram"],
+      ["output much larger than the input", "a".repeat(1_000_000)],
+      ["stored blocks", "ab".repeat(50_000), {level: 0}],
+      ["fixed block", "abcabcabc"],
+      ["dynamic block", text.repeat(50), {level: 9}],
+    ]) {
+      it(title, () => {
+        const stream = compress(content, options);
+
+        assertDecompresses(Bitstring.fromBytes(stream), textBytes(content));
+      });
+    }
+
+    it("iolist", () => {
+      const [first, second, ...rest] = compress(text);
+
+      const data = Type.improperList([
+        Type.integer(first),
+        Type.list([Type.integer(second), Type.bitstring("")]),
+        Bitstring.fromBytes(rest),
+      ]);
+
+      assertDecompresses(data, textBytes(text));
+    });
+
+    it("ignores bytes after the stream, also a second stream", () => {
+      const stream = compress(text);
+
+      for (const rest of [[0], textBytes("abc"), stream]) {
+        const data = Bitstring.fromBytes([...stream, ...rest]);
+        assertDecompresses(data, textBytes(text));
+      }
+    });
+
+    it("raises ErlangError if there are no bytes", () => {
+      assertDataError([]);
+
+      assertBoxedError(
+        () => testedFun(Type.list()),
+        "ErlangError",
+        buildErlangErrorMsg(":data_error"),
+      );
+    });
+
+    it("raises ErlangError if the stream is truncated anywhere", () => {
+      for (const level of [0, 9]) {
+        const stream = compress(text, {level});
+
+        for (let size = 1; size < stream.length; ++size) {
+          assertDataError(stream.subarray(0, size));
+        }
+      }
+    });
+
+    it("raises ErlangError if the data is damaged", () => {
+      const start = [...compress("")].slice(0, -2 - checksumSize);
+      const checksum = new Array(checksumSize).fill(0);
+
+      for (const blocks of [
+        // Unknown block type
+        [7, 0, 0, 0, 0, 0],
+        // Stored block with a wrong complement of its length
+        [1, 1, 0, 0, 0, 97],
+        // Match that reaches before the start of the output
+        [3, 2, 0, 0, 0, 0],
+      ]) {
+        assertDataError([...start, ...blocks, ...checksum]);
+      }
+    });
+
+    // Client-only: the BEAM's buffers can't be seen from Elixir.
+    it("doubles the output's buffer when it grows, also for a large output", () => {
+      const content = "a".repeat(5_000_000);
+      const data = Bitstring.fromBytes(compress(content));
+
+      const sizes = recordAllocations(() => testedFun(data)).filter(
+        (size) => size >= 100_000,
+      );
+
+      assert.isAtLeast(sizes.length, 2);
+      assert.isAtMost(sizes.length, 8);
+      assert.isAtLeast(sizes.at(-1), content.length);
+    });
+
+    // Client-only: the BEAM's VM stops when it can't allocate.
+    describe("raises SystemLimitError if the engine can't allocate", () => {
+      const content = "a".repeat(1_000_000);
+      const data = Bitstring.fromBytes(compress(content));
+
+      const assertSystemLimit = (error) => {
+        assertBoxedError(
+          () => {
+            throw error;
+          },
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+
+        // Raised by the public function, with none of the frames of the private ports
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => [
+            frame.module,
+            frame.function,
+            frame.arityOrArgs,
+          ]),
+          [["zlib", name.split("/")[0], Type.list([data])]],
+        );
+      };
+
+      // Firefox throws a plain string, other engines a RangeError.
+      for (const [title, failure] of [
+        ["string", "out of memory"],
+        ["RangeError", new RangeError("Array buffer allocation failed")],
+      ]) {
+        it(`the first buffer, ${title} thrown`, () => {
+          const initialSize = Bitstring.toBytes(data).length * 4;
+
+          assertSystemLimit(
+            withAllocationLimit(initialSize, failure, () =>
+              raiseInPorts(name, data),
+            ),
+          );
+        });
+
+        it(`a bigger buffer, ${title} thrown`, () => {
+          assertSystemLimit(
+            withAllocationLimit(100_000, failure, () =>
+              raiseInPorts(name, data),
+            ),
+          );
+        });
+
+        it(`the returned copy, ${title} thrown`, () => {
+          const stub = sinon
+            .stub(Uint8Array.prototype, "slice")
+            .throws(() => failure);
+
+          try {
+            assertSystemLimit(raiseInPorts(name, data));
+          } finally {
+            stub.restore();
+          }
+        });
+      }
+    });
+  };
+
+  // Not iodata
+  const invalidTerms = [
+    Type.atom("abc"),
+    Type.integer(1),
+    Type.bitstring([1]),
+    Type.list([Type.integer(256)]),
+    Type.list([Type.bitstring("abc"), Type.atom("abc")]),
+  ];
+
+  describe("uncompress/1", () => {
+    const uncompress = Erlang_Zlib["uncompress/1"];
+
+    testDecompression("uncompress/1", nodeZlib.deflateSync, 4);
+
+    it("smaller window", () => {
+      const stream = nodeZlib.deflateSync("Hologram", {windowBits: 9});
+      const result = uncompress(Bitstring.fromBytes(stream));
+
+      assert.equal(stream[0], 0x18);
+      assert.equal(Bitstring.toText(result), "Hologram");
+    });
+
+    for (const [title, bytes, reason] of [
+      ["under 8 bytes", [120, 32, 0, 0, 0, 5, 0], ":data_error"],
+      ["wrong check bits", [120, 157, 3, 0, 0, 0, 0, 1], ":data_error"],
+      ["unknown method", [119, 9, 3, 0, 0, 0, 0, 1], ":data_error"],
+      ["too big window", [136, 28, 3, 0, 0, 0, 0, 1], ":data_error"],
+      ["wrong checksum", [120, 156, 3, 0, 0, 0, 0, 2], ":data_error"],
+      [
+        "preset dictionary with a small id",
+        [120, 32, 0, 0, 0, 5, 0, 0],
+        "{:need_dictionary, 5}",
+      ],
+      [
+        "preset dictionary with a high id",
+        [120, 32, 255, 2, 3, 4, 0, 0],
+        "{:need_dictionary, 4278321924}",
+      ],
+      [
+        "preset dictionary and too big window",
+        [136, 60, 0, 0, 0, 5, 0, 0],
+        ":data_error",
+      ],
+      [
+        "preset dictionary and wrong check bits",
+        [120, 33, 0, 0, 0, 5, 0, 0],
+        ":data_error",
+      ],
+    ]) {
+      it(`raises ErlangError: ${title}`, () => {
+        assertBoxedError(
+          () => uncompress(Bitstring.fromBytes(bytes)),
+          "ErlangError",
+          buildErlangErrorMsg(reason),
+        );
+      });
+    }
+
+    it("raises ArgumentError if the argument is not iodata", () => {
+      for (const term of invalidTerms) {
+        assertBoxedError(
+          () => uncompress(term),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    // Client-only: there are no JavaScript errors on the BEAM.
+    it("doesn't change a JavaScript error thrown while the iodata is read", () => {
+      const stub = sinon
+        .stub(Erlang, "iolist_to_iovec/1")
+        .throws(new TypeError("abc"));
+
+      try {
+        assert.throw(() => uncompress(Type.list()), TypeError, "abc");
+      } finally {
+        stub.restore();
+      }
+    });
+  });
+
+  describe("unzip/1", () => {
+    testDecompression("unzip/1", nodeZlib.deflateRawSync, 0);
+
+    it("raises ArgumentError if the argument is not iodata", () => {
+      for (const term of invalidTerms) {
+        assertBoxedError(
+          () => Erlang_Zlib["unzip/1"](term),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an iodata term"),
         );
       }
     });
