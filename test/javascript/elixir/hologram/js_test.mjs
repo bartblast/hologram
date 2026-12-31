@@ -601,6 +601,27 @@ describe("unbox()", () => {
 
         assert.deepStrictEqual(see(), {own: null, spawned: null});
       });
+
+      it("is the outer function's for a function it returns, when JS calls both later", () => {
+        const makeOuter = () =>
+          unbox(
+            syncFunFixture([], () =>
+              syncFunFixture([], () => {
+                seenByInner = Scheduler.current().origin;
+                return Type.nil();
+              }),
+            ),
+            callerModule,
+          );
+
+        let seenByInner;
+        const outer = Scheduler.start(makeOuter, [], {origin: makerOrigin});
+
+        const inner = outer();
+        inner();
+
+        assert.strictEqual(seenByInner, makerOrigin);
+      });
     });
 
     describe("a function that waits", () => {

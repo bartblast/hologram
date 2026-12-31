@@ -260,25 +260,26 @@ function unboxCut(term, results, walk) {
 function unboxFun(term, callerModule) {
   const origin = ERTS.scheduler?.originForSpawn() ?? null;
 
-  const callFun = (boxedArgs) =>
-    Interpreter.callAnonymousFunction(term, boxedArgs);
+  // The result is unboxed here too, so a function in it gets the same origin.
+  const callAndUnbox = (boxedArgs) => {
+    const result = Interpreter.withNoWaitPlace(
+      () => "a callback JavaScript calls",
+      () => Interpreter.callAnonymousFunction(term, boxedArgs),
+    );
+
+    return unbox(result, callerModule);
+  };
 
   return (...jsArgs) => {
     try {
       return HologramBoxedError.withReport(() => {
         const boxedArgs = jsArgs.slice(0, term.arity).map(box);
 
-        return JsError.runRuntime(() => {
-          const result = Interpreter.withNoWaitPlace(
-            () => "a callback JavaScript calls",
-            () =>
-              ERTS.scheduler === null
-                ? callFun(boxedArgs)
-                : ERTS.scheduler.withOrigin(origin, () => callFun(boxedArgs)),
-          );
-
-          return unbox(result, callerModule);
-        });
+        return JsError.runRuntime(() =>
+          ERTS.scheduler === null
+            ? callAndUnbox(boxedArgs)
+            : ERTS.scheduler.withOrigin(origin, () => callAndUnbox(boxedArgs)),
+        );
       });
     } catch (error) {
       throw JsError.unwrap(error);
