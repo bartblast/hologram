@@ -648,7 +648,8 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
               "register(code_loading_test_own, self()), ok",
               "ets:new(code_loading_test_table, [named_table]), ok",
               "monitor(process, code_loading_test_older, [{tag, my_tag}]), ok",
-              "S = self(), spawn(fun() -> exit(S, kill) end), ok",
+              # The signal waits for the process to end, since on the BEAM it could come before ok.
+              "S = self(), spawn(fun() -> M = monitor(process, S), receive {'DOWN', M, _, _, _} -> exit(S, kill) end end), ok",
               "{Pid, _} = spawn_monitor(fun() -> receive stop -> ok end end), exit(Pid, kill), ok"
             ] do
           version(1, @new, """
