@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   assertConsoleErrorReported,
-  buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildFunctionClauseErrorMsg,
   collectGarbage,
@@ -13,7 +12,6 @@ import {
   syncFunFixture,
 } from "../support/helpers.mjs";
 
-import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -9229,32 +9227,18 @@ describe("Scheduler", () => {
           assert.deepStrictEqual(state.stack, ["saved", continuation]);
         });
 
-        it("raises for a compiled fun that awaits a task, and the action keeps the lock", async () => {
-          ActionLock.acquire();
+        it("raises for a compiled fun that can't pause when code it calls waits", () => {
+          const fun = buildCompiledFun(1, [], () =>
+            Scheduler.callEntry(() => Scheduler.waitForMessage(null), []),
+          );
 
-          try {
-            const fun = buildCompiledFun(1, [], () =>
-              ActionLock.suspend(new Promise(() => {})),
-            );
+          assertBoxedError(
+            () => Scheduler[caller](fun, [a]),
+            "Hologram.MisuseError",
+            buildCantWaitHereErrorMsg("wait for a message"),
+          );
 
-            assertBoxedError(
-              () => Scheduler[caller](fun, [a]),
-              "Hologram.MisuseError",
-              buildCantWaitErrorMsg(
-                "the anonymous function in :aaa_bbb.my_fun/0",
-                "it was called from code that can't wait for it",
-              ),
-            );
-
-            assert.deepStrictEqual(x, []);
-            assert.deepStrictEqual(state.stack, ["saved", continuation]);
-
-            // A stop at Task.await/1 takes effect in a microtask.
-            await nextMacrotask();
-            assert.isTrue(ActionLock.isHeld());
-          } finally {
-            ActionLock.reset();
-          }
+          assert.deepStrictEqual(state.stack, ["saved", continuation]);
         });
 
         it("raises for a term that isn't a fun and for a wrong number of args", () => {

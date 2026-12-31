@@ -33,19 +33,6 @@ const Erlang_Elixir_Erl_Pass = {
   // End no_parens_remote/2
   // Deps: []
 
-  // Start async no_parens_remote/2
-  "no_parens_remote@async/2": async (left, right) => {
-    if (Type.isAtom(left) && !Type.isBoolean(left) && !Type.isNil(left)) {
-      return Type.tuple([
-        Type.atom("ok"),
-        await Interpreter.asyncApply(left, right, Type.list()),
-      ]);
-    }
-
-    return Erlang_Elixir_Erl_Pass["no_parens_remote/2"](left, right);
-  },
-  // End async no_parens_remote/2
-
   // Start parens_map_field/2
   "parens_map_field/2": (_key, value) => value,
   // End parens_map_field/2

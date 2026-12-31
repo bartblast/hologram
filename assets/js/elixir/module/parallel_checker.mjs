@@ -7,8 +7,8 @@ const Elixir_Module_ParallelChecker = {
   // the client can't define.
   // Hand-ported, not compiled: Elixir's version brings its type checker to each page that evaluates
   // code, about 370 KB with Brotli.
-  // The function can't wait for a task, and needs no version that can: the functions Code runs here
-  // evaluate or compile Elixir code, which the client can't do, so there is nothing to wait for.
+  // The function can't wait for a task, and has nothing to wait for: the functions Code runs here
+  // evaluate or compile Elixir code, which the client can't do.
   // Deps: []
   "verify/1": (fun) => Interpreter.callAnonymousFunctionSync(fun, []),
 };

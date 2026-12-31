@@ -58,7 +58,7 @@ describe("Elixir_Module_ParallelChecker", () => {
 
     // Client-only, so this one has no consistency twin.
     it("raises when the function waits", () => {
-      const fun = waitingFunFixture([], () => Type.integer(1));
+      const fun = waitingFunFixture([]);
 
       assertCallbackCantWaitError(() => verify(fun));
     });

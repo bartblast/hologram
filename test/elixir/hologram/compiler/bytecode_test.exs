@@ -22,6 +22,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module11
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module3
 
@@ -623,6 +624,26 @@ defmodule Hologram.Compiler.BytecodeTest do
       |> Regex.scan(js, capture: :all_but_first)
       |> Enum.map(&Enum.join(&1, "/"))
       |> Enum.sort()
+    end
+  end
+
+  describe "a function whose name ends in @async" do
+    @tag :tmp_dir
+    test "is told apart from the one named without it", %{tmp_dir: tmp_dir} do
+      {_module, binary, _path} = :code.get_object_code(Module11)
+
+      both = [{:foo, 1}, {:foo@async, 1}]
+      calls = [foo: [1], foo@async: [1], call_local: [1], call_remote: [1], call_captured: [1]]
+
+      for opts <- [[], [pausable: :all]] do
+        assert run_js(binary, calls, tmp_dir, opts) == [
+                 {:ok, {:foo, 1}},
+                 {:ok, {:foo@async, 1}},
+                 {:ok, both},
+                 {:ok, both},
+                 {:ok, both ++ both}
+               ]
+      end
     end
   end
 

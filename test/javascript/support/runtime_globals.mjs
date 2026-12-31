@@ -537,9 +537,7 @@ function defineGlobalModule(moduleJsName, moduleObj) {
   // The define functions of the interpreter, which a bundle uses, register these names as atoms.
   Type.registerAtoms([
     atomTextOfModule(moduleJsName),
-    ...exportedKeys.map((key) =>
-      key.slice(0, key.lastIndexOf("/")).replace(/@async$/, ""),
-    ),
+    ...exportedKeys.map((key) => key.slice(0, key.lastIndexOf("/"))),
   ]);
 }
 

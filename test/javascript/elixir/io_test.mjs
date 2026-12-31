@@ -10,6 +10,7 @@ import {
   defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -1930,10 +1931,8 @@ describe("Elixir_IO", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the message function waits", () => {
-      messageBody.callsFake(async () => message);
-
       assertCallbackCantWaitError(
-        () => warnOnce(key, messageFun, integer(0)),
+        () => warnOnce(key, waitingFunFixture([]), integer(0)),
         "IO.warn_once/3",
       );
     });

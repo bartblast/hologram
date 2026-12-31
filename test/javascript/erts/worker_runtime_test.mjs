@@ -1083,14 +1083,6 @@ describe("WorkerRuntime", () => {
     });
   });
 
-  it("release", () => {
-    const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
-
-    applyEntry({kind: "release", digests: ["AAAAAAAA", "BBBBBBBB"]});
-
-    assert.deepStrictEqual(releaseStub.args, [["AAAAAAAA"], ["BBBBBBBB"]]);
-  });
-
   it("assets", () => {
     start();
 

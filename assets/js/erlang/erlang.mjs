@@ -4074,39 +4074,7 @@ const Erlang = {
   // End apply/2
   // Deps: []
 
-  // Start async apply/2
-  "apply@async/2": async (fun, args) => {
-    const errorReason = Interpreter.applyArgsError(
-      args,
-      Interpreter.MAX_APPLY2_ARGS,
-    );
-
-    if (errorReason !== null) {
-      ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
-    }
-
-    if (!Type.isAnonymousFunction(fun)) {
-      ERTS.callStack.revealApplyCaller();
-      ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseFunCallError(fun, []);
-    }
-
-    const argsArray = Type.listToArray(args);
-
-    if (!Interpreter.canCallFun(fun, argsArray)) {
-      ERTS.callStack.revealApplyCaller();
-      ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseFunCallError(fun, argsArray);
-    }
-
-    ERTS.callStack.hideErlangFrame("apply");
-
-    return await Interpreter.asyncCallAnonymousFunction(fun, argsArray);
-  },
-  // End async apply/2
-
-  // Compiled code calls it through Interpreter.applySync(), or Interpreter.asyncApply() when it waits.
+  // Compiled code calls it through Interpreter.applySync().
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);

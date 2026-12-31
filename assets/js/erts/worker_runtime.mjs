@@ -31,7 +31,6 @@ import Utils from "../utils.mjs";
 //   * entry - a change to what the threads share, with one of these kinds:
 //       * assets - the asset manifest, after a live reload of the CSS
 //       * load - a script the page has loaded since the start
-//       * release - the digests of scripts that a live reload rebuilt or deleted
 //       * slot - the new state of a slot
 //       * rules - the rules a server enforces in place of the bundle's
 //       * atoms, env, appEnv and persistentTerm - see SharedState
@@ -131,12 +130,6 @@ export default class WorkerRuntime {
 
       case "load":
         $.#loadScripts([entry.script]);
-        break;
-
-      case "release":
-        entry.digests.forEach((digest) =>
-          Interpreter.releaseScriptCopies(digest),
-        );
         break;
 
       case "rules":

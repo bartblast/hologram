@@ -67,8 +67,7 @@ export default class ErrorCode {
   }
 
   // Puts a stub in place of each given function. They're given by the atom text of their module, as
-  // "<fun>/<arity>", or "<fun>@async/<arity>" for the waiting copy of an Erlang function. The
-  // definition of a function replaces its stub.
+  // "<fun>/<arity>". The definition of a function replaces its stub.
   static defineStubs(functionsByModule) {
     for (const [moduleExName, keys] of Object.entries(functionsByModule)) {
       const moduleJsName = Interpreter.moduleJsName(moduleExName);
@@ -84,22 +83,8 @@ export default class ErrorCode {
 
         moduleProxy[key] = $.#buildStub(moduleExName, moduleProxy, key, arity);
 
-        if (name.endsWith("@async")) continue;
-
         moduleProxy.__exports__.add(key);
         Type.atom(name);
-
-        // Waiting code calls any function of an Elixir module by this key.
-        if (moduleExName.startsWith("Elixir.")) {
-          const waitingKey = `${name}@async/${arity}`;
-
-          moduleProxy[waitingKey] = $.#buildStub(
-            moduleExName,
-            moduleProxy,
-            waitingKey,
-            arity,
-          );
-        }
       }
     }
   }
@@ -190,14 +175,12 @@ export default class ErrorCode {
 
   // The stub adds no call stack frame, as the function it calls adds its own. Its entry block does
   // for pausable code what the stub does for JS code (see Interpreter.definePausableFunction()).
-  static #buildStub(moduleExName, moduleProxy, key, arity) {
-    const functionArityStr = key.replace(/@async(?=\/\d+$)/, "");
-
+  static #buildStub(moduleExName, moduleProxy, functionArityStr, arity) {
     // The function that replaced the stub, or null when there's none. Without the script, a page can
-    // still have a copy of the function, but not of its waiting copy, which the function stands for
-    // then (see Interpreter.waitingFunction()).
+    // still have a copy of the function.
     const definedFunction = () => {
-      const fun = moduleProxy[$.define() ? key : functionArityStr];
+      $.define();
+      const fun = moduleProxy[functionArityStr];
 
       return $.#stubs.has(fun) ? null : fun;
     };

@@ -343,8 +343,7 @@ describe("WorkerPool", () => {
 
       assert.deepStrictEqual(WorkerPool.scripts, [scriptB]);
 
-      assert.deepStrictEqual(await receiveWork(worker, 2), [
-        {type: "entry", kind: "release", digests: [scriptA.digest]},
+      assert.deepStrictEqual(await receiveWork(worker, 1), [
         {type: "entry", kind: "load", script: scriptB},
       ]);
     });
@@ -593,24 +592,16 @@ describe("WorkerPool", () => {
   });
 
   describe("releaseScripts()", () => {
-    it("tells every worker, and a later one doesn't load the scripts", async () => {
-      const workers = startReadyWorkers(2);
+    it("keeps the scripts from a worker that starts later", () => {
+      startReadyWorkers(1);
       WorkerPool.addScript(scriptA);
       WorkerPool.addScript(scriptB);
 
       // LiveReload keeps the digests in a set.
       WorkerPool.releaseScripts(new Set([scriptA.digest]));
 
-      for (const worker of [...workers]) {
-        assert.deepStrictEqual((await receiveWork(worker, 3)).at(-1), {
-          type: "entry",
-          kind: "release",
-          digests: [scriptA.digest],
-        });
-      }
-
       WorkerPool.startWorker();
-      assert.deepStrictEqual(created[2].posted[0].scripts, [scriptB]);
+      assert.deepStrictEqual(created[1].posted[0].scripts, [scriptB]);
     });
   });
 

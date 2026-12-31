@@ -133,15 +133,11 @@ export default class WorkerPool {
   // about to go, so a worker started later can't load them, and doesn't have to: the page they belong
   // to is loaded from the server when it's visited again, and that ends the workers.
   static releaseScripts(digests) {
-    const released = [...digests];
-
-    released.forEach((digest) => $.releasedDigests.add(digest));
+    digests.forEach((digest) => $.releasedDigests.add(digest));
 
     $.scripts = $.scripts.filter(({digest}) => !$.releasedDigests.has(digest));
 
     $.failures = $.failures.filter((failure) => !$.#hasReleased(failure));
-
-    Threads.postEntry({kind: "release", digests: released});
   }
 
   // Gives the rules of a sync_rules frame that the page has just applied to every worker, also to the ones

@@ -294,10 +294,10 @@ describe("ErrorCode", () => {
   });
 
   describe("defineStubs()", () => {
-    it("exports the functions, but not the waiting copies", () => {
+    it("exports the functions", () => {
       ErrorCode.defineStubs({
-        "Elixir.MyModule": ["my_fun/1"],
-        my_module: ["my_fun/2", "my_fun@async/2"],
+        "Elixir.MyModule": ["my_fun/1", "my_fun@async/1"],
+        my_module: ["my_fun/2"],
       });
 
       const {Elixir_MyModule, Erlang_My_Module} = globalThis;
@@ -306,15 +306,18 @@ describe("ErrorCode", () => {
         Elixir_MyModule.__exModule__,
         Type.alias("MyModule"),
       );
-      assert.deepStrictEqual([...Elixir_MyModule.__exports__], ["my_fun/1"]);
-      assert.isTrue(Object.hasOwn(Elixir_MyModule, "my_fun@async/1"));
+
+      // A name that ends in @async is an ordinary one.
+      assert.deepStrictEqual(
+        [...Elixir_MyModule.__exports__],
+        ["my_fun/1", "my_fun@async/1"],
+      );
 
       assert.deepStrictEqual(
         Erlang_My_Module.__exModule__,
         Type.atom("my_module"),
       );
       assert.deepStrictEqual([...Erlang_My_Module.__exports__], ["my_fun/2"]);
-      assert.isTrue(Object.hasOwn(Erlang_My_Module, "my_fun@async/2"));
     });
 
     it("loads nothing by itself", () => {
@@ -366,22 +369,6 @@ describe("ErrorCode", () => {
       // Code that took the stub before still gets the function.
       assert.deepStrictEqual(stub(3, 4), [4, 3]);
       sinon.assert.calledOnce(defineFunctions);
-    });
-
-    it("calls the waiting version of an Elixir module's function under the waiting key", async () => {
-      ErrorCode.defineStubs({"Elixir.MyModule": ["my_fun/1"]});
-      const stub = globalThis.Elixir_MyModule["my_fun@async/1"];
-
-      defineFunctions.callsFake(() =>
-        Interpreter.defineErlangFunction(
-          "Elixir.MyModule",
-          "my_fun",
-          1,
-          (term) => [term],
-        ),
-      );
-
-      assert.deepStrictEqual(await stub(1), [1]);
     });
 
     it("raises when the script doesn't define its function", () => {
@@ -569,17 +556,15 @@ describe("ErrorCode", () => {
         assert.strictEqual(thrown, processExit);
       });
 
-      it("calls the page's copy of an Erlang function, also for its waiting copy", () => {
-        ErrorCode.defineStubs({my_module: ["my_fun/1", "my_fun@async/1"]});
+      it("calls the page's copy of an Erlang function", () => {
+        ErrorCode.defineStubs({my_module: ["my_fun/1"]});
+        const stub = globalThis.Erlang_My_Module["my_fun/1"];
 
         Interpreter.defineErlangFunction("my_module", "my_fun", 1, (term) => [
           term,
         ]);
 
-        assert.deepStrictEqual(
-          globalThis.Erlang_My_Module["my_fun@async/1"](1),
-          [1],
-        );
+        assert.deepStrictEqual(stub(1), [1]);
       });
 
       it("raises for message/1 of a term that isn't an exception", () => {
@@ -590,14 +575,12 @@ describe("ErrorCode", () => {
         );
       });
 
-      it("raises for any other function, under both of its keys", () => {
-        for (const key of ["my_fun/1", "my_fun@async/1"]) {
-          assert.throws(
-            () => globalThis.Elixir_MyModule[key](struct),
-            HologramRuntimeError,
-            cantCall("MyModule.my_fun/1"),
-          );
-        }
+      it("raises for any other function", () => {
+        assert.throws(
+          () => globalThis.Elixir_MyModule["my_fun/1"](struct),
+          HologramRuntimeError,
+          cantCall("MyModule.my_fun/1"),
+        );
       });
     });
 

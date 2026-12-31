@@ -205,7 +205,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports. It's called
-  # through Interpreter.applySync, which raises for a function returning a promise.
+  # through Interpreter.applySync.
   def encode({:apply, arity}, context), do: encode_apply(context, apply_call(context, arity))
 
   def encode({:apply_last, arity, _dealloc}, context),

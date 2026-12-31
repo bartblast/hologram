@@ -2,6 +2,7 @@
 
 import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 
+import Interpreter from "../../assets/js/interpreter.mjs";
 import PortedFunctions from "../../assets/js/ported_functions.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -72,28 +73,43 @@ describe("PortedFunctions", () => {
       );
     });
 
-    it("makes the waiting version of a ported function callable through its async key", async () => {
-      PortedFunctions.define();
+    // Nothing checks what a port returns for a promise, so one would pass on as a term.
+    it("defines no port that is an async function", () => {
+      const spy = sinon.spy(Interpreter, "defineManuallyPortedFunction");
 
-      const compiledReplace = sinon.stub().resolves(Type.bitstring("a-c"));
-      globalThis.Elixir_String["replace@async/4"] = compiledReplace;
+      try {
+        PortedFunctions.define();
+      } finally {
+        spy.restore();
+      }
 
-      const args = [
-        Type.bitstring("abc"),
-        Type.list([Type.bitstring("b")]),
-        Type.bitstring("-"),
-      ];
+      const elixirPorts = spy.args.map(([module, function_, _, port]) => [
+        `${module}.${function_}`,
+        port,
+      ]);
 
-      assert.deepStrictEqual(
-        await globalThis.Elixir_String["replace@async/3"](...args),
-        Type.bitstring("a-c"),
-      );
+      const erlangPorts = Object.getOwnPropertyNames(globalThis)
+        .filter(
+          (name) =>
+            /^Erlang(_|$)/.test(name) &&
+            typeof globalThis[name] === "object" &&
+            globalThis[name] !== null,
+        )
+        .flatMap((name) =>
+          Object.entries(globalThis[name]).map(([key, port]) => [
+            `${name}.${key}`,
+            port,
+          ]),
+        );
 
-      sinon.assert.calledOnceWithExactly(compiledReplace, ...args, Type.list());
+      assert.isNotEmpty(elixirPorts);
+      assert.isNotEmpty(erlangPorts);
 
-      assert.isFalse(
-        globalThis.Elixir_String.__exports__.has("replace@async/3"),
-      );
+      const asyncPorts = [...elixirPorts, ...erlangPorts]
+        .filter(([_name, port]) => port?.constructor?.name === "AsyncFunction")
+        .map(([name, _port]) => name);
+
+      assert.deepStrictEqual(asyncPorts, []);
     });
   });
 });

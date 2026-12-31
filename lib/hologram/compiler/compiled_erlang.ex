@@ -317,7 +317,7 @@ defmodule Hologram.Compiler.CompiledErlang do
       end
 
     ported =
-      ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
+      ~r/\/\/ Start (.+?)\/(\d+)/
       |> Regex.scan(content)
       |> MapSet.new(fn [_full, name, arity] ->
         # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom

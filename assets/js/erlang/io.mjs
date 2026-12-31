@@ -219,8 +219,8 @@ const Erlang_Io = {
   // The text IO.ANSI.format_fragment/2 gives with escape codes turned on, as a binary: the escape
   // sequence of each atom in the ANSI data, and the rest as it is.
   //
-  // The colors of inspect use it instead of the compiled function, which is async in an app where a
-  // String.Chars, Enumerable or Collectable implementation awaits a task, and inspect can't wait.
+  // The colors of inspect use it instead of the compiled function, which calls the app's String.Chars,
+  // Enumerable and Collectable implementations. One of them can await a task, and inspect can't wait.
   // It ships only in bundles with code that can pass syntax_colors (see Hologram.Compiler.FixedOptions).
   // Start _format_ansi_fragment/1
   "_format_ansi_fragment/1": (ansidata) => {

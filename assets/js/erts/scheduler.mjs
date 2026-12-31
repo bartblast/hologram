@@ -1,6 +1,5 @@
 "use strict";
 
-import ActionLock from "../action_lock.mjs";
 import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
@@ -926,16 +925,8 @@ function formatCrash(error) {
 // such a fun, in fewer steps, which makes a call like lists:foldl/3 about a quarter faster.
 function callPlainLambda(fun, args) {
   const env = fun.env;
-  const mark = ActionLock.mark();
 
-  const result =
-    env.length === 0 ? fun.lambda(...args) : fun.lambda(...args, ...env);
-
-  if (result instanceof Promise) {
-    Interpreter.raiseCallbackCantWaitError(result, fun, null, mark);
-  }
-
-  return result;
+  return env.length === 0 ? fun.lambda(...args) : fun.lambda(...args, ...env);
 }
 
 // The funEntry() of a fun that Interpreter.canCallFun() accepted with the args.
