@@ -176,7 +176,8 @@ defmodule Hologram.Compiler.Bytecode do
        each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), the
        `module_info/0,1` of a module whose info the function asks for in another way (see
        `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
-       `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the
+       `Hologram.Compiler.Bytecode.OtpTargets`), the error handlers it sets for its process (see
+       `Hologram.Compiler.Bytecode.ErrorHandlers`), the function that starts each server the
        function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
        can need (see `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads
@@ -195,6 +196,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.CallGroups
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ErrorHandlers
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
@@ -344,7 +346,9 @@ defmodule Hologram.Compiler.Bytecode do
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
   `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server, makes a running one
   switch to another module, hands `:sys` a system message or holds child specs also calls what OTP
-  then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`).
+  then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`). One that
+  sets the error handler of its process has a sign of the module among its calls, when the
+  instructions show the module (see `Hologram.Compiler.Bytecode.ErrorHandlers`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -531,6 +535,7 @@ defmodule Hologram.Compiler.Bytecode do
       |> MapSet.union(module_info_calls(function, named_calls))
       |> MapSet.union(server_starters(function))
       |> MapSet.union(otp_targets(function))
+      |> MapSet.union(error_handlers(function, context))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
@@ -606,6 +611,18 @@ defmodule Hologram.Compiler.Bytecode do
     if Hologram.pausable_execution?() do
       function.body
       |> OtpTargets.list()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
+  end
+
+  # Without pausable execution there's no process that could have an error handler.
+  defp error_handlers(function, context) do
+    if Hologram.pausable_execution?() and
+         MapSet.member?(context.calls, ErrorHandlers.setter()) do
+      function.body
+      |> ErrorHandlers.list()
       |> MapSet.new()
     else
       MapSet.new()

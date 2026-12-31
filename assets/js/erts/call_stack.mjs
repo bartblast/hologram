@@ -21,8 +21,8 @@ import Type from "../type.mjs";
 // BEAM does by their addresses. It never shows in a trace. A frame can lack it, which stands for 0.
 // The raising frame of a call of a fun without code also has a fun, which stands in place of the
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
-// The raising frame of a missing function can have a hint, a JS string that the error's message adds.
-// It stays out of the boxed entry, which code sees, but hintOf() gives it for the entry, so it also
+// The top frame of an undef's trace can have a hint, a JS string that the error's message adds. It
+// stays out of the boxed entry, which code sees, but hintOf() gives it for the entry, so it also
 // follows an entry that :erlang.raise/3 raises again.
 //
 // Each process has its own stack. The functions here work on the current one, which the scheduler
@@ -168,7 +168,9 @@ export default class CallStack {
   // call, when apply/3 calls exit/1, throw/1 or error/1,2,3, or when apply
   // itself fails. In the latter case the frame gets a site that no waiting frame
   // has, since the BEAM has it at the call, and the frames of the same function
-  // below after it. The next location compiled code sets replaces it.
+  // below after it. The next location compiled code sets replaces it. The BEAM
+  // also keeps the frame that called a fun without code, by apply or not, when
+  // the process's own error handler can't answer for the call.
   static revealApplyCaller(applyFailed = false) {
     let index = $.#frames.length - 1;
 

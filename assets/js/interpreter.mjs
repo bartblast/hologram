@@ -3733,7 +3733,7 @@ export default class Interpreter {
 
     const module = Inspector.inspectAtom(errorHandler);
 
-    return `The process's error handler, ${module}, has no ${functionArityStr} on the page. It is bundled only when client code names the module in the call that sets it, such as Process.flag(:error_handler, ${module}).`;
+    return `The process's error handler, ${module}, has no ${functionArityStr} on the page. It is bundled only when client code names the module directly in the call that sets it, such as Process.flag(:error_handler, ${module}).`;
   }
 
   // Whether a pending compiled fun has no lambda to run while lambdas of its module are registered:
@@ -4263,22 +4263,38 @@ export default class Interpreter {
   // Raises undef for a call of a compiled fun with the args (a JS array of terms) whose code the
   // page doesn't hold. As on the BEAM, the fun itself stands in the raising entry in place of a
   // module and a function, in front of the caller's frame, and a caller that tail-called it stays
-  // hidden.
+  // hidden. It's the default error handler that gives the fun an entry. When the process has its own,
+  // which can't answer for the call, the caller's frame is on top, also after a tail call. Like in a
+  // failed tail fun call, Hologram keeps the frame below it too, which the ARM JIT drops.
   static #raiseUndefinedFunError(fun, argsArray) {
+    const hint = Interpreter.#errorHandlerHint("undefined_lambda/3");
+
+    if (hint !== null) {
+      CallStack.revealApplyCaller();
+    }
+
     const error = HologramBoxedError.underived(Type.atom("undef"));
 
     const raisingFrame = {
-      fun,
+      fun: null,
       module: null,
       function: null,
-      arityOrArgs: Type.list(argsArray),
+      arityOrArgs: 0,
       file: null,
       line: null,
       errorInfo: null,
-      hint: Interpreter.#errorHandlerHint("undefined_lambda/3"),
     };
 
-    error.stacktrace = [raisingFrame, ...error.stacktrace];
+    if (hint === null) {
+      raisingFrame.fun = fun;
+      raisingFrame.arityOrArgs = Type.list(argsArray);
+      error.stacktrace = [raisingFrame, ...error.stacktrace];
+    } else {
+      // The hint goes on a copy, as the caller's frame can raise again. Without any frame, as with
+      // client stacktraces off, it goes on one that names no function.
+      const [callerFrame = raisingFrame, ...frames] = error.stacktrace;
+      error.stacktrace = [{...callerFrame, hint}, ...frames];
+    }
 
     // The UndefinedFunctionError the reason normalizes to is built from the
     // raising frame, so it's derived only now that the stacktrace has it.

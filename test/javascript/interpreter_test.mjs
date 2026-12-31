@@ -7038,7 +7038,7 @@ describe("Interpreter", () => {
     };
 
     const hintFor = (functionArityStr) =>
-      `The process's error handler, :aaa_handler, has no ${functionArityStr} on the page. It is bundled only when client code names the module in the call that sets it, such as Process.flag(:error_handler, :aaa_handler).`;
+      `The process's error handler, :aaa_handler, has no ${functionArityStr} on the page. It is bundled only when client code names the module directly in the call that sets it, such as Process.flag(:error_handler, :aaa_handler).`;
 
     // The module's own handler for the functions it doesn't export.
     const defineModuleHandler = () => {
@@ -7430,22 +7430,118 @@ describe("Interpreter", () => {
         });
       }
 
-      it("raises undef with the fun on top when the error handler has no undefined_lambda/3", () => {
-        Interpreter.defineErlangFunction("aaa_handler", "other", 0, () => a);
-        setErrorHandler("aaa_handler");
+      describe("when the error handler has no undefined_lambda/3", () => {
+        const stackOf = (functionNames) =>
+          functionNames.map((name) => ({
+            module: name === "apply" ? "erlang" : "aaa_bbb",
+            moduleIsAtom: true,
+            function: name,
+            arityOrArgs: 0,
+            file: null,
+            line: null,
+            errorInfo: null,
+          }));
 
+        // Runs the call in the given functions, the outermost one first.
+        const traceOf = (functionNames, call) => {
+          const previousFrames = CallStack.swap(stackOf(functionNames));
+
+          try {
+            const error = caught(call);
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+            assert.include(
+              boxedErrorMessage(error),
+              hintFor("undefined_lambda/3"),
+            );
+
+            return Interpreter.boxStacktrace(error);
+          } finally {
+            CallStack.swap(previousFrames);
+          }
+        };
+
+        const boxedStackOf = (functionNames) =>
+          Type.list(stackOf(functionNames).map(CallStack.boxFrame));
+
+        beforeEach(() => {
+          Interpreter.defineErlangFunction("aaa_handler", "other", 0, () => a);
+          setErrorHandler("aaa_handler");
+        });
+
+        it("raises undef with the caller on top", () => {
+          assert.deepStrictEqual(
+            traceOf(["outer", "inner"], () =>
+              Interpreter.callFun(buildPendingFun(), [a]),
+            ),
+            boxedStackOf(["inner", "outer"]),
+          );
+        });
+
+        it("raises undef with the caller on top after a tail call", () => {
+          assert.deepStrictEqual(
+            traceOf(["outer", "inner"], () =>
+              Interpreter.callFunLast(buildPendingFun(), [a]),
+            ),
+            boxedStackOf(["inner", "outer"]),
+          );
+        });
+
+        it("raises undef with the caller of apply/2 on top after a tail call", () => {
+          assert.deepStrictEqual(
+            traceOf(["outer", "inner"], () => {
+              Interpreter.markTailCall();
+              CallStack.push(stackOf(["apply"])[0]);
+
+              Erlang["apply/2"](buildPendingFun(), Type.list([a]));
+            }),
+            boxedStackOf(["inner", "outer"]),
+          );
+        });
+
+        it("leaves the hint off the caller's own frame", () => {
+          const frames = stackOf(["inner"]);
+          const previousFrames = CallStack.swap(frames);
+
+          try {
+            caught(() => Interpreter.callFun(buildPendingFun(), [a]));
+          } finally {
+            CallStack.swap(previousFrames);
+          }
+
+          assert.notProperty(frames[0], "hint");
+        });
+
+        it("raises undef with an entry that names no function when there's no frame", () => {
+          const nil = Type.nil();
+
+          const trace = traceOf([], () =>
+            Interpreter.callFun(buildPendingFun(), [a]),
+          );
+
+          const entry = Type.tuple([nil, nil, Type.integer(0), Type.list()]);
+          assert.deepStrictEqual(trace, Type.list([entry]));
+
+          // Code that rescues the error can print the trace.
+          assert.deepStrictEqual(
+            Elixir_Exception["format_stacktrace/1"](trace),
+            Bitstring.fromText("    nil.nil/0\n"),
+          );
+        });
+      });
+
+      it("raises undef with the fun on top when the process has the default error handler", () => {
         const fun = buildPendingFun();
         const error = caught(() => Interpreter.callFun(fun, [a]));
-
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        assert.deepStrictEqual(error.value, Type.atom("undef"));
 
         assert.deepStrictEqual(
           Type.listToArray(Interpreter.boxStacktrace(error))[0],
           Type.tuple([fun, Type.list([a]), Type.list()]),
         );
 
-        assert.include(boxedErrorMessage(error), hintFor("undefined_lambda/3"));
+        assert.notInclude(boxedErrorMessage(error), "error handler");
       });
 
       it("raises undef with a hint when the error handler isn't on the page", () => {

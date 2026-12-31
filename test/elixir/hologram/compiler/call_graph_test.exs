@@ -3121,6 +3121,50 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "adds the edges of a function that sets an error handler to the handler's functions",
+         %{empty_call_graph: call_graph} do
+      info =
+        erlang_info(%{{:run, 0} => [{:error_handler, :my_handler}, {:error_handler, MyHandler}]})
+
+      build_beam_module(call_graph, :my_module, info, nil)
+
+      assert sorted_edges(call_graph) == [
+               {{:my_module, :run, 0}, {MyHandler, :undefined_function, 3}},
+               {{:my_module, :run, 0}, {MyHandler, :undefined_lambda, 3}},
+               {{:my_module, :run, 0}, {:my_handler, :undefined_function, 3}},
+               {{:my_module, :run, 0}, {:my_handler, :undefined_lambda, 3}}
+             ]
+    end
+
+    test "adds an edge to an error handler only for a call that names it", %{
+      empty_call_graph: call_graph
+    } do
+      calls =
+        """
+        -module(my_module).
+        -export([default/0, named/0, other_flag/0, variable/1]).
+        default() -> process_flag(error_handler, error_handler).
+        named() -> process_flag(error_handler, my_handler).
+        other_flag() -> process_flag(priority, high).
+        variable(Handler) -> process_flag(error_handler, Handler).
+        """
+        |> BytecodeRunner.compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.list_calls()
+
+      build_beam_module(call_graph, :my_module, erlang_info(calls), nil)
+
+      handler_edges =
+        for {_source, {_module, function, 3}} = edge <- sorted_edges(call_graph),
+            function in [:undefined_function, :undefined_lambda],
+            do: edge
+
+      assert handler_edges == [
+               {{:my_module, :named, 0}, {:my_handler, :undefined_function, 3}},
+               {{:my_module, :named, 0}, {:my_handler, :undefined_lambda, 3}}
+             ]
+    end
+
     # Each gives sys its own name with a system message, and sys calls these on it.
     test "leads from the loops of gen_event, gen_fsm, gen_server and gen_statem to their system functions",
          %{

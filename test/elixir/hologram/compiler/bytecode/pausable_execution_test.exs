@@ -245,6 +245,34 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "list_calls/2, a function that sets the error handler of its process" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([f/0]).
+      f() -> process_flag(error_handler, my_handler).
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    test "has a sign of the handler when pausable execution is on", %{beam_file: beam_file} do
+      enable_pausable_execution()
+
+      assert list_calls(beam_file)[{:f, 0}] ==
+               MapSet.new([{:erlang, :process_flag, 2}, {:error_handler, :my_handler}])
+    end
+
+    test "has no sign of the handler when pausable execution is off", %{beam_file: beam_file} do
+      assert list_calls(beam_file)[{:f, 0}] == MapSet.new([{:erlang, :process_flag, 2}])
+    end
+  end
+
   describe "list_calls/2, a call that names the function to run by its module, name and args" do
     setup do
       source = """

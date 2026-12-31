@@ -4377,6 +4377,11 @@ defmodule Hologram.Compiler.CallGraph do
   defp erlang_call_targets({:otp, server_module}, _module, _names_modules?),
     do: [started_vertex(server_module)]
 
+  # The runtime runs these in place of a function or a fun without code (see
+  # Hologram.Compiler.Bytecode.ErrorHandlers).
+  defp erlang_call_targets({:error_handler, handler}, _module, _names_modules?),
+    do: [{handler, :undefined_function, 3}, {handler, :undefined_lambda, 3}]
+
   defp erlang_call_targets({kind, _rule} = sign, _module, _names_modules?)
        when kind in [:option, :option_by_name],
        do: [option_sign_vertex(sign)]

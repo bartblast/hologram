@@ -8690,6 +8690,63 @@ describe("Scheduler", () => {
           );
         });
 
+        for (const [name, call] of [
+          ["callFun()", () => Scheduler.callFun(buildPendingFun(), [a])],
+          [
+            "callFunLast()",
+            () => Scheduler.callFunLast(buildPendingFun(), [a]),
+          ],
+          [
+            "applyFun()",
+            () => Scheduler.applyFun(buildPendingFun(), Type.list([a])),
+          ],
+          [
+            "applyFunLast()",
+            () => {
+              Interpreter.markTailCall();
+              return Scheduler.applyFunLast(buildPendingFun(), Type.list([a]));
+            },
+          ],
+        ]) {
+          it(`raises undef with the caller on top in ${name} when the error handler has no undefined_lambda/3`, () => {
+            const frame = {
+              module: "aaa_bbb",
+              moduleIsAtom: true,
+              function: "caller",
+              arityOrArgs: 0,
+              file: null,
+              line: null,
+              errorInfo: null,
+              hidden: false,
+            };
+
+            let error = null;
+            let wasHidden = null;
+
+            startWithErrorHandler(() => {
+              CallStack.push(frame);
+
+              try {
+                call();
+              } catch (raised) {
+                error = raised;
+                wasHidden = frame.hidden;
+              } finally {
+                CallStack.pop();
+              }
+
+              return state.stack.pop();
+            });
+
+            assert.isFalse(wasHidden);
+            assert.equal(error.stacktrace[0].function, "caller");
+
+            assert.isTrue(error.stacktrace.every((entry) => !entry.fun));
+
+            assert.include(error.message, "has no undefined_lambda/3");
+          });
+        }
+
         it("runs an error handler that can't pause", () => {
           for (const functionName of [
             "undefined_function",
