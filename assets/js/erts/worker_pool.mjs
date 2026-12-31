@@ -144,6 +144,12 @@ export default class WorkerPool {
     Threads.postEntry({kind: "release", digests: released});
   }
 
+  // Gives the rules of a sync_rules frame that the page has just applied to every worker, also to the ones
+  // that start later.
+  static shareRules(frame) {
+    SharedState.shareRules(frame);
+  }
+
   // Makes the page share its changes to the state from now on, and what it has collected with each worker
   // that starts.
   static shareState() {

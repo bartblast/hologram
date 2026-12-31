@@ -12,11 +12,13 @@ import {
 
 import AssetPathRegistry from "../../../assets/js/asset_path_registry.mjs";
 import Client from "../../../assets/js/client.mjs";
+import DataLayer from "../../../assets/js/data_layer.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import {defineStructFunctions} from "../../../assets/js/elixir/hologram/entity.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import Model from "../../../assets/js/model.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
@@ -106,7 +108,7 @@ describe("WorkerRuntime", () => {
     localTermHashSeed: 456,
     maxSize: 6,
     scripts: [],
-    sharedState: {atoms: [], changes: []},
+    sharedState: {atoms: [], changes: [], rules: []},
     slot: 2,
     threads: {
       clock: 7,
@@ -293,6 +295,7 @@ describe("WorkerRuntime", () => {
         sharedState: {
           atoms: ["worker_runtime_test_snapshot_atom"],
           changes: [["env", change]],
+          rules: [],
         },
       });
 
@@ -1040,6 +1043,98 @@ describe("WorkerRuntime", () => {
     applyEntry({kind: "env", key: "NAME", value: "a", clock: 1, origin: 0});
 
     assert.equal(OsEnv.get("NAME"), "a");
+  });
+
+  describe("rules", () => {
+    const DOC = "Hologram.Test.WorkerRuntimeDoc";
+    const TAG = "Hologram.Test.WorkerRuntimeTag";
+
+    const moduleNames = [DOC, TAG].map((type) =>
+      Interpreter.moduleJsName(`Elixir.${type}`),
+    );
+
+    const entry = (fields = {}) => ({
+      derived: {},
+      inverses: {},
+      operations: [],
+      policy: {},
+      ...fields,
+    });
+
+    const label = {definition: {value: "a"}, kind: "scalar", type: "string"};
+    const policy = {read: [{predicates: [], to: null, via: null}]};
+
+    // The second one leaves out the field that the first one adds.
+    const frame1 = {
+      policy_digest: "1",
+      rules: {[DOC]: entry({derived: {label: label}})},
+    };
+
+    const frame2 = {
+      policy_digest: "2",
+      rules: {[DOC]: entry({policy: policy}), [TAG]: entry()},
+    };
+
+    beforeEach(() => {
+      scriptBodies[DATA_MODEL_PATH] = () => {
+        globalThis.Hologram.pendingDataModel = () => {
+          globalThis.Hologram.sync = {
+            model: {[DOC]: entry()},
+            policyDigest: "0",
+          };
+        };
+      };
+
+      delete globalThis.Hologram.sync;
+
+      // The rest of the data layer's functions would stay defined for the other test files.
+      WorkerRuntime.dataLayer = {
+        defineManuallyPortedFunctions: defineStructFunctions,
+        enforceRules: DataLayer.enforceRules,
+      };
+    });
+
+    afterEach(() => {
+      moduleNames.forEach((name) => delete globalThis[name]);
+      Model.reset();
+    });
+
+    const startWithRules = (rules) =>
+      start({
+        scripts: [scriptA],
+        sharedState: {atoms: [], changes: [], rules: rules},
+      });
+
+    const assertBothApplied = () => {
+      const {model, policyDigest} = globalThis.Hologram.sync;
+
+      assert.equal(policyDigest, "2");
+      assert.deepStrictEqual(model[DOC].derived, {label: label});
+      assert.deepStrictEqual(model[DOC].policy, policy);
+      assert.isTrue(globalThis[moduleNames[1]].__exports__.has("__struct__/0"));
+    };
+
+    it("in the snapshot are applied in order, before the scripts are defined", () => {
+      let isDefined = false;
+
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          assertBothApplied();
+          isDefined = true;
+        });
+
+      startWithRules([frame1, frame2]);
+
+      assert.deepStrictEqual(posted(), [{type: "ready"}]);
+      assert.isTrue(isDefined);
+    });
+
+    it("in entries are applied on top of the ones in the snapshot", () => {
+      startWithRules([frame1]);
+      applyEntry({kind: "rules", frame: frame2});
+
+      assertBothApplied();
+    });
   });
 
   it("slot", () => {

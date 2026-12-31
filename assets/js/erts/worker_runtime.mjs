@@ -32,6 +32,7 @@ import Utils from "../utils.mjs";
 //       * load - a script the page has loaded since the start
 //       * release - the digests of scripts that a live reload rebuilt or deleted
 //       * slot - the new state of a slot
+//       * rules - the rules a server enforces in place of the bundle's
 //       * atoms, env, appEnv and persistentTerm - see SharedState
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
@@ -125,6 +126,10 @@ export default class WorkerRuntime {
         entry.digests.forEach((digest) =>
           Interpreter.releaseScriptCopies(digest),
         );
+        break;
+
+      case "rules":
+        $.dataLayer.enforceRules(entry.frame);
         break;
 
       case "slot":
@@ -288,6 +293,9 @@ export default class WorkerRuntime {
     // Before the scripts, so that a script's own functions replace them, as on the page.
     PortedFunctions.define();
     $.dataLayer?.defineManuallyPortedFunctions();
+
+    // There are none in an app without a data layer.
+    sharedState.rules.forEach((frame) => $.dataLayer.enforceRules(frame));
 
     AssetPathRegistry.populate(assetManifest);
     SharedState.restore(sharedState);

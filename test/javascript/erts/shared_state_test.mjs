@@ -504,6 +504,39 @@ describe("SharedState", () => {
     });
   });
 
+  describe("rules", () => {
+    const frame1 = {policy_digest: "1", rules: {"MyApp.Doc": {policy: {}}}};
+    const frame2 = {policy_digest: "2", rules: {}};
+
+    it("arrive before the message sent after them, in order", async () => {
+      const receive = becomeSlot(0);
+
+      SharedState.shareRules(frame1);
+      SharedState.shareRules(frame2);
+      Threads.post(1, {type: "my_message"});
+
+      assert.deepStrictEqual(await receive(3), [
+        {type: "entry", kind: "rules", frame: frame1, origin: 0, number: 1},
+        {type: "entry", kind: "rules", frame: frame2, origin: 0, number: 2},
+        {type: "my_message"},
+      ]);
+    });
+
+    it("are all in the snapshot, in order", () => {
+      SharedState.shareRules(frame1);
+      SharedState.shareRules(frame2);
+
+      assert.deepStrictEqual(SharedState.snapshot().rules, [frame1, frame2]);
+    });
+
+    it("are forgotten by reset()", () => {
+      SharedState.shareRules(frame1);
+      SharedState.reset();
+
+      assert.deepStrictEqual(SharedState.snapshot().rules, []);
+    });
+  });
+
   describe("snapshot() and restore()", () => {
     const restoreInWorker = (snapshot) => {
       const copy = structuredClone(snapshot);

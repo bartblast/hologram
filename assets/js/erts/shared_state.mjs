@@ -113,6 +113,8 @@ const STORES = {
 //   thread that made the change. The stamp of a deleted key stays, or an older change that arrives later
 //   would bring the key back.
 // - atoms: names, the new names in the atom table of the thread.
+// - rules: frame, a sync_rules frame that the page has applied (see SyncStream). Only the page makes these,
+//   and WorkerRuntime applies them, as only an app with a data model has them.
 //
 // The atoms are collected and sent together: before anything else leaves the thread, so that the receiver
 // has the atoms of a message by the time it gets it, and else once the running code is done. The atoms
@@ -126,11 +128,15 @@ export default class SharedState {
   // The names of the new atoms that aren't sent yet.
   static #pendingAtoms = [];
 
+  // The sync_rules frames that the page has applied, oldest first. A new worker applies them all, since the
+  // last one doesn't have everything that the ones before it added (see Model.replaceRules).
+  static #rules = [];
+
   // The last change of each key that was ever changed, by the kind and then by the key's id, each as
   // {key, clock, slot}.
   static #stamps = newStamps();
 
-  // Applies an entry of one of the kinds above, which another thread made.
+  // Applies an entry of one of the kinds above but rules, which another thread made.
   static applyEntry(entry) {
     if (entry.kind === "atoms") {
       $.#addAtoms(entry.names);
@@ -185,14 +191,22 @@ export default class SharedState {
 
     $.#atoms = new Set();
     $.#pendingAtoms = [];
+    $.#rules = [];
     $.#stamps = newStamps();
   }
 
-  // Takes over what snapshot() gave in the page, in a worker that has just started.
+  // Takes over what snapshot() gave in the page, in a worker that has just started. The rules are left to
+  // WorkerRuntime, like in applyEntry().
   static restore({atoms, changes}) {
     $.#addAtoms(atoms);
 
     changes.forEach(([kind, change]) => $.#applyChange(kind, change));
+  }
+
+  // Tells the workers of a sync_rules frame that the page has just applied.
+  static shareRules(frame) {
+    $.#rules.push(frame);
+    Threads.postEntry({kind: "rules", frame: frame});
   }
 
   // What a new worker has to know of the state. Has everything up to the entries that a
@@ -206,7 +220,7 @@ export default class SharedState {
       ]),
     );
 
-    return {atoms: [...$.#atoms], changes: changes};
+    return {atoms: [...$.#atoms], changes: changes, rules: [...$.#rules]};
   }
 
   static #addAtoms(names) {

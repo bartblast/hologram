@@ -611,6 +611,29 @@ describe("WorkerPool", () => {
     });
   });
 
+  it("shareRules() gives each worker a frame either in its snapshot or as an entry", async () => {
+    const frame1 = {policy_digest: "1", rules: {}};
+    const frame2 = {policy_digest: "2", rules: {}};
+    const [worker1] = startReadyWorkers(1);
+
+    WorkerPool.shareRules(frame1);
+    const [, worker2] = startWorkers(1);
+    WorkerPool.shareRules(frame2);
+    worker2.getReady();
+
+    const [entry1, entry2] = [frame1, frame2].map((frame) => ({
+      type: "entry",
+      kind: "rules",
+      frame: frame,
+    }));
+
+    assert.deepStrictEqual(worker1.posted[0].sharedState.rules, []);
+    assert.deepStrictEqual(await receiveWork(worker1, 2), [entry1, entry2]);
+
+    assert.deepStrictEqual(worker2.posted[0].sharedState.rules, [frame1]);
+    assert.deepStrictEqual(await receiveWork(worker2, 1), [entry2]);
+  });
+
   describe("shareState()", () => {
     beforeEach(() => WorkerPool.shareState());
 
@@ -713,7 +736,7 @@ describe("WorkerPool", () => {
           localTermHashSeed: ERTS.localTermHashSeed,
           maxSize: 3,
           scripts: [scriptA, scriptB],
-          sharedState: {atoms: [], changes: []},
+          sharedState: {atoms: [], changes: [], rules: []},
           slot: 1,
           threads: {
             clock: 0,
