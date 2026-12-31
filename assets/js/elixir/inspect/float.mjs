@@ -6,7 +6,7 @@ const Elixir_Inspect_Float = {
   // Hand-ported, not compiled: the runtime has this code anyway, as Kernel.inspect/2 prints with it.
   // Deps: []
   "inspect/2": (term, opts) => {
-    return Inspector.implResult("Inspect.Float", term, opts);
+    return Inspector.floatImplResult(term, opts);
   },
 };
 

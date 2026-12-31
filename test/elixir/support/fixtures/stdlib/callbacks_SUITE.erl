@@ -34,7 +34,7 @@ end_per_testcase(fails_and_end_raises, _Config) -> error(badarg);
 end_per_testcase(fails_and_end_returns_failure, _Config) -> {fail, my_reason};
 end_per_testcase(_Name, _Config) -> ok.
 
-case_gets_config([{case_name, case_gets_config}]) -> ok.
+case_gets_config([{case_name, case_gets_config}, {data_dir, _}]) -> ok.
 
 end_gets_config(_Config) -> ok.
 

@@ -3,10 +3,14 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   buildKeyErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Integer from "../../../../assets/js/elixir/inspect/integer.mjs";
@@ -63,6 +67,69 @@ describe("Elixir_Inspect_Integer", () => {
         "KeyError",
         buildKeyErrorMsg(Type.atom("base"), opts),
       );
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      const opts = inspectOptsFixture({base: Type.atom("hex")});
+
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused("Inspect.Integer", inspect, [term, opts], {
+          errorType: "ArgumentError",
+          message: buildArgumentErrorMsg(1, "not an integer"),
+          frames: [
+            ["erlang", "integer_to_binary", [term, Type.integer(16)]],
+            ["Inspect.Integer", "inspect", 2],
+          ],
+        });
+      }
+    });
+
+    it("refuses a query term with its struct in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        assertTermRefused(
+          "Inspect.Integer",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not an integer"),
+            frames: [
+              ["erlang", "integer_to_binary", [struct, Type.integer(10)]],
+              ["Inspect.Integer", "inspect", 2],
+            ],
+          },
+        );
+      });
+    });
+
+    it("refuses wrong options with the structs of query terms in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        for (const [args, boxedArgs] of [
+          [
+            [term, Type.list()],
+            [struct, Type.list()],
+          ],
+          [
+            [Type.integer(1), term],
+            [Type.integer(1), struct],
+          ],
+        ]) {
+          assertTermRefused("Inspect.Integer", inspect, args, {
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Integer.inspect/2",
+              boxedArgs,
+            ),
+            frames: [
+              ["Inspect.Integer", "inspect", boxedArgs],
+              ["my_module", "my_fun", 1],
+            ],
+          });
+        }
+      });
     });
   });
 });

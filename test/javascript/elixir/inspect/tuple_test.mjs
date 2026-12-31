@@ -3,8 +3,11 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
@@ -69,6 +72,27 @@ describe("Elixir_Inspect_Tuple", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Tuple.inspect/2", args),
       );
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused(
+          "Inspect.Tuple",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not a tuple"),
+            frames: [
+              ["erlang", "tuple_to_list", [term]],
+              ["Inspect.Tuple", "inspect", 2],
+            ],
+          },
+        );
+      }
     });
   });
 });

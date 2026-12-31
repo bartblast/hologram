@@ -2,8 +2,11 @@
 
 import {
   assert,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
@@ -25,6 +28,27 @@ describe("Elixir_Inspect_Function", () => {
 
       assert.deepStrictEqual(inspect(fun, inspectOptsFixture()), expected);
       assert.deepStrictEqual(inspect(fun, Type.nil()), expected);
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused(
+          "Inspect.Function",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not a fun"),
+            frames: [
+              ["erlang", "fun_info", [term]],
+              ["Inspect.Function", "inspect", 2],
+            ],
+          },
+        );
+      }
     });
   });
 });

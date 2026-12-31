@@ -3,9 +3,13 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildBadMapErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Map from "../../../../assets/js/elixir/inspect/map.mjs";
@@ -82,6 +86,42 @@ describe("Elixir_Inspect_Map", () => {
         () => inspect(...args),
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Map.inspect/2", args),
+      );
+    });
+
+    it("raises BadMapError for a term of another type", () => {
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused(
+          "Inspect.Map",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "BadMapError",
+            message: buildBadMapErrorMsg(term),
+            frames: [
+              ["maps", "to_list", [term]],
+              ["Inspect.Map", "inspect_as_map", 2],
+            ],
+          },
+        );
+      }
+    });
+
+    it("prints a query term as the map of its struct", () => {
+      const opts = inspectOptsFixture({
+        custom_options: Type.keywordList([
+          [Type.atom("sort_maps"), Type.boolean(true)],
+        ]),
+      });
+
+      const result = withQueryTermFixture(({term}) => inspect(term, opts));
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task}",
       );
     });
   });

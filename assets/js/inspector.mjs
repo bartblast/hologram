@@ -36,6 +36,21 @@ const DOC_OPTION_NAMES = [
   "syntax_colors",
 ];
 
+// The type of the terms each Inspect implementation of a built-in type takes, as Type.typeOf() gives it.
+const IMPL_TERM_TYPES = {
+  "Inspect.Atom": "atom",
+  "Inspect.BitString": "bitstring",
+  "Inspect.Float": "float",
+  "Inspect.Function": "anonymous_function",
+  "Inspect.Integer": "integer",
+  "Inspect.List": "list",
+  "Inspect.Map": "map",
+  "Inspect.PID": "pid",
+  "Inspect.Port": "port",
+  "Inspect.Reference": "reference",
+  "Inspect.Tuple": "tuple",
+};
+
 // The name concat/2 of Inspect.Algebra has in errors where the Erlang compiler inlined it.
 const INLINED_CONCAT = "-inlined-concat/2-";
 
@@ -111,17 +126,21 @@ export default class Inspector {
   // Deps: [Inspect.Map.inspect_as_struct/4]
   static anyImplResult(term, opts) {
     if (Type.typeOf(term) === "native_record") {
-      return Inspector.implResultWithoutOpts(term);
+      return Inspector.#leafDoc(term, {syntaxColors: null});
     }
 
-    if (!Inspector.#hasStructModule(term)) {
+    const struct = Inspector.#hasStructModule(term)
+      ? term
+      : Inspector.#queryStruct(term);
+
+    if (struct === null) {
       Interpreter.raiseFunctionClauseError("Inspect.Any", "inspect", 2, [
         term,
-        opts,
+        Inspector.boxedTerm(opts),
       ]);
     }
 
-    const module = Type.mapGet(term, Type.atom("__struct__"));
+    const module = Type.mapGet(struct, Type.atom("__struct__"));
     const fieldNames = ERTS.structFieldNames(module);
 
     if (fieldNames === null) {
@@ -135,11 +154,17 @@ export default class Inspector {
       .map((name) => Type.map([[Type.atom("field"), Type.atom(name)]]));
 
     return globalThis.Elixir_Inspect_Map["inspect_as_struct/4"](
-      term,
+      struct,
       Type.bitstring(Inspector.inspectAtom(module)),
       Type.list(infos),
       opts,
     );
+  }
+
+  // Returns the term as the server has it: a query term as its boxed struct, and any other term as it is.
+  // A query term that can't be converted comes back as it is too, see #queryStruct().
+  static boxedTerm(term) {
+    return Inspector.#queryStruct(term) ?? term;
   }
 
   // Returns the document in the color the boxed options give for the key, or the document itself when
@@ -190,6 +215,31 @@ export default class Inspector {
     });
   }
 
+  // Returns what the Inspect implementation of floats gives, which is only a document. It takes the
+  // integers that print like a whole float too, with all their digits.
+  // Based on Inspect.Float.inspect/2
+  static floatImplResult(term, opts) {
+    const options = Inspector.#implOptions("Inspect.Float", term, opts);
+
+    if (!Type.isInteger(term)) {
+      Inspector.#assertImplTerm("Inspect.Float", term, options);
+
+      return Inspector.#leafDoc(term, options);
+    }
+
+    const value = Type.integerToBigInt(term);
+    const abs = value < 0n ? -value : value;
+
+    if (abs < 1n || abs >= 10_000_000_000_000_000n) {
+      Inspector.#raiseBadarg("float_to_list", [
+        term,
+        Type.list([Type.atom("short")]),
+      ]);
+    }
+
+    return Inspector.#colorDoc(Type.bitstring(`${value}.0`), "number", options);
+  }
+
   // Whether terms are printed with a function set with Inspect.Opts.default_inspect_fun/1 when the
   // inspect_fun option isn't given.
   static hasCustomDefaultFun() {
@@ -197,15 +247,19 @@ export default class Inspector {
   }
 
   // Returns what the Inspect implementation of a built-in type, the module with the given name, gives
-  // for a term of its type: a document, or a tuple of it and the options left for what comes next.
+  // for a term of its type: a document, or a tuple of it and the options left for what comes next. Floats
+  // and maps have functions of their own.
   static implResult(moduleName, term, opts) {
     const options = Inspector.#implOptions(moduleName, term, opts);
+    Inspector.#assertImplTerm(moduleName, term, options);
 
     return Inspector.#boxImplResult(Inspector.#termDoc(term, options, true));
   }
 
   // Returns what the Inspect implementation of a type that doesn't read the options gives.
-  static implResultWithoutOpts(term) {
+  static implResultWithoutOpts(moduleName, term) {
+    Inspector.#assertImplTerm(moduleName, term);
+
     return Inspector.#leafDoc(term, {syntaxColors: null});
   }
 
@@ -264,9 +318,11 @@ export default class Inspector {
   // Returns what the Inspect implementation of maps gives. It prints a struct as a map too.
   static mapImplResult(term, opts) {
     const options = Inspector.#implOptions("Inspect.Map", term, opts);
+    const map = Inspector.boxedTerm(term);
+    Inspector.#assertImplTerm("Inspect.Map", map, options);
 
     return Inspector.#boxImplResult(
-      Inspector.#buildDoc(Inspector.#plainMapDoc(term, options.limit, options)),
+      Inspector.#buildDoc(Inspector.#plainMapDoc(map, options.limit, options)),
     );
   }
 
@@ -278,7 +334,7 @@ export default class Inspector {
       opts,
     );
 
-    const struct = Inspector.#queryStruct(term) ?? term;
+    const struct = Inspector.boxedTerm(term);
 
     return Inspector.#buildDoc(
       Inspector.#queryDoc(struct, options.limit, options),
@@ -293,7 +349,7 @@ export default class Inspector {
         "Inspect.Algebra",
         "to_doc_with_opts",
         2,
-        [term, opts],
+        [Inspector.boxedTerm(term), Inspector.boxedTerm(opts)],
       );
     }
 
@@ -303,6 +359,83 @@ export default class Inspector {
       doc: result.doc,
       opts: Inspector.#putLimit(result.limit, result.options),
     };
+  }
+
+  // Raises the error of the server when the term isn't of the type that the Inspect implementation with
+  // the given module name takes: the one of the first function there that refuses the term. What the
+  // options make raise before that function raises here first too. The implementations that don't read
+  // the options pass none.
+  static #assertImplTerm(moduleName, term, options = null) {
+    if (Type.typeOf(term) === IMPL_TERM_TYPES[moduleName]) return;
+
+    const refusedTerm = Inspector.boxedTerm(term);
+
+    switch (moduleName) {
+      case "Inspect.Atom":
+        return Interpreter.raiseFunctionClauseError(
+          "Macro",
+          "inspect_atom",
+          3,
+          [Type.atom("literal"), refusedTerm, Type.list()],
+          {function: "inspect", arityOrArgs: 2},
+        );
+
+      // The frame of each_bit/3, which is between the two for bit_size/1, is left out
+      case "Inspect.BitString":
+        Inspector.#colorDoc(Type.bitstring("<<"), "binary", options);
+
+        return Inspector.#raiseBadarg(
+          options.limit === 0 ? "byte_size" : "bit_size",
+          [refusedTerm],
+          "inspect_bitstring",
+        );
+
+      case "Inspect.Float":
+        return Inspector.#raiseBadarg("abs", [refusedTerm]);
+
+      case "Inspect.Function":
+        return Inspector.#raiseBadarg("fun_info", [refusedTerm]);
+
+      case "Inspect.Integer":
+        return Inspector.#raiseBadarg("integer_to_binary", [
+          refusedTerm,
+          Type.integer(Inspector.#integerBase(options.base).radix),
+        ]);
+
+      case "Inspect.List":
+        return Inspector.#raiseNotList(refusedTerm, options);
+
+      case "Inspect.Map":
+        Interpreter.keywordGet(
+          options.customOptions,
+          Type.atom("sort_maps"),
+          Type.nil(),
+        );
+
+        return Interpreter.raiseBifError(
+          ["badmap", refusedTerm],
+          "maps",
+          "to_list",
+          [refusedTerm],
+          undefined,
+          null,
+          {function: "inspect_as_map", arityOrArgs: 2},
+        );
+
+      case "Inspect.PID":
+        return Inspector.#raiseBadarg("pid_to_list", [refusedTerm]);
+
+      case "Inspect.Port":
+        return Inspector.#raiseBadarg("port_to_list", [refusedTerm]);
+
+      case "Inspect.Reference":
+        return Inspector.#raiseBadarg("ref_to_list", [refusedTerm]);
+
+      case "Inspect.Tuple":
+        Inspector.#containerDelimiters("{", "}", "tuple", options);
+
+        return Inspector.#raiseBadarg("tuple_to_list", [refusedTerm]);
+    }
   }
 
   // Raises the error of the server for two items of a container when one of them isn't a document.
@@ -811,8 +944,8 @@ export default class Inspector {
   static #implOptions(moduleName, term, opts) {
     if (!Type.isStruct(opts, "Inspect.Opts")) {
       Interpreter.raiseFunctionClauseError(moduleName, "inspect", 2, [
-        term,
-        opts,
+        Inspector.boxedTerm(term),
+        Inspector.boxedTerm(opts),
       ]);
     }
 
@@ -981,6 +1114,18 @@ export default class Inspector {
     }
   }
 
+  // Returns the radix and the prefix of a value of the base option.
+  // Based on base_to_value/1 of Inspect.Integer
+  static #integerBase(base) {
+    const integerBase = INTEGER_BASES.get(Type.atomText(base));
+
+    if (integerBase === undefined) {
+      Interpreter.raiseCaseClauseError(base);
+    }
+
+    return integerBase;
+  }
+
   // Returns the document of a JS integer, a number or a BigInt.
   // Based on Inspect.Integer.inspect/2
   static #integerDoc(value, options) {
@@ -994,13 +1139,7 @@ export default class Inspector {
   // Spells a JS integer, a number or a BigInt, in the given base. The minus goes before the prefix.
   // Based on Integer.to_string/2 and prepend_prefix/2 of Inspect.Integer
   static #integerText(value, base) {
-    const integerBase = INTEGER_BASES.get(Type.atomText(base));
-
-    if (integerBase === undefined) {
-      Interpreter.raiseCaseClauseError(base);
-    }
-
-    const {prefix, radix} = integerBase;
+    const {prefix, radix} = Inspector.#integerBase(base);
     const text = value.toString(radix).toUpperCase();
 
     return value < 0 ? `-${prefix}${text.slice(1)}` : `${prefix}${text}`;
@@ -1605,6 +1744,20 @@ export default class Inspector {
     }
   }
 
+  // Raises badarg from a function of the :erlang module. The caller is the function of arity 2 of the
+  // implementation that calls it on the server.
+  static #raiseBadarg(functionName, args, callerName = "inspect") {
+    Interpreter.raiseBifError(
+      "badarg",
+      "erlang",
+      functionName,
+      args,
+      undefined,
+      null,
+      {function: callerName, arityOrArgs: 2},
+    );
+  }
+
   // Raises the error of the server for something else than a document that an implementation returned:
   // the function of Inspect.Algebra that takes it next refuses it.
   static #raiseInvalidDoc(functionName, args) {
@@ -1612,7 +1765,50 @@ export default class Inspector {
       "Inspect.Algebra",
       functionName,
       args.length,
-      args,
+      args.map(Inspector.boxedTerm),
+    );
+  }
+
+  // Raises the error of the server for a term that isn't a list given to the implementation of lists.
+  // Based on Inspect.List.inspect/2
+  static #raiseNotList(term, options) {
+    const charlists = Inspector.#charlistsValue(options);
+
+    const {left, right, separator} = Inspector.#containerDelimiters(
+      "[",
+      "]",
+      "list",
+      options,
+    );
+
+    if (Type.atomText(charlists) === "infer") {
+      Interpreter.raiseFunctionClauseError(
+        "List",
+        "ascii_printable?",
+        2,
+        [term, options.printableLimitTerm],
+        {function: "inspect", arityOrArgs: 2},
+      );
+    }
+
+    // With :as_charlists and a printable limit of 0 Elixir splits the term with Enum.split/2 instead,
+    // which prints a map as an empty charlist. That's an accident, so it isn't followed.
+    Interpreter.raiseFunctionClauseError(
+      "Inspect.Algebra",
+      "container_doc_with_opts",
+      6,
+      [
+        left,
+        term,
+        right,
+        options.opts,
+        Interpreter.buildFunctionCapture(
+          Type.alias("Inspect.Algebra"),
+          Type.atom("to_doc_with_opts"),
+          2,
+        ),
+        Type.keywordList([[Type.atom("separator"), separator]]),
+      ],
     );
   }
 

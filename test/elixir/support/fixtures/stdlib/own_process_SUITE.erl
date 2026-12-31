@@ -6,14 +6,15 @@
          waits_with_timeout/1, raises/1, gets_exit_signal/1, waits_forever/1, passes_after_wait/1,
          leaves_process_and_message/1, finds_no_process_or_message/1, gets_process_status/1,
          sets_backtrace_depth/1, finds_default_backtrace_depth/1, gets_no_allocator_info/1,
-         gets_no_blocks_size/1, gets_no_memory/1, doesnt_force_ets_traps/1, gets_time_zone/1]).
+         gets_no_blocks_size/1, gets_no_memory/1, doesnt_force_ets_traps/1, gets_time_zone/1,
+         sleeps/1]).
 
 all() ->
     [has_own_process, has_own_process_without_wait, waits_for_message, waits_with_timeout, raises,
      gets_exit_signal, waits_forever, passes_after_wait, not_exported, leaves_process_and_message,
      finds_no_process_or_message, gets_process_status, sets_backtrace_depth,
      finds_default_backtrace_depth, gets_no_allocator_info, gets_no_blocks_size, gets_no_memory,
-     doesnt_force_ets_traps, gets_time_zone].
+     doesnt_force_ets_traps, gets_time_zone, sleeps].
 
 %% Runs in the root process.
 init_per_suite(Config) -> [{root_pid, self()} | Config].
@@ -122,6 +123,11 @@ gets_time_zone(_Config) ->
     "CET\n" = os:cmd("date '+%Z'"),
     {'EXIT', {badarg, _}} = catch os:cmd("date"),
     ok.
+
+%% Takes a number of milliseconds or a time with its unit.
+sleeps(_Config) ->
+    ok = ct:sleep(1),
+    ok = ct:sleep({seconds, 0.001}).
 
 %% Waits for the answer of another process.
 exchange_messages() ->
