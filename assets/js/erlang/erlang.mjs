@@ -283,6 +283,7 @@ const Erlang = {
     const wasActive = scheduler.demonitor(current, ref);
 
     // The BEAM flushes only when the monitor was gone, since an active one can't have sent its DOWN.
+    // The flush is a receive there too (erts_internal:flush_monitor_messages/3).
     if (hasFlush && !wasActive) {
       scheduler.takeMessage(
         current,
@@ -290,6 +291,7 @@ const Erlang = {
           Type.isTuple(message) &&
           Type.tupleSize(message) === 5 &&
           Interpreter.isStrictlyEqual(Type.tupleGet(message, 1), ref),
+        ref,
       );
     }
 

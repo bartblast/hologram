@@ -26,7 +26,9 @@ const MAX_MARKERS = 8;
 // earlier here, in a compiled receive after the send too, not only in the fun of prim_eval:'receive'/2.
 //
 // Both cursors are at the start of their queues when no receive is going on, unless the last one ended
-// with an error raised by the fun of prim_eval:'receive'/2, which leaves them where they were.
+// with an error raised by the fun of prim_eval:'receive'/2, which leaves them where they were. A take()
+// in that fun moves them to the start, as a receive in the fun does, so the receive that called the fun
+// goes on from there too.
 //
 // A marker lets a receive that matches a new reference skip the messages that were there before the
 // reference was made, since none of them can have it. It's reserved before the reference is made, then
@@ -153,17 +155,26 @@ export default class Mailbox {
     this.ordinary.cursor = this.ordinary.head;
   }
 
-  // Takes out the first message for which matches() is true, without a receive. Returns whether there
-  // was one. A receive stays at its message, or goes to the next one when that message is taken out.
-  take(matches) {
-    for (const queue of [this.priority, this.ordinary]) {
-      const previous = queue.findBefore(matches);
+  // Does what a receive on the reference with timeout 0 does: takes out the first message for which
+  // matches() is true, and returns whether there was one. It starts at the reference's marker, or where
+  // the cursors are when there's no marker, and goes back to the first message in both cases.
+  take(matches, ref) {
+    this.useMarker(ref);
 
-      if (previous !== null) {
-        this.removeAfter(queue, previous);
+    for (
+      let message = this.peek();
+      message !== undefined;
+      message = this.peek()
+    ) {
+      if (matches(message)) {
+        this.remove();
         return true;
       }
+
+      this.next();
     }
+
+    this.reset();
 
     return false;
   }
@@ -212,17 +223,6 @@ class Queue {
     this.last.next = node;
     this.last = node;
     ++this.length;
-  }
-
-  // The node before the first message for which matches() is true, or null when there's no such message.
-  findBefore(matches) {
-    for (let node = this.head; node.next !== null; node = node.next) {
-      if (matches(node.next.message)) {
-        return node;
-      }
-    }
-
-    return null;
   }
 
   // Takes out the message after the given node. What stood at the removed node goes back to the one

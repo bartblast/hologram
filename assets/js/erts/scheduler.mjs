@@ -225,7 +225,7 @@ import Utils from "../utils.mjs";
 // ordinary ones (see erts/mailbox.mjs). Every receive ends with removeMessage() or resetReceive() (or
 // an error that resets the cursor too), so the next receive starts at the first message. Only an error
 // raised by the fun of prim_eval:'receive'/2 leaves the cursor where it was.
-// takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
+// takeMessage() is a whole receive with timeout 0 in one call, for demonitor's flush option.
 //
 // A receive that matches a reference the process has just made doesn't look at the messages older than
 // the reference. reserveMarker() marks the end of the mailbox before the reference is made,
@@ -2226,10 +2226,19 @@ export default class Scheduler {
     }
   }
 
-  // Takes the first message for which matches() is true out of the live process's mailbox, without a
-  // receive. Returns whether there was one. A receive cursor stays at its message.
-  static takeMessage(process, matches) {
-    return process.mailbox.take(matches);
+  // Takes the first message for which matches() is true out of the live process's mailbox, like a
+  // receive on the reference with timeout 0. Returns whether there was one. It starts at the marker of
+  // the reference, or at the receive cursor when there's no marker, and moves the cursor back to the
+  // first message in both cases. A message taken out also ends the timeout of the receive whose fun
+  // made the call (see prim_eval:'receive'/2), so its time counts from its next wait, as on the BEAM.
+  static takeMessage(process, matches, ref) {
+    const isTaken = process.mailbox.take(matches, ref);
+
+    if (isTaken) {
+      dropReceiveTimer(process);
+    }
+
+    return isTaken;
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the

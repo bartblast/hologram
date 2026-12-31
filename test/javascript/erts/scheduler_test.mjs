@@ -5019,21 +5019,27 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
     });
 
-    it("takeMessage() keeps a receive cursor at its message", () => {
+    it("takeMessage() starts at the cursor without a marker, and moves it back to the first message", () => {
       Scheduler.send(ERTS.INIT_PID, a);
       Scheduler.send(ERTS.INIT_PID, b);
       Scheduler.send(ERTS.INIT_PID, c);
-      Scheduler.send(ERTS.INIT_PID, d);
-      Scheduler.nextMessage();
-      Scheduler.nextMessage();
 
-      Scheduler.takeMessage(Scheduler.current(), (message) => message === b);
+      for (const [message, isTaken, rest] of [
+        [a, false, [a, b, c]],
+        [c, true, [a, b]],
+      ]) {
+        Scheduler.nextMessage();
 
-      assert.strictEqual(Scheduler.peekMessage(), c);
+        const result = Scheduler.takeMessage(
+          Scheduler.current(),
+          (candidate) => candidate === message,
+          ERTS.uniqueReference(),
+        );
 
-      Scheduler.takeMessage(Scheduler.current(), (message) => message === d);
-
-      assert.strictEqual(Scheduler.peekMessage(), c);
+        assert.strictEqual(result, isTaken);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), rest);
+        assert.strictEqual(Scheduler.peekMessage(), a);
+      }
     });
 
     describe("markers", () => {
@@ -5046,6 +5052,25 @@ describe("Scheduler", () => {
         Scheduler.useMarker(ref);
 
         assert.strictEqual(Scheduler.peekMessage(), b);
+      });
+
+      it("takeMessage() looks only at the messages after the marker of the reference", () => {
+        const ref = ERTS.uniqueReference();
+        const seen = [];
+        Scheduler.send(ERTS.INIT_PID, a);
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+        Scheduler.send(ERTS.INIT_PID, b);
+        Scheduler.send(ERTS.INIT_PID, c);
+
+        const matches = (message) => {
+          seen.push(message);
+          return message === c;
+        };
+
+        assert.isTrue(Scheduler.takeMessage(Scheduler.current(), matches, ref));
+        assert.deepStrictEqual(seen, [b, c]);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a, b]);
+        assert.strictEqual(Scheduler.peekMessage(), a);
       });
 
       it("reserveMarker() gives null for an empty mailbox, which bindMarker() takes", () => {
@@ -5399,19 +5424,16 @@ describe("Scheduler", () => {
         }
       });
 
-      it("takeMessage() keeps the cursor at its message", () => {
-        for (const taken of [p1, p2, a]) {
-          Scheduler.reset();
-          const process = filledRoot();
+      it("takeMessage() moves the cursor back to the first priority message", () => {
+        const process = filledRoot();
 
-          for (let i = 0; i < 4; ++i) {
-            Scheduler.nextMessage();
-          }
-
-          Scheduler.takeMessage(process, (message) => message === taken);
-
-          assert.strictEqual(Scheduler.peekMessage(), b);
+        for (let i = 0; i < 4; ++i) {
+          Scheduler.nextMessage();
         }
+
+        Scheduler.takeMessage(process, (message) => message === b);
+
+        assert.strictEqual(Scheduler.peekMessage(), p1);
       });
 
       it("keep their place while messages are removed", () => {
@@ -5816,6 +5838,39 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "waiting");
       assert.isNull(process.receiveTimer);
       assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("takeMessage() in the middle of a receive drops its timer only when it takes a message", () => {
+      for (const taken of [a, b]) {
+        // Takes the message after the first wait, then waits again.
+        const process = Scheduler.spawn(() => {
+          const loop = () => Scheduler.waitForMessage(loop, 100, timeoutBlock);
+
+          return Scheduler.waitForMessage(
+            () => {
+              Scheduler.takeMessage(process, (message) => message === taken);
+              return loop;
+            },
+            100,
+            timeoutBlock,
+          );
+        }, []);
+
+        Scheduler.run();
+        clock.tick(60);
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+        clock.tick(60);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, taken === a ? "waiting" : "done");
+
+        clock.tick(41);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, timedOut);
+      }
     });
 
     it("drops the timer of a process that ends in the middle of a receive", () => {

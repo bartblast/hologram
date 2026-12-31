@@ -58,8 +58,8 @@ describe("Mailbox", () => {
     }
   }
 
-  function take(message) {
-    return mailbox.take((candidate) => candidate === message);
+  function take(message, ref) {
+    return mailbox.take((candidate) => candidate === message, ref);
   }
 
   it("is empty at first", () => {
@@ -303,79 +303,61 @@ describe("Mailbox", () => {
       assertMessages([a]);
     });
 
-    it("leaves the cursor at its message, or moves it to the next one when that message is taken", () => {
-      for (const [taken, expected] of [
-        [a, c],
-        [b, c],
-        [c, d],
-        [d, c],
-      ]) {
-        mailbox = new Mailbox();
-        add(a, b, c, d);
-        skip(2);
+    it("starts at the cursors without a marker", () => {
+      add(a, b, a);
+      skip(1);
 
-        assert.isTrue(take(taken));
+      assert.isTrue(take(a, buildRef(1)));
+      assertMessages([a, b]);
 
-        assert.strictEqual(mailbox.peek(), expected);
-      }
+      skip(1);
+
+      assert.isFalse(take(a, buildRef(1)));
+      assertMessages([a, b]);
     });
 
-    it("leaves the cursor where it is among messages of both kinds", () => {
-      for (const [count, taken, expected] of [
-        [1, p1, [p2, a, b]],
-        [1, p2, [a, b]],
-        [1, a, [p2, b]],
-        [2, p2, [a, b]],
-        [3, p1, [b]],
-        [3, p2, [b]],
-        [3, a, [b]],
-        [3, b, []],
+    it("starts at the cursor of each queue", () => {
+      addPriority(p1);
+      add(a, b);
+      skip(2);
+      addPriority(p2);
+
+      const seen = [];
+      mailbox.take((message) => {
+        seen.push(message);
+        return false;
+      });
+
+      assert.deepStrictEqual(seen, [p2, b]);
+    });
+
+    it("moves the cursors back to the first message, with and without a match", () => {
+      for (const [taken, rest] of [
+        [b, [p1, p2, a]],
+        [c, [p1, p2, a, b]],
       ]) {
         mailbox = new Mailbox();
         addPriority(p1, p2);
         add(a, b);
-        skip(count);
+        skip(3);
 
-        assert.isTrue(take(taken));
+        assert.strictEqual(take(taken), taken === b);
 
-        assertNext([...expected, undefined]);
+        assertNext([...rest, undefined]);
       }
     });
 
-    it("of the last priority message leaves the place of the next one", () => {
+    it("moves the cursors back to the first message from the end", () => {
       addPriority(p1);
-      add(a, b);
+      add(a);
       skip(2);
 
-      take(p1);
-      addPriority(p2);
+      assert.isFalse(take(a));
 
-      assertNext([p2, b, undefined]);
+      assertNext([p1, a, undefined]);
     });
 
-    it("leaves the cursor at the end when it takes out the last message", () => {
-      add(a, b);
-      skip(2);
-
-      take(b);
-      assert.isUndefined(mailbox.peek());
-
-      add(c);
-
-      assert.strictEqual(mailbox.peek(), c);
-      assertMessages([a, c]);
-    });
-
-    it("of the first message with no receive going on leaves the cursor at the first one", () => {
-      add(a, b);
-
-      take(a);
-
-      assert.strictEqual(mailbox.peek(), b);
-      assertMessages([b]);
-    });
-
-    it("of the message the receive looks at leaves next() and remove() working", () => {
+    it("of the only message leaves next() and remove() working", () => {
       for (const action of ["next", "remove"]) {
         mailbox = new Mailbox();
         add(a);
@@ -530,6 +512,55 @@ describe("Mailbox", () => {
       assertSeen([p2, b]);
     });
 
+    it("take() doesn't look at the older messages", () => {
+      add(a);
+      addPriority(p1);
+      mark();
+      add(b);
+      addPriority(p2);
+
+      const seen = [];
+      const isTaken = mailbox.take((message) => {
+        seen.push(message);
+        return false;
+      }, ref);
+
+      assert.isFalse(isTaken);
+      assert.deepStrictEqual(seen, [p2, b]);
+      assertNext([p1, p2, a, b, undefined]);
+    });
+
+    it("take() takes out a message that arrived after the marker, a priority one too", () => {
+      for (const [taken, rest] of [
+        [b, [p1, p2, a]],
+        [p2, [p1, a, b]],
+      ]) {
+        mailbox = new Mailbox();
+        add(a);
+        addPriority(p1);
+        mark();
+        add(b);
+        addPriority(p2);
+
+        assert.isTrue(take(taken, ref));
+
+        assertMessages(rest);
+        assertNext([...rest, undefined]);
+      }
+    });
+
+    it("take() starts at the marker also when the cursors are past it", () => {
+      add(a);
+      mark();
+      add(b, c);
+      skip(3);
+
+      assert.isTrue(take(b, ref));
+
+      assertMessages([a, c]);
+      assert.strictEqual(mailbox.peek(), a);
+    });
+
     it("each have a place of their own", () => {
       const ref2 = buildRef(2);
       add(a);
@@ -540,6 +571,8 @@ describe("Mailbox", () => {
 
       assertSeen([b, c]);
       assertSeen([c], ref2);
+
+      mailbox.reset();
 
       // Both stand at the same node now, and both have to move when it's taken out.
       take(b);
