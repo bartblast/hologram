@@ -181,7 +181,7 @@ defmodule Hologram.Test.Differential do
 
   Values are the same when equal with `===`, where a pid, port, ref or fun on the BEAM matches a
   `{:js_term, type, _text}` of the same type on JS. Errors are the same when their kinds and
-  Erlang reasons are: an exception struct the JS runtime raises in place of a reason is mapped
+  Erlang reasons are: an ArgumentError struct the JS runtime raises in place of badarg is mapped
   back to it, unless the BEAM raised a struct too, since then the two compare whole, message
   included, and a function_clause error compares the module, function and args of the function
   that raised it, or its arity when a side has no args. An undef error compares the module,
@@ -197,7 +197,7 @@ defmodule Hologram.Test.Differential do
 
     * `:strict` - whether errors must match the way compiled code raises them (default: `false`):
       with the same error_info map in the top stacktrace frame, which the compared form then
-      holds too, with the reason itself rather than an exception struct on JS, and with the
+      holds too, with badarg itself rather than an ArgumentError struct on JS, and with the
       raising function named by a function_clause error on JS. Hand-written runtime functions
       can fall short of each
   """
@@ -266,17 +266,8 @@ defmodule Hologram.Test.Differential do
 
   defp js_form(js_result, _beam_result), do: form(js_result)
 
-  # The structs built by the raise helpers of interpreter.mjs, mapped back to the BEAM's reasons.
-  defp struct_reason(%MatchError{term: term}), do: {:badmatch, term}
-
-  defp struct_reason(%CaseClauseError{term: term}), do: {:case_clause, term}
-
-  defp struct_reason(%TryClauseError{term: term}), do: {:try_clause, term}
-
-  defp struct_reason(%CondClauseError{}), do: :cond_clause
-
-  defp struct_reason(%WithClauseError{term: term}), do: {:else_clause, term}
-
+  # The struct built by raiseArgumentError() of interpreter.mjs, mapped back to the BEAM's reason. Its
+  # other raise helpers raise the reason itself where the BEAM has one.
   defp struct_reason(%ArgumentError{}), do: :badarg
 
   defp struct_reason(value), do: value

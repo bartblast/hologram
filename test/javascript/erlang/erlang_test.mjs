@@ -37541,6 +37541,33 @@ describe("Erlang", () => {
         assertInfo(process.pid, "status", Type.atom("runnable"));
       });
 
+      it("a suspended process, waiting or ready to run", () => {
+        const waiting = spawnWaiting();
+        const runnable = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        for (const process of [waiting, runnable]) {
+          const status = Type.atom(process.status);
+
+          Scheduler.suspend(Scheduler.current(), process);
+          assertInfo(process.pid, "status", Type.atom("suspended"));
+
+          Scheduler.unsuspend(Scheduler.current(), process);
+          assertInfo(process.pid, "status", status);
+        }
+      });
+
+      // Client-only: only the root process can run while it's suspended.
+      it("the root process while it's suspended", () => {
+        const suspender = spawnWaiting();
+        Scheduler.suspend(suspender, Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "status", Type.atom("running"));
+
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "status", Type.atom("suspended")),
+        );
+      });
+
       // Client-only
       it("the root process while another process runs", () => {
         runInProcess(() =>
@@ -39255,6 +39282,125 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("rem", Type.list([Type.integer(5), Type.integer(0)])),
       ]);
+    });
+  });
+
+  describe("resume_process/1", () => {
+    const resume_process = Erlang["resume_process/1"];
+
+    const notSuspendedMsg = buildArgumentErrorMsg(
+      1,
+      "process is not suspended or is not alive",
+    );
+
+    const spawnWaiting = () =>
+      Scheduler.spawn(() => Scheduler.pause(() => null), []);
+
+    function assertInvalid(pid, message) {
+      assertBoxedError(() => resume_process(pid), "ArgumentError", message);
+    }
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("resumes a process that the caller suspends", () => {
+      const process = spawnWaiting();
+      Scheduler.suspend(Scheduler.current(), process);
+
+      assertBoxedTrue(resume_process(process.pid));
+      assert.isNull(process.suspendedBy);
+    });
+
+    it("takes one suspend away on each call", () => {
+      const process = spawnWaiting();
+      Scheduler.suspend(Scheduler.current(), process);
+      Scheduler.suspend(Scheduler.current(), process);
+
+      assertBoxedTrue(resume_process(process.pid));
+      assert.isNotNull(process.suspendedBy);
+
+      assertBoxedTrue(resume_process(process.pid));
+      assert.isNull(process.suspendedBy);
+
+      assertInvalid(process.pid, notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if the process is not suspended", () => {
+      assertInvalid(spawnWaiting().pid, notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if only another process suspends the process", () => {
+      const process = spawnWaiting();
+      Scheduler.suspend(spawnWaiting(), process);
+
+      assertInvalid(process.pid, notSuspendedMsg);
+      assert.isNotNull(process.suspendedBy);
+    });
+
+    it("raises ArgumentError if the PID is of the caller", () => {
+      assertInvalid(ERTS.INIT_PID, notSuspendedMsg);
+
+      let isReached = false;
+
+      Scheduler.spawn(() => {
+        assertInvalid(Scheduler.current().pid, notSuspendedMsg);
+        isReached = true;
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.isTrue(isReached);
+    });
+
+    it("raises ArgumentError if the process has ended", () => {
+      assertInvalid(endedPid(), notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if the PID is of the client's node from another creation", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        0,
+        0,
+        ERTS.nodeTable.clientCreation + 1,
+      ]);
+
+      assertInvalid(pid, notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      assertInvalid(pid1, buildArgumentErrorMsg(1, "not a local pid"));
+    });
+
+    it("raises ArgumentError if the argument is not a PID", () => {
+      assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    it("throws when the build doesn't ship the scheduler, after checking the argument", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => resume_process(ERTS.INIT_PID),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+
+      assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
     });
   });
 

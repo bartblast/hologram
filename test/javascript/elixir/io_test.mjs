@@ -2,6 +2,7 @@ import {
   assert,
   assertBoxedError,
   assertCallbackCantWaitError,
+  assertRaisedReason,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
@@ -1287,6 +1288,13 @@ describe("Elixir_IO", () => {
         );
       });
 
+      it("raises the raw badmatch reason for a function that isn't a pair", () => {
+        assertRaisedReason(
+          () => warn(message, keyword({file, module, function: abc})),
+          tuple([atom("badmatch"), abc]),
+        );
+      });
+
       it("raises for a keyword list entry that isn't a pair", () => {
         const entry = tuple([atom("file"), file, abc]);
 
@@ -1294,6 +1302,15 @@ describe("Elixir_IO", () => {
           () => warn(message, list([tuple([atom("line"), abc]), entry])),
           "CaseClauseError",
           'no case clause matching:\n\n    {:file, "lib/my_module.ex", :abc}\n',
+        );
+      });
+
+      it("raises the raw case_clause reason for a keyword list entry that isn't a pair", () => {
+        const entry = tuple([atom("file"), file, abc]);
+
+        assertRaisedReason(
+          () => warn(message, list([tuple([atom("line"), abc]), entry])),
+          tuple([atom("case_clause"), entry]),
         );
       });
 
@@ -1629,6 +1646,13 @@ describe("Elixir_IO", () => {
         );
 
         sinon.assert.notCalled(consoleWarnStub);
+      });
+
+      it("raises the raw case_clause reason when log is not a boolean", () => {
+        assertRaisedReason(
+          () => collectDiagnostics(() => warn(message, list()), Type.nil()),
+          tuple([atom("case_clause"), tuple([list(), Type.nil()])]),
+        );
       });
 
       it("prints again afterwards", () => {
