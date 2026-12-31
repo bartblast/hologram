@@ -99,7 +99,8 @@ defmodule Hologram do
 
   The action belongs to the page the process was started on. When that page has been left, the
   action waits for the user to go back to it, and is dropped with a warning if the page can't be
-  restored. It's also dropped when the logged-in user has changed since the process started.
+  restored. In an app that uses the data layer, it's also dropped when the logged-in user has
+  changed since the process started.
 
   A cid no component of the page has had gives an uncaught error when the action would run. The
   process goes on.

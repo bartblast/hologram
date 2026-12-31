@@ -2356,6 +2356,39 @@ describe("PageMount", () => {
       sinon.assert.notCalled(warnStub);
     });
 
+    it("all run, in order, when several from a process wait for their component's action to end", async () => {
+      await mountPage("PageA");
+      const origin = PageUser.originOf(PageEpochs.registryEpoch);
+
+      let settle;
+
+      executeStub.onFirstCall().returns(
+        new Promise((resolve) => {
+          settle = resolve;
+        }),
+      );
+
+      ActionScheduler.enqueue(actionNamed("awaiting_action"));
+
+      ["tick_1", "tick_2", "tick_3"].forEach((name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin),
+      );
+
+      await clock.tickAsync(1000);
+      assert.deepStrictEqual(ran, []);
+
+      settle();
+      await clock.tickAsync(1000);
+
+      assert.deepStrictEqual(ran, [
+        "tick_1 on PageA",
+        "tick_2 on PageA",
+        "tick_3 on PageA",
+      ]);
+
+      sinon.assert.notCalled(warnStub);
+    });
+
     it("run in order in another document when they are from a process, with one warning when the user changes first", async () => {
       const historyId = await mountPage("PageA");
       const origin = PageUser.originOf(PageEpochs.registryEpoch);
