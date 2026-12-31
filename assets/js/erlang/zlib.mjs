@@ -219,6 +219,34 @@ const Erlang_Zlib = {
   // strategy does when it gets all the input in one call.
   // Start _deflate/2
   "_deflate/2": (bytes, level) => {
+    // The room _deflate_blocks/4 needs, the header and the checksum.
+    const output = new Uint8Array(bytes.length * 1.001 + 32);
+    const view = new DataView(output.buffer);
+
+    // The header: deflate with a 32 KB window, then the class of the level and the check bits.
+    view.setUint16(
+      0,
+      level === 1 ? 0x7801 : level < 6 ? 0x785e : level === 6 ? 0x789c : 0x78da,
+    );
+
+    const end = Erlang_Zlib["_deflate_blocks/4"](bytes, level, output, 2);
+    view.setUint32(end, Erlang_Zlib["_adler32/2"](bytes, 1));
+
+    return output.subarray(0, end + 4);
+  },
+  // End _deflate/2
+  // Deps: [:zlib._adler32/2, :zlib._deflate_blocks/4]
+
+  // Compresses the bytes at a level from 1 to 9 into the blocks of a deflate stream, without a header
+  // or checksum. Writes them into the output from the offset on, and returns the offset after them.
+  //
+  // The output must have room for bytes.length * 1.001 + 14 more bytes, which isn't checked. That's
+  // always enough: a block that can be stored takes at most 5 bytes more than its input, and all
+  // blocks but the last hold 16,383 literals or matches. A block can't be stored when zlib dropped
+  // a part of its input. Its input is then over 32,506 bytes in at most 16,383 literals or matches,
+  // so it always gets smaller.
+  // Start _deflate_blocks/4
+  "_deflate_blocks/4": (bytes, level, output, offset) => {
     const MIN_MATCH = 3;
     const MAX_MATCH = 258;
 
@@ -267,7 +295,7 @@ const Erlang_Zlib = {
     const lengths = new Uint8Array(MAX_BLOCK_ITEMS);
     let itemCount = 0;
 
-    const writer = Erlang_Zlib["_deflate_writer/0"]();
+    const writer = Erlang_Zlib["_deflate_writer/2"](output, offset);
 
     let position = 0;
     let blockStart = 0;
@@ -460,13 +488,6 @@ const Erlang_Zlib = {
       if (hasPendingByte) addLiteral(bytes[position - 1]);
     };
 
-    // The header: deflate with a 32 KB window, then the class of the level and the check bits.
-    writer.writeBits(0x78, 8);
-    writer.writeBits(
-      level === 1 ? 0x01 : level < 6 ? 0x5e : level === 6 ? 0x9c : 0xda,
-      8,
-    );
-
     if (level < 4) {
       deflateFast();
     } else {
@@ -475,25 +496,18 @@ const Erlang_Zlib = {
 
     writeBlock(true);
 
-    const checksum = Erlang_Zlib["_adler32/2"](bytes, 1);
-
-    for (const shift of [24, 16, 8, 0]) {
-      writer.writeBits((checksum >>> shift) & 255, 8);
-    }
-
-    return writer.getBytes();
+    return writer.getOffset();
   },
-  // End _deflate/2
-  // Deps: [:zlib._adler32/2, :zlib._deflate_writer/0]
+  // End _deflate_blocks/4
+  // Deps: [:zlib._deflate_writer/2]
 
-  // Creates the part of _deflate/2 that encodes blocks and holds the output. Returns an object with
-  // these functions:
-  // - writeBits(value, count): writes up to 16 bits, the lowest one first
+  // Creates the part of _deflate_blocks/4 that encodes blocks and writes them into the output, from
+  // the offset on. Returns an object with these functions:
   // - writeBlock(distances, lengths, input, isLast): writes a block in the shortest of the three
   //   encodings. The input is the bytes of the block, or null when it can't be stored
-  // - getBytes(): returns the whole bytes written so far
-  // Start _deflate_writer/0
-  "_deflate_writer/0": () => {
+  // - getOffset(): returns the offset after the whole bytes written so far
+  // Start _deflate_writer/2
+  "_deflate_writer/2": (output, offset) => {
     const END_OF_BLOCK = 256;
 
     const LITERAL_SYMBOL_COUNT = 286;
@@ -506,31 +520,17 @@ const Erlang_Zlib = {
       16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
     ];
 
-    let output = new Uint8Array(1024);
-    let outputSize = 0;
-
     // The bits not written to the output yet, the first one lowest. Fewer than 8 between writes.
     let bitBuffer = 0;
     let bitCount = 0;
 
-    const reserve = (size) => {
-      if (outputSize + size <= output.length) return;
-
-      const newOutput = new Uint8Array(
-        Math.max(output.length * 2, outputSize + size),
-      );
-
-      newOutput.set(output);
-      output = newOutput;
-    };
-
+    // Writes up to 16 bits, the lowest one first.
     const writeBits = (value, count) => {
       bitBuffer |= value << bitCount;
       bitCount += count;
 
       while (bitCount >= 8) {
-        if (outputSize === output.length) reserve(1);
-        output[outputSize++] = bitBuffer & 255;
+        output[offset++] = bitBuffer;
         bitBuffer >>>= 8;
         bitCount -= 8;
       }
@@ -794,9 +794,8 @@ const Erlang_Zlib = {
         writeBits(input.length, 16);
         writeBits(input.length ^ 0xffff, 16);
 
-        reserve(input.length);
-        output.set(input, outputSize);
-        outputSize += input.length;
+        output.set(input, offset);
+        offset += input.length;
       } else if (fixedSize <= dynamicSize) {
         writeBits(1, 2);
         writeItems(distances, lengths, fixedLiteralCode, fixedDistanceCode);
@@ -821,9 +820,9 @@ const Erlang_Zlib = {
       if (isLast) alignToByte();
     };
 
-    return {writeBits, writeBlock, getBytes: () => output.slice(0, outputSize)};
+    return {writeBlock, getOffset: () => offset};
   },
-  // End _deflate_writer/0
+  // End _deflate_writer/2
   // Deps: [:zlib._huffman_code_lengths/2]
 
   // Returns the code length of each symbol in the Huffman code for the given symbol frequencies, with

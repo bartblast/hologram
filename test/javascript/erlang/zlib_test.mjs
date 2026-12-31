@@ -27,6 +27,7 @@ defineRuntimeGlobals();
 describe("Erlang_Zlib", () => {
   const adler32 = Erlang_Zlib["_adler32/2"];
   const deflate = Erlang_Zlib["_deflate/2"];
+  const deflateBlocks = Erlang_Zlib["_deflate_blocks/4"];
   const huffmanCodeLengths = Erlang_Zlib["_huffman_code_lengths/2"];
   const inflate = Erlang_Zlib["_inflate/2"];
   const inflateBlocks = Erlang_Zlib["_inflate_blocks/5"];
@@ -421,6 +422,110 @@ describe("Erlang_Zlib", () => {
         deflate(buffer.subarray(5, 5 + bytes.length), 6),
         deflate(bytes, 6),
       );
+    });
+  });
+
+  describe("_deflate_blocks/4", () => {
+    const levels = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+    // Stored, fixed and dynamic blocks
+    const inputs = [
+      randomBytes(5_000),
+      textBytes("hello hello hello"),
+      randomBytes(5_000).map((byte) => byte & 63),
+    ];
+
+    // Compresses the bytes into an output with only the room the function asks for.
+    const deflateTight = (bytes, level) => {
+      const output = new Uint8Array(bytes.length * 1.001 + 14);
+      const end = deflateBlocks(bytes, level, output, 0);
+
+      // Writes after the end of a typed array are ignored, so they show only in the offset.
+      assert.isAtMost(end, output.length);
+
+      return output.subarray(0, end);
+    };
+
+    const assertInflates = (stream, bytes) =>
+      assert.equal(Buffer.compare(nodeZlib.inflateRawSync(stream), bytes), 0);
+
+    // Matches of 258 bytes from far back, with 40 random bytes between them, so a block takes more
+    // input than zlib keeps.
+    const farMatchesBytes = (size) => {
+      const random = randomBytes(size);
+      const bytes = random.slice();
+
+      for (let i = 30_000; i + 298 <= size; i += 298) {
+        bytes.copyWithin(i, i - 29_800, i - 29_800 + 258);
+      }
+
+      return bytes;
+    };
+
+    it("writes from the offset on, returns the offset after the blocks, and leaves the other bytes", () => {
+      for (const bytes of inputs) {
+        const blocks = deflateTight(bytes, 6);
+        const output = new Uint8Array(bytes.length + 100).fill(7);
+        const end = deflateBlocks(bytes, 6, output, 3);
+
+        assert.equal(end, 3 + blocks.length);
+
+        const expected = new Uint8Array(output.length).fill(7);
+        expected.set(blocks, 3);
+
+        assert.equal(Buffer.compare(output, expected), 0);
+      }
+    });
+
+    it("gives the stream inside the one of _deflate/2", () => {
+      for (const bytes of inputs) {
+        for (const level of [1, 6, 9]) {
+          assert.deepStrictEqual(
+            deflateTight(bytes, level),
+            deflate(bytes, level).subarray(2, -4),
+          );
+        }
+      }
+    });
+
+    it("fits in the promised room if the data doesn't compress", () => {
+      for (const size of [0, 1, 16_383, 16_384, 200_000]) {
+        const bytes = randomBytes(size);
+
+        for (const level of levels) {
+          assertInflates(deflateTight(bytes, level), bytes);
+        }
+      }
+    });
+
+    it("fits in the promised room if there are blocks that can't be stored", () => {
+      const bytes = farMatchesBytes(400_000);
+      const createWriter = Erlang_Zlib["_deflate_writer/2"];
+      let unstorableCount = 0;
+
+      Erlang_Zlib["_deflate_writer/2"] = (...args) => {
+        const writer = createWriter(...args);
+
+        return {
+          ...writer,
+          writeBlock: (distances, lengths, input, isLast) => {
+            if (input === null) unstorableCount++;
+            writer.writeBlock(distances, lengths, input, isLast);
+          },
+        };
+      };
+
+      try {
+        for (const level of levels) {
+          unstorableCount = 0;
+          const stream = deflateTight(bytes, level);
+
+          assert.isAbove(unstorableCount, 0, `level ${level}`);
+          assertInflates(stream, bytes);
+        }
+      } finally {
+        Erlang_Zlib["_deflate_writer/2"] = createWriter;
+      }
     });
   });
 
