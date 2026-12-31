@@ -4,7 +4,7 @@ defmodule Hologram.Conformance.Elixir.EnumTest do
   @failing [
     {"captures IO, which reads the group leader with process_info/2, and the client can't " <>
        "do that yet (#2312)", [:"test take/2 with side effects"]},
-    {"needs a temporary directory, and the client has no files yet (#1532)",
+    {"writes a file (#3180) and opens it (#3184), which the client can't do yet",
      [:"test take/2 does not consume next without a need"]}
   ]
 

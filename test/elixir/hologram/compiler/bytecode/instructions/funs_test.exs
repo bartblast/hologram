@@ -127,6 +127,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
              ]
     end
 
+    test "make_fun3 of a hand port that waits for a promise gives the lambda an entry block" do
+      body = [{:make_fun3, {:m, :port, 1}, 0, 7, {:x, 0}, {:list, []}}, :return]
+
+      js =
+        :m
+        |> beam_file([function(:f, 1, 2, body), function(:port, 1, 4, [:return])])
+        |> Bytecode.compile(@families,
+          skip: MapSet.new([{:port, 1}]),
+          waiting_ports: MapSet.new([{:m, :port, 1}])
+        )
+
+      assert registrations(js) == [
+               ~s/const l0 = Interpreter.defineCompiledLambda(m, "port", 1, 0, 7, / <>
+                 ~s/Object.assign((...args) => Erlang_M["port\/1"](...args), / <>
+                 ~s/{entry: () => Erlang_M["port\/1"].entry}));/
+             ]
+    end
+
     test "make_fun3 registers its lambda, with the env counted in the arity" do
       body = [{:make_fun3, {:m, :g, 3}, 2, 456, {:x, 0}, {:list, [{:x, 0}]}}, :return]
       js = compile(body)

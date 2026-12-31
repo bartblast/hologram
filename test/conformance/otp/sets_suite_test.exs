@@ -8,7 +8,7 @@ defmodule Hologram.Conformance.OTP.SetsSuiteTest do
       # margin on CI.
       case_timeout: 30_000,
       failing: [
-        {"read the modules' docs from their BEAM files, which the client can't do yet (#1532), " <>
+        {"open the modules' BEAM files to read their docs, which the client can't do yet (#3184), " <>
            "and past that need the files, which the browser doesn't have",
          [:doctests_gb_sets, :doctests_ordsets, :doctests_sets]}
       ]

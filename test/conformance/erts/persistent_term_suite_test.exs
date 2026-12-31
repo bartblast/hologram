@@ -39,7 +39,7 @@ defmodule Hologram.Conformance.ERTS.PersistentTermSuiteTest do
            :non_message_signal,
            :whole_message
          ]},
-        {"writes a file, which the client can't do yet (#1532), and past that starts another " <>
+        {"writes a file, which the client can't do yet (#3180), and past that starts another " <>
            "node, which it can't do", [:init_restart]}
       ],
       not_run: [

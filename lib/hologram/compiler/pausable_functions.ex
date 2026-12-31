@@ -16,7 +16,9 @@ defmodule Hologram.Compiler.PausableFunctions do
 
     1. one of the hand ports listed as calling callbacks (see
        `Hologram.Compiler.CallGraph.pausable_ported_erlang_mfas/0`), since a callback can pause,
-    2. a function of an Elixir-named module: it's hand-ported, one the compiler can't compile, or
+    2. one of the hand ports that wait for a promise (see
+       `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`),
+    3. a function of an Elixir-named module: it's hand-ported, one the compiler can't compile, or
        missing, and a hand-ported one can call callbacks.
   """
 
@@ -29,17 +31,20 @@ defmodule Hologram.Compiler.PausableFunctions do
   `Hologram.Compiler.CompiledErlang.info/3`).
 
   The functions of the given async set are left out: each has one version, which waits for what it
-  calls. They still count as functions that can pause for their callers.
+  calls. They still count as functions that can pause for their callers. So do the given hand ports
+  that wait for a promise (by default the ones of
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`), which aren't compiled, so they aren't in the
+  result either.
   """
-  @spec list(PLT.t(), MapSet.t(mfa)) :: MapSet.t(mfa)
-  def list(erlang_info_plt, async_mfas) do
+  @spec list(PLT.t(), MapSet.t(mfa), [mfa]) :: MapSet.t(mfa)
+  def list(erlang_info_plt, async_mfas, waiting_ports \\ CallGraph.waiting_ported_mfas()) do
     compiled =
       for {module, info} <- PLT.get_all(erlang_info_plt),
           {{name, arity}, targets} <- info.pause_targets,
           into: %{},
           do: {{module, name, arity}, targets}
 
-    plain = plain_mfas(compiled)
+    plain = plain_mfas(compiled, waiting_ports)
 
     for {mfa, _targets} <- compiled,
         not is_map_key(plain, mfa),
@@ -51,14 +56,14 @@ defmodule Hologram.Compiler.PausableFunctions do
   # The plain functions, as the keys of a map. The set starts with the functions that call no
   # compiled one and grows by each function whose callees are all in it, so a function that can
   # pause, a function of a cycle and their callers never get in.
-  defp plain_mfas(compiled) do
-    callback_ports = MapSet.new(CallGraph.pausable_ported_erlang_mfas())
+  defp plain_mfas(compiled, waiting_ports) do
+    pausing_ports = MapSet.new(CallGraph.pausable_ported_erlang_mfas() ++ waiting_ports)
 
     # The compiled functions each function that may be plain calls.
     callees =
       for {mfa, targets} when targets != :pauses <- compiled,
           {compiled_targets, others} = Enum.split_with(targets, &is_map_key(compiled, &1)),
-          Enum.all?(others, &plain_uncompiled?(&1, callback_ports)),
+          Enum.all?(others, &plain_uncompiled?(&1, pausing_ports)),
           into: %{},
           do: {mfa, compiled_targets}
 
@@ -92,6 +97,6 @@ defmodule Hologram.Compiler.PausableFunctions do
     grow(ready, new_pending, callers, Map.put(plain, mfa, true))
   end
 
-  defp plain_uncompiled?({module, _name, _arity} = mfa, callback_ports),
-    do: not Reflection.alias?(module) and not MapSet.member?(callback_ports, mfa)
+  defp plain_uncompiled?({module, _name, _arity} = mfa, pausing_ports),
+    do: not Reflection.alias?(module) and not MapSet.member?(pausing_ports, mfa)
 end

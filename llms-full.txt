@@ -2016,9 +2016,28 @@ The browser shows the drag data only when the drag starts and when it drops, so 
 
 ###### Dropped Files
 
-Files and folders dropped from the desktop reach `$drop` as `%Hologram.File{path: path}` structs. Each path is under `/$hologram/drops/<id>/` and ends with the original name, so `Path.basename(file.path)` gives the name and `MIME.from_path(file.path)` the type. A dropped folder is one struct, named like a file. Reading the files with Elixir's `File` functions is coming soon.
+Files and folders dropped from the desktop reach `$drop` as `%Hologram.File{path: path}` structs. Each path is under `/$hologram/drops/<id>/` and ends with the original name, so `Path.basename(file.path)` gives the name and `MIME.from_path(file.path)` the type. A dropped folder is one struct, named like a file. The path is the struct's only field.
 
-A dropped file exists only in the browser tab it was dropped in, for as long as the page stays open, so a path kept in state doesn't survive a reload. Sending dropped files to the server in a command is coming soon.
+Read a dropped file in an action with Elixir's `File` functions:
+
+```elixir
+def action(:import_notes, params, component) do
+  notes =
+    params.event.data_transfer.files
+    |> Enum.filter(&File.regular?(&1.path))
+    |> Enum.map(&%{name: Path.basename(&1.path), text: File.read!(&1.path)})
+
+  put_state(component, :notes, notes)
+end
+```
+
+`File.ls/1` lists what's in a dropped folder, and `File.stat/1` gives a file's size. You can only read what was dropped, not change it. See Files in the Client Runtime reference for the functions that work and the code that can't call them.
+
+Hologram doesn't copy a dropped file. Each read gets it from the user's computer, so it returns what the file holds at that moment. When the original changes after the drop, `File.stat/1` can still give the size and time from the drop, as it does in Firefox. Browsers also differ on files the user has deleted since. Most reads then return `{:error, :enoent}`, but in Firefox an empty file still exists after it's deleted.
+
+A dropped file exists only in the browser tab it was dropped in, for as long as the page stays open, so a path kept in state doesn't survive a reload.
+
+Sending dropped files to the server in a command is coming soon. Until then, read the file in the action and send its content as a param. The size limits of commands apply (see Commands), and content that isn't valid UTF-8 text takes twice its size.
 
 ###### Drop Targets
 
@@ -9708,7 +9727,7 @@ Some code can't wait for a task. `Task.await/1` raises a `Hologram.MisuseError` 
 - Callbacks that JavaScript calls, like one you pass to `JS.call/3`. This isn't supported yet.
 - Callbacks you pass to a function that can't wait, like `DB.transaction/2`. Await the task before you call the function.
 
-The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places.
+The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places, and so does reading a file, with `File.read/1` for example.
 
 ##### Task Limits
 
@@ -10576,7 +10595,7 @@ Each Elixir and OTP pair has its own statuses and numbers, because the standard 
 
 The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it.
 
-Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
+Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like writing a file, it won't work even at a high percentage.
 
 ETS tables work in the browser. A table belongs to the process that created it, so one an action creates itself goes when the action ends. The Actions documentation shows how to keep one longer, in a process that stays alive. Such a table stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
@@ -10687,6 +10706,43 @@ To avoid this, write the regex so that it can match a text in only one way:
 
 Both match the same texts as the regex above, and reject the long sentence at once. Only the group's capture differs in the first one: in `hello world` it holds the last word with the space before it, and in `hello` it holds nothing.
 
+#### Files
+
+Elixir's `File` functions can read files in the browser. They work on a file system of the browser's own and never see the server's files. It has two folders:
+
+- `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them. The folder is empty for now, because the functions that write files don't work in the browser yet.
+- `/$hologram/drops` holds the files and folders the user dropped on the page. They're read-only, exist only in the tab they were dropped in, and are gone after a reload. See Dropped Files in the Events documentation.
+
+A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}`.
+
+```elixir
+def action(:load_notes, _params, component) do
+  case File.read("notes.txt") do
+    {:ok, text} -> put_state(component, :notes, text)
+    {:error, :enoent} -> put_state(component, :notes, "")
+  end
+end
+```
+
+The functions that work are `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1`, `File.cwd/0`, `File.cd/1`, `File.cd!/2`, `Path.wildcard/2`, and the `!` versions of those that have one. `File.read/1` loads the whole file into memory.
+
+The browser reads files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads a file. Read it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
+
+##### Differences From the Server
+
+- Each tab has its own working directory, even though the tabs share the files. It starts at `/$hologram/files` and goes back there after a full page load. `File.cd/1` checks that the folder exists, but nothing checks it again if another tab removes the folder later.
+- `File.stat/1` gives the time of the last change as the access, modification and change time. A folder has the size 0 and a time of January 1, 1970.
+- There are no links. `File.read_link/1` returns `{:error, :einval}` for every valid path, even when nothing is there. The server returns `{:error, :enoent}` for a missing path.
+- The browser gives access to `/$hologram/files` only over HTTPS or on `localhost`. On a page loaded over plain HTTP from any other host, reading there returns `{:error, :enotsup}`. Dropped files can still be read.
+
+##### What Doesn't Work Yet
+
+- Writing, creating, copying, renaming and deleting files and folders, like `File.write/2`, `File.mkdir/1` and `File.rm/1`
+- Opening files with `File.open/2`, and reading them in parts with `File.stream!/2`
+- Getting a URL for a file, for example to show a dropped picture in an `<img>`
+
+A call to one of the functions in this list stops the action with an error in the browser console, and `rescue` doesn't catch it. `File.stream!/2` itself still returns a stream, and the error comes when the stream is read.
+
 #### Time Zones
 
 In the browser, `DateTime` starts with a time zone database that only knows `Etc/UTC`, whatever database your app configures on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected.
@@ -10709,7 +10765,7 @@ The database stays set when the user navigates to another page of the app, and i
 
 The page's first render in the browser comes before the action, so a template can't count on the database yet. Convert in an action that runs after it, or pass the database to the call, as in `DateTime.shift_zone(datetime, "Europe/Warsaw", MyApp.TimeZoneDatabase)`. A call that gets the database this way doesn't need it set.
 
-The database has to be plain Elixir code that works in the browser. One that reads files or needs a process running on the server doesn't work there.
+The database has to be plain Elixir code that works in the browser. One that reads its data from files on the server, or needs a process running there, doesn't work.
 
 Name the module in browser code, like an action or a template. Hologram then puts it in the page's bundle with all its data, so a database with every zone compiled into its functions can make the page much larger. A module that only arrives from the server, for example in the state `init/3` sets, comes without its functions, and lookups with it raise an `UndefinedFunctionError`.
 

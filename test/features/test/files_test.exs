@@ -1,0 +1,442 @@
+defmodule HologramFeatureTests.FilesTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias Hologram.Assets.ChunkRegistry
+  alias Hologram.MisuseError
+  alias Hologram.Router.Helpers, as: RouterHelpers
+  alias HologramFeatureTests.Files.Page1
+  alias HologramFeatureTests.Files.Page2
+  alias HologramFeatureTests.Files.TemplatePage
+  alias HologramFeatureTests.Files.WildcardPage
+  alias Wallaby.Browser
+  alias Wallaby.HTTPClient
+
+  defp assert_result(session, expected) do
+    assert_text(session, css("#result"), inspect(expected))
+  end
+
+  defp click_with_path(session, label, path) do
+    session
+    |> fill_in(css("#path"), with: path)
+    |> click(button(label))
+  end
+
+  # Drops real files and folders on the drop zone, given by their paths on the disk. A DataTransfer
+  # built by a script has no folders, so this goes through the browser's DevTools.
+  defp drop(session, paths) do
+    %{"x" => x, "y" => y} =
+      script_result(session, """
+      const rect = document.querySelector("#zone").getBoundingClientRect();
+      return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+      """)
+
+    data = %{items: [], files: paths, dragOperationsMask: 1}
+
+    for type <- ["dragEnter", "dragOver", "drop"] do
+      {:ok, _response} =
+        HTTPClient.request(:post, session.session_url <> "/goog/cdp/execute", %{
+          cmd: "Input.dispatchDragEvent",
+          params: %{type: type, x: x, y: y, data: data}
+        })
+    end
+
+    assert_script_result(
+      session,
+      "return document.querySelector('#dropped').textContent.split('\\n').filter(Boolean).length;",
+      length(paths)
+    )
+  end
+
+  defp loads_file_system?(session) do
+    # Fails for a build without the script, instead of having every page pass.
+    [digest] = ChunkRegistry.lookup_type(:file_system)
+
+    script_result(session, """
+    return performance
+      .getEntriesByType("resource")
+      .some((entry) => new URL(entry.name).pathname === "#{RouterHelpers.chunk_bundle_path(digest)}");
+    """)
+  end
+
+  # Puts the files, given by their paths in the app's folder, in the browser's file system.
+  defp put_files(session, files) do
+    script_result(session, """
+    return (async () => {
+      const storage = await navigator.storage.getDirectory();
+
+      for (const [path, content] of Object.entries(#{Jason.encode!(files)})) {
+        const names = path.split("/");
+        const fileName = names.pop();
+        let directory = await storage.getDirectoryHandle("hologram_files", {create: true});
+
+        for (const name of names) {
+          directory = await directory.getDirectoryHandle(name, {create: true});
+        }
+
+        const file = await directory.getFileHandle(fileName, {create: true});
+        const writable = await file.createWritable();
+        await writable.write(content);
+        await writable.close();
+      }
+    })();
+    """)
+
+    session
+  end
+
+  defp write_file(folder_path, relative_path, content) do
+    path = Path.join(folder_path, relative_path)
+
+    path
+    |> Path.dirname()
+    |> File.mkdir_p!()
+
+    File.write!(path, content)
+  end
+
+  describe "files in the app's folder" do
+    feature "reading a file", %{session: session} do
+      session
+      |> visit(Page2)
+      |> put_files(%{"notes.txt" => "zażółć"})
+      |> click_with_path("Read file", "notes.txt")
+      |> assert_result({:ok, "zażółć"})
+      |> click_with_path("Read file", "missing.txt")
+      |> assert_result({:error, :enoent})
+      |> click_with_path("Read file", "/$hologram/files/notes.txt")
+      |> assert_result({:ok, "zażółć"})
+      |> click_with_path("Read file", "/notes.txt")
+      |> assert_result({:error, :enoent})
+    end
+
+    feature "reading files in a callback", %{session: session} do
+      session
+      |> visit(Page2)
+      |> put_files(%{"a.txt" => "aaa", "docs/b.txt" => "bbb"})
+      |> click_with_path("Read each", "a.txt,/$hologram/files/docs/b.txt,a.txt")
+      |> assert_result(["aaa", "bbb", "aaa"])
+    end
+
+    feature "rescuing the error of a missing file", %{session: session} do
+      message =
+        Exception.message(%File.Error{action: "read file", path: "missing.txt", reason: :enoent})
+
+      session
+      |> visit(Page2)
+      |> click_with_path("Rescue error", "missing.txt")
+      |> assert_result({:rescued, message})
+    end
+
+    feature "listing a folder", %{session: session} do
+      session
+      |> visit(Page2)
+      |> click_with_path("List folder", "/")
+      |> assert_result(["$hologram"])
+      |> click_with_path("List folder", "/$hologram")
+      |> assert_result(["drops", "files"])
+      |> click_with_path("List folder", ".")
+      |> assert_result([])
+      |> put_files(%{"docs/a.txt" => "aaa", "docs/b.txt" => "bbb", "notes.txt" => "note"})
+      |> click_with_path("List folder", "/$hologram/files")
+      |> assert_result(["docs", "notes.txt"])
+      |> click_with_path("List folder", "/")
+      |> assert_result(["$hologram"])
+      |> click_with_path("List folder", "docs")
+      |> assert_result(["a.txt", "b.txt"])
+      |> click_with_path("List folder", "notes.txt")
+      |> assert_result({:error, :enotdir})
+    end
+
+    feature "getting the info of a file and a folder", %{session: session} do
+      session =
+        session
+        |> visit(Page2)
+        |> put_files(%{"docs/a.txt" => "hello"})
+
+      modified_at =
+        script_result(session, """
+        return (async () => {
+          const storage = await navigator.storage.getDirectory();
+          const root = await storage.getDirectoryHandle("hologram_files");
+          const docs = await root.getDirectoryHandle("docs");
+          const file = await (await docs.getFileHandle("a.txt")).getFile();
+
+          return Math.floor(file.lastModified / 1000);
+        })();
+        """)
+
+      session
+      |> click_with_path("Get info", "docs/a.txt")
+      |> assert_result({:regular, 5, :read_write, modified_at})
+      |> click_with_path("Get info", "docs")
+      |> assert_result({:directory, 0, :read_write, 0})
+      |> click_with_path("Get info", "/$hologram")
+      |> assert_result({:directory, 0, :read, 0})
+      |> click_with_path("Get info", "missing.txt")
+      |> assert_result({:error, :enoent})
+    end
+
+    feature "checking what a path leads to", %{session: session} do
+      session
+      |> visit(Page2)
+      |> put_files(%{"docs/a.txt" => "aaa"})
+      |> click_with_path("Check types", "docs/a.txt")
+      |> assert_result({true, true, false})
+      |> click_with_path("Check types", "docs")
+      |> assert_result({true, false, true})
+      |> click_with_path("Check types", "missing.txt")
+      |> assert_result({false, false, false})
+    end
+
+    feature "finding files by a pattern", %{session: session} do
+      session
+      |> visit(WildcardPage)
+      |> put_files(%{"a.txt" => "aaa", "b.md" => "bbb", "docs/c.txt" => "ccc"})
+      |> click_with_path("Find visible", "*.txt")
+      |> assert_result(["a.txt"])
+      |> click_with_path("Find visible", "**/*.{md,txt}")
+      |> assert_result(["a.txt", "b.md", "docs/c.txt"])
+      |> click_with_path("Find visible", "/$hologram/files/*/c.txt")
+      |> assert_result(["/$hologram/files/docs/c.txt"])
+      |> click_with_path("Find visible", "*.png")
+      |> assert_result([])
+    end
+
+    feature "changing the working directory", %{session: session} do
+      session
+      |> visit(Page2)
+      |> put_files(%{"docs/a.txt" => "aaa"})
+      |> click_with_path("Change directory", "docs")
+      |> assert_result({"/$hologram/files", "/$hologram/files/docs", {:ok, "aaa"}})
+    end
+
+    feature "reading a file after a reload", %{session: session} do
+      session
+      |> visit(Page2)
+      |> put_files(%{"notes.txt" => "kept"})
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(Page2)
+      |> click_with_path("Read file", "notes.txt")
+      |> assert_result({:ok, "kept"})
+    end
+  end
+
+  describe "dropped files" do
+    @describetag :tmp_dir
+
+    feature "reading files", %{session: session, tmp_dir: tmp_dir} do
+      text_path = Path.join(tmp_dir, "notes.txt")
+      image_path = Path.join(tmp_dir, "dot.png")
+
+      File.write!(text_path, "zażółć")
+      File.write!(image_path, <<137, 80, 78, 71, 0, 255>>)
+
+      session
+      |> visit(Page2)
+      |> drop([text_path, image_path])
+      |> click(button("Read dropped"))
+      |> assert_result([
+        {"notes.txt", "text/plain", {:ok, "zażółć"}},
+        {"dot.png", "image/png", {:ok, <<137, 80, 78, 71, 0, 255>>}}
+      ])
+    end
+
+    feature "reading a file edited after the drop", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "notes.txt")
+      File.write!(path, "old")
+
+      session =
+        session
+        |> visit(Page2)
+        |> drop([path])
+        |> click(button("Read dropped"))
+        |> assert_result([{"notes.txt", "text/plain", {:ok, "old"}}])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      File.write!(path, "edited")
+
+      # The size is the one of the edited file in Chrome. Firefox keeps the one from the drop.
+      session
+      |> click(button("Read dropped"))
+      |> assert_result([{"notes.txt", "text/plain", {:ok, "edited"}}])
+      |> click_with_path("Get size", dropped_path)
+      |> assert_result({:ok, 6})
+    end
+
+    feature "a file deleted after the drop isn't there", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "notes.txt")
+      File.write!(path, "note")
+
+      session =
+        session
+        |> visit(Page2)
+        |> drop([path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Check types", dropped_path)
+      |> assert_result({true, true, false})
+
+      File.rm!(path)
+
+      session
+      |> click_with_path("Check types", dropped_path)
+      |> assert_result({false, false, false})
+      |> click_with_path("Read file", dropped_path)
+      |> assert_result({:error, :enoent})
+    end
+
+    feature "walking a folder", %{session: session, tmp_dir: tmp_dir} do
+      folder_path = Path.join(tmp_dir, "album")
+
+      write_file(folder_path, "cover.txt", "cover")
+      write_file(folder_path, "nested/song.txt", "song")
+
+      folder_path
+      |> Path.join("nested/empty")
+      |> File.mkdir!()
+
+      session
+      |> visit(Page2)
+      |> drop([folder_path])
+      |> click(button("Walk dropped"))
+      |> assert_result([
+        {"cover.txt", "cover"},
+        {"nested", :folder},
+        {"nested/empty", :folder},
+        {"nested/song.txt", "song"}
+      ])
+    end
+
+    feature "finding files by a pattern", %{session: session, tmp_dir: tmp_dir} do
+      folder_path = Path.join(tmp_dir, "album")
+
+      write_file(folder_path, ".hidden.txt", "hidden")
+      write_file(folder_path, "cover.txt", "cover")
+      write_file(folder_path, "nested/.draft.txt", "draft")
+      write_file(folder_path, "nested/song.txt", "song")
+      write_file(folder_path, "nested/photo.png", "photo")
+
+      session =
+        session
+        |> visit(WildcardPage)
+        |> drop([folder_path])
+
+      # The page's only file calls are the ones of Path.wildcard/2.
+      assert loads_file_system?(session)
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Find visible", dropped_path <> "/*")
+      |> assert_result([dropped_path <> "/cover.txt", dropped_path <> "/nested"])
+      |> click_with_path("Find all", dropped_path <> "/*")
+      |> assert_result([
+        dropped_path <> "/.hidden.txt",
+        dropped_path <> "/cover.txt",
+        dropped_path <> "/nested"
+      ])
+      |> click_with_path("Find visible", dropped_path <> "/**/*.txt")
+      |> assert_result([dropped_path <> "/cover.txt", dropped_path <> "/nested/song.txt"])
+      |> click_with_path("Find all", dropped_path <> "/**/*.txt")
+      |> assert_result([
+        dropped_path <> "/.hidden.txt",
+        dropped_path <> "/cover.txt",
+        dropped_path <> "/nested/.draft.txt",
+        dropped_path <> "/nested/song.txt"
+      ])
+    end
+
+    # Making a link on Windows takes a permission that most users don't have.
+    @tag :skip_on_windows
+    feature "links in a folder aren't there", %{session: session, tmp_dir: tmp_dir} do
+      folder_path = Path.join(tmp_dir, "album")
+      outside_path = Path.join(tmp_dir, "outside.txt")
+
+      write_file(folder_path, "real/a.txt", "aaa")
+      File.write!(outside_path, "outside")
+      File.ln_s!(outside_path, Path.join(folder_path, "file_link"))
+
+      folder_path
+      |> Path.join("real")
+      |> File.ln_s!(Path.join(folder_path, "folder_link"))
+
+      session =
+        session
+        |> visit(Page2)
+        |> drop([folder_path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("List folder", dropped_path)
+      |> assert_result(["real"])
+      |> click_with_path("Read file", dropped_path <> "/file_link")
+      |> assert_result({:error, :enoent})
+      |> click_with_path("Read file", dropped_path <> "/real/a.txt")
+      |> assert_result({:ok, "aaa"})
+      |> click_with_path("List folder", dropped_path <> "/folder_link")
+      |> assert_result({:error, :enoent})
+    end
+
+    feature "a drop is gone after a reload", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "notes.txt")
+      File.write!(path, "note")
+
+      session =
+        session
+        |> visit(Page2)
+        |> drop([path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Read file", dropped_path)
+      |> assert_result({:ok, "note"})
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(Page2)
+      |> click_with_path("Read file", dropped_path)
+      |> assert_result({:error, :enoent})
+      |> click_with_path("List folder", "/$hologram/drops")
+      |> assert_result([])
+    end
+  end
+
+  feature "reading a file in a template", %{session: session} do
+    message =
+      "can't wait for :file.read_file/2 in the template of #{inspect(TemplatePage)}, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
+
+    assert_client_error session, MisuseError, message, fn ->
+      session
+      |> visit(TemplatePage)
+      |> click(button("Read in template"))
+    end
+  end
+
+  feature "reading a file after a client-side navigation from a page that reads none", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(Page1)
+      |> mark_document()
+      |> put_files(%{"notes.txt" => "note"})
+
+    refute loads_file_system?(session)
+
+    session
+    |> click(link("Page 2 link"))
+    |> assert_page(Page2)
+    |> assert_script_result("return globalThis.__hologramMarkedDocument;", true)
+    |> click_with_path("Read file", "notes.txt")
+    |> assert_result({:ok, "note"})
+
+    assert loads_file_system?(session)
+  end
+end

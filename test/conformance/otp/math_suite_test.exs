@@ -6,7 +6,7 @@ defmodule Hologram.Conformance.OTP.MathSuiteTest do
       # error_info calls the functions of math by a module name known only at run time.
       called: [:math],
       failing: [
-        {"reads the module's docs from its BEAM file, which the client can't do yet (#1532), " <>
+        {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
            "and past that needs the file, which the browser doesn't have", [:doctests]}
       ]
     )

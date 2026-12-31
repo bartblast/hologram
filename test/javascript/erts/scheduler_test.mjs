@@ -99,6 +99,18 @@ function buildCatcher() {
   return catcher;
 }
 
+// Returns a promise with the functions that settle it.
+function buildDeferred() {
+  const deferred = {};
+
+  deferred.promise = new Promise((resolve, reject) => {
+    deferred.resolve = resolve;
+    deferred.reject = reject;
+  });
+
+  return deferred;
+}
+
 // Returns a block that throws the given error.
 function buildThrower(error) {
   return () => {
@@ -142,6 +154,15 @@ function receiver(predicate, seen = []) {
   }
 
   return loop;
+}
+
+// Spawns a process that runs the block, and runs it until it waits.
+function spawnWaiting(entry, args = []) {
+  const process = Scheduler.spawn(entry, args);
+  Scheduler.run();
+  assert.strictEqual(process.status, "waiting");
+
+  return process;
 }
 
 // Calls the function, which has to raise that it can't do the action where it can't wait.
@@ -453,6 +474,101 @@ describe("Scheduler", () => {
 
     assert.strictEqual(state.x, x);
     assert.strictEqual(x.length, 0);
+  });
+
+  describe("portEntry()", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+
+    const error = new HologramBoxedError(Type.atom("my_reason"));
+
+    const buildEntry = (port, arity) =>
+      Scheduler.portEntry("my_module", "my_port", arity, port);
+
+    it("calls the port with as many registers as its arity and returns the promise's term", async () => {
+      const port = sinon.spy(async (left, right) => Type.tuple([right, left]));
+
+      const process = spawnWaiting(buildEntry(port, 2), [a, b, "x2"]);
+      await nextMacrotask();
+
+      sinon.assert.calledOnceWithExactly(port, a, b);
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.tuple([b, a]));
+    });
+
+    it("throws the error of a rejected promise to the caller", async () => {
+      const entry = buildEntry(() => Promise.reject(error), 0);
+      const process = spawnWaiting(buildCaller(entry, buildCatcher()));
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("throws an error the port throws before it returns a promise to the caller", () => {
+      const port = () => {
+        throw error;
+      };
+
+      const process = Scheduler.spawn(
+        buildCaller(buildEntry(port, 0), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("lets two processes wait at once", async () => {
+      const deferreds = [buildDeferred(), buildDeferred()];
+      const entry = buildEntry((index) => deferreds[index].promise, 1);
+
+      const first = spawnWaiting(entry, [0]);
+      const second = spawnWaiting(entry, [1]);
+
+      deferreds[1].resolve(b);
+      await nextMacrotask();
+
+      assert.strictEqual(first.status, "waiting");
+      assert.strictEqual(second.result, b);
+
+      deferreds[0].resolve(a);
+      await nextMacrotask();
+
+      assert.strictEqual(first.result, a);
+    });
+
+    it("throws in the root process before it calls the port", () => {
+      const port = sinon.spy();
+
+      assertCantWait(
+        () => Scheduler.callEntry(buildEntry(port, 0), []),
+        "wait for :my_module.my_port/0",
+      );
+
+      sinon.assert.notCalled(port);
+    });
+
+    it("throws in a call from JS before it calls the port", () => {
+      const port = sinon.spy();
+
+      const process = Scheduler.spawn((stack) => {
+        assertCantWait(
+          () => Scheduler.callEntry(buildEntry(port, 0), []),
+          "wait for :my_module.my_port/0",
+        );
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      sinon.assert.notCalled(port);
+    });
   });
 
   describe("processes", () => {
@@ -4325,27 +4441,6 @@ describe("Scheduler", () => {
       return (stack) => Scheduler.awaitPromise(promise, stack.pop());
     }
 
-    // Returns a promise with the functions that settle it.
-    function buildDeferred() {
-      const deferred = {};
-
-      deferred.promise = new Promise((resolve, reject) => {
-        deferred.resolve = resolve;
-        deferred.reject = reject;
-      });
-
-      return deferred;
-    }
-
-    // Spawns a process that runs the block, and runs it until it waits.
-    function spawnWaiting(entry) {
-      const process = Scheduler.spawn(entry, []);
-      Scheduler.run();
-      assert.strictEqual(process.status, "waiting");
-
-      return process;
-    }
-
     it("goes on at the given block with the boxed value", async () => {
       const {promise, resolve} = buildDeferred();
       const process = spawnWaiting(() =>
@@ -4893,6 +4988,44 @@ describe("Scheduler", () => {
 
       assert.isNull(process.error);
       assert.strictEqual(process.status, "done");
+    });
+  });
+
+  describe("awaitTerm()", () => {
+    it("goes on at the given block with the term as it is", async () => {
+      const term = Type.tuple([Type.integer(1)]);
+
+      const process = spawnWaiting((stack) =>
+        Scheduler.awaitTerm(Promise.resolve(term), stack.pop()),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, term);
+    });
+
+    it("throws the error of a rejected promise to the continuation that catches errors", async () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+
+      const process = spawnWaiting(
+        buildCaller(
+          (stack) => Scheduler.awaitTerm(Promise.reject(error), stack.pop()),
+          buildCatcher(),
+        ),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("throws in the root process", () => {
+      assertCantWait(
+        () => Scheduler.awaitTerm(Promise.resolve(Type.nil()), identity),
+        "wait for a promise",
+      );
     });
   });
 

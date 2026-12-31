@@ -21,7 +21,7 @@
 - [Pages](https://hologram.page/docs/pages): Route entry points, server-side rendering, routing and parameters, query parameters and defaults, showing data, ending the request from init/3, differences from regular components
 - [Layouts](https://hologram.page/docs/layouts): Root components that wrap page content, specifying layouts, layout templates
 - [Assets](https://hologram.page/docs/assets): Where static files live, asset_path/1 and file names with content hashes, linking stylesheets, images, fonts and media, absolute URLs, Tailwind, live reload of assets
-- [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, event targets, window and document events, keyboard key filters, debouncing, throttling, firing once, the native default, stopping propagation, event flow
+- [Events](https://hologram.page/docs/events): User interaction handling, event types, event data, binding syntax, dropped files, event targets, window and document events, keyboard key filters, debouncing, throttling, firing once, the native default, stopping propagation, event flow
 - [Actions](https://hologram.page/docs/actions): Client-side operations, state updates, action parameters and results, targets, delays, execution order, processes, running an action from a process, writing data, leaving the page before an action finishes
 - [Commands](https://hologram.page/docs/commands): Server-side operations, command parameters and results, reading and writing data, async execution, command targets, leaving the page before the reply, size limits
 - [Navigation](https://hologram.page/docs/navigation): Link component, params in the path and query string, programmatic navigation, History PushState transitions, focus after navigation
@@ -53,7 +53,7 @@
 
 ## Reference
 
-- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version, which functions run only on the server, loading modules, evaluating Elixir code, which atoms exist there, regexes that backtrack too much, time zones and the application environment in the browser, and how structs print
+- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version, which functions run only on the server, loading modules, evaluating Elixir code, which atoms exist there, regexes that backtrack too much, reading files, time zones and the application environment in the browser, and how structs print
 - [Features](https://hologram.page/reference/features): Feature implementation status and progress tracking
 - [Roadmap](https://hologram.page/docs/roadmap): Short-term, medium-term, and long-term development goals
 - [Contributing](https://hologram.page/reference/contributing): How to contribute, why contributions go through issues rather than pull requests, where security vulnerabilities go instead

@@ -283,6 +283,8 @@ defmodule Hologram.Compiler.CallGraph do
   # version. Kernel's macros, and the code they return, need the listed functions.
   # elixir_expand:expand_remote/8 calls the function of elixir_rewrite named like the
   # context the code is in.
+  # Path.wildcard/2 gives Path.Wildcard to :filelib.wildcard/2 as a value, and the functions of :filelib
+  # call it. The edges start at Path.wildcard/2, so other callers of :filelib don't get them.
   @dynamic_dispatch_edges [
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
@@ -342,6 +344,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{NaiveDateTime, :to_gregorian_seconds, 1}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{NaiveDateTime, :to_iso_days, 1}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{NaiveDateTime, :to_string, 1}, {Calendar.ISO, :naive_datetime_to_string, 7}},
+    {{Path, :wildcard, 2}, {Path.Wildcard, :list_dir, 1}},
+    {{Path, :wildcard, 2}, {Path.Wildcard, :read_file_info, 1}},
+    {{Path, :wildcard, 2}, {Path.Wildcard, :read_link_info, 1}},
     {{String.Chars.Date, :to_string, 1}, {Calendar.ISO, :date_to_string, 3}},
     {{String.Chars.DateTime, :to_string, 1}, {Calendar.ISO, :datetime_to_string, 11}},
     {{String.Chars.NaiveDateTime, :to_string, 1}, {Calendar.ISO, :naive_datetime_to_string, 7}},
@@ -967,11 +972,29 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
     {{:file, :_join_line, 2}, {:file, :_text_to_chars, 1}},
     {{:file, :_join_line, 2}, {:file, :_write_term, 1}},
+    {{:file, :_path_text, 1}, {:file, :_name_chars, 1}},
+    {{:file, :_read_info, 3}, {:erlang, :posixtime_to_universaltime, 1}},
+    {{:file, :_read_info, 3}, {:erlang, :universaltime_to_localtime, 1}},
+    {{:file, :_read_info, 3}, {:file, :_path_text, 1}},
+    {{:file, :_read_info, 3}, {:file, :_with_path, 2}},
+    {{:file, :_read_info, 3}, {:lists, :member, 2}},
+    {{:file, :_with_path, 2}, {:file, :_path_text, 1}},
+    {{:file, :altname, 1}, {:file, :_path_text, 1}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
     {{:file, :format_error, 1}, {:file, :_join_line, 2}},
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
-    {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
-    {{:file, :read_link, 1}, {:file, :_is_path, 1}},
+    {{:file, :get_cwd, 1}, {:file, :_name_chars, 1}},
+    {{:file, :list_dir, 1}, {:file, :_with_path, 2}},
+    {{:file, :list_dir_all, 1}, {:file, :_with_path, 2}},
+    {{:file, :read_file, 1}, {:file, :_with_path, 2}},
+    {{:file, :read_file, 2}, {:file, :_with_path, 2}},
+    {{:file, :read_file_info, 1}, {:file, :_read_info, 3}},
+    {{:file, :read_file_info, 2}, {:file, :_read_info, 3}},
+    {{:file, :read_link, 1}, {:file, :_path_text, 1}},
+    {{:file, :read_link_all, 1}, {:file, :read_link, 1}},
+    {{:file, :read_link_info, 1}, {:file, :_read_info, 3}},
+    {{:file, :read_link_info, 2}, {:file, :_read_info, 3}},
+    {{:file, :set_cwd, 1}, {:file, :_with_path, 2}},
     {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:logger, :log, 3}},
@@ -1118,6 +1141,29 @@ defmodule Hologram.Compiler.CallGraph do
                               module <- [@option_module, @option_by_name_module],
                               into: %{},
                               do: {{module, rule, 0}, mfa}
+
+  # The ported functions that use the class for the client's files (see file_system.mjs), directly
+  # or through a helper. A page or a chunk that holds one loads the script with the class (see
+  # Hologram.Compiler.put_file_system_chunk/1).
+  @file_system_mfas [
+    {:file, :list_dir, 1},
+    {:file, :list_dir_all, 1},
+    {:file, :read_file, 1},
+    {:file, :read_file, 2},
+    {:file, :read_file_info, 1},
+    {:file, :read_file_info, 2},
+    {:file, :read_link_info, 1},
+    {:file, :read_link_info, 2},
+    {:file, :set_cwd, 1}
+  ]
+
+  # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
+  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). A port here
+  # that calls no callback has no edge to @callback_call_vertex, and none has an async version: in
+  # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
+  # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
+  # has to call it itself.
+  @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
@@ -1272,6 +1318,7 @@ defmodule Hologram.Compiler.CallGraph do
   # calls only for some args is in @ported_option_edges instead.
   @manually_ported_elixir_mfa_edges [
     {{IO, :inspect, 3}, {:io, :put_chars, 2}},
+    {{IO, :warn, 2}, {String, :to_charlist, 1}},
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
 
@@ -2086,7 +2133,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the edges for the calls of standard library functions on a module they read from data, like
-  a struct's calendar, or are given, which no static analysis can discover.
+  a struct's calendar, or are given, which no static analysis can discover. An edge can also start at
+  the function that gives the module, like `Path.wildcard/2`.
   """
   @spec dynamic_dispatch_edges :: [{mfa, mfa}]
   def dynamic_dispatch_edges, do: @dynamic_dispatch_edges
@@ -2123,6 +2171,12 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec erlang_mfa_edges :: [{mfa, mfa}]
   def erlang_mfa_edges, do: @erlang_mfa_edges
+
+  @doc """
+  Returns the list of the ported MFAs that use the class for the client's files.
+  """
+  @spec file_system_mfas :: [mfa]
+  def file_system_mfas, do: @file_system_mfas
 
   @doc """
   Returns the vertex between two functions that stands for a call only some option values need (see
@@ -3902,6 +3956,14 @@ defmodule Hologram.Compiler.CallGraph do
   def vertices(%{pid: pid}) do
     read_graph(pid, &Digraph.vertices/1)
   end
+
+  @doc """
+  Returns the list of ported MFAs, Erlang and Elixir ones, that wait for a promise. Each is a JS
+  function that returns a promise of a term (see `Interpreter.defineWaitingPort()`), and only code
+  that runs as a process can call it.
+  """
+  @spec waiting_ported_mfas :: [mfa]
+  def waiting_ported_mfas, do: @waiting_ported_mfas
 
   @doc """
   Runs the function with a reader of the call graph's current graph, shared with every process

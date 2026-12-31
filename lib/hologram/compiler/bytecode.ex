@@ -79,7 +79,10 @@ defmodule Hologram.Compiler.Bytecode do
   `$.formatFileError`. And so does a call to `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`,
   which waits when the text goes to an output process of the app's own or the app's `String.Chars` code
   for the label or the message waits, and the last one also when its message function waits: it enters
-  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to any other
+  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`.
+  A call to a hand port that waits for a promise (see
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
+  set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
   function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
@@ -255,6 +258,10 @@ defmodule Hologram.Compiler.Bytecode do
       `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
       the function and its caller. One that the module itself defines must be in `:skip` too, or
       the module's own calls run its compiled version.
+    * `:waiting_ports` - the hand ports that wait for a promise (default: the ones of
+      `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`). A pausable function enters one as a block
+      of the scheduler loop. One that the module itself defines must be in `:skip` too, like any
+      hand port.
     * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
       the output holds no source file or line, and no statement that sets a frame's location.
 
@@ -272,6 +279,7 @@ defmodule Hologram.Compiler.Bytecode do
           pausable_mfas: MapSet.t(mfa),
           drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
+          waiting_ports: MapSet.t(mfa),
           stacktraces?: boolean
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
@@ -388,7 +396,8 @@ defmodule Hologram.Compiler.Bytecode do
         Keyword.get(opts, :async_mfas, MapSet.new()),
         Keyword.get(opts, :copy_mfas, MapSet.new()),
         Keyword.get(opts, :pausable_mfas, MapSet.new()),
-        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas()))
+        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas())),
+        Keyword.get(opts, :waiting_ports, MapSet.new(CallGraph.waiting_ported_mfas()))
       )
 
     %{

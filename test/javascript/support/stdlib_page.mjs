@@ -9,9 +9,11 @@
 // defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
 import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
@@ -32,6 +34,7 @@ import {
 // The classes a script's define function takes, the ones PageCode hands to it (see scriptDeps()).
 export const deps = {
   Bitstring,
+  DroppedFileRegistry,
   ERTS,
   ElementRefRegistry,
   HologramBoxedError,
@@ -580,7 +583,7 @@ async function seedRandomNumbers(module, name) {
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
 // test_pid is the same for every test until each has a process of its own (#2996). Two things ExUnit
 // does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
+// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
 // - capture_log has no effect.
 async function testContext(module, name, context) {
   const testModule = await callOrThrow(module, "__ex_unit__", []);
@@ -802,6 +805,8 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   }
 
   ERTS.appVersions = appVersions;
+  FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
+  ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
 
   // The page holds all the functions, so there is no error bundle to define these.

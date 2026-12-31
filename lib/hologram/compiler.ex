@@ -105,6 +105,9 @@ defmodule Hologram.Compiler do
   # The names the regex chunks have in place of struct types (see put_regex_chunks/2).
   @regex_scripts [:regex_compiler, :regex_engine, :regex_unicode, :regex_used_unicode]
 
+  # The types of the chunks with no functions, each made of a script (see build_script_chunk_js/2).
+  @script_chunk_types [:code_loader, :code_table, :file_system, :runtime_atoms | @regex_scripts]
+
   # The position of the operation among the arguments of the calls an app spells one at (see
   # Hologram.Reflection.operation_ask_mfas/0).
   @operation_position 1
@@ -149,7 +152,8 @@ defmodule Hologram.Compiler do
 
   # The runtime's classes that the code of every script besides the runtime is defined with (see
   # render_script_deps/1). The keys of what scriptDeps() in assets/js/script_deps.mjs returns, without
-  # Inspector, which only the regex engine's script takes (see build_regex_engine_js/1).
+  # the ones a single script takes: Inspector, for the regex engine's (see build_regex_engine_js/1),
+  # and DroppedFileRegistry, for the file system's (see build_file_system_js/1).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -853,7 +857,8 @@ defmodule Hologram.Compiler do
   Takes the other options `build_page_js/4` takes, but for `:reach_mfas` and `:ref_names`.
 
   The regex chunks are built by `build_regex_engine_js/1`, `build_regex_compiler_js/1`,
-  `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead.
+  `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead, and the file system's by
+  `build_file_system_js/1`.
   """
   @spec build_chunk_js([mfa], PLT.t(), mfa_sets, T.opts()) :: String.t()
   def build_chunk_js(mfas, ir_plt, mfa_sets, opts) do
@@ -905,25 +910,27 @@ defmodule Hologram.Compiler do
   its dump in the `:build_dir` opt:
 
     * `{:type, type}` - the digests of the chunks a struct type needs, sorted: every chunk whose
-      signature holds the type, and the regex chunks, the chunk of the runtime's atoms and the code
-      table's when those need them. A type no chunk's signature holds has no entry. `Regex` needs
-      the regex engine's too, since the client runs the regexes the server sends it. They come
+      signature holds the type, and the regex chunks, the chunk of the runtime's atoms, the code
+      table's and the file system's when those need them. A type no chunk's signature holds has no
+      entry. `Regex` needs the regex engine's too, since the client runs the regexes the server sends
+      it. They come
       parsed, so it doesn't need the regex compiler's. But they can use any Unicode property, so it
       needs the regex Unicode data's.
 
     * `{:exception, type}` and `{:blame, type}` - the digests of the chunks the `exception/1` or the
       `blame/2` of an exception type needs besides the type's own, sorted, with the regex chunks,
-      the chunk of the runtime's atoms and the code scripts' as for a type. They leave out what the
-      type's own chunks hold, so whoever loads them must load the type's too. A callback no chunk's
-      signature holds has no entry, and no page preloads a chunk made for callbacks.
+      the chunk of the runtime's atoms, the code scripts' and the file system's as for a type. They
+      leave out what the type's own chunks hold, so whoever loads them must load the type's too. A
+      callback no chunk's signature holds has no entry, and no page preloads a chunk made for callbacks.
 
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
       `Regex` among those types doesn't bring the engine: a page's code can name it, to match on
       it say, and never hold a regex. The page's types hold `:regex_engine` when its code makes one,
       and `:regex_compiler` when its code compiles one from a string. They hold `:runtime_atoms` when
-      its code looks up atoms, and the code scripts it needs (see `list_code_scripts/1`). The chunks
-      of the code the page shares with other pages are listed too.
+      its code looks up atoms, `:file_system` when it uses the client's file system, and the code
+      scripts it needs (see `list_code_scripts/1`). The chunks of the code the page shares with other
+      pages are listed too.
 
     * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
@@ -948,10 +955,12 @@ defmodule Hologram.Compiler do
   `list_code_scripts/1`). The types and callbacks whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
   `list_pattern_making_types/2`), the ones whose chunks look up atoms are the `:atom_lookup_types`
-  opt (see `list_atom_lookup_types/1`), and the ones whose chunks need code scripts are the
-  `:code_script_types` opt, each with the ones it needs (see `list_code_script_types/1`). The digests
-  of the chunks with the code that pages share (see `create_shared_page_entry_files/4`) are the
-  `:shared_digests_by_page` opt, by the pages that load them.
+  opt (see `list_atom_lookup_types/1`), the ones whose chunks need code scripts are the
+  `:code_script_types` opt, each with the ones it needs (see `list_code_script_types/1`), and the
+  ones whose chunks use the file system are the `:file_system_types` opt (see
+  `list_file_system_types/1`). The digests of the chunks with the code that pages share (see
+  `create_shared_page_entry_files/4`) are the `:shared_digests_by_page` opt, by the pages that load
+  them.
   """
   @spec build_chunk_registry_plt(
           %{CallGraph.chunk_signature() => map},
@@ -966,6 +975,7 @@ defmodule Hologram.Compiler do
         opts
       ) do
     atom_scripts_by_key = Map.new(opts[:atom_lookup_types] || [], &{&1, [:runtime_atoms]})
+    file_scripts_by_key = Map.new(opts[:file_system_types] || [], &{&1, [:file_system]})
     shared_digests_by_page = opts[:shared_digests_by_page] || %{}
 
     digests_by_key =
@@ -977,6 +987,7 @@ defmodule Hologram.Compiler do
       |> Enum.group_by(fn {key, _digest} -> key end, fn {_key, digest} -> digest end)
       |> put_script_digests(opts[:pattern_making_types] || %{})
       |> put_script_digests(atom_scripts_by_key)
+      |> put_script_digests(file_scripts_by_key)
       |> put_script_digests(opts[:code_script_types] || %{})
 
     page_items =
@@ -1201,6 +1212,35 @@ defmodule Hologram.Compiler do
     end)
 
     call_graph
+  end
+
+  @doc """
+  Builds the JavaScript source of the script with the class for the client's files. It's a chunk of
+  its own (see `put_file_system_chunk/1`), built like the regex engine's (see
+  `build_regex_engine_js/1`), which only the pages and the types whose code uses the file system
+  load.
+  """
+  @spec build_file_system_js(T.file_path()) :: String.t()
+  def build_file_system_js(js_dir) do
+    defs =
+      render_block("""
+      FileSystem.provideDeps({
+        Bitstring,
+        DroppedFileRegistry: deps.DroppedFileRegistry,
+        ERTS,
+        Type,
+      });
+
+      ERTS.fileSystem = FileSystem;
+      """)
+
+    """
+    "use strict";
+
+    import FileSystem from "#{js_dir}/file_system.mjs";
+
+    #{render_script_announcement(defs)}\
+    """
   end
 
   @doc """
@@ -2284,11 +2324,11 @@ defmodule Hologram.Compiler do
   `fold_chunks/4`), and returns each signature with its digest (see `chunk_signature_digest/1`) and
   its entry file's path, sorted by digest. The chunks with no functions are rendered by
   `build_regex_engine_js/1`, `build_regex_compiler_js/1`, `build_regex_unicode_js/1`,
-  `build_regex_used_unicode_js/2`, `build_runtime_atoms_js/1`, `build_code_loader_js/1` and
-  `build_code_table_js/1`. Takes the options `create_page_entry_files/5` takes, with the modules
-  whose JS bindings the runtime script registers as the `runtime_js_binding_modules:` opt. The names
-  of the runtime's atoms (see `list_runtime_body_atoms/3`) are the `runtime_body_atoms:` opt, and
-  the used regex properties (see
+  `build_regex_used_unicode_js/2`, `build_runtime_atoms_js/1`, `build_code_loader_js/1`,
+  `build_code_table_js/1` and `build_file_system_js/1`. Takes the options `create_page_entry_files/5`
+  takes, with the modules whose JS bindings the runtime script registers as the
+  `runtime_js_binding_modules:` opt. The names of the runtime's atoms (see
+  `list_runtime_body_atoms/3`) are the `runtime_body_atoms:` opt, and the used regex properties (see
   `list_used_regex_properties/2`) the `used_regex_properties:` opt. Each is required when the chunk
   made from it is among the given ones.
   """
@@ -2307,28 +2347,8 @@ defmodule Hologram.Compiler do
     |> TaskUtils.map_concurrently(fn {signature, signature_digest, mfas} ->
       js =
         case MapSet.to_list(signature) do
-          [:code_loader] ->
-            build_code_loader_js(opts[:js_dir])
-
-          [:code_table] ->
-            build_code_table_js(opts[:js_dir])
-
-          [:regex_compiler] ->
-            build_regex_compiler_js(opts[:js_dir])
-
-          [:regex_engine] ->
-            build_regex_engine_js(opts[:js_dir])
-
-          [:regex_unicode] ->
-            build_regex_unicode_js(opts[:js_dir])
-
-          [:runtime_atoms] ->
-            build_runtime_atoms_js(Keyword.fetch!(opts, :runtime_body_atoms))
-
-          [:regex_used_unicode] ->
-            opts
-            |> Keyword.fetch!(:used_regex_properties)
-            |> build_regex_used_unicode_js(opts[:js_dir])
+          [type] when type in @script_chunk_types ->
+            build_script_chunk_js(type, opts)
 
           _types ->
             build_chunk_js(mfas, ir_plt, mfa_sets, script_opts)
@@ -2684,7 +2704,8 @@ defmodule Hologram.Compiler do
   same way, a chunk that looks up atoms (see `looks_up_atoms?/1`) is folded only into one that does
   too, since each type of such a chunk loads the chunk of the runtime's atoms. So is a chunk that
   needs code scripts (see `list_code_scripts/1`), which have chunks of their own too: it's folded only
-  into one that needs all of them.
+  into one that needs all of them. In the same way, a chunk that uses the client's file
+  system (see `uses_file_system?/1`) is folded only into one that does too.
 
   ## Examples
 
@@ -3386,6 +3407,16 @@ defmodule Hologram.Compiler do
       Enum.any?(mfas, &(&1 in @code_table_mfas)) -> [:code_table]
       true -> []
     end
+  end
+
+  @doc """
+  Returns the sorted types and exception callbacks whose chunks use the client's file system (see
+  `uses_file_system?/1`): every one of each signature whose chunk does, since it loads the whole
+  chunk. Takes the chunks as bundled, folded (see `fold_chunks/4`).
+  """
+  @spec list_file_system_types(%{CallGraph.chunk_signature() => [mfa]}) :: [CallGraph.chunk_key()]
+  def list_file_system_types(mfas_by_signature) do
+    list_types_with_chunks(mfas_by_signature, &uses_file_system?/1)
   end
 
   @doc """
@@ -4205,6 +4236,21 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Puts the file system's chunk among the given folded chunks (see `fold_chunks/4`), unless pausable
+  execution is off (see `Hologram.pausable_execution?/0`), since the functions that use the file
+  system only raise then. The chunk's signature holds `:file_system` in place of a struct type, and
+  it has no MFAs (see `build_file_system_js/1`). Like the regex chunks, it's never folded with
+  another.
+  """
+  @spec put_file_system_chunk(%{CallGraph.chunk_signature() => [mfa]}) ::
+          %{CallGraph.chunk_signature() => [mfa]}
+  def put_file_system_chunk(mfas_by_signature) do
+    if Hologram.pausable_execution?(),
+      do: Map.put_new(mfas_by_signature, MapSet.new([:file_system]), []),
+      else: mfas_by_signature
+  end
+
+  @doc """
   Puts the regex chunks among the given folded chunks (see `fold_chunks/4`): the regex engine's, the
   regex compiler's, the one with the Unicode data of every property and, unless the given list of used
   properties is empty, the one with the data of only those (see `list_used_regex_properties/2`).
@@ -4503,6 +4549,16 @@ defmodule Hologram.Compiler do
     page_state
     |> list_page_bundle_infos()
     |> Enum.all?(&usable_bundle?(&1, static_dir))
+  end
+
+  @doc """
+  Tells whether the given MFAs use the client's file system (see `CallGraph.file_system_mfas/0`),
+  whose class is in a script of its own (see `put_file_system_chunk/1`).
+  """
+  @spec uses_file_system?([mfa]) :: boolean
+  def uses_file_system?(mfas) do
+    file_system_mfas = CallGraph.file_system_mfas()
+    Enum.any?(mfas, &(&1 in file_system_mfas))
   end
 
   @doc """
@@ -5170,6 +5226,31 @@ defmodule Hologram.Compiler do
     PLT.put(call_graph.erlang_info_plt, module, info)
   end
 
+  # The JS of a chunk with no functions, by its type.
+  defp build_script_chunk_js(:code_loader, opts), do: build_code_loader_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:code_table, opts), do: build_code_table_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:file_system, opts), do: build_file_system_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_compiler, opts), do: build_regex_compiler_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_engine, opts), do: build_regex_engine_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_unicode, opts), do: build_regex_unicode_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_used_unicode, opts) do
+    opts
+    |> Keyword.fetch!(:used_regex_properties)
+    |> build_regex_used_unicode_js(opts[:js_dir])
+  end
+
+  defp build_script_chunk_js(:runtime_atoms, opts) do
+    opts
+    |> Keyword.fetch!(:runtime_body_atoms)
+    |> build_runtime_atoms_js()
+  end
+
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
   defp bundle_digest(bundle_file_name, output_name) do
     bundle_file_name
@@ -5760,12 +5841,13 @@ defmodule Hologram.Compiler do
   # The signature a small chunk is folded into: its strict superset with the fewest types, the
   # first by its sorted types among several, leaving out the chunk every page preloads and the chunks
   # that don't need every regex script and code script the small one needs, or that look up no atoms
-  # while the small one does. Nil when no signature is left.
+  # or don't use the file system while the small one does. Nil when no signature is left.
   defp fold_target(signature, mfas_by_signature, held_types, pattern_makers) do
     small_chunk_mfas = mfas_by_signature[signature]
     looks_up_atoms? = looks_up_atoms?(small_chunk_mfas)
     code_scripts = list_code_scripts(small_chunk_mfas)
     regex_scripts = list_regex_scripts(small_chunk_mfas, pattern_makers)
+    uses_file_system? = uses_file_system?(small_chunk_mfas)
 
     mfas_by_signature
     |> Enum.filter(fn {candidate, mfas} ->
@@ -5773,6 +5855,7 @@ defmodule Hologram.Compiler do
         MapSet.disjoint?(candidate, held_types) and
         Enum.all?(regex_scripts, &needs_regex_script?(mfas, pattern_makers[&1])) and
         (not looks_up_atoms? or looks_up_atoms?(mfas)) and
+        (not uses_file_system? or uses_file_system?(mfas)) and
         code_scripts -- list_code_scripts(mfas) == []
     end)
     |> Enum.map(fn {candidate, _mfas} -> candidate end)

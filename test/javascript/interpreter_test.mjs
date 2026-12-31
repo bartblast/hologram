@@ -4714,6 +4714,7 @@ describe("Interpreter", () => {
       defineManuallyPortedFunction: ["Aaa.Bbb", "my_fun/1", "private", fun],
       defineNotImplementedErlangFunction: ["aaa_bbb", "my_fun", 1],
       definePausableFunction: ["aaa_bbb", "my_fun", 1, fun, false],
+      defineWaitingPort: ["aaa_bbb", "my_fun", 1, fun],
     };
 
     afterEach(() => {
@@ -6558,6 +6559,196 @@ describe("Interpreter", () => {
 
       assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
     });
+  });
+
+  describe("defineWaitingPort()", () => {
+    const term = Type.atom("my_term");
+    let port;
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+      port = sinon.spy(async () => term);
+    });
+
+    afterEach(() => {
+      ERTS.scheduler = null;
+      Scheduler.reset();
+      delete globalThis.Elixir_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    async function runInProcess(entry, args) {
+      const process = Scheduler.spawn(entry, args);
+      Scheduler.run();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      return process;
+    }
+
+    it("puts an exported function on the module proxy and returns it", () => {
+      const fun = Interpreter.defineWaitingPort("aaa_bbb", "my_fun_a", 2, port);
+
+      assert.strictEqual(globalThis.Erlang_Aaa_Bbb["my_fun_a/2"], fun);
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/2"]),
+      );
+    });
+
+    it("gives the function an entry block that waits for the port's promise", async () => {
+      const args = [Type.integer(1), Type.integer(2)];
+      const fun = Interpreter.defineWaitingPort("aaa_bbb", "my_fun_a", 2, port);
+      const process = await runInProcess(fun.entry, args);
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, term);
+      sinon.assert.calledOnceWithExactly(port, ...args);
+    });
+
+    it("gives apply and an external capture the entry block", () => {
+      const module = Type.atom("aaa_bbb");
+      const name = Type.atom("my_fun_a");
+      const args = [Type.integer(1)];
+      const fun = Interpreter.defineWaitingPort("aaa_bbb", "my_fun_a", 1, port);
+      const capture = Interpreter.buildFunctionCapture(module, name, 1);
+
+      assert.strictEqual(Scheduler.funEntry(capture, args), fun.entry);
+
+      assert.strictEqual(
+        Scheduler.applyEntry(module, name, Type.list(args)),
+        fun.entry,
+      );
+    });
+
+    it("has its frame on the call stack while it runs with client stacktraces on", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        let frames = null;
+
+        const fun = Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun_a",
+          0,
+          async () => {
+            frames = CallStack.snapshot();
+            return term;
+          },
+        );
+
+        const process = await runInProcess(fun.entry, []);
+
+        assert.strictEqual(process.result, term);
+
+        assert.deepStrictEqual(
+          frames.map((frame) => frame.function),
+          ["my_fun_a"],
+        );
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+    });
+
+    it("pops the frame of an async function that the port calls from the frames of its process", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      const functionNames = (frames) => frames.map((frame) => frame.function);
+
+      try {
+        Interpreter.defineErlangFunction("aaa_bbb", "_helper", 0, async () => {
+          await Promise.resolve();
+          return term;
+        });
+
+        const fun = Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun_a",
+          0,
+          () => globalThis.Erlang_Aaa_Bbb["_helper/0"](),
+        );
+
+        let framesAfterWait = null;
+
+        const entry = (stack) => {
+          stack.push((stack) => {
+            framesAfterWait = CallStack.snapshot();
+            return stack.pop();
+          });
+
+          return fun.entry;
+        };
+
+        CallStack.push({function: "root_fun", hidden: false});
+
+        const process = await runInProcess(entry, []);
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(functionNames(framesAfterWait), []);
+
+        assert.deepStrictEqual(functionNames(CallStack.snapshot()), [
+          "root_fun",
+        ]);
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+    });
+
+    it("registers a function of an Elixir module under the async key too, which isn't exported", () => {
+      const fun = Interpreter.defineWaitingPort(
+        "Elixir.Aaa.Bbb",
+        "my_fun_a",
+        2,
+        port,
+      );
+
+      assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"], fun);
+      assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], fun);
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/2"]),
+      );
+    });
+
+    it("names a function of an Elixir module in the error like Elixir does", () => {
+      const fun = Interpreter.defineWaitingPort(
+        "Elixir.Aaa.Bbb",
+        "my fun",
+        0,
+        port,
+      );
+
+      assertBoxedError(
+        () => fun(),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg('wait for Aaa.Bbb."my fun"/0'),
+      );
+    });
+
+    for (const isSchedulerOn of [true, false]) {
+      it(`raises when it's called in the root process, without calling the port, scheduler ${isSchedulerOn ? "on" : "off"}`, () => {
+        ERTS.scheduler = isSchedulerOn ? Scheduler : null;
+
+        const fun = Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun_a",
+          1,
+          port,
+        );
+
+        assertBoxedError(
+          () => fun(Type.integer(1)),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun_a/1"),
+        );
+
+        sinon.assert.notCalled(port);
+      });
+    }
   });
 
   describe("dotOperator()", () => {

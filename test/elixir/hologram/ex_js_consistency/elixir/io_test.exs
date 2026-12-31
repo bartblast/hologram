@@ -544,6 +544,42 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert_warning([file: ~c"lib/żó.ex", line: 7], "my warning\n└─ lib/żó.ex:7: (file)")
     end
 
+    test "with a location or a stacktrace, keyword list with a relative file that isn't in its shortest form" do
+      for {path, expected} <- [
+            {"./lib//a.ex", "lib/a.ex"},
+            {"lib/../a.ex", "a.ex"},
+            {"../../lib/a.ex", "../../lib/a.ex"},
+            {"lib/../../a.ex", "../a.ex"},
+            {"lib/..", "."},
+            {"", "."}
+          ] do
+        assert_warning([file: path, line: 7], "my warning\n└─ #{expected}:7: (file)")
+      end
+    end
+
+    # The working directory isn't changed here, since other tests run in the same VM. So the case where
+    # it's "/" is only in the JavaScript test.
+    test "with a location or a stacktrace, keyword list with an absolute file" do
+      cwd = File.cwd!()
+
+      for {path, expected} <- [
+            {cwd <> "/lib/a.ex", "lib/a.ex"},
+            {"#{cwd}/../#{Path.basename(cwd)}//lib/./a.ex", "lib/a.ex"},
+            {cwd, "."},
+            {cwd <> "_2/a.ex", cwd <> "_2/a.ex"},
+            {"/other/../../a.ex", "/a.ex"}
+          ] do
+        assert_warning([file: path, line: 7], "my warning\n└─ #{expected}:7: (file)")
+      end
+    end
+
+    test "with a location or a stacktrace, keyword list with a file whose invalid UTF-8 is gone in the shortest form" do
+      assert_warning([file: "a\xFF/../ż", line: 7], "my warning\n└─ ż:7: (file)")
+
+      # The JavaScript twin has a working directory with a character that isn't ASCII.
+      assert_warning([file: File.cwd!() <> "/\xFF/../a", line: 7], "my warning\n└─ a:7: (file)")
+    end
+
     test "with a location or a stacktrace, Macro.Env" do
       for {data, expected} <- [
             {[module: MyModule, function: {:my_fun, 2}], "MyModule.my_fun/2"},
@@ -638,16 +674,23 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
-    # The JavaScript twin is "gives a file with invalid UTF-8 to String.Chars", since the protocol is a
-    # stand-in there.
+    # The JavaScript twin is "gives a file with invalid UTF-8 to String.to_charlist/1", since the compiled
+    # function is a stand-in there.
     test "with a location or a stacktrace, raises UnicodeConversionError for a file with invalid UTF-8" do
-      expected_msg = "invalid encoding starting at <<255>>"
+      for {path, encoded, expected_msg} <- [
+            {<<255>>, ~c"", "invalid encoding starting at <<255>>"},
+            {<<"a", 255>>, ~c"a", "invalid encoding starting at <<255>>"},
+            {<<"a", 0xC5>>, ~c"a", "incomplete encoding starting at <<197>>"},
+            # The path is made relative first.
+            {<<"a//", 255, "//b/./c">>, ~c"a/",
+             "invalid encoding starting at <<255, 47, 98, 47, 99>>"}
+          ] do
+        error =
+          assert_raise UnicodeConversionError, expected_msg, fn ->
+            IO.warn([], file: path)
+          end
 
-      # What the client calls gives the same error.
-      assert_error UnicodeConversionError, expected_msg, fn -> to_string([<<255>>]) end
-
-      assert_error UnicodeConversionError, expected_msg, fn ->
-        IO.warn([], file: <<255>>)
+        assert error.encoded == encoded
       end
     end
 
