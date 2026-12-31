@@ -1724,6 +1724,78 @@ describe("HologramBoxedError", () => {
       );
     });
 
+    it("is thrown by rawStruct() and rawMessage(), which have no error to keep", () => {
+      const exception = Type.struct("MyType", [[Type.atom("term"), struct]]);
+
+      for (const fun of [
+        () =>
+          HologramBoxedError.rawStruct(
+            Type.tuple([Type.atom("badarg"), struct]),
+            Type.list(),
+          ),
+        () => HologramBoxedError.rawMessage(exception),
+      ]) {
+        const thrown = thrownBy(fun);
+
+        assert.isTrue(HologramBoxedError.is(thrown));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(thrown.value, struct);
+      }
+    });
+
+    it("is named once, in the message field of the raw struct too", () => {
+      const stub = sinon
+        .stub(Interpreter, "normalizeError")
+        .callsFake((reason) => Interpreter.inspect(reason));
+
+      try {
+        const error = new HologramBoxedError(
+          Type.tuple([Type.atom("badarg"), struct]),
+        );
+
+        const text = `argument error: ${structText} (message derivation failed: ** (throw) ${structText})`;
+
+        assert.equal(boxedErrorMessage(error), `(ArgumentError) ${text}`);
+
+        assert.deepStrictEqual(
+          error.struct,
+          Type.errorStruct("ArgumentError", text),
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("is named once when its text has a lone surrogate", () => {
+      implSpy = () => {
+        throw new TypeError("my \ud83d fault");
+      };
+
+      undefineInspectFixture();
+
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {"MyApp.Faulty": implSpy},
+        structFields: {"MyApp.Faulty": ["a"]},
+      });
+
+      const stub = sinon
+        .stub(Interpreter, "normalizeError")
+        .callsFake((reason) => Interpreter.inspect(reason));
+
+      try {
+        const error = new HologramBoxedError(
+          Type.tuple([Type.atom("badarg"), struct]),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(ArgumentError) argument error: ${structText} (message derivation failed: my \uFFFD fault)`,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
     it("is thrown when the struct is read and normalizing inspects the value", () => {
       const stub = sinon
         .stub(Interpreter, "normalizeError")

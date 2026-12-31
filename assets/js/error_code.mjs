@@ -5,7 +5,6 @@ import Bitstring from "./bitstring.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
-import ProcessExit from "./errors/process_exit.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
 import TrustedTypes from "./trusted_types.mjs";
 import Type from "./type.mjs";
@@ -158,7 +157,8 @@ export default class ErrorCode {
 
   // What a stub gives when the functions can't be loaded. Rescuing an error, reading its message and
   // reporting it still work then, on the raw form of the error (see HologramBoxedError) and the
-  // message/1 of its own module. Nothing else does.
+  // message/1 of its own module. Nothing else does. A throw or an exit of the app's code that runs
+  // meanwhile leaves the stub, as it leaves the function (see HologramBoxedError.leavesStub()).
   static #answerWithoutCode(moduleExName, functionArityStr, args) {
     if (
       moduleExName === "Elixir.Exception" &&
@@ -234,7 +234,7 @@ export default class ErrorCode {
 
   // What the stub of Exception.message/1 gives: the message that the exception's own module builds, or
   // the raw message when its message/1 isn't on the page or fails. The raw message names the failure,
-  // which is anything thrown or a result that isn't a string.
+  // which is a raised error, a JS error or a result that isn't a string. A throw or an exit is let out.
   static #exceptionMessage(struct) {
     const alias = Type.mapGet(struct, Type.atom("__struct__"));
     const moduleProxy = Interpreter.moduleProxy(alias);
@@ -252,8 +252,7 @@ export default class ErrorCode {
 
         failure = {returned: message};
       } catch (error) {
-        // Nothing may go on after an exit signal that ended the process.
-        if (ProcessExit.is(error)) throw error;
+        if (HologramBoxedError.leavesStub(error)) throw error;
 
         failure = {error};
       }
