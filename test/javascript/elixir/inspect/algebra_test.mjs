@@ -3,9 +3,11 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   inspectOptsFixture,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Algebra from "../../../../assets/js/elixir/inspect/algebra.mjs";
@@ -78,6 +80,34 @@ describe("Elixir_Inspect_Algebra", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Algebra.color_doc/3", args),
       );
+    });
+
+    it("refuses query terms with their structs in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        for (const [args, boxedArgs] of [
+          [
+            [term, key, inspectOptsFixture()],
+            [struct, key, inspectOptsFixture()],
+          ],
+          [
+            [Type.bitstring("a"), key, term],
+            [Type.bitstring("a"), key, struct],
+          ],
+        ]) {
+          assertTermRefused("Inspect.Algebra", colorDoc, args, {
+            functionName: "color_doc",
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Algebra.color_doc/3",
+              boxedArgs,
+            ),
+            frames: [
+              ["Inspect.Algebra", "color_doc", boxedArgs],
+              ["my_module", "my_fun", 1],
+            ],
+          });
+        }
+      });
     });
   });
 
@@ -164,6 +194,34 @@ describe("Elixir_Inspect_Algebra", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Algebra.to_doc_with_opts/2", args),
       );
+    });
+
+    it("refuses query terms with their structs in the error", () => {
+      withQueryTermFixture(({struct, term}) => {
+        for (const [args, boxedArgs] of [
+          [
+            [term, Type.list()],
+            [struct, Type.list()],
+          ],
+          [
+            [Type.integer(1), term],
+            [Type.integer(1), struct],
+          ],
+        ]) {
+          assertTermRefused("Inspect.Algebra", toDocWithOpts, args, {
+            functionName: "to_doc_with_opts",
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Algebra.to_doc_with_opts/2",
+              boxedArgs,
+            ),
+            frames: [
+              ["Inspect.Algebra", "to_doc_with_opts", boxedArgs],
+              ["my_module", "my_fun", 1],
+            ],
+          });
+        }
+      });
     });
   });
 });

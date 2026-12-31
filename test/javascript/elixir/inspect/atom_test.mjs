@@ -3,8 +3,10 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
@@ -54,6 +56,29 @@ describe("Elixir_Inspect_Atom", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Atom.inspect/2", args),
       );
+    });
+
+    it("raises FunctionClauseError for a term of another type", () => {
+      for (const term of [
+        Type.integer(1),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        const args = [Type.atom("literal"), term, Type.list()];
+
+        assertTermRefused(
+          "Inspect.Atom",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg("Macro.inspect_atom/3", args),
+            frames: [
+              ["Macro", "inspect_atom", args],
+              ["Inspect.Atom", "inspect", 2],
+            ],
+          },
+        );
+      }
     });
   });
 });

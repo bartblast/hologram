@@ -1544,6 +1544,30 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
+    test "OTP callbacks of a gen_fsm module that lacks handle_sync_event/4", %{tmp_dir: tmp_dir} do
+      for {module, attribute, callbacks} <- [
+            {:compiled_erlang_test_behaviour_fsm, "-behaviour(gen_fsm).", [idle: 2, init: 1]},
+            {:compiled_erlang_test_behavior_fsm, "-behavior(gen_fsm).", [idle: 2, init: 1]},
+            {:compiled_erlang_test_undeclared_fsm, "", [init: 1]}
+          ] do
+        write_beam(
+          """
+          -module(#{module}).
+          #{attribute}
+          -export([helper/1, idle/2, init/1]).
+          helper(X) -> X.
+          idle(_, X) -> {next_state, idle, X}.
+          init(X) -> {ok, idle, X}.
+          """,
+          module,
+          tmp_dir
+        )
+
+        assert {module, info(module, @erlang_js_dir).otp_callbacks} == {module, callbacks}
+      end
+    end
+
+    @tag :tmp_dir
     test "no OTP callbacks of a module with no exported callback_mode/0", %{tmp_dir: tmp_dir} do
       for {module, code} <- [
             compiled_erlang_test_callback_mode_1:
