@@ -12,16 +12,17 @@ defmodule Hologram.Compiler.Bytecode.CpuTopologyTest do
 
   # Sets the topologies one after another, and returns the result of each call after the first with what
   # system_info/1 gives. The first result is the topology that the BEAM detects on some platforms and
-  # the client can't, so it's left out. The last call puts the VM's own topology back. The file and line
-  # of an error's frame are left out too, since the client gives them for the erlang module and
-  # the BEAM doesn't (#3243).
+  # the client can't, so it's left out. The last call puts back the topology that was defined before, like
+  # one the VM was started with, or undefined. The file and line of an error's frame are left out too,
+  # since the client gives them for the erlang module and the BEAM doesn't (#3243).
   @source """
   -module(cpu_topology_test).
   -export([set/1]).
   set([First | Topologies]) ->
+    Defined = erlang:system_info({cpu_topology, defined}),
     set_topology(First),
     Results = [{set_topology(Topology), info()} || Topology <- Topologies],
-    {Results, set_topology(undefined)}.
+    {Results, set_topology(Defined)}.
   set_topology(Topology) ->
     try erlang:system_flag(cpu_topology, Topology)
     catch Class:Reason:Stack ->
