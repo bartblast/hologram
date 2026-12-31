@@ -20,7 +20,7 @@ const ELEMENT_EXPECTATION =
 const ELIXIR_REFERENCE_HINT =
   "an element ref is an identifier, not an Elixir reference";
 
-// Throws an error that names what JS.call was to call when it isn't a function. The browser's own message
+// Throws an error that names what was to be called when it isn't a function. The browser's own message
 // names a variable of the runtime.
 function assertCallable(value, name) {
   if (typeof value !== "function") {
@@ -28,9 +28,53 @@ function assertCallable(value, name) {
   }
 }
 
-// Returns the text that names the function JS.call/2 was given. A native value has no name, so its
-// type stands for it.
-function functionText(term, value) {
+// Throws an error that names what JS.instanceof was to use as a class when the operator doesn't take it.
+// It takes a function, or an object with a Symbol.hasInstance method, and reading that method can run
+// the app's JS.
+function assertClass(value, name) {
+  const isClass =
+    typeof value === "function" ||
+    (typeof value === "object" &&
+      value !== null &&
+      typeof value[Symbol.hasInstance] === "function");
+
+  if (!isClass) {
+    throw new TypeError(`${name} is not a class`);
+  }
+}
+
+// Throws an error that names what was to be called with new when it isn't a constructor. Not every
+// function is one, like an arrow function or a method. A proxy can be called with new only when its
+// target can, and the trap here answers that call, so none of the app's JS runs. Any other error, like
+// a full stack, says nothing about the value.
+function assertConstructor(value, name) {
+  try {
+    new new Proxy(value, {construct: () => ({})})();
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+
+    throw new TypeError(`${name} is not a constructor`);
+  }
+}
+
+// Throws an error that says what can't be done with a receiver or a target that is null or undefined.
+// Some browsers name a variable of the runtime in their own message.
+function assertNotNullish(value, operation, step, name) {
+  if (value === null || value === undefined) {
+    throw new TypeError(`Cannot ${operation} ${value} (${step} '${name}')`);
+  }
+}
+
+// Returns the text that names a method of a receiver or a target, which only an atom has a name for.
+function methodText(term, methodName) {
+  return Type.isAtom(term)
+    ? `${Type.atomToString(term)}.${methodName}`
+    : methodName;
+}
+
+// Returns the text that names the function or the class a port was given. A native value has no name,
+// so its type stands for it.
+function nameText(term, value) {
   return Type.isAtom(term)
     ? Type.atomToString(term)
     : `a value of type ${typeof value}`;
@@ -42,7 +86,7 @@ function readGlobal(name) {
 }
 
 // Returns the JS value that a receiver, a target, a class or a value to look at stands for. nil is JS
-// null, as in unbox(), so the browser's own error says what can't be done with it.
+// null, as in unbox().
 function resolveBinding(term, callerModule) {
   if (Type.isNil(term)) return null;
 
@@ -368,13 +412,16 @@ const Elixir_Hologram_JS = {
       const jsReceiver = resolveBinding(receiver, callerModule);
       const methodName = Type.atomToString(method);
 
-      const receiverText = Type.isAtom(receiver)
-        ? `${Type.atomToString(receiver)}.`
-        : "";
-
       const jsMethod = JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "read properties of",
+          "reading",
+          methodName,
+        );
+
         const value = jsReceiver[methodName];
-        assertCallable(value, receiverText + methodName);
+        assertCallable(value, methodText(receiver, methodName));
 
         return value.bind(jsReceiver);
       });
@@ -389,9 +436,7 @@ const Elixir_Hologram_JS = {
     HologramBoxedError.withoutDeferring(() => {
       const jsFunction = resolveBinding(fun, callerModule);
 
-      JsError.run(() =>
-        assertCallable(jsFunction, functionText(fun, jsFunction)),
-      );
+      JsError.run(() => assertCallable(jsFunction, nameText(fun, jsFunction)));
 
       const jsArgs = unbox(args, callerModule);
 
@@ -403,7 +448,16 @@ const Elixir_Hologram_JS = {
       const jsReceiver = resolveBinding(receiver, callerModule);
       const jsPropertyName = Type.atomToString(property);
 
-      JsError.run(() => delete jsReceiver[jsPropertyName]);
+      JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "delete properties of",
+          "deleting",
+          jsPropertyName,
+        );
+
+        delete jsReceiver[jsPropertyName];
+      });
 
       return receiver;
     }),
@@ -413,13 +467,29 @@ const Elixir_Hologram_JS = {
       const jsTarget = resolveBinding(target, callerModule);
       const EventClass = resolveBinding(eventType, callerModule);
       const jsEventName = Bitstring.toText(eventName);
+
+      JsError.run(() => {
+        assertNotNullish(
+          jsTarget,
+          "dispatch events on",
+          "dispatching",
+          jsEventName,
+        );
+
+        assertConstructor(EventClass, nameText(eventType, EventClass));
+      });
+
       const jsOpts = unbox(opts, callerModule);
 
-      return JsError.run(() =>
-        box(
-          Dom.wrap(jsTarget).dispatchEvent(new EventClass(jsEventName, jsOpts)),
-        ),
-      );
+      return JsError.run(() => {
+        const targetView = Dom.wrap(jsTarget);
+        const dispatchEvent = targetView.dispatchEvent;
+        assertCallable(dispatchEvent, methodText(target, "dispatchEvent"));
+
+        const event = new EventClass(jsEventName, jsOpts);
+
+        return box(Reflect.apply(dispatchEvent, targetView, [event]));
+      });
     }),
 
   // A native value is returned as it is, so code that takes a ref or an element alike can pass
@@ -472,7 +542,16 @@ const Elixir_Hologram_JS = {
       const jsReceiver = resolveBinding(receiver, callerModule);
       const jsPropertyName = Type.atomToString(property);
 
-      return JsError.run(() => box(jsReceiver[jsPropertyName]));
+      return JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "read properties of",
+          "reading",
+          jsPropertyName,
+        );
+
+        return box(jsReceiver[jsPropertyName]);
+      });
     }),
 
   "instanceof/3": (value, className, callerModule) =>
@@ -480,12 +559,20 @@ const Elixir_Hologram_JS = {
       const jsValue = resolveBinding(value, callerModule);
       const jsClass = resolveBinding(className, callerModule);
 
-      return JsError.run(() => box(jsValue instanceof jsClass));
+      return JsError.run(() => {
+        assertClass(jsClass, nameText(className, jsClass));
+
+        return box(jsValue instanceof jsClass);
+      });
     }),
 
   "new/3": (className, args, callerModule) =>
     HologramBoxedError.withoutDeferring(() => {
       const jsClass = resolveBinding(className, callerModule);
+
+      JsError.run(() =>
+        assertConstructor(jsClass, nameText(className, jsClass)),
+      );
 
       const jsArgs = unbox(args, callerModule);
 
@@ -500,6 +587,13 @@ const Elixir_Hologram_JS = {
       const jsValue = unbox(value, callerModule);
 
       JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "set properties of",
+          "setting",
+          jsPropertyName,
+        );
+
         jsReceiver[jsPropertyName] = jsValue;
       });
 

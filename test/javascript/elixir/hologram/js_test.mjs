@@ -2500,7 +2500,38 @@ describe("Elixir_Hologram_JS", () => {
       });
     });
 
-    // The error keeps the browser's own message
+    describe("a target that can't receive events", () => {
+      const catchFromDispatch = (target) =>
+        catchFromPort(
+          "dispatch_event/5",
+          target,
+          Type.atom("CustomEvent"),
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        );
+
+      it("given as an atom", () => {
+        bind("receiver", {});
+
+        assertJsError(
+          catchFromDispatch(receiver),
+          "TypeError",
+          "receiver.dispatchEvent is not a function",
+        );
+      });
+
+      it("any other target", () => {
+        for (const target of [nativeValue({}), Type.bitstring("abc")]) {
+          assertJsError(
+            catchFromDispatch(target),
+            "TypeError",
+            "dispatchEvent is not a function",
+          );
+        }
+      });
+    });
+
     describe("a null or undefined receiver", () => {
       const eventArgs = [Type.bitstring("my_event"), Type.map(), callerModule];
 
@@ -2512,12 +2543,13 @@ describe("Elixir_Hologram_JS", () => {
         },
         "delete/3": {
           args: [prop, callerModule],
-          message: () => "Cannot convert undefined or null to object",
+          message: (text) =>
+            `Cannot delete properties of ${text} (deleting 'prop')`,
         },
         "dispatch_event/5": {
           args: [Type.atom("CustomEvent"), ...eventArgs],
           message: (text) =>
-            `Cannot read properties of ${text} (reading 'dispatchEvent')`,
+            `Cannot dispatch events on ${text} (dispatching 'my_event')`,
         },
         "get/3": {
           args: [prop, callerModule],
@@ -2584,22 +2616,190 @@ describe("Elixir_Hologram_JS", () => {
           );
         }
       });
+    });
 
-      it("a nil class", () => {
-        const target = nativeValue(new EventTarget());
+    describe("a class that can't be used", () => {
+      const constructorPorts = {
+        "dispatch_event/5": (term) => [
+          nativeValue(new EventTarget()),
+          term,
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ],
+        "new/3": (term) => [term, Type.list(), callerModule],
+      };
 
-        const errors = [
-          catchFromPort("dispatch_event/5", target, Type.nil(), ...eventArgs),
+      const ports = {
+        ...constructorPorts,
+        "instanceof/3": (term) => [Type.integer(1), term, callerModule],
+      };
+
+      const values = {
+        nil: () => [Type.nil(), "nil"],
+        "an undefined native value": () => [
+          box(undefined),
+          "a value of type undefined",
+        ],
+        "an object by its name": () => {
+          bind("receiver", {});
+          return [receiver, "receiver"];
+        },
+        "an object as a native value": () => [
+          nativeValue({}),
+          "a value of type object",
+        ],
+      };
+
+      for (const [port, buildArgs] of Object.entries(ports)) {
+        const expectation =
+          port === "instanceof/3" ? "is not a class" : "is not a constructor";
+
+        for (const [name, build] of Object.entries(values)) {
+          it(`${port}, ${name}`, () => {
+            const [term, text] = build();
+
+            assertJsError(
+              catchFromPort(port, ...buildArgs(term)),
+              "TypeError",
+              `${text} ${expectation}`,
+            );
+          });
+        }
+      }
+
+      for (const [port, buildArgs] of Object.entries(constructorPorts)) {
+        it(`${port}, an arrow function`, () => {
+          bind("prop", () => ({}));
+
+          assertJsError(
+            catchFromPort(port, ...buildArgs(prop)),
+            "TypeError",
+            "prop is not a constructor",
+          );
+        });
+
+        it(`${port}, a revoked proxy of a class`, () => {
+          const {proxy, revoke} = Proxy.revocable(class {}, {});
+          revoke();
+          bind("prop", proxy);
+
+          assertJsError(catchFromPort(port, ...buildArgs(prop)), "TypeError");
+        });
+      }
+
+      it("new/3, a stack that is full in the check", () => {
+        bind("prop", class {});
+
+        const stub = sinon
+          .stub(globalThis, "Proxy")
+          .throws(new RangeError("Maximum call stack size exceeded"));
+
+        let error;
+
+        // The assertions use Proxy too, so they come after the stub is gone
+        try {
+          error = catchFromPort("new/3", prop, Type.list(), callerModule);
+        } finally {
+          stub.restore();
+        }
+
+        assertJsError(error, "RangeError", "Maximum call stack size exceeded");
+      });
+
+      it("the args aren't unboxed for a class that isn't a constructor", () => {
+        assertJsError(
+          catchFromPort(
+            "new/3",
+            Type.nil(),
+            Type.list([Type.atom("__throwingGetter__")]),
+            callerModule,
+          ),
+          "TypeError",
+          "nil is not a constructor",
+        );
+      });
+
+      it("instanceof/3 takes an object with a Symbol.hasInstance method", () => {
+        bind("receiver", {[Symbol.hasInstance]: (value) => value === 1});
+
+        assert.deepStrictEqual(
+          callPort("instanceof/3", Type.integer(1), receiver, callerModule),
+          Type.boolean(true),
+        );
+      });
+
+      it("instanceof/3 takes a generator function", () => {
+        function* generate() {}
+        bind("prop", generate);
+
+        assert.deepStrictEqual(
+          callPort("instanceof/3", nativeValue(generate()), prop, callerModule),
+          Type.boolean(true),
+        );
+      });
+
+      it("instanceof/3, a Symbol.hasInstance getter that throws", () => {
+        bind("receiver", {
+          get [Symbol.hasInstance]() {
+            return throwOriginal();
+          },
+        });
+
+        assertOriginal(
           catchFromPort(
             "instanceof/3",
             Type.integer(1),
-            Type.nil(),
+            receiver,
             callerModule,
           ),
-          catchFromPort("new/3", Type.nil(), Type.list(), callerModule),
-        ];
+        );
+      });
 
-        errors.forEach((error) => assertJsError(error, "TypeError"));
+      // The operation runs the traps once, so a check that ran them too would add to the list
+      it("the check runs no trap of a proxied class", () => {
+        const traps = [];
+
+        // Records the name of each trap, and does what the proxy does without it
+        const handler = new Proxy(
+          {},
+          {
+            get: (_target, trap) => {
+              traps.push(trap);
+              return undefined;
+            },
+          },
+        );
+
+        const ProxiedEvent = new Proxy(CustomEvent, handler);
+        bind("prop", ProxiedEvent);
+
+        const operations = {
+          "dispatch_event/5": () => new ProxiedEvent("my_event", {}),
+          "instanceof/3": () => 1 instanceof ProxiedEvent,
+          "new/3": () => new ProxiedEvent("my_event"),
+        };
+
+        const args = {
+          ...ports,
+          "new/3": (term) => [
+            term,
+            Type.list([Type.bitstring("my_event")]),
+            callerModule,
+          ],
+        };
+
+        for (const [port, operation] of Object.entries(operations)) {
+          traps.length = 0;
+          operation();
+          const expected = [...traps];
+
+          traps.length = 0;
+          callPort(port, ...args[port](prop));
+
+          assert.isNotEmpty(expected);
+          assert.deepStrictEqual(traps, expected);
+        }
       });
     });
 

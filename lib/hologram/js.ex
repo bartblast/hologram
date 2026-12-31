@@ -60,8 +60,8 @@ defmodule Hologram.JS do
   Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
   imported binding nor a global.
 
-  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the browser's own
-  `TypeError`.
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro call(receiver, method, args) do
     module = __CALLER__.module
@@ -87,8 +87,8 @@ defmodule Hologram.JS do
   Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
   imported binding nor a global.
 
-  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the browser's own
-  `TypeError`.
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro delete(receiver, property) do
     module = __CALLER__.module
@@ -109,8 +109,9 @@ defmodule Hologram.JS do
   Raises `Hologram.MisuseError` in the browser when the target or the event type is an atom that
   names neither an imported binding nor a global.
 
-  A `nil` target is JavaScript's `null`, so it raises `Hologram.JSError` with the browser's own
-  `TypeError`.
+  Raises `Hologram.JSError` with the name `"TypeError"` when the target is `nil`, which is
+  JavaScript's `null`, or another value that can't receive events, or when the event type isn't a
+  constructor.
   """
   defmacro dispatch_event(target, name) do
     module = __CALLER__.module
@@ -215,8 +216,8 @@ defmodule Hologram.JS do
   Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
   imported binding nor a global.
 
-  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the browser's own
-  `TypeError`.
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro get(receiver, property) do
     module = __CALLER__.module
@@ -237,8 +238,10 @@ defmodule Hologram.JS do
   Raises `Hologram.MisuseError` in the browser when the value or the class is an atom that names
   neither an imported binding nor a global.
 
-  A `nil` value is JavaScript's `null`, so the result is `false` for any
-  ordinary class.
+  Raises `Hologram.JSError` with the name `"TypeError"` when the class isn't a JS class, like a
+  plain object or `nil`.
+
+  A `nil` value is JavaScript's `null`, so the result is `false` for any ordinary class.
   """
   defmacro instanceof(value, class) do
     module = __CALLER__.module
@@ -319,6 +322,9 @@ defmodule Hologram.JS do
 
   Raises `Hologram.MisuseError` in the browser when the class is an atom that names neither an
   imported binding nor a global.
+
+  Raises `Hologram.JSError` with the name `"TypeError"` when the class isn't a constructor, like a
+  plain object, an arrow function or `nil`.
   """
   defmacro new(class, args) do
     module = __CALLER__.module
@@ -339,8 +345,8 @@ defmodule Hologram.JS do
   Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
   imported binding nor a global.
 
-  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the browser's own
-  `TypeError`.
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro set(receiver, property, value) do
     module = __CALLER__.module
