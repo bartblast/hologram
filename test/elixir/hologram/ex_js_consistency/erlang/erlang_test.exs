@@ -226,6 +226,43 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Evaluates the quoted code on a fresh node, where it can use two functions as the variables
+  # spawn_setter and end_process. The first one spawns a process that sets the given flag and waits, and
+  # returns {pid, result}, with what the flag's call gave. The second one ends such a process.
+  defp eval_on_flag_setters_peer(quoted) do
+    eval_on_peer(
+      quote do
+        parent = self()
+
+        spawn_setter = fn flag, value ->
+          pid =
+            spawn(fn ->
+              send(parent, {self(), :erlang.system_flag(flag, value)})
+
+              receive do
+                :end -> :ok
+              end
+            end)
+
+          receive do
+            {^pid, result} -> {pid, result}
+          end
+        end
+
+        end_process = fn pid ->
+          ref = Process.monitor(pid)
+          send(pid, :end)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+          end
+        end
+
+        unquote(quoted)
+      end
+    )
+  end
+
   # Sets the given backtrace depths one after another on a fresh node, and returns what each call
   # gave. The depth holds for the whole node, so on this one it would cut the stacktraces of the tests
   # that run at the same time.
@@ -23945,6 +23982,246 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :system_flag, [:time_offset, :abc]}
     end
 
+    @tag timeout: 120_000
+    test "counts the multi_scheduling blocks of a process" do
+      cases = [
+        {:multi_scheduling, :unblock, :enabled},
+        {:multi_scheduling, :unblock_normal, :enabled},
+        {:multi_scheduling, :block, :blocked},
+        {:multi_scheduling, :block, :blocked},
+        {:multi_scheduling, :unblock, :blocked},
+        {:multi_scheduling, :block_normal, :blocked},
+        {:multi_scheduling, :unblock, :blocked_normal},
+        {:multi_scheduling, :unblock_normal, :enabled},
+        {:multi_scheduling, :unblock_normal, :enabled}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, value, _state} <- unquote(Macro.escape(cases)) do
+              {:erlang.system_flag(flag, value), :erlang.system_info(flag)}
+            end
+          end
+        )
+
+      assert result == for({_flag, _value, state} <- cases, do: {state, state})
+    end
+
+    @tag timeout: 120_000
+    test "keeps the multi_scheduling blocks of each process until it ends" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid_1, result_1} = spawn_setter.(:multi_scheduling, :block)
+            {pid_2, result_2} = spawn_setter.(:multi_scheduling, :block_normal)
+
+            # This process has no block of its own to take off.
+            result_3 = :erlang.system_flag(:multi_scheduling, :unblock)
+
+            end_process.(pid_1)
+            state_1 = :erlang.system_info(:multi_scheduling)
+
+            end_process.(pid_2)
+            state_2 = :erlang.system_info(:multi_scheduling)
+
+            {result_1, result_2, result_3, state_1, state_2}
+          end
+        )
+
+      assert result == {:blocked, :blocked, :blocked, :blocked_normal, :enabled}
+    end
+
+    @tag timeout: 120_000
+    test "counts the scheduler_wall_time calls of a process" do
+      cases = [
+        {:scheduler_wall_time, false, false},
+        {:scheduler_wall_time, true, false},
+        {:scheduler_wall_time, true, true},
+        {:scheduler_wall_time, false, true},
+        {:scheduler_wall_time, false, true},
+        {:scheduler_wall_time, false, false}
+      ]
+
+      assert set_flags_on_peer(cases) == Enum.map(cases, &elem(&1, 2))
+    end
+
+    @tag timeout: 120_000
+    test "keeps scheduler_wall_time on until each process that has it on ends" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, result} = spawn_setter.(:scheduler_wall_time, true)
+
+            # The first call has none of its own to take off.
+            results =
+              for value <- [false, true, false] do
+                :erlang.system_flag(:scheduler_wall_time, value)
+              end
+
+            end_process.(pid)
+
+            # The process that counts can get its message about the end later than this one.
+            :sys.get_state(:kernel_refc)
+
+            {result, results, :erlang.system_flag(:scheduler_wall_time, false)}
+          end
+        )
+
+      assert result == {false, [true, true, true], false}
+    end
+
+    @tag timeout: 120_000
+    test "returns the previous sequential_tracer and sets the given one" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+
+            for {value, expected} <- [
+                  {pid, false},
+                  {self(), pid},
+                  {false, self()},
+                  {false, false}
+                ] do
+              old_value = :erlang.system_flag(:sequential_tracer, value)
+
+              {old_value == expected,
+               :erlang.system_info(:sequential_tracer) == {:sequential_tracer, value}}
+            end
+          end
+        )
+
+      assert result == List.duplicate({true, true}, 4)
+    end
+
+    @tag timeout: 120_000
+    test "has no sequential_tracer once it has ended" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            :erlang.system_flag(:sequential_tracer, pid)
+            end_process.(pid)
+
+            {:erlang.system_info(:sequential_tracer),
+             :erlang.system_flag(:sequential_tracer, false)}
+          end
+        )
+
+      assert result == {{:sequential_tracer, false}, false}
+    end
+
+    @tag timeout: 120_000
+    test "returns a previous sequential_tracer that has ended when its item wasn't read since" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            :erlang.system_flag(:sequential_tracer, pid)
+            end_process.(pid)
+
+            {:erlang.system_flag(:sequential_tracer, false) == pid,
+             :erlang.system_flag(:sequential_tracer, false)}
+          end
+        )
+
+      assert result == {true, false}
+    end
+
+    @tag timeout: 120_000
+    test "takes a sequential_tracer given with its tracer module" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+
+            {:erlang.system_flag(:sequential_tracer, {:erl_tracer, pid}),
+             :erlang.system_info(:sequential_tracer) == {:sequential_tracer, pid},
+             :erlang.system_flag(:sequential_tracer, false) == pid}
+          end
+        )
+
+      assert result == {false, true, true}
+    end
+
+    # The kernel application sets it to a process at the start of the node, so it's put to logger first.
+    @tag timeout: 120_000
+    test "returns the previous system_logger and sets the given one" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            :erlang.system_flag(:system_logger, :logger)
+
+            for {value, expected} <- [
+                  {pid, :logger},
+                  {:undefined, pid},
+                  {:logger, :undefined},
+                  {:logger, :logger}
+                ] do
+              old_value = :erlang.system_flag(:system_logger, value)
+
+              {old_value == expected, :erlang.system_info(:system_logger) == value}
+            end
+          end
+        )
+
+      assert result == List.duplicate({true, true}, 4)
+    end
+
+    @tag timeout: 120_000
+    test "takes a process that has ended as the system_logger" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            end_process.(pid)
+            :erlang.system_flag(:system_logger, :logger)
+
+            {:erlang.system_flag(:system_logger, pid), :erlang.system_info(:system_logger) == pid}
+          end
+        )
+
+      assert result == {:logger, true}
+    end
+
+    # Note: JS test is named "raises ArgumentError on an invalid value", in the group of these flags
+    test "raises ArgumentError on an invalid value of a flag tied to processes" do
+      ended_pid = spawn(fn -> :ok end)
+      ref = Process.monitor(ended_pid)
+      assert_receive {:DOWN, ^ref, :process, ^ended_pid, _reason}
+
+      external_pid = remote_pid()
+
+      for {flag, value} <- [
+            {:multi_scheduling, :a},
+            {:multi_scheduling, 1},
+            {:multi_scheduling, true},
+            {:sequential_tracer, []},
+            {:sequential_tracer, true},
+            {:sequential_tracer, :a},
+            {:sequential_tracer, 1},
+            {:sequential_tracer, ended_pid},
+            {:sequential_tracer, external_pid},
+            {:sequential_tracer, {:erl_tracer, ended_pid}},
+            {:sequential_tracer, {:erl_tracer, false}},
+            {:sequential_tracer, {:erl_tracer, self(), 1}},
+            {:sequential_tracer, {:a, self()}},
+            {:system_logger, false},
+            {:system_logger, :a},
+            {:system_logger, 1},
+            {:system_logger, []},
+            {:system_logger, external_pid},
+            {:scheduler_wall_time, :a},
+            {:scheduler_wall_time, 1}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this system flag"),
+                     {:erlang, :system_flag, [flag, value]}
+      end
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -24107,6 +24384,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert List.to_integer(result) <= 29
     end
 
+    test "returns that multi-scheduling is enabled" do
+      assert :erlang.system_info(:multi_scheduling) == :enabled
+    end
+
+    # Note: JS test is named "returns no multi-scheduling blockers, also while blocked"
+    # A BEAM with more schedulers lists the processes that block, while one with one scheduler, like the
+    # client, never does.
+    test "returns the multi-scheduling blockers" do
+      assert :erlang.system_info(:multi_scheduling_blockers) == []
+      assert :erlang.system_info(:normal_multi_scheduling_blockers) == []
+    end
+
     # The BEAM's number depends on the machine, while the client has the one of a BEAM with one scheduler.
     test "returns the default outstanding_system_requests_limit" do
       result = :erlang.system_info(:outstanding_system_requests_limit)
@@ -24142,8 +24431,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 1
     end
 
+    test "returns no sequential tracer when none was set" do
+      assert :erlang.system_info(:sequential_tracer) == {:sequential_tracer, false}
+    end
+
     test "returns that SMP is supported" do
       assert :erlang.system_info(:smp_support) == true
+    end
+
+    # Note: JS test is named "returns the default system logger"
+    # The kernel application sets it to a process at the start of the node, which the client doesn't have.
+    test "returns the system logger" do
+      result = :erlang.system_info(:system_logger)
+
+      assert result == :logger or is_pid(result)
     end
 
     test "returns the time warp mode" do

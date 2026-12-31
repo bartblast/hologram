@@ -473,7 +473,18 @@ describe("Scheduler", () => {
       );
     });
 
-    it("reset() leaves the system flags", () => {
+    it("reset() drops the system flags' state that belongs to processes", () => {
+      const {pid} = Scheduler.current();
+      ERTS.systemFlags.hold("block", pid);
+      ERTS.systemFlags.sequentialTracer = pid;
+
+      Scheduler.reset();
+
+      assert.isFalse(ERTS.systemFlags.isHeld("block"));
+      assert.isNull(ERTS.systemFlags.sequentialTracer);
+    });
+
+    it("reset() leaves the other system flags", () => {
       ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(1));
 
       Scheduler.reset();

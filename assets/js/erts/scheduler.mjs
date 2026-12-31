@@ -482,6 +482,7 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+  ERTS.systemFlags.releaseHeldBy(process.pid);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -2051,6 +2052,7 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ERTS.systemFlags.releaseAllHeld();
     ProcessDictionary.clear();
   }
 

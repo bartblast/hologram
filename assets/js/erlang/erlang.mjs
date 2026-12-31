@@ -9848,21 +9848,12 @@ const Erlang = {
   // Deps: [:erlang._start_timer/5]
 
   // Start system_flag/2
-  // TODO: support the remaining system flags.
   "system_flag/2": (flag, value) => {
     // The highest backtrace_depth. The BEAM takes a higher one, but sets this one.
     const MAX_BACKTRACE_DEPTH = 64n;
 
     // The largest small integer on a 64-bit BEAM
     const MAX_SMALL = 2n ** 59n - 1n;
-
-    // The flags the BEAM has and the client doesn't
-    const UNPORTED_FLAGS = [
-      "multi_scheduling",
-      "scheduler_wall_time",
-      "sequential_tracer",
-      "system_logger",
-    ];
 
     const raiseBadarg = (cause) =>
       Interpreter.raiseBifError(
@@ -10104,6 +10095,25 @@ const Erlang = {
       return setProcessDefault(Type.integer(size));
     }
 
+    // Only counted, since the client's one scheduler never runs two processes at once. The state is the
+    // one after the call, and stays blocked while another process has a block.
+    if (name === "multi_scheduling") {
+      if (!isAtomValue("block", "block_normal", "unblock", "unblock_normal")) {
+        raiseBadarg();
+      }
+
+      const action = Type.atomToString(value);
+      const pid = Erlang["self/0"]();
+
+      if (action.startsWith("un")) {
+        systemFlags.release(action.slice(2), pid);
+      } else {
+        systemFlags.hold(action, pid);
+      }
+
+      return Type.atom(systemFlags.multiSchedulingState());
+    }
+
     if (name === "outstanding_system_requests_limit") {
       const oldValue = systemFlags.outstandingSystemRequestsLimit;
 
@@ -10138,6 +10148,25 @@ const Erlang = {
       return Type.integer(1);
     }
 
+    // Only counted, since the client doesn't measure its scheduler's time. As on the BEAM, it's on while any
+    // process has a true that it hasn't taken back with a false.
+    if (name === "scheduler_wall_time") {
+      if (!Type.isBoolean(value)) {
+        raiseBadarg();
+      }
+
+      const oldValue = systemFlags.isHeld(name);
+      const pid = Erlang["self/0"]();
+
+      if (Type.isTrue(value)) {
+        systemFlags.hold(name, pid);
+      } else {
+        systemFlags.release(name, pid);
+      }
+
+      return Type.boolean(oldValue);
+    }
+
     // The client keeps no scheduling statistics.
     if (name === "scheduling_statistics") {
       if (!isAtomValue("enable", "disable", "clear")) {
@@ -10145,6 +10174,47 @@ const Erlang = {
       }
 
       return Type.boolean(true);
+    }
+
+    if (name === "sequential_tracer") {
+      // The BEAM's tracer module for processes, in the form {Module, State}
+      const isTracerTuple =
+        Type.isTuple(value) &&
+        Type.tupleSize(value) === 2 &&
+        Interpreter.isStrictlyEqual(
+          Type.tupleGet(value, 0),
+          Type.atom("erl_tracer"),
+        );
+
+      const tracer = ERTS.etsTables.livePid(
+        isTracerTuple ? Type.tupleGet(value, 1) : value,
+      );
+
+      if (tracer === null && !Type.isFalse(value)) {
+        raiseBadarg();
+      }
+
+      // As on the BEAM, it can be a process that has ended, when nothing read the system info since.
+      const oldValue = systemFlags.sequentialTracer ?? Type.boolean(false);
+      systemFlags.sequentialTracer = tracer;
+
+      return oldValue;
+    }
+
+    // Unlike the sequential tracer, it can be a process that has ended.
+    if (name === "system_logger") {
+      const isLocalPid =
+        Type.isPid(value) &&
+        ERTS.nodeTable.isLocal(value.node, value.segments[2]);
+
+      if (!isLocalPid && !isAtomValue("logger", "undefined")) {
+        raiseBadarg();
+      }
+
+      const oldValue = systemFlags.systemLogger ?? Type.atom("logger");
+      systemFlags.systemLogger = isAtomValue("logger") ? null : value;
+
+      return oldValue;
     }
 
     // The time warp mode is multi_time_warp, where the offset can't be finalized. The BEAM knows the
@@ -10160,14 +10230,10 @@ const Erlang = {
       return Type.integer(oldValue);
     }
 
-    if (UNPORTED_FLAGS.includes(name)) {
-      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
-    }
-
     raiseBadarg("badopt");
   },
   // End system_flag/2
-  // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2, :erlang.format_cpu_topology/1, :erlang.set_cpu_topology/1]
+  // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2, :erlang.format_cpu_topology/1, :erlang.self/0, :erlang.set_cpu_topology/1]
 
   // Start system_info/1
   // TODO: support the remaining system info items.
@@ -10263,6 +10329,14 @@ const Erlang = {
         case "message_queue_data":
           return Type.atom("on_heap");
 
+        case "multi_scheduling":
+          return Type.atom(systemFlags.multiSchedulingState());
+
+        // Empty also while blocked, as on a BEAM with one scheduler
+        case "multi_scheduling_blockers":
+        case "normal_multi_scheduling_blockers":
+          return Type.list();
+
         // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
         // (paths, etc.), and :web identifies the browser or webview.
         case "os_type":
@@ -10296,9 +10370,26 @@ const Erlang = {
         case "schedulers_online":
           return Type.integer(1);
 
+        // As on the BEAM, reading it is what drops a tracer that has ended.
+        case "sequential_tracer":
+          if (
+            systemFlags.sequentialTracer !== null &&
+            ERTS.etsTables.livePid(systemFlags.sequentialTracer) === null
+          ) {
+            systemFlags.sequentialTracer = null;
+          }
+
+          return Type.tuple([
+            item,
+            systemFlags.sequentialTracer ?? Type.boolean(false),
+          ]);
+
         // Always true on the BEAM, even with one scheduler
         case "smp_support":
           return Type.boolean(true);
+
+        case "system_logger":
+          return systemFlags.systemLogger ?? Type.atom("logger");
 
         // The client's time offset can change at any time, as the system clock does.
         case "time_warp_mode":

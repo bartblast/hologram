@@ -42870,13 +42870,283 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
-    it("raises a not yet ported error for a flag the client doesn't have", () => {
-      assert.throw(
-        () => system_flag(Type.atom("multi_scheduling"), Type.atom("block")),
-        HologramInterpreterError,
-        "Function :erlang.system_flag/2 is not yet ported",
-      );
+    describe("flags tied to processes", () => {
+      const multiScheduling = Type.atom("multi_scheduling");
+      const sequentialTracer = Type.atom("sequential_tracer");
+      const systemLogger = Type.atom("system_logger");
+      const wallTime = Type.atom("scheduler_wall_time");
+
+      const [on, off] = [Type.boolean(true), Type.boolean(false)];
+      const logger = Type.atom("logger");
+
+      // Spawns a process that sets the flag, then ends once it's resumed, runs it until it waits, and
+      // returns {process, result}, with what the flag's call gave.
+      const spawnSetter = (flag, value) => {
+        let result;
+
+        const process = Scheduler.spawn(() => {
+          result = system_flag(flag, value);
+          return Scheduler.pause(() => Scheduler.state.stack.pop());
+        }, []);
+
+        Scheduler.run();
+
+        return {process, result};
+      };
+
+      const end = (process) => {
+        Scheduler.resume(process);
+        Scheduler.run();
+      };
+
+      // Spawns a process that waits, and returns it.
+      const spawnWaiting = () => spawnSetter(wallTime, off).process;
+
+      beforeEach(() => {
+        ERTS.scheduler = Scheduler;
+        Scheduler.reset();
+      });
+
+      afterEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      });
+
+      it("counts the multi_scheduling blocks of a process", () => {
+        for (const [action, state] of [
+          ["unblock", "enabled"],
+          ["unblock_normal", "enabled"],
+          ["block", "blocked"],
+          ["block", "blocked"],
+          ["unblock", "blocked"],
+          ["block_normal", "blocked"],
+          ["unblock", "blocked_normal"],
+          ["unblock_normal", "enabled"],
+          ["unblock_normal", "enabled"],
+        ]) {
+          assert.deepStrictEqual(
+            system_flag(multiScheduling, Type.atom(action)),
+            Type.atom(state),
+          );
+
+          assert.deepStrictEqual(
+            system_info(multiScheduling),
+            Type.atom(state),
+          );
+        }
+      });
+
+      it("keeps the multi_scheduling blocks of each process until it ends", () => {
+        const block = spawnSetter(multiScheduling, Type.atom("block"));
+
+        const blockNormal = spawnSetter(
+          multiScheduling,
+          Type.atom("block_normal"),
+        );
+
+        assert.deepStrictEqual(block.result, Type.atom("blocked"));
+        assert.deepStrictEqual(blockNormal.result, Type.atom("blocked"));
+
+        // This process has no block of its own to take off.
+        assert.deepStrictEqual(
+          system_flag(multiScheduling, Type.atom("unblock")),
+          Type.atom("blocked"),
+        );
+
+        end(block.process);
+
+        assert.deepStrictEqual(
+          system_info(multiScheduling),
+          Type.atom("blocked_normal"),
+        );
+
+        end(blockNormal.process);
+
+        assert.deepStrictEqual(
+          system_info(multiScheduling),
+          Type.atom("enabled"),
+        );
+      });
+
+      it("counts the scheduler_wall_time calls of a process", () => {
+        for (const [value, expected] of [
+          [off, off],
+          [on, off],
+          [on, on],
+          [off, on],
+          [off, on],
+          [off, off],
+        ]) {
+          assert.deepStrictEqual(system_flag(wallTime, value), expected);
+        }
+      });
+
+      it("keeps scheduler_wall_time on until each process that has it on ends", () => {
+        const {process, result} = spawnSetter(wallTime, on);
+
+        assert.deepStrictEqual(result, off);
+
+        // This process has none of its own to take off.
+        assert.deepStrictEqual(system_flag(wallTime, off), on);
+
+        assert.deepStrictEqual(system_flag(wallTime, on), on);
+        assert.deepStrictEqual(system_flag(wallTime, off), on);
+
+        end(process);
+
+        assert.deepStrictEqual(system_flag(wallTime, off), off);
+      });
+
+      it("returns the previous sequential_tracer and sets the given one", () => {
+        const {pid} = spawnWaiting();
+        const self = Erlang["self/0"]();
+
+        for (const [value, expected] of [
+          [pid, off],
+          [self, pid],
+          [off, self],
+          [off, off],
+        ]) {
+          assert.deepStrictEqual(
+            system_flag(sequentialTracer, value),
+            expected,
+          );
+
+          assert.deepStrictEqual(
+            system_info(sequentialTracer),
+            Type.tuple([sequentialTracer, value]),
+          );
+        }
+      });
+
+      it("has no sequential_tracer once it has ended", () => {
+        const process = spawnWaiting();
+        system_flag(sequentialTracer, process.pid);
+        end(process);
+
+        assert.deepStrictEqual(
+          system_info(sequentialTracer),
+          Type.tuple([sequentialTracer, off]),
+        );
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), off);
+      });
+
+      it("returns a previous sequential_tracer that has ended when its item wasn't read since", () => {
+        const process = spawnWaiting();
+        system_flag(sequentialTracer, process.pid);
+        end(process);
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), process.pid);
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), off);
+      });
+
+      it("takes a sequential_tracer given with its tracer module", () => {
+        const {pid} = spawnWaiting();
+        const tracer = Type.tuple([Type.atom("erl_tracer"), pid]);
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, tracer), off);
+
+        assert.deepStrictEqual(
+          system_info(sequentialTracer),
+          Type.tuple([sequentialTracer, pid]),
+        );
+
+        assert.deepStrictEqual(system_flag(sequentialTracer, off), pid);
+      });
+
+      it("returns the previous system_logger and sets the given one", () => {
+        const {pid} = spawnWaiting();
+        const undefinedAtom = Type.atom("undefined");
+
+        for (const [value, expected] of [
+          [pid, logger],
+          [undefinedAtom, pid],
+          [logger, undefinedAtom],
+          [logger, logger],
+        ]) {
+          assert.deepStrictEqual(system_flag(systemLogger, value), expected);
+          assert.deepStrictEqual(system_info(systemLogger), value);
+        }
+      });
+
+      it("takes a process that has ended as the system_logger", () => {
+        const process = spawnWaiting();
+        end(process);
+
+        assert.deepStrictEqual(system_flag(systemLogger, process.pid), logger);
+
+        assert.deepStrictEqual(system_info(systemLogger), process.pid);
+      });
+
+      // Client-only: the BEAM does it when it next logs something.
+      it("puts the system_logger back to logger once it has ended", () => {
+        const process = spawnWaiting();
+        system_flag(systemLogger, process.pid);
+        end(process);
+
+        assert.deepStrictEqual(system_info(systemLogger), logger);
+      });
+
+      // Client-only
+      it("work without a scheduler", () => {
+        ERTS.scheduler = null;
+
+        assert.deepStrictEqual(
+          system_flag(multiScheduling, Type.atom("block")),
+          Type.atom("blocked"),
+        );
+
+        system_flag(wallTime, on);
+        assert.deepStrictEqual(system_flag(wallTime, off), on);
+
+        for (const flag of [sequentialTracer, systemLogger]) {
+          system_flag(flag, ERTS.INIT_PID);
+
+          assert.deepStrictEqual(
+            system_flag(flag, ERTS.INIT_PID),
+            ERTS.INIT_PID,
+          );
+        }
+      });
+
+      it("raises ArgumentError on an invalid value", () => {
+        const ended = spawnWaiting();
+        end(ended);
+
+        const externalPid = Type.pid("my_node@my_host", [0, 11, 222]);
+        const erlTracer = Type.atom("erl_tracer");
+        const self = Erlang["self/0"]();
+
+        for (const [flag, value] of [
+          [multiScheduling, atomA],
+          [multiScheduling, integer1],
+          [multiScheduling, on],
+          [sequentialTracer, Type.list()],
+          [sequentialTracer, on],
+          [sequentialTracer, atomA],
+          [sequentialTracer, integer1],
+          [sequentialTracer, ended.pid],
+          [sequentialTracer, externalPid],
+          [sequentialTracer, Type.tuple([erlTracer, ended.pid])],
+          [sequentialTracer, Type.tuple([erlTracer, off])],
+          [sequentialTracer, Type.tuple([erlTracer, self, integer1])],
+          [sequentialTracer, Type.tuple([atomA, self])],
+          [systemLogger, off],
+          [systemLogger, atomA],
+          [systemLogger, integer1],
+          [systemLogger, Type.list()],
+          [systemLogger, externalPid],
+          [wallTime, atomA],
+          [wallTime, integer1],
+        ]) {
+          assertBoxedError(
+            () => system_flag(flag, value),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+      });
     });
 
     it("error frame carries args and error_info", () => {
@@ -43094,6 +43364,31 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.charlist("29"));
     });
 
+    it("returns that multi-scheduling is enabled", () => {
+      const result = system_info(Type.atom("multi_scheduling"));
+
+      assert.deepStrictEqual(result, Type.atom("enabled"));
+    });
+
+    // Note: Elixir test is named "returns the multi-scheduling blockers"
+    it("returns no multi-scheduling blockers, also while blocked", () => {
+      const items = [
+        Type.atom("multi_scheduling_blockers"),
+        Type.atom("normal_multi_scheduling_blockers"),
+      ];
+
+      for (const action of ["unblock", "block", "block_normal"]) {
+        Erlang["system_flag/2"](
+          Type.atom("multi_scheduling"),
+          Type.atom(action),
+        );
+
+        for (const item of items) {
+          assert.deepStrictEqual(system_info(item), Type.list());
+        }
+      }
+    });
+
     it("returns the default outstanding_system_requests_limit", () => {
       const result = system_info(
         Type.atom("outstanding_system_requests_limit"),
@@ -43128,10 +43423,26 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
+    it("returns no sequential tracer when none was set", () => {
+      const item = Type.atom("sequential_tracer");
+
+      assert.deepStrictEqual(
+        system_info(item),
+        Type.tuple([item, Type.boolean(false)]),
+      );
+    });
+
     it("returns that SMP is supported", () => {
       const result = system_info(Type.atom("smp_support"));
 
       assert.deepStrictEqual(result, Type.boolean(true));
+    });
+
+    // Note: Elixir test is named "returns the system logger"
+    it("returns the default system logger", () => {
+      const result = system_info(Type.atom("system_logger"));
+
+      assert.deepStrictEqual(result, Type.atom("logger"));
     });
 
     it("returns the time warp mode", () => {
