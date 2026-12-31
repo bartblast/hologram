@@ -26,6 +26,12 @@ defmodule Hologram.Compiler.Bytecode.Differential.ZlibTest do
   test ":zlib", %{tmp_dir: tmp_dir} do
     datas = ["", "Hologram", @text, String.duplicate("a", 100_000)]
 
+    gzipped = :zlib.gzip(@text)
+
+    gunzip_args =
+      Enum.flat_map(datas, &stream_args(:zlib.gzip(&1 <> "end"))) ++
+        [[:zlib.gzip("")], [gzipped <> gzipped], [[gzipped, :zlib.gzip("") | gzipped]]]
+
     uncompress_args =
       Enum.flat_map(datas, &stream_args(:zlib.compress(&1 <> "end"))) ++
         [[:zlib.compress("")], [<<120, 32, 255, 2, 3, 4, 0, 0>>]]
@@ -34,6 +40,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.ZlibTest do
 
     assert_module_runs_like_beam(:zlib, tmp_dir,
       args: %{
+        {:gunzip, 1} => gunzip_args ++ @invalid_args,
         {:uncompress, 1} => uncompress_args ++ @invalid_args,
         {:unzip, 1} => [[:zlib.zip("")] | unzip_args] ++ @invalid_args
       },

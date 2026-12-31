@@ -15,7 +15,6 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
-import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -1098,86 +1097,6 @@ describe("Erlang_Zlib", () => {
     });
   });
 
-  describe("gunzip/1", () => {
-    const gunzip = Erlang_Zlib["gunzip/1"];
-    const file = [...nodeZlib.gzipSync("")];
-
-    const assertDataError = (data) =>
-      assertBoxedError(
-        () => gunzip(data),
-        "ErlangError",
-        "Erlang error: :data_error",
-      );
-
-    const withByte = (index, byte) => {
-      const bytes = [...file];
-      bytes[index] = byte;
-
-      return Bitstring.fromBytes(bytes);
-    };
-
-    it("raises ErlangError if there are no bytes", () => {
-      assertDataError(Type.bitstring(""));
-      assertDataError(Type.list());
-    });
-
-    it("raises ErlangError if the data is of another kind", () => {
-      assertDataError(Type.bitstring("some text that is long enough"));
-      assertDataError(withByte(0, 0));
-      assertDataError(withByte(1, 0));
-      assertDataError(withByte(2, 7));
-      assertDataError(withByte(3, 0x20));
-    });
-
-    it("raises ErlangError if the file is cut at any point", () => {
-      for (let size = 1; size < file.length; ++size) {
-        assertDataError(Bitstring.fromBytes(file.slice(0, size)));
-      }
-    });
-
-    it("raises ErlangError for an iolist of another kind of data", () => {
-      assertDataError(
-        Type.list([Type.integer(97), Type.list([Type.bitstring("bc")])]),
-      );
-
-      assertDataError(
-        Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
-      );
-    });
-
-    it("raises ArgumentError if the argument is not iodata", () => {
-      for (const term of [
-        Type.atom("abc"),
-        Type.integer(1),
-        Type.bitstring([1]),
-        Type.list([Type.integer(256)]),
-        Type.list([Bitstring.fromBytes(file), Type.atom("abc")]),
-      ]) {
-        assertBoxedError(
-          () => gunzip(term),
-          "ArgumentError",
-          buildArgumentErrorMsg(1, "not an iodata term"),
-        );
-      }
-    });
-
-    // Client-only: the BEAM unpacks the data, or raises a data error if it's damaged.
-    it("raises a not yet ported error for gzip data", () => {
-      for (const data of [
-        Bitstring.fromBytes(file),
-        Type.list([Bitstring.fromBytes(file)]),
-        withByte(3, 0x1f),
-        Bitstring.fromBytes([...nodeZlib.gzipSync("hello")]),
-      ]) {
-        assert.throw(
-          () => gunzip(data),
-          HologramInterpreterError,
-          "Function :zlib.gunzip/1 is not yet ported for gzip data.",
-        );
-      }
-    });
-  });
-
   // Runs the function with onAllocate called with the size of each Uint8Array made from a size.
   const withAllocations = (onAllocate, fun) => {
     const original = globalThis.Uint8Array;
@@ -1234,7 +1153,7 @@ describe("Erlang_Zlib", () => {
     }
   };
 
-  // The cases of uncompress/1 and unzip/1 with the same expected result, given the function, the
+  // The cases of the public functions with the same expected result, given the function, the
   // Node.js function that compresses for it, and the size of the checksum after the blocks.
   const testDecompression = (name, compress, checksumSize) => {
     const testedFun = Erlang_Zlib[name];
@@ -1279,15 +1198,6 @@ describe("Erlang_Zlib", () => {
       ]);
 
       assertDecompresses(data, textBytes(text));
-    });
-
-    it("ignores bytes after the stream, also a second stream", () => {
-      const stream = compress(text);
-
-      for (const rest of [[0], textBytes("abc"), stream]) {
-        const data = Bitstring.fromBytes([...stream, ...rest]);
-        assertDecompresses(data, textBytes(text));
-      }
     });
 
     it("raises ErlangError if there are no bytes", () => {
@@ -1412,6 +1322,127 @@ describe("Erlang_Zlib", () => {
     Type.list([Type.bitstring("abc"), Type.atom("abc")]),
   ];
 
+  describe("gunzip/1", () => {
+    const gunzip = Erlang_Zlib["gunzip/1"];
+
+    // Little-endian
+    const intBytes = (value, size) =>
+      Array.from(
+        {length: size},
+        (_item, index) => (value >>> (8 * index)) & 255,
+      );
+
+    // A gzip stream with the given flags and optional fields, and a right header checksum when the
+    // flags have one.
+    const gzip = (flags, fields, text) => {
+      const header = [31, 139, 8, flags, 0, 0, 0, 0, 0, 3, ...fields];
+
+      if (flags & 2) {
+        header.push(...intBytes(nodeZlib.crc32(new Uint8Array(header)), 2));
+      }
+
+      return [
+        ...header,
+        ...nodeZlib.deflateRawSync(text),
+        ...intBytes(nodeZlib.crc32(text), 4),
+        ...intBytes(text.length, 4),
+      ];
+    };
+
+    const assertDataError = (bytes) =>
+      assertBoxedError(
+        () => gunzip(Bitstring.fromBytes(bytes)),
+        "ErlangError",
+        buildErlangErrorMsg(":data_error"),
+      );
+
+    const extra = [3, 0, 1, 0, 2];
+    const name = [...textBytes("name"), 0];
+    const comment = [...textBytes("comment"), 0];
+
+    const plain = gzip(0, [], "abc");
+    const empty = gzip(0, [], "");
+    const withAllFields = gzip(0x1f, [...extra, ...name, ...comment], "def");
+
+    testDecompression("gunzip/1", nodeZlib.gzipSync, 8);
+
+    for (const [title, bytes, expected] of [
+      ["joined streams", [...plain, ...gzip(0, [], "def")], "abcdef"],
+      ["empty streams", [...empty, ...plain, ...empty, ...empty], "abc"],
+      ["only empty streams", [...empty, ...empty], ""],
+      ["text flag", gzip(1, [], "abc"), "abc"],
+      ["header checksum", gzip(2, [], "abc"), "abc"],
+      ["extra field", gzip(4, extra, "abc"), "abc"],
+      ["empty extra field", gzip(4, [0, 0], "abc"), "abc"],
+      ["file name", gzip(8, name, "abc"), "abc"],
+      ["comment", gzip(16, comment, "abc"), "abc"],
+      ["all fields, second stream", [...plain, ...withAllFields], "abcdef"],
+    ]) {
+      it(title, () => {
+        const result = gunzip(Bitstring.fromBytes(bytes));
+
+        assert.equal(Bitstring.toText(result), expected);
+      });
+    }
+
+    it("joined streams with output much larger than the input", () => {
+      const text = "a".repeat(100_000);
+      const bytes = [...plain, ...gzip(0, [], text), ...plain];
+      const result = gunzip(Bitstring.fromBytes(bytes));
+
+      assert.isTrue(Bitstring.toText(result) === `abc${text}abc`);
+    });
+
+    it("joined streams in an iolist", () => {
+      const data = Type.improperList([
+        Bitstring.fromBytes(plain),
+        Type.list([Bitstring.fromBytes(withAllFields.slice(0, 5))]),
+        Bitstring.fromBytes(withAllFields.slice(5)),
+      ]);
+
+      assert.equal(Bitstring.toText(gunzip(data)), "abcdef");
+    });
+
+    for (const [title, bytes] of [
+      ["wrong first magic byte", plain.with(0, 0)],
+      ["wrong second magic byte", plain.with(1, 0)],
+      ["unknown method", plain.with(2, 7)],
+      ["reserved flag 0x20", plain.with(3, 0x20)],
+      ["reserved flag 0x40", plain.with(3, 0x40)],
+      ["reserved flag 0x80", plain.with(3, 0x80)],
+      // The time isn't used, so only the checksum of the header can tell.
+      ["wrong header checksum", withAllFields.with(4, 1)],
+      ["wrong checksum", plain.with(plain.length - 8, 0)],
+      ["wrong size", plain.with(plain.length - 4, 4)],
+      ["zero byte after the stream", [...plain, 0]],
+      ["zlib stream", nodeZlib.deflateSync("abc")],
+      [
+        "match that reaches into the stream before",
+        // A match of 3 bytes at distance 1, with the checksum and size of "ccc"
+        [
+          ...plain,
+          ...plain.slice(0, 10),
+          ...[3, 2, 0],
+          ...intBytes(nodeZlib.crc32("ccc"), 4),
+          ...intBytes(3, 4),
+        ],
+      ],
+    ]) {
+      it(`raises ErlangError: ${title}`, () => {
+        assertDataError(bytes);
+      });
+    }
+
+    it("raises ErlangError if a stream with all fields is truncated anywhere", () => {
+      for (let size = 1; size < withAllFields.length; ++size) {
+        const cut = withAllFields.slice(0, size);
+
+        assertDataError(cut);
+        assertDataError([...plain, ...cut]);
+      }
+    });
+  });
+
   describe("uncompress/1", () => {
     const uncompress = Erlang_Zlib["uncompress/1"];
 
@@ -1487,15 +1518,33 @@ describe("Erlang_Zlib", () => {
 
   describe("unzip/1", () => {
     testDecompression("unzip/1", nodeZlib.deflateRawSync, 0);
+  });
 
-    it("raises ArgumentError if the argument is not iodata", () => {
+  for (const [name, compress] of [
+    ["uncompress/1", nodeZlib.deflateSync],
+    ["unzip/1", nodeZlib.deflateRawSync],
+  ]) {
+    it(`${name} ignores bytes after the stream, also a second stream`, () => {
+      const stream = compress("Hologram");
+
+      for (const rest of [[0], textBytes("abc"), stream]) {
+        const data = Bitstring.fromBytes([...stream, ...rest]);
+        const result = Erlang_Zlib[name](data);
+
+        assert.equal(Bitstring.toText(result), "Hologram");
+      }
+    });
+  }
+
+  for (const name of ["gunzip/1", "unzip/1"]) {
+    it(`${name} raises ArgumentError if the argument is not iodata`, () => {
       for (const term of invalidTerms) {
         assertBoxedError(
-          () => Erlang_Zlib["unzip/1"](term),
+          () => Erlang_Zlib[name](term),
           "ArgumentError",
           buildArgumentErrorMsg(1, "not an iodata term"),
         );
       }
     });
-  });
+  }
 });

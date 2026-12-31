@@ -1300,37 +1300,100 @@ const Erlang_Zlib = {
   // End _inflate_fail/1
   // Deps: []
 
-  // Only data that can't be a gzip file is handled, with the error the BEAM raises for it. Data that
-  // starts like a gzip file and is long enough for one raises a not yet ported error, also when it's
-  // damaged further on, where the BEAM raises the data error.
+  // The data can hold many gzip streams, one right after the other, and nothing else.
   // Start gunzip/1
   "gunzip/1": (data) => {
-    // The smallest file has a header of 10 bytes, 2 bytes of data and a trailer of 8 bytes.
-    const MIN_FILE_SIZE = 20;
+    const HEADER_CHECKSUM = 0x02;
+    const EXTRA_FIELD = 0x04;
+    const FILE_NAME = 0x08;
+    const COMMENT = 0x10;
+    const RESERVED = 0xe0;
 
-    // There's no binary when the data is empty.
-    const [binary = Type.bitstring("")] = Type.listToArray(
+    const fail = Erlang_Zlib["_inflate_fail/1"];
+
+    const decode = (bytes, output, grow) => {
+      // Reading past the end throws a RangeError, so most reads need no check for truncated data.
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+
+      let offset = 0;
+      let outputOffset = 0;
+
+      do {
+        const headerStart = offset;
+        const outputStart = outputOffset;
+
+        if (view.getUint16(offset) !== 0x1f8b) fail("invalid header");
+
+        if (view.getUint8(offset + 2) !== 8) {
+          fail("unknown compression method");
+        }
+
+        const flags = view.getUint8(offset + 3);
+        if (flags & RESERVED) fail("unknown header flags");
+
+        // The time, the compression level and the operating system aren't used.
+        offset += 10;
+
+        if (flags & EXTRA_FIELD) offset += 2 + view.getUint16(offset, true);
+
+        // Both end with a zero byte.
+        for (const flag of [FILE_NAME, COMMENT]) {
+          if (flags & flag) {
+            while (view.getUint8(offset) !== 0) offset++;
+            offset++;
+          }
+        }
+
+        if (flags & HEADER_CHECKSUM) {
+          const header = bytes.subarray(headerStart, offset);
+          const checksum = Erlang_Zlib["_crc32/2"](header, 0) & 0xffff;
+
+          if (view.getUint16(offset, true) !== checksum) {
+            fail("wrong header checksum");
+          }
+
+          offset += 2;
+        }
+
+        // _inflate_blocks/5 can't start past the end.
+        if (offset > bytes.length) fail("truncated input");
+
+        ({output, outputOffset, offset} = Erlang_Zlib["_inflate_blocks/5"](
+          bytes,
+          offset,
+          output,
+          outputOffset,
+          grow,
+        ));
+
+        const content = output.subarray(outputStart, outputOffset);
+
+        if (
+          view.getUint32(offset, true) !== Erlang_Zlib["_crc32/2"](content, 0)
+        ) {
+          fail("wrong checksum");
+        }
+
+        // The stream has only the low 32 bits of the size.
+        if (view.getUint32(offset + 4, true) !== content.length >>> 0) {
+          fail("wrong size");
+        }
+
+        offset += 8;
+      } while (offset < bytes.length);
+
+      return {output, outputOffset};
+    };
+
+    return Erlang_Zlib["_decompress/4"](
+      "gunzip",
+      data,
       Erlang["iolist_to_iovec/1"](data),
+      decode,
     );
-
-    const bytes = Bitstring.toBytes(binary);
-
-    // The magic number, the compression method, and flags without the reserved ones
-    const isGzip =
-      bytes.length >= MIN_FILE_SIZE &&
-      bytes[0] === 0x1f &&
-      bytes[1] === 0x8b &&
-      bytes[2] === 8 &&
-      bytes[3] < 0x20;
-
-    if (isGzip) {
-      Interpreter.raiseNotYetPortedError("zlib", "gunzip", 1, "gzip data");
-    }
-
-    Interpreter.raiseBifError("data_error", "zlib", "gunzip", [data], null);
   },
   // End gunzip/1
-  // Deps: [:erlang.iolist_to_iovec/1]
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._crc32/2, :zlib._decompress/4, :zlib._inflate_blocks/5, :zlib._inflate_fail/1]
 
   // Checks the header and the checksum itself, since sharing that code with _inflate/2 as a function
   // of its own makes the pages that only call :erlang.binary_to_term/1 bigger.

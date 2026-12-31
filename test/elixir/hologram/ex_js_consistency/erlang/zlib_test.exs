@@ -9,8 +9,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
 
   @moduletag :consistency
 
-  defp assert_data_error(data, fun \\ :gunzip) do
+  defp assert_data_error(data, fun) do
     assert_error ErlangError, "Erlang error: :data_error", {:zlib, fun, [data]}
+  end
+
+  # A gzip stream with the given flags and optional fields, and a right header checksum when the flags
+  # have one.
+  defp gzip(flags, fields, text) do
+    header = <<31, 139, 8, flags, 0::32, 0, 3, fields::binary>>
+
+    checksum =
+      if Bitwise.band(flags, 2) == 2, do: <<:erlang.crc32(header)::little-16>>, else: ""
+
+    trailer = <<:erlang.crc32(text)::little-32, byte_size(text)::little-32>>
+
+    header <> checksum <> :zlib.zip(text) <> trailer
   end
 
   defp pack(data, window_bits, level \\ :default) do
@@ -22,52 +35,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
     IO.iodata_to_binary(packed)
   end
 
-  defp with_byte(file, index, byte) do
-    <<start::binary-size(^index), _byte, rest::binary>> = file
+  defp with_byte(stream, index, byte) do
+    <<start::binary-size(^index), _byte, rest::binary>> = stream
 
     <<start::binary, byte, rest::binary>>
-  end
-
-  describe "gunzip/1" do
-    setup do
-      [gzip_file: :zlib.gzip("")]
-    end
-
-    test "raises ErlangError if there are no bytes" do
-      assert_data_error("")
-      assert_data_error([])
-    end
-
-    test "raises ErlangError if the data is of another kind", %{gzip_file: file} do
-      assert_data_error("some text that is long enough")
-      assert_data_error(with_byte(file, 0, 0))
-      assert_data_error(with_byte(file, 1, 0))
-      assert_data_error(with_byte(file, 2, 7))
-      assert_data_error(with_byte(file, 3, 0x20))
-    end
-
-    test "raises ErlangError if the file is cut at any point", %{gzip_file: file} do
-      for size <- 1..(byte_size(file) - 1) do
-        file
-        |> binary_part(0, size)
-        |> assert_data_error()
-      end
-    end
-
-    test "raises ErlangError for an iolist of another kind of data" do
-      assert_data_error([97, ["bc"]])
-      assert_data_error(["a" | "b"])
-    end
-
-    test "raises ArgumentError if the argument is not iodata", %{gzip_file: file} do
-      for term <- [:abc, 1, <<1::1>>, [256], [file, :abc]] do
-        assert_error ArgumentError,
-                     build_argument_error_msg(1, "not an iodata term"),
-                     {:zlib, :gunzip, [term]}
-      end
-    end
-
-    # The client-only test "raises a not yet ported error for gzip data" has no counterpart here.
   end
 
   # Not iodata
@@ -75,9 +46,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
 
   @text String.duplicate("item 1, item 4, item 9, ", 20)
 
-  # The cases with the same expected result for both functions, with the window bits that make a
+  # The cases with the same expected result for all the functions, with the window bits that make a
   # stream for the function, and the size of the checksum after the blocks.
-  for {fun, window_bits, checksum_size} <- [{:uncompress, 15, 4}, {:unzip, -15, 0}] do
+  for {fun, window_bits, checksum_size} <- [
+        {:gunzip, 31, 8},
+        {:uncompress, 15, 4},
+        {:unzip, -15, 0}
+      ] do
     describe "#{fun}/1" do
       @fun fun
       @window_bits window_bits
@@ -111,14 +86,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
         <<first, second, rest::binary>> = pack(@text, @window_bits)
 
         assert apply(:zlib, @fun, [[first, [second, ""] | rest]]) == @text
-      end
-
-      test "ignores bytes after the stream, also a second stream" do
-        stream = pack(@text, @window_bits)
-
-        for rest <- [<<0>>, "abc", stream] do
-          assert apply(:zlib, @fun, [stream <> rest]) == @text
-        end
       end
 
       test "raises ErlangError if there are no bytes" do
@@ -161,6 +128,96 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
     end
   end
 
+  describe "gunzip/1, gzip headers, trailers and joined streams" do
+    setup do
+      extra = <<3, 0, 1, 0, 2>>
+
+      [
+        plain: gzip(0, "", "abc"),
+        empty: gzip(0, "", ""),
+        extra: extra,
+        with_all_fields: gzip(0x1F, extra <> "name\0comment\0", "def")
+      ]
+    end
+
+    test "joined streams", %{plain: plain, empty: empty} do
+      assert :zlib.gunzip(plain <> gzip(0, "", "def")) == "abcdef"
+      assert :zlib.gunzip(empty <> plain <> empty <> empty) == "abc"
+      assert :zlib.gunzip(empty <> empty) == ""
+    end
+
+    test "joined streams with output much larger than the input", %{plain: plain} do
+      text = String.duplicate("a", 100_000)
+
+      assert :zlib.gunzip(plain <> gzip(0, "", text) <> plain) == "abc" <> text <> "abc"
+    end
+
+    test "joined streams in an iolist", %{plain: plain, with_all_fields: with_all_fields} do
+      <<start::binary-size(5), rest::binary>> = with_all_fields
+
+      assert :zlib.gunzip([plain, [start] | rest]) == "abcdef"
+    end
+
+    test "optional header fields", context do
+      for {flags, fields} <- [
+            {1, ""},
+            {2, ""},
+            {4, context.extra},
+            {4, <<0, 0>>},
+            {8, "name\0"},
+            {16, "comment\0"}
+          ] do
+        stream = gzip(flags, fields, "abc")
+
+        assert :zlib.gunzip(stream) == "abc"
+      end
+
+      assert :zlib.gunzip(context.plain <> context.with_all_fields) == "abcdef"
+    end
+
+    test "raises ErlangError if the data is of another kind or damaged", context do
+      plain = context.plain
+      size = byte_size(plain)
+
+      for data <- [
+            # Wrong magic bytes
+            with_byte(plain, 0, 0),
+            with_byte(plain, 1, 0),
+            # Unknown method
+            with_byte(plain, 2, 7),
+            # Reserved flags
+            with_byte(plain, 3, 0x20),
+            with_byte(plain, 3, 0x40),
+            with_byte(plain, 3, 0x80),
+            # Wrong header checksum: the time isn't used, so only the checksum can tell.
+            with_byte(context.with_all_fields, 4, 1),
+            # Wrong checksum
+            with_byte(plain, size - 8, 0),
+            # Wrong size
+            with_byte(plain, size - 4, 4),
+            # Zero byte after the stream
+            plain <> <<0>>,
+            :zlib.compress("abc"),
+            # Match of 3 bytes at distance 1, which reaches into the stream before, with the checksum
+            # and size of "ccc"
+            plain <>
+              binary_part(plain, 0, 10) <>
+              <<3, 2, 0, :erlang.crc32("ccc")::little-32, 3::little-32>>
+          ] do
+        assert_data_error(data, :gunzip)
+      end
+    end
+
+    test "raises ErlangError if a stream with all fields is truncated anywhere", context do
+      for size <- 1..(byte_size(context.with_all_fields) - 1) do
+        cut = binary_part(context.with_all_fields, 0, size)
+
+        assert_data_error(cut, :gunzip)
+        assert_data_error(context.plain <> cut, :gunzip)
+      end
+    end
+  end
+
   describe "uncompress/1, zlib header and checksum" do
     test "smaller window" do
       stream = pack("Hologram", 9)
@@ -197,11 +254,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
     end
   end
 
-  test "unzip/1 raises ArgumentError if the argument is not iodata" do
-    for term <- @invalid_terms do
+  test "gunzip/1 and unzip/1 raise ArgumentError if the argument is not iodata" do
+    for fun <- [:gunzip, :unzip], term <- @invalid_terms do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an iodata term"),
-                   {:zlib, :unzip, [term]}
+                   {:zlib, fun, [term]}
+    end
+  end
+
+  test "uncompress/1 and unzip/1 ignore bytes after the stream, also a second stream" do
+    for {fun, window_bits} <- [uncompress: 15, unzip: -15] do
+      stream = pack("Hologram", window_bits)
+
+      for rest <- [<<0>>, "abc", stream] do
+        assert apply(:zlib, fun, [stream <> rest]) == "Hologram"
+      end
     end
   end
 end
