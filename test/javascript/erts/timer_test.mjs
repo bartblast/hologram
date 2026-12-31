@@ -157,6 +157,139 @@ describe("Timer", () => {
     });
   });
 
+  describe("pause()", () => {
+    it("keeps the timer from expiring", () => {
+      const timer = new Timer(10, onExpire);
+      clock.tick(4);
+      timer.pause();
+      assert.strictEqual(clock.countTimers(), 0);
+
+      clock.tick(1_000);
+      sinon.assert.notCalled(onExpire);
+    });
+
+    it("keeps the time left when called twice", () => {
+      const timer = new Timer(10, onExpire);
+      clock.tick(4);
+      timer.pause();
+
+      clock.tick(3);
+      timer.pause();
+
+      assert.strictEqual(timer.timeLeft(), 6);
+    });
+
+    it("does nothing after the timer expired", () => {
+      const timer = new Timer(10, onExpire);
+      clock.tick(11);
+      timer.pause();
+      timer.resume();
+
+      assert.isNull(timer.pausedTimeLeft);
+      assert.strictEqual(clock.countTimers(), 0);
+      sinon.assert.calledOnce(onExpire);
+    });
+
+    it("does nothing after the timer was cancelled", () => {
+      const timer = new Timer(10, onExpire);
+      timer.cancel();
+      timer.pause();
+      timer.resume();
+
+      assert.isNull(timer.pausedTimeLeft);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+  });
+
+  describe("resume()", () => {
+    it("goes on with the time left at the pause", () => {
+      const timer = new Timer(10, onExpire);
+      clock.tick(4);
+      timer.pause();
+
+      clock.tick(1_000);
+      timer.resume();
+      assert.strictEqual(timer.timeLeft(), 6);
+
+      clock.tick(5);
+      sinon.assert.notCalled(onExpire);
+
+      clock.tick(2);
+      sinon.assert.calledOnceWithExactly(onExpire);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("keeps a fraction of a millisecond", () => {
+      const now = stubNow(0);
+      const timer = new Timer(10, onExpire);
+
+      now.returns(3.75);
+      timer.pause();
+
+      now.returns(100);
+      timer.resume();
+
+      assert.strictEqual(timer.deadline, 106.25);
+    });
+
+    it("goes on after each of several pauses", () => {
+      const timer = new Timer(10, onExpire);
+
+      clock.tick(4);
+      timer.pause();
+      clock.tick(100);
+      timer.resume();
+
+      clock.tick(3);
+      timer.pause();
+      clock.tick(100);
+      timer.resume();
+      assert.strictEqual(timer.timeLeft(), 3);
+
+      clock.tick(4);
+      sinon.assert.calledOnce(onExpire);
+    });
+
+    it("expires a timer whose deadline had passed at the pause, but not before it returns", () => {
+      const now = stubNow(0);
+      const timer = new Timer(10, onExpire);
+
+      // The deadline passes, but the JS timeout hasn't fired yet.
+      now.returns(15);
+      timer.pause();
+
+      now.returns(100);
+      clock.tick(1_000);
+      timer.resume();
+      sinon.assert.notCalled(onExpire);
+
+      clock.tick(1);
+      sinon.assert.calledOnce(onExpire);
+    });
+
+    it("does nothing when the timer isn't paused", () => {
+      const timer = new Timer(10, onExpire);
+      clock.tick(4);
+      timer.resume();
+
+      assert.strictEqual(timer.deadline, 10);
+      assert.strictEqual(clock.countTimers(), 1);
+    });
+
+    it("does nothing after the paused timer was cancelled", () => {
+      const timer = new Timer(10, onExpire);
+      timer.pause();
+      timer.cancel();
+      assert.isNull(timer.pausedTimeLeft);
+
+      timer.resume();
+      assert.strictEqual(clock.countTimers(), 0);
+
+      clock.tick(1_000);
+      sinon.assert.notCalled(onExpire);
+    });
+  });
+
   describe("timeLeft()", () => {
     it("gives the milliseconds until the deadline", () => {
       const timer = new Timer(10, onExpire);
@@ -198,6 +331,28 @@ describe("Timer", () => {
       const timer = new Timer(deadline, onExpire);
 
       assert.strictEqual(timer.timeLeft(), time);
+    });
+
+    it("stands still while the timer is paused", () => {
+      const now = stubNow(0);
+      const timer = new Timer(10, onExpire);
+
+      now.returns(3.75);
+      timer.pause();
+      assert.strictEqual(timer.timeLeft(), 7);
+
+      now.returns(1_000);
+      assert.strictEqual(timer.timeLeft(), 7);
+    });
+
+    it("gives 0 for a timer paused past the deadline", () => {
+      const now = stubNow(0);
+      const timer = new Timer(10, onExpire);
+
+      now.returns(15);
+      timer.pause();
+
+      assert.strictEqual(timer.timeLeft(), 0);
     });
 
     it("gives 0 at the deadline and past it", () => {
