@@ -12,7 +12,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   # Takes the functions as {module, name, arity} => what each calls, or :pauses, and returns the
   # listed ones, sorted.
-  defp list_pausable(functions, async_mfas \\ []) do
+  defp list_pausable(functions) do
     items =
       functions
       |> Enum.group_by(
@@ -24,7 +24,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       end)
 
     plt = PLT.start(items: items)
-    result = list(plt, MapSet.new(async_mfas))
+    result = list(plt)
     PLT.stop(plt)
 
     Enum.sort(result)
@@ -34,7 +34,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   defp targets(mfas), do: MapSet.new(mfas)
 
-  describe "list/2" do
+  describe "list/1" do
     test "function that calls nothing" do
       assert list_pausable(%{{:m, :a, 0} => []}) == []
     end
@@ -123,20 +123,10 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       assert list_pausable(functions) == []
     end
 
-    test "leaves the async set out, but not the callers of its functions" do
-      functions = %{
-        {:m, :a, 0} => [{:m, :b, 0}],
-        {:m, :b, 0} => :pauses,
-        {:m, :c, 0} => []
-      }
-
-      assert list_pausable(functions, [{:m, :b, 0}, {:m, :c, 0}]) == [{:m, :a, 0}]
-    end
-
     test "real modules" do
       items = for module <- [:lists, :orddict], do: {module, info(module, @erlang_js_dir)}
       plt = PLT.start(items: items)
-      result = list(plt, MapSet.new())
+      result = list(plt)
       PLT.stop(plt)
 
       # Calls itself.
@@ -158,7 +148,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         infos = for module <- [protocol, impl], do: {module, info(module, @erlang_js_dir)}
 
         plt = PLT.start(items: [{:m, caller_info} | infos])
-        result = list(plt, MapSet.new())
+        result = list(plt)
         PLT.stop(plt)
 
         assert MapSet.member?(result, {protocol, :run, 1})

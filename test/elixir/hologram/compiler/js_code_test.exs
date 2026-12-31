@@ -6,7 +6,6 @@ defmodule Hologram.Compiler.JsCodeTest do
   alias Hologram.Reflection
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
-  @fixtures_compiler_dir Path.join(@fixtures_dir, "compiler")
 
   defmodule StructFixture do
     @moduledoc false
@@ -331,44 +330,6 @@ defmodule Hologram.Compiler.JsCodeTest do
                  ~s/"/ <> reference_escape(value) <> ~s/"/,
                "failed for #{inspect(value, binaries: :as_binaries)}"
       end
-    end
-  end
-
-  describe "encode_async_erlang_function/4" do
-    test "when function has an async version" do
-      result =
-        encode_async_erlang_function(:erlang_fixture, :with_async, 1, @fixtures_compiler_dir)
-
-      expected =
-        normalize_newlines("""
-        Interpreter.defineAsyncErlangFunction("erlang_fixture", "with_async", 1, async (fun) => {
-            return await fun(1);
-          });\
-        """)
-
-      assert result == expected
-    end
-
-    test "when function has no async version" do
-      assert_raise ArgumentError,
-                   "no async version of :erlang_fixture.no_comments/1 in #{@fixtures_compiler_dir}",
-                   fn ->
-                     encode_async_erlang_function(
-                       :erlang_fixture,
-                       :no_comments,
-                       1,
-                       @fixtures_compiler_dir
-                     )
-                   end
-    end
-
-    test "escapes the function name" do
-      result = encode_async_erlang_function(:erlang_fixture, :"a<b", 1, @fixtures_compiler_dir)
-
-      assert String.starts_with?(
-               result,
-               ~S'Interpreter.defineAsyncErlangFunction("erlang_fixture", "a\u{3C}b", 1, '
-             )
     end
   end
 

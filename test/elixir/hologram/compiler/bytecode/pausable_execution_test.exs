@@ -449,11 +449,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # The page script that holds the function, and the functions of :io that can pause.
     defp build_io do
       plt = PLT.start(items: [{:io, CompiledErlang.info(:io, @erlang_js_dir)}])
-      pausable_mfas = PausableFunctions.list(plt, MapSet.new())
+      pausable_mfas = PausableFunctions.list(plt)
 
       mfa_sets = %{
-        async_mfas: MapSet.new(),
-        copy_mfas: MapSet.new(),
         pausable_mfas: pausable_mfas,
         server_only_mfas: MapSet.new(CallGraph.server_only_mfas())
       }

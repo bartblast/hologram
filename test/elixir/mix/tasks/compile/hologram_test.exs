@@ -603,9 +603,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # A module of the test build that no page and no runtime function reaches.
   @unreached_module Hologram.Test.Fixtures.Compiler.CallGraph.Module9
 
-  # A page no other page's bundle holds, whose copies the tests fake a change of.
-  @copy_page Hologram.Test.Fixtures.UI.Link.Module3
-
   # A module no page reaches that writes queries on an entity type, and the need of its read.
   @query_shape_module Hologram.Test.Fixtures.Compiler.QueryChains.Module6
   @query_shape_need %{
@@ -1626,20 +1623,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     run(Keyword.put(opts, :bundles_built, record_built))
 
     List.flatten(recorded_built.())
-  end
-
-  # Adds the MFA to the kept async MFAs, as if it waited for a task in an earlier compile.
-  defp put_kept_async_mfa(mfa) do
-    %{encoding_inputs: encoding_inputs} = cache_state()
-    async_mfas = MapSet.put(encoding_inputs.async_mfas, mfa)
-    Cache.put_encoding_inputs(%{encoding_inputs | async_mfas: async_mfas})
-  end
-
-  # Adds the MFA to the kept copy MFAs, as if an earlier compile had listed a copy of it.
-  defp put_kept_copy_mfa(mfa) do
-    %{encoding_inputs: encoding_inputs} = cache_state()
-    copy_mfas = MapSet.put(encoding_inputs.async_copy_mfas, mfa)
-    Cache.put_encoding_inputs(%{encoding_inputs | async_copy_mfas: copy_mfas})
   end
 
   # Adds one to each kept chunk size, as if every chunk had been sized a byte larger, and returns the
@@ -6942,84 +6925,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert cache_state().chunks.sizes == bumped_sizes
     end
 
-    test "changed async MFAs drop the kept chunk sizes", %{opts: opts} do
-      run(opts)
-
-      {sizes, bumped_sizes} = bump_kept_chunk_sizes()
-      put_kept_async_mfa({@copy_page, :waiting, 0})
-
-      # The chunks are folded again only when the graph changes, so a page is edited.
-      fake_edit(Module1)
-      run(opts)
-
-      assert sizes != bumped_sizes
-      assert cache_state().chunks.sizes == sizes
-    end
-
-    test "changed copy MFAs rebuild the bundles that hold a module whose copies changed only", %{
-      opts: opts
-    } do
-      run(opts)
-
-      put_kept_copy_mfa({@copy_page, :copied, 0})
-      fake_edit(Module1)
-
-      # The edited page and the page whose copies changed. Without the copy change the edit
-      # rebuilds one bundle (see the test below).
-      assert count_built_bundles(fn -> run(opts) end) == 2
-
-      test_page_bundles(opts)
-    end
-
-    test "changed async MFAs rebuild the bundles that hold a module of theirs only", %{
-      opts: opts
-    } do
-      run(opts)
-
-      put_kept_async_mfa({@copy_page, :waiting, 0})
-      fake_edit(Module1)
-
-      {record_built, recorded_built} = record_calls()
-      run(Keyword.put(opts, :bundles_built, record_built))
-
-      # The edited page and the page whose async MFAs changed.
-      built_entries =
-        recorded_built.()
-        |> List.flatten()
-        |> Enum.sort()
-
-      assert built_entries == Enum.sort([@copy_page, Module1])
-      test_page_bundles(opts)
-    end
-
-    test "changed copy MFAs of a runtime module rebuild the runtime bundle", %{opts: opts} do
-      run(opts)
-
-      {module, _function, _arity} =
-        Enum.find(cache_state().runtime.mfas, fn {module, _function, _arity} ->
-          Reflection.alias?(module)
-        end)
-
-      put_kept_copy_mfa({module, :copied, 0})
-      fake_edit(Module1)
-
-      assert count_calls({Compiler, :create_runtime_entry_file, 5}, fn -> run(opts) end) == 1
-    end
-
-    test "changed copy MFAs of a chunk module rebuild the chunk bundles that hold it", %{
-      opts: opts
-    } do
-      run(opts)
-
-      module = Enum.min(cache_state().chunks.modules)
-
-      put_kept_copy_mfa({module, :copied, 0})
-      fake_edit(Module1)
-
-      assert count_calls({Compiler, :create_chunk_entry_files, 4}, fn -> run(opts) end) == 1
-    end
-
-    test "an edit with the copy MFAs unchanged rebuilds only the bundles the edit reaches", %{
+    test "an edit rebuilds only the bundles it reaches", %{
       opts: opts
     } do
       run(opts)
@@ -7049,13 +6955,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps what the JavaScript of the bundles was made with", %{opts: opts} do
       run(opts)
 
-      assert %{
-               async_copy_mfas: %MapSet{},
-               async_mfas: %MapSet{},
-               client_stacktraces?: stacktraces?
-             } = cache_state().encoding_inputs
-
-      assert stacktraces? == Hologram.client_stacktraces?()
+      assert cache_state().encoding_inputs == %{
+               client_stacktraces?: Hologram.client_stacktraces?()
+             }
     end
 
     test "drops the IR of a module no page reaches, and keeps the others", %{opts: opts} do
@@ -7647,7 +7549,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {13, compile_state} = load_compile_state_dump(opts)
+      {14, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7670,7 +7572,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {13, compile_state} = load_compile_state_dump(opts)
+      {14, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7889,7 +7791,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 2 + num_chunk_bundles()
 
-      assert {13, _compile_state} = load_compile_state_dump(opts)
+      assert {14, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -8002,7 +7904,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {13, compile_state} = load_compile_state_dump(opts)
+      {14, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -10040,9 +9942,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  :lists_atoms?,
                  :looks_up_atoms?,
                  :modules,
-                 :reached_copies,
-                 :shared_bundle_infos,
-                 :waiting_mfas
+                 :shared_bundle_infos
                ]
       end)
 
@@ -12720,6 +12620,78 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert list_changed_bundles(restored_record, initial_record) == []
 
       edit_pausing_protocol_impl("value.(:text)")
+      assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a function a page calls starts or stops calling a fun",
+         %{opts: opts} do
+      on_exit(fn ->
+        Enum.each([IncrementalBuild.PausingPage, IncrementalBuild.PausingHelper], &unload/1)
+      end)
+
+      edit_helper = fn text_code ->
+        edit_incremental_source(IncrementalBuild.PausingHelper, """
+        defmodule Hologram.Test.IncrementalBuild.PausingHelper do
+          def text(value), do: #{text_code}
+        end
+        """)
+      end
+
+      edit_helper.("{value}")
+
+      # The params are passed whole, since params.value can be a call of a module's function, which
+      # would make the action pausable whatever the helper does.
+      edit_incremental_source(
+        IncrementalBuild.PausingPage,
+        waiting_page_source(
+          "PausingPage",
+          "pausing",
+          "IncrementalBuild.PausingHelper.text(params)"
+        )
+      )
+
+      opts = put_incremental_pages(opts)
+      page = {:page, IncrementalBuild.PausingPage}
+
+      # Whether the page's bundle has the helper and the action that calls it as pausable functions.
+      find_pausable = fn ->
+        js = bundle_js(page)
+
+        %{
+          action?:
+            defined_in_minified?(
+              js,
+              "definePausableFunction",
+              IncrementalBuild.PausingPage,
+              "action",
+              3
+            ),
+          helper?:
+            defined_in_minified?(
+              js,
+              "definePausableFunction",
+              IncrementalBuild.PausingHelper,
+              "text",
+              1
+            )
+        }
+      end
+
+      initial_record = build_from_scratch(opts)
+      assert find_pausable.() == %{action?: false, helper?: false}
+
+      edit_helper.("value.(:text)")
+      edited_record = build_incrementally(opts)
+      assert find_pausable.() == %{action?: true, helper?: true}
+      assert edited_record.built == expected_built([page])
+
+      edit_helper.("{value}")
+      restored_record = build_incrementally(opts)
+      assert find_pausable.() == %{action?: false, helper?: false}
+      assert list_changed_bundles(restored_record, initial_record) == []
+
+      edit_helper.("value.(:text)")
       assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
     end
 

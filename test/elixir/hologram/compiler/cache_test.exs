@@ -73,7 +73,7 @@ defmodule Hologram.Compiler.CacheTest do
     })
 
     put_data_layer(data_layer_state())
-    put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
+    put_encoding_inputs(%{client_stacktraces?: true})
     put_module_metadata(%{Module1 => %{app: :hologram}})
 
     put_page(
@@ -118,7 +118,7 @@ defmodule Hologram.Compiler.CacheTest do
       fn -> put_bundle_inputs(%{client_stacktraces?: true}) end,
       fn -> put_chunks(chunks_state_reading(%{})) end,
       fn -> put_data_layer(data_layer_state()) end,
-      fn -> put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true}) end,
+      fn -> put_encoding_inputs(%{client_stacktraces?: true}) end,
       fn -> put_module_metadata(%{Module1 => %{app: :hologram}}) end,
       fn -> put_pending_pages([Module1]) end,
       fn ->
@@ -195,7 +195,7 @@ defmodule Hologram.Compiler.CacheTest do
     end
 
     test "keeps the encoding inputs" do
-      encoding_inputs = %{async_mfas: MapSet.new(), client_stacktraces?: true}
+      encoding_inputs = %{client_stacktraces?: true}
       put_encoding_inputs(encoding_inputs)
 
       clear_module_infos()
@@ -412,7 +412,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert dump_compile_state(path, false) == :written
 
       assert read_compile_state_dump(path) ==
-               {13,
+               {14,
                 %{
                   app_versions: [hologram: "1.0.0"],
                   bundle_inputs: %{client_stacktraces?: true},
@@ -429,7 +429,7 @@ defmodule Hologram.Compiler.CacheTest do
                     modules: MapSet.new([String.Chars.Date])
                   },
                   data_layer: data_layer_state(),
-                  encoding_inputs: %{async_mfas: MapSet.new(), client_stacktraces?: true},
+                  encoding_inputs: %{client_stacktraces?: true},
                   js_input_paths:
                     MapSet.new([
                       "/app/assets/js/chunk.mjs",
@@ -479,7 +479,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       dump_compile_state(path, false)
 
-      {13, compile_state} = read_compile_state_dump(path)
+      {14, compile_state} = read_compile_state_dump(path)
       refute Map.has_key?(compile_state, :page_mfas)
     end
 
@@ -507,7 +507,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert dump_compile_state(path, false) == :written
 
-      {13, compile_state} = read_compile_state_dump(path)
+      {14, compile_state} = read_compile_state_dump(path)
       assert compile_state.pending_pages == MapSet.new([Module3])
     end
 
@@ -517,7 +517,7 @@ defmodule Hologram.Compiler.CacheTest do
       File.write!(path, "stale")
 
       assert dump_compile_state(path, true) == :written
-      assert {13, _compile_state} = read_compile_state_dump(path)
+      assert {14, _compile_state} = read_compile_state_dump(path)
     end
 
     test "creates the path's directory", %{path: path} do
@@ -537,7 +537,7 @@ defmodule Hologram.Compiler.CacheTest do
              |> Path.dirname()
              |> File.ls!() == ["compile_state.bin"]
 
-      assert {13, _compile_state} = read_compile_state_dump(path)
+      assert {14, _compile_state} = read_compile_state_dump(path)
     end
   end
 
@@ -559,7 +559,7 @@ defmodule Hologram.Compiler.CacheTest do
     test "forgets the pending pages, the runtime, the chunks, the data layer, the template modules and refs and the encoding inputs" do
       put_chunks(chunks_state_reading(%{}))
       put_data_layer(data_layer_state())
-      put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
+      put_encoding_inputs(%{client_stacktraces?: true})
       put_pending_pages([Module1])
       put_template_modules(%{Module1 => MapSet.new()})
       put_template_refs(%{Module1 => {:ref, :search, 0}})
@@ -835,7 +835,7 @@ defmodule Hologram.Compiler.CacheTest do
                bundle_inputs: %{client_stacktraces?: true},
                chunks: chunks,
                data_layer: data_layer,
-               encoding_inputs: %{async_mfas: async_mfas, client_stacktraces?: true},
+               encoding_inputs: %{client_stacktraces?: true},
                js_input_paths: js_input_paths,
                module_metadata: %{Module1 => %{app: :hologram}},
                pages_plt: pages_plt,
@@ -853,8 +853,6 @@ defmodule Hologram.Compiler.CacheTest do
                template_modules: template_modules,
                template_refs: template_refs
              } = get()
-
-      assert async_mfas == MapSet.new()
 
       assert chunks == %{
                bundle_infos: %{
@@ -936,11 +934,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {13, compile_state} = read_compile_state_dump(path)
+      {14, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({13, Map.delete(compile_state, :chunks)})
+        SerializationUtils.serialize({14, Map.delete(compile_state, :chunks)})
       )
 
       stop_cache()
@@ -956,11 +954,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {13, compile_state} = read_compile_state_dump(path)
+      {14, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({13, Map.delete(compile_state, :data_layer)})
+        SerializationUtils.serialize({14, Map.delete(compile_state, :data_layer)})
       )
 
       stop_cache()
@@ -976,11 +974,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {13, compile_state} = read_compile_state_dump(path)
+      {14, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({13, Map.delete(compile_state, :template_refs)})
+        SerializationUtils.serialize({14, Map.delete(compile_state, :template_refs)})
       )
 
       stop_cache()
@@ -1072,10 +1070,7 @@ defmodule Hologram.Compiler.CacheTest do
   end
 
   test "put_encoding_inputs/1" do
-    encoding_inputs = %{
-      async_mfas: MapSet.new([{Module1, :fun_1, 0}]),
-      client_stacktraces?: false
-    }
+    encoding_inputs = %{client_stacktraces?: false}
 
     assert put_encoding_inputs(encoding_inputs) == :ok
     assert %{encoding_inputs: ^encoding_inputs} = get()
@@ -1164,7 +1159,7 @@ defmodule Hologram.Compiler.CacheTest do
     end
 
     test "forgets the encoding inputs" do
-      put_encoding_inputs(%{async_mfas: MapSet.new(), client_stacktraces?: true})
+      put_encoding_inputs(%{client_stacktraces?: true})
 
       assert reset() == :ok
       assert get().encoding_inputs == nil

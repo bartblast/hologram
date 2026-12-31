@@ -18,8 +18,7 @@ defmodule Hologram.Test.StdlibPage do
   @root Path.expand("../../..", __DIR__)
   @js_dir Path.join(@root, "assets/js")
   # The runtime entry the cases hang on, since the walk of the call graph starts from the runtime's
-  # entries. A hand-ported Erlang function, because such a function never counts as async, while any
-  # other entry would become async, with its callers, when a case reaches Task.await/1.
+  # entries.
   @case_entry {:maps, :get, 2}
 
   # What the page itself calls before each ExUnit test, to seed the random numbers and set test_pid.
@@ -148,18 +147,12 @@ defmodule Hologram.Test.StdlibPage do
 
     Compiler.build_reach!(call_graph, ir_plt)
 
-    # Empty, as in the compile task.
-    async_mfas = MapSet.new()
-    copy_mfas = MapSet.new()
-
     pausable_mfas =
       if Hologram.pausable_execution?(),
-        do: PausableFunctions.list(erlang_info_plt, async_mfas),
+        do: PausableFunctions.list(erlang_info_plt),
         else: MapSet.new()
 
     mfa_sets = %{
-      async_mfas: async_mfas,
-      copy_mfas: copy_mfas,
       pausable_mfas: pausable_mfas,
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }

@@ -1061,9 +1061,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
   # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
-  # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
-  # rendered right after the port wherever the port is. An async version calls nothing but what the
-  # port calls and the async versions of those, so it has no "Deps" comment of its own.
+  # callbacks. No bundle holds it. An async version calls nothing but what the port calls and the async
+  # versions of those, so it has no "Deps" comment of its own.
   # :file.format_error/1 calls a callback too, but has no async version (see
   # @pausable_ported_erlang_mfas).
   @async_ported_erlang_mfas [
@@ -2222,30 +2221,6 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the part of the call graph waiting code calls through waiting code: the async MFAs and the
-  copy MFAs it holds, and the edges between them. A call from waiting code to any other function
-  runs that function's plain version, so nothing it calls needs a copy for it. A page's bundle
-  holds the copies its own waiting code reaches in it (see `Compiler.list_page_copy_mfas/3`).
-
-  Must be called on the graph the copy MFAs were listed on (see `list_async_copy_mfas/2`). The
-  walk runs inside the call graph's agent, and only the small graph it returns is copied out.
-  """
-  @spec build_waiting_graph(t, Hologram.Compiler.mfa_sets()) :: Digraph.t()
-  def build_waiting_graph(call_graph, mfa_sets) do
-    waiting_mfas = MapSet.union(mfa_sets.async_mfas, mfa_sets.copy_mfas)
-
-    read_graph(call_graph.pid, fn graph ->
-      present_mfas = Enum.filter(waiting_mfas, &Digraph.has_vertex?(graph, &1))
-
-      edges = Enum.flat_map(present_mfas, &waiting_edges(graph, &1, waiting_mfas))
-
-      Digraph.new()
-      |> Digraph.add_vertices(present_mfas)
-      |> Digraph.add_edges(edges)
-    end)
-  end
-
-  @doc """
   Returns a MapSet of the MFAs that transitively call `Task.await/1`: Elixir functions and the
   Erlang functions compiled from a BEAM file (by the call graph's Erlang info PLT, see
   `CompiledErlang.compiled?/2`).
@@ -2593,10 +2568,10 @@ defmodule Hologram.Compiler.CallGraph do
   given modules included. The compile task uses it, before the graph is patched, to find the pages
   and components a change to those modules can affect: every way a page's bundle depends on a module
   is a path in the graph from a vertex of the page, or of a component it renders, to that module.
-  The exception is what changes through a protocol, since the walk stops at protocol functions: the
-  compile task finds the functions that start or stop waiting for a task, and the pages whose waiting
-  copies change, with checks of their own. Given no module, it returns the empty set without reading
-  the graph.
+  The exception is what's reached through a protocol, since the walk stops at protocol functions. An
+  implementation changes nothing in its protocol's callers: the dispatcher always counts as able to
+  pause (see `Hologram.Compiler.Bytecode.PauseTargets`). Given no module, it returns the empty set
+  without reading the graph.
 
   The walk runs inside the call graph's agent, so the graph is not copied out. It cannot raise: it
   is a traversal of the graph and reads of the module info PLT, and a raise inside the agent would
@@ -5513,11 +5488,9 @@ defmodule Hologram.Compiler.CallGraph do
     # walk: a page that calls the protocol depends only on the implementations for its own types.
     # Its page state holds the ones for built-in types, and the data layer's kept reach the ones for
     # struct types (see list_page_impl_mfas/6), so the pages an edited implementation affects are
-    # found by that intersection rather than through the dispatch edges. What an implementation changes
-    # in its protocol's callers, which functions wait for a task and which waiting copies a page holds,
-    # is found apart from this walk (see async_changed_modules/3 in the compile task and
-    # Hologram.Compiler.partition_pages_to_rebuild/3). Editing a protocol module itself still reaches
-    # its callers, since the target modules are unioned back in.
+    # found by that intersection rather than through the dispatch edges. An implementation changes
+    # nothing in its protocol's callers: the dispatcher always counts as able to pause. Editing a
+    # protocol module itself still reaches its callers, since the target modules are unioned back in.
     |> Enum.reject(protocol_function_mfa?)
     |> MapSet.new(&vertex_module/1)
     |> MapSet.union(target_modules)
@@ -6434,20 +6407,6 @@ defmodule Hologram.Compiler.CallGraph do
   # no guaranteed order, so a read by another process could reach the agent before a cast.
   defp update_graph(pid, fun) do
     Agent.update(pid, fn state -> %{state | graph: fun.(state.graph)} end, :infinity)
-  end
-
-  # The edges from the given function to the waiting and copy functions (see build_waiting_graph/2). A
-  # gated call gives a plain edge to the function it calls, since the small graph holds no other
-  # vertices, and so does an option vertex of a port's rule to the function the port calls (see
-  # @ported_option_edges).
-  defp waiting_edges(graph, mfa, waiting_mfas) do
-    graph
-    |> Digraph.outgoing_edges(mfa)
-    |> Enum.map(fn
-      {_source, {:gated_call, _from, _option_vertex, to}} -> {mfa, to}
-      {_source, target} -> {mfa, Map.get(@ported_option_vertices, target, target)}
-    end)
-    |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
   end
 
   # Walks the client code of all the given pages together, once and not page by page: the components it

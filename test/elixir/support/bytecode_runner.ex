@@ -668,7 +668,6 @@ defmodule Hologram.Test.BytecodeRunner do
 
   # A skipped function isn't compiled in a build, so its targets are left out.
   defp pausable_mfas(:listed, [main_beam_file | other_beam_files] = beam_files, opts) do
-    async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
     skipped = MapSet.to_list(opts[:skip] || MapSet.new())
 
     main_targets =
@@ -681,7 +680,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     infos = [{main_beam_file.module, %{pause_targets: main_targets}} | other_infos]
     plt = PLT.start(items: infos)
-    listed = PausableFunctions.list(plt, async_mfas)
+    listed = PausableFunctions.list(plt)
     PLT.stop(plt)
 
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))

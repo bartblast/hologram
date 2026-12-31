@@ -116,32 +116,6 @@ defmodule Hologram.Compiler.JsCode do
   end
 
   @doc """
-  Generates the interpreter function definition JavaScript statement for the async version of the
-  given ported Erlang function, the one waiting code calls (see
-  `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`).
-
-  Raises if the function has no async version.
-
-  ## Examples
-
-      iex> encode_async_erlang_function(:erlang, :apply, 2, "/path/to/erlang")
-      "Interpreter.defineAsyncErlangFunction(\\"erlang\\", \\"apply\\", 2, async (fun, args) => { ... });"
-  """
-  @spec encode_async_erlang_function(module, atom, integer, String.t()) :: String.t()
-  def encode_async_erlang_function(module, function, arity, erlang_js_dir) do
-    case Compiler.get_async_erlang_function_js(module, function, arity, erlang_js_dir) do
-      nil ->
-        raise ArgumentError,
-              "no async version of :#{module}.#{function}/#{arity} in #{erlang_js_dir}"
-
-      js_code ->
-        normalized_js_code = StringUtils.normalize_newlines(js_code)
-
-        ~s/Interpreter.defineAsyncErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
-    end
-  end
-
-  @doc """
   Generates interpreter function definition JavaScript statement for the given ported Erlang function.
 
   If the function is implemented (has corresponding JavaScript code), wraps it in `Interpreter.defineErlangFunction`.

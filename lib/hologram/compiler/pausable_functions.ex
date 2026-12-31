@@ -27,12 +27,9 @@ defmodule Hologram.Compiler.PausableFunctions do
   @doc """
   Returns the compiled functions that can pause, by the given Erlang info PLT (see
   `Hologram.Compiler.CompiledErlang.info/3`).
-
-  The functions of the given async set are left out: each has one version, which waits for what it
-  calls. They still count as functions that can pause for their callers.
   """
-  @spec list(PLT.t(), MapSet.t(mfa)) :: MapSet.t(mfa)
-  def list(erlang_info_plt, async_mfas) do
+  @spec list(PLT.t()) :: MapSet.t(mfa)
+  def list(erlang_info_plt) do
     compiled =
       for {module, info} <- PLT.get_all(erlang_info_plt),
           {{name, arity}, targets} <- info.pause_targets,
@@ -43,7 +40,6 @@ defmodule Hologram.Compiler.PausableFunctions do
 
     for {mfa, _targets} <- compiled,
         not is_map_key(plain, mfa),
-        not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
   end
