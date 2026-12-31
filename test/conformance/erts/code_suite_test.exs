@@ -14,10 +14,13 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
            [
              :check_process_code_signal_order,
              :external_fun,
+             :false_dependency,
              :fun_confusion,
              :many_purges,
+             :multi_proc_purge,
              :new_binary_types,
              :t_check_old_code,
+             :t_copy_literals,
              :versions
            ]},
           {"waits for a message, which a case can't do until it runs in its own process " <>
@@ -26,29 +29,23 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
           {"waits for a message, which a case can't do until it runs in its own process " <>
              "(#2996), and past that runs a C function on a dirty scheduler, which the client " <>
              "doesn't have", [:check_process_code_dirty_exec_proc]},
-          {"ask for the limit on outstanding system requests, which the client doesn't " <>
-             "have yet (#3199), and past that send messages to the BEAM's purger process, " <>
-             "which it doesn't have",
+          {"wait for a message, which a case can't do until it runs in its own process " <>
+             "(#2996), and past that send messages to the BEAM's purger process, " <>
+             "which the client doesn't have",
            [
              :call_purged_fun_code_altered,
              :call_purged_fun_code_gone,
-             :call_purged_fun_code_reload,
              :call_purged_fun_code_there
            ]},
-          {"ask for the limit on outstanding system requests, which the client doesn't " <>
-             "have yet (#3199), and past that use the BEAM's internal state of a heap or a " <>
-             "binary, which it doesn't have", [:constant_pools, :constant_refc_binaries]},
-          {"ask for the limit on outstanding system requests, which the client doesn't " <>
-             "have yet (#3199), and past that need a source file, which the page doesn't have, " <>
-             "and compile it and load the code, which the client can't do yet either (#2330)",
-           [
-             :false_dependency,
-             :multi_proc_purge,
-             :t_copy_literals
-           ]},
-          {"asks for the limit on outstanding system requests, which the client doesn't " <>
-             "have yet (#3199), and past that compiles code and loads it, which it can't do " <>
-             "yet either (#2330)", [:t_copy_literals_frags]},
+          {"needs the folder that Common Test gives a case for its files, which the page " <>
+             "doesn't have, and past that sends messages to the BEAM's purger process, which " <>
+             "the client doesn't have", [:call_purged_fun_code_reload]},
+          {"wait for a message, which a case can't do until it runs in its own process " <>
+             "(#2996), and past that use the BEAM's internal state of a heap or a " <>
+             "binary, which the client doesn't have", [:constant_pools, :constant_refc_binaries]},
+          {"waits for a message, which a case can't do until it runs in its own process " <>
+             "(#2996), and past that compiles code and loads it (#2330), which the client " <>
+             "can't do yet", [:t_copy_literals_frags]},
           {"loads a BEAM file, which the client can't do yet (#2330)", [:literal_leak]},
           {"needs the folder that Common Test gives a case for its files, which the page " <>
              "doesn't have, and past that compiles a source file and loads the code, which the " <>
