@@ -517,6 +517,92 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
              ]
     end
 
+    test "gen_fsm", %{tmp_dir: tmp_dir} do
+      # The second module declares the behaviour but has no handle_sync_event/4, like oc_fsm of OTP's
+      # gen_fsm_SUITE.
+      fsm_1 = :otp_bundles_test_fsm_1
+      fsm_2 = :otp_bundles_test_fsm_2
+
+      fsm_1_source = """
+      -module(#{fsm_1}).
+      -export([format_status/2, handle_event/3, handle_info/3, handle_sync_event/4, init/1, off/2,
+        off/3, on/2, on/3, start_link/1, terminate/3]).
+      start_link(Parent) -> gen_fsm:start_link(#{fsm_1}, Parent, []).
+      init(Parent) -> {ok, off, {Parent, 0}}.
+      off(push, {Parent, N}) -> {next_state, on, {Parent, N + 1}}.
+      off(count, _, {_, N} = Data) -> {reply, {off, N}, off, Data}.
+      on(push, Data) -> {next_state, off, Data}.
+      on(count, _, {_, N} = Data) -> {reply, {on, N}, on, Data}.
+      handle_event({add, X}, State, {Parent, N}) -> {next_state, State, {Parent, N + X}}.
+      handle_sync_event(state, _, State, Data) -> {reply, State, State, Data}.
+      handle_info(Info, State, {Parent, _} = Data) ->
+        Parent ! {info, Info, State}, {next_state, State, Data}.
+      format_status(Opt, [_, {_, N}]) -> {formatted, Opt, N}.
+      terminate(Reason, State, {Parent, _}) -> Parent ! {terminated, Reason, State}.
+      """
+
+      fsm_2_source = """
+      -module(#{fsm_2}).
+      -behaviour(gen_fsm).
+      -export([enter/1, handle_event/3, idle/3, init/1, start/1]).
+      start(Name) -> gen_fsm:start({local, Name}, #{fsm_2}, started, []).
+      enter(Parent) ->
+        proc_lib:init_ack(Parent, {ok, self()}),
+        gen_fsm:enter_loop(#{fsm_2}, [], idle, entered).
+      init(Data) -> {ok, idle, Data}.
+      handle_event(_, State, Data) -> {next_state, State, Data}.
+      idle(get, _, Data) -> {reply, Data, idle, Data}.
+      """
+
+      write_beams([{fsm_1, fsm_1_source}, {fsm_2, fsm_2_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_fsm_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid1} = #{fsm_1}:start_link(self()),
+        ok = gen_fsm:send_event(Pid1, push),
+        Count = gen_fsm:sync_send_event(Pid1, count),
+        ok = gen_fsm:send_all_state_event(Pid1, {add, 10}),
+        State = gen_fsm:sync_send_all_state_event(Pid1, state),
+        {status, Pid1, {module, gen_fsm}, [_, _, _, _, Status]} = sys:get_status(Pid1),
+        ok = gen_fsm:send_event(Pid1, push),
+        NewCount = gen_fsm:sync_send_event(Pid1, count),
+        Pid1 ! hello,
+        Info = receive {info, _, _} = Msg1 -> Msg1 after 20000 -> none end,
+        ok = gen_fsm:stop(Pid1),
+        Terminated = receive {terminated, _, _} = Msg2 -> Msg2 after 20000 -> none end,
+        Name = otp_bundles_test_fsm_server,
+        {ok, _} = #{fsm_2}:start(Name),
+        Started = gen_fsm:sync_send_event(Name, get),
+        ok = gen_fsm:stop(Name),
+        {ok, Pid2} = proc_lib:start_link(#{fsm_2}, enter, [self()]),
+        Entered = gen_fsm:sync_send_event(Pid2, get),
+        ok = gen_fsm:stop(Pid2),
+        {Count, State, lists:last(Status), NewCount, Info, Terminated, Started, Entered}.
+      """
+
+      mfas = [
+        {fsm_1, :start_link, 1},
+        {fsm_2, :enter, 1},
+        {fsm_2, :start, 1},
+        {:gen_fsm, :send_all_state_event, 2},
+        {:gen_fsm, :send_event, 2},
+        {:gen_fsm, :stop, 1},
+        {:gen_fsm, :sync_send_all_state_event, 2},
+        {:gen_fsm, :sync_send_event, 2},
+        {:lists, :last, 1},
+        {:proc_lib, :start_link, 3},
+        {:sys, :get_status, 1}
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok:
+                 {{:on, 1}, :on, {:formatted, :normal, 11}, {:off, 11}, {:info, :hello, :off},
+                  {:terminated, :normal, :off}, :started, :entered}
+             ]
+    end
+
     test "gen_event with a handler", %{tmp_dir: tmp_dir} do
       source = """
       -module(otp_bundles_test_gen_event).

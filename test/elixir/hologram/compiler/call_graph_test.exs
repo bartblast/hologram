@@ -1859,6 +1859,11 @@ defmodule Hologram.Compiler.CallGraphTest do
             arity <- [3, 4],
             do: {{:gen_statem, name, arity}, {:gen_statem, :init_it, 6}}
 
+      gen_fsm_edges =
+        for name <- [:start, :start_link],
+            arity <- [3, 4],
+            do: {{:gen_fsm, name, arity}, {:gen_fsm, :init_it, 6}}
+
       gen_event_edges =
         for name <- [:start, :start_link, :start_monitor],
             arity <- 0..2,
@@ -1904,6 +1909,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           server_edges ++
           gen_server_edges ++
           gen_statem_edges ++
+          gen_fsm_edges ++
           gen_event_edges ++
           bridge_edges ++
           elixir_config_edges ++
@@ -2004,6 +2010,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                :elixir_config,
                :erl_distribution,
                :gen_event,
+               :gen_fsm,
                :gen_server,
                :gen_statem,
                :hologram_kernel,
@@ -2905,7 +2912,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # Each gives sys its own name with a system message, and sys calls these on it.
-    test "leads from the loops of gen_event, gen_server and gen_statem to their system functions",
+    test "leads from the loops of gen_event, gen_fsm, gen_server and gen_statem to their system functions",
          %{
            empty_call_graph: call_graph
          } do
@@ -2919,7 +2926,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         system_terminate: 4
       ]
 
-      for module <- [:gen_event, :gen_server, :gen_statem] do
+      for module <- [:gen_event, :gen_fsm, :gen_server, :gen_statem] do
         info = CompiledErlang.info(module, @erlang_js_dir)
         build_beam_module(call_graph, module, info, nil)
 

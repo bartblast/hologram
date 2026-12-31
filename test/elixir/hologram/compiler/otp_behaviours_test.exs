@@ -117,6 +117,21 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
              ]
     end
 
+    test ":gen_fsm" do
+      exports = [
+        code_change: 4,
+        format_status: 2,
+        handle_event: 3,
+        handle_info: 3,
+        handle_sync_event: 4,
+        init: 1,
+        start_link: 0,
+        terminate: 3
+      ]
+
+      assert callbacks([:gen_fsm], exports) == exports -- [code_change: 4, start_link: 0]
+    end
+
     test ":sys" do
       exports = [
         format_status: 1,
@@ -145,8 +160,17 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([GenServer], exports) == [init: 1]
     end
 
+    test "every exported function of arity 2 or 3 is a state function of a :gen_fsm module" do
+      exports = [closed: 1, closed: 2, closed: 3, closed: 4, init: 1, open: 2]
+
+      assert callbacks([:gen_fsm], exports) == [closed: 2, closed: 3, init: 1, open: 2]
+    end
+
     test "macro is not a state function" do
       assert callbacks([:gen_statem], init: 1, "MACRO-my_macro": 3) == [init: 1]
+
+      assert callbacks([:gen_fsm], init: 1, "MACRO-my_macro": 2, "MACRO-my_macro": 3) ==
+               [init: 1]
     end
 
     test "server handler of a page or a component is not a state function" do
@@ -155,6 +179,9 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([Hologram.Page, :gen_statem], exports) == [init: 1, open: 3]
       assert callbacks([:gen_statem, Hologram.Component], exports) == [init: 1, open: 3]
       assert callbacks([:gen_statem], exports) == exports
+
+      assert callbacks([Hologram.Page, :gen_fsm], exports) == [init: 1, open: 3]
+      assert callbacks([:gen_fsm], exports) == exports
     end
 
     test "callback that isn't exported is left out" do
@@ -254,6 +281,40 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
                [init: 1]
     end
 
+    test "callbacks of :gen_fsm, when handle_sync_event/4 is exported" do
+      exports = [
+        closed: 2,
+        code_change: 4,
+        format_status: 2,
+        handle_event: 3,
+        handle_info: 3,
+        handle_sync_event: 4,
+        init: 1,
+        open: 3,
+        start_link: 1,
+        terminate: 3
+      ]
+
+      assert server_callbacks([], exports) == exports -- [code_change: 4, start_link: 1]
+    end
+
+    # The shape of oc_fsm, a module of OTP's gen_fsm_SUITE.
+    test "callbacks of :gen_fsm, when only the behaviour is declared" do
+      exports = [handle_event: 3, handle_info: 3, idle: 2, init: 1, start: 0, terminate: 3]
+
+      assert server_callbacks([:gen_fsm], exports) == exports -- [start: 0]
+    end
+
+    test "no callbacks of :gen_fsm, when it's not declared and handle_sync_event/4 isn't exported" do
+      assert server_callbacks([],
+               handle_event: 3,
+               handle_sync_event: 3,
+               idle: 2,
+               init: 1,
+               terminate: 3
+             ) == [init: 1]
+    end
+
     test "callbacks of a special process, when system_continue/3 is exported" do
       exports = [
         format_status: 2,
@@ -278,7 +339,7 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
              ) == [init: 1]
     end
 
-    test "same callbacks whatever OTP behaviour is declared" do
+    test "same callbacks whatever OTP behaviour other than :gen_fsm is declared" do
       exports = [handle_event: 2, init: 1, open: 3, terminate: 2]
       expected = [handle_event: 2, init: 1, terminate: 2]
 

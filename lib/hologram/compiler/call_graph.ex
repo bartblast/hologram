@@ -407,6 +407,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:gen_event, :start_monitor, 0}, {:gen_event, :init_it, 6}},
     {{:gen_event, :start_monitor, 1}, {:gen_event, :init_it, 6}},
     {{:gen_event, :start_monitor, 2}, {:gen_event, :init_it, 6}},
+    {{:gen_fsm, :start, 3}, {:gen_fsm, :init_it, 6}},
+    {{:gen_fsm, :start, 4}, {:gen_fsm, :init_it, 6}},
+    {{:gen_fsm, :start_link, 3}, {:gen_fsm, :init_it, 6}},
+    {{:gen_fsm, :start_link, 4}, {:gen_fsm, :init_it, 6}},
     {{:gen_server, :start, 3}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start, 4}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_link, 3}, {:gen_server, :init_it, 6}},
@@ -3004,7 +3008,9 @@ defmodule Hologram.Compiler.CallGraph do
   at runtime: the module's OTP callbacks (see `Hologram.Compiler.OtpBehaviours`) and, for an Elixir
   module, `child_spec/1`. It's shaped like an MFA, of a function no module defines. An Elixir module
   has the callbacks of the OTP behaviours it declares, like `GenServer`. An Erlang module has every
-  export that can be an OTP callback, whether it declares a behaviour or not.
+  export that can be an OTP callback, whether it declares a behaviour or not, except that one without
+  `handle_sync_event/4` has the callbacks of `:gen_fsm` only when it declares that behaviour (see
+  `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
 
   An Elixir module's own vertex has an edge to it when the module has OTP callbacks, so a page that
   names the module holds them, however the name gets to OTP. So does a function that names the module
@@ -3604,7 +3610,8 @@ defmodule Hologram.Compiler.CallGraph do
   Returns the vertex that leads to what OTP calls on the given Elixir module when code starts a server
   with it, makes a running one switch to it or hands `:sys` a system message with it, like a special
   process does: every export that can be an OTP callback, whether the module declares an OTP behaviour or
-  not (see `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
+  not, with the same exception for `:gen_fsm` as in `otp_vertex/1` (see
+  `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
   It's shaped like an MFA, of a function no module defines.
 
   Only a function that names the module in such a place has an edge to it (see

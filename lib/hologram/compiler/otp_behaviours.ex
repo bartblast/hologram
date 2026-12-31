@@ -22,8 +22,13 @@ defmodule Hologram.Compiler.OtpBehaviours do
   @plain_behaviours [:gen_event, :gen_server, :supervisor, :supervisor_bridge]
 
   # The behaviours whose callbacks a module that declares none has only when it exports the given one,
-  # which the behaviour requires.
-  @marker_callbacks [gen_statem: {:callback_mode, 0}, sys: {:system_continue, 3}]
+  # which the behaviour requires. gen_fsm runs a module without its one too, as long as nothing calls
+  # it, so a module that declares gen_fsm has its callbacks either way.
+  @marker_callbacks [
+    gen_fsm: {:handle_sync_event, 4},
+    gen_statem: {:callback_mode, 0},
+    sys: {:system_continue, 3}
+  ]
 
   # The functions of a page or a component that run on the server only.
   @server_handlers [command: 3, init: 3]
@@ -39,6 +44,15 @@ defmodule Hologram.Compiler.OtpBehaviours do
       handle_info: 2,
       init: 1,
       terminate: 2
+    ],
+    # The state functions, all of arity 2 or 3, are added in callback?/2.
+    :gen_fsm => [
+      format_status: 2,
+      handle_event: 3,
+      handle_info: 3,
+      handle_sync_event: 4,
+      init: 1,
+      terminate: 3
     ],
     :gen_server => @gen_server_callbacks,
     # The state functions, all of arity 3, are added in callback?/2.
@@ -72,6 +86,13 @@ defmodule Hologram.Compiler.OtpBehaviours do
     {:gen_event, :add_sup_handler, 3} => {1, :handler},
     {:gen_event, :swap_handler, 3} => {2, :new_handler},
     {:gen_event, :swap_sup_handler, 3} => {2, :new_handler},
+    {:gen_fsm, :enter_loop, 4} => {0, :module},
+    {:gen_fsm, :enter_loop, 5} => {0, :module},
+    {:gen_fsm, :enter_loop, 6} => {0, :module},
+    {:gen_fsm, :start, 3} => {0, :module},
+    {:gen_fsm, :start, 4} => {1, :module},
+    {:gen_fsm, :start_link, 3} => {0, :module},
+    {:gen_fsm, :start_link, 4} => {1, :module},
     {:gen_server, :enter_loop, 3} => {0, :module},
     {:gen_server, :enter_loop, 4} => {0, :module},
     {:gen_server, :enter_loop, 5} => {0, :module},
@@ -135,8 +156,8 @@ defmodule Hologram.Compiler.OtpBehaviours do
   behaviours of the module call, sorted. Returns an empty list for a module with no OTP behaviour.
 
   The `command/3` and `init/3` of a page or a component are never listed, though they could be state
-  functions of a `:gen_statem`, because they run on the server only and their code must not get to the
-  browser.
+  functions of a `:gen_statem` or a `:gen_fsm`, because they run on the server only and their code must
+  not get to the browser.
   """
   @spec callbacks([module], [{atom, arity}]) :: [{atom, arity}]
   def callbacks(behaviours, exports) do
@@ -163,16 +184,20 @@ defmodule Hologram.Compiler.OtpBehaviours do
   a server, a running server switches to it or it hands `:sys` a system message, sorted. The module
   doesn't have to declare its OTP behaviour, so they are the callbacks of every OTP behaviour, except
   that some are there only when the module exports a function that every module of the behaviour has to:
-  the ones of `:gen_statem` with `callback_mode/0`, and the ones of a special process, which `:sys`
-  calls, with `system_continue/3`.
+  the ones of `:gen_statem` with `callback_mode/0`, the ones of a special process, which `:sys` calls,
+  with `system_continue/3`, and the ones of `:gen_fsm` with `handle_sync_event/4`. The ones of `:gen_fsm`
+  are also there when the module declares that behaviour, since it can run without
+  `handle_sync_event/4`.
 
-  The given behaviours are the ones the module declares. They only tell whether it's a page or a
-  component, whose `command/3` and `init/3` are never listed (see `callbacks/2`).
+  The given behaviours are the ones the module declares. Apart from `:gen_fsm`, they only tell whether
+  it's a page or a component, whose `command/3` and `init/3` are never listed (see `callbacks/2`).
   """
   @spec server_callbacks([module], [{atom, arity}]) :: [{atom, arity}]
   def server_callbacks(behaviours, exports) do
     marked_behaviours =
-      for {behaviour, export} <- @marker_callbacks, export in exports, do: behaviour
+      for {behaviour, export} <- @marker_callbacks,
+          export in exports or (behaviour == :gen_fsm and :gen_fsm in behaviours),
+          do: behaviour
 
     callbacks(
       marked_behaviours ++ @plain_behaviours,
@@ -196,16 +221,20 @@ defmodule Hologram.Compiler.OtpBehaviours do
   def switch_tuples, do: @switch_tuples
 
   # A gen_statem calls the function named after its current state, and the states are only known at
-  # runtime, so every exported function of arity 3 counts as one. A macro is exported too, but it
-  # isn't a function that a state can name.
-  defp callback?(:gen_statem, {function, 3}) do
+  # runtime, so every exported function of arity 3 counts as one. A gen_fsm does the same with arity 2,
+  # for an event sent without waiting for a reply, and arity 3, for one that waits.
+  defp callback?(:gen_fsm, {function, arity}) when arity in [2, 3], do: not macro?(function)
+
+  defp callback?(:gen_statem, {function, 3}), do: not macro?(function)
+
+  defp callback?(behaviour, export), do: export in @callbacks[behaviour]
+
+  # A macro is exported too, but it isn't a function that a state can name.
+  defp macro?(function) do
     function
     |> Atom.to_string()
     |> String.starts_with?("MACRO-")
-    |> Kernel.not()
   end
-
-  defp callback?(behaviour, export), do: export in @callbacks[behaviour]
 
   defp reject_server_handlers(exports, behaviours) do
     if Hologram.Component in behaviours or Hologram.Page in behaviours,
