@@ -159,7 +159,7 @@ export default class Interpreter {
   static #copyScripts = new WeakMap();
 
   // The digests of the scripts whose copies a plain definition replaces again: a live reload
-  // rebuilt their pages, so their copies can be stale (see releaseScriptCopies()).
+  // rebuilt or deleted their pages, so their copies can be stale (see releaseScriptCopies()).
   static #releasedScripts = new Set();
 
   // The reflection functions, which a missing one gets a hint for in #undefinedFunctionHint().
@@ -894,9 +894,9 @@ export default class Interpreter {
   }
 
   // Lets plain definitions replace again the waiting copies the script with the given digest
-  // defined. Called for a page a live reload rebuilt while this tab stays on another page: its
-  // copies can be stale, as the function may have changed or left the copy set, and a page that
-  // still calls one was rebuilt with it, so it is loaded afresh when visited again.
+  // defined. Called for a page a live reload rebuilt or deleted while this tab stays on another
+  // page: its copies can be stale, as the function may have changed or left the copy set, and a page
+  // that still calls one was rebuilt with it, so it is loaded afresh when visited again.
   static releaseScriptCopies(scriptDigest) {
     Interpreter.#releasedScripts.add(scriptDigest);
   }

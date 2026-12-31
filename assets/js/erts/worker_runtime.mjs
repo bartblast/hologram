@@ -21,7 +21,7 @@ import Utils from "../utils.mjs";
 //
 //   * start - the page's values, and the scripts it has loaded so far. Always the first message
 //   * load - a script the page has loaded since
-//   * release - the digests of scripts that a live reload rebuilt
+//   * release - the digests of scripts that a live reload rebuilt or deleted
 //   * assets - the asset manifest, after a live reload of the CSS
 //   * call - a function to run, as the serialized tuple {module, function, args}, and the call's id
 //
