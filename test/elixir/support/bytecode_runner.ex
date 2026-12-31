@@ -235,14 +235,16 @@ defmodule Hologram.Test.BytecodeRunner do
       function name ends in `@async`, like `{:"f@async", [1]}`, calls the waiting copy of f. The
       result of a call to a function of the async set or to a copy is awaited, so it gives the value
       the function waits for. Any other function returning a promise crashes its call
+    * `:drops_frames?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
+      and the other modules (default: `false`)
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
     * `:prepared_other_modules` - what `prepare_other_modules/3` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. The ported functions it was given count as
-      given in `:ported`. Raises together with `:copy_mfas`, `:other_modules`, `:pausable`,
-      `:ported` or `:stacktraces?` (default: none)
+      given in `:ported`. Raises together with `:copy_mfas`, `:drops_frames?`, `:other_modules`,
+      `:pausable`, `:ported` or `:stacktraces?` (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
       leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
       ones of the main module count as given in `:skip` too. With `:prepared_other_modules`, give
@@ -361,7 +363,7 @@ defmodule Hologram.Test.BytecodeRunner do
     if opts[:prepared_other_modules] do
       given =
         Enum.filter(
-          [:copy_mfas, :other_modules, :ported, :stacktraces?],
+          [:copy_mfas, :drops_frames?, :other_modules, :ported, :stacktraces?],
           &Keyword.has_key?(opts, &1)
         ) ++
           if(Enum.any?(pausables), do: [:pausable], else: [])
@@ -396,7 +398,8 @@ defmodule Hologram.Test.BytecodeRunner do
     pausable_mfas = pausable_mfas(pausable, beam_files, opts)
 
     other_opts = [
-      {:pausable_mfas, pausable_mfas} | Keyword.take(opts, [:copy_mfas, :stacktraces?])
+      {:pausable_mfas, pausable_mfas}
+      | Keyword.take(opts, [:copy_mfas, :drops_frames?, :stacktraces?])
     ]
 
     main_opts = other_opts ++ Keyword.take(opts, [:functions, :skip, :async_mfas])
@@ -686,6 +689,74 @@ defmodule Hologram.Test.BytecodeRunner do
           .map((frame) => Type.tuple([Type.atom(frame.function), Type.integer(frame.line)])),
       );
     });
+    """
+  end
+
+  @doc """
+  Returns the `:setup_js` that lets the client load the given BEAM binaries at run time. The compiler
+  that turns a BEAM file into JS doesn't run on the client yet (TODO: use it, in #2330), so the files
+  are compiled here and the code table finds the JS of a file by its bytes. A file that isn't among them
+  crashes the call. As the table requires, all the functions of a module are pausable and drop their
+  frames. Options:
+
+    * `:pausable_mfas` - functions of other modules that calls can pause in (default: none)
+    * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3` (default: `true`)
+  """
+  @spec loadable_modules_js([binary], keyword) :: String.t()
+  def loadable_modules_js(binaries, opts \\ []) do
+    entries_js =
+      Enum.map_join(binaries, ",\n", fn binary ->
+        "[#{Jason.encode!(Base.encode64(binary))}, #{loadable_module_js(binary, opts)}]"
+      end)
+
+    """
+    {
+      const compiledModules = new Map([#{entries_js}]);
+
+      ERTS.codeLoader.compileModule = (beam) => {
+        const key = Buffer.from(Bitstring.toBytes(beam)).toString("base64");
+
+        if (!compiledModules.has(key)) {
+          throw new Error("the BEAM file isn't among the loadable modules of the run");
+        }
+
+        return compiledModules.get(key);
+      };
+    }
+    """
+  end
+
+  # The {define, onLoad} object of the code table's compileModule(). The on_load instruction starts the
+  # function that the BEAM runs when it loads the module, and does nothing itself.
+  defp loadable_module_js(binary, opts) do
+    read_beam_file = BeamFile.read(binary)
+    on_load = Enum.find(read_beam_file.functions, &(:on_load in &1.body))
+    functions = Enum.map(read_beam_file.functions, &%{&1 | body: List.delete(&1.body, :on_load)})
+
+    beam_file = %{read_beam_file | functions: functions}
+    own_mfas = pausable_mfas(:all, [beam_file], [])
+    outside_mfas = MapSet.new(opts[:pausable_mfas] || [])
+
+    {js, names} =
+      beam_file
+      |> Bytecode.compile(@families,
+        drops_frames?: true,
+        pausable_mfas: MapSet.union(own_mfas, outside_mfas),
+        stacktraces?: Keyword.get(opts, :stacktraces?, true)
+      )
+      |> SharedNames.extract()
+
+    on_load_name = if on_load, do: Atom.to_string(on_load.name)
+
+    """
+    {
+      onLoad: #{Jason.encode!(on_load_name)},
+      define: (Interpreter) => {
+        #{register_atoms_js(body_atoms([js], names))}
+        #{struct_fields_js([beam_file])}
+        #{declare_shared_names([js], names)}
+      },
+    }
     """
   end
 
@@ -1218,9 +1289,11 @@ defmodule Hologram.Test.BytecodeRunner do
     console.error = console.log;
     console.warn = console.log;
 
+    // Set first, as in a build, since the code table and the code loader hook into it.
+    ERTS.scheduler = Scheduler;
+
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
-    ERTS.scheduler = Scheduler;
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 

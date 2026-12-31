@@ -41,8 +41,6 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
 
   # The suites that later issues add, by the issue.
   @to_add [
-    {"#2318, code loading",
-     ["code_SUITE", "code_parallel_load_SUITE", "hello_SUITE", "multi_load_SUITE"]},
     {"#2329, tracing",
      [
        "call_trace_SUITE",

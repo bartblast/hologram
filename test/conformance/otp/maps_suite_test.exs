@@ -13,8 +13,8 @@ defmodule Hologram.Conformance.OTP.MapsSuiteTest do
            :t_keys_trapping,
            :t_values_trapping
          ]},
-        {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
-           "and past that needs its BEAM file, which the browser doesn't have", [:doctests]}
+        {"reads the module's docs from its BEAM file, which the client can't do yet (#1532), " <>
+           "and past that needs the file, which the browser doesn't have", [:doctests]}
       ],
       not_run: [
         {"spawns a process that runs without end, which blocks the page until the client " <>

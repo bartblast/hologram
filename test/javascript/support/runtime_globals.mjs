@@ -20,6 +20,7 @@ import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
+import Erlang_Code_Server from "../../../assets/js/erlang/code_server.mjs";
 import Erlang_Compile from "../../../assets/js/erlang/compile.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
 import Erlang_Elixir from "../../../assets/js/erlang/elixir.mjs";
@@ -28,10 +29,12 @@ import Erlang_Elixir_Errors from "../../../assets/js/erlang/elixir_errors.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import Erlang_Erts_Debug from "../../../assets/js/erlang/erts_debug.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
+import Erlang_Global from "../../../assets/js/erlang/global.mjs";
 import Erlang_Inet_Config from "../../../assets/js/erlang/inet_config.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
@@ -49,6 +52,8 @@ import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -522,6 +527,13 @@ function defineGlobalModule(moduleJsName, moduleObj) {
 
   moduleObj.__exports__ = new Set(exportedKeys);
 
+  // Not enumerable, so that the module's own keys stay its functions.
+  Object.defineProperty(moduleObj, "__exModule__", {
+    configurable: true,
+    value: Type.atom(atomTextOfModule(moduleJsName)),
+    writable: true,
+  });
+
   // The define functions of the interpreter, which a bundle uses, register these names as atoms.
   Type.registerAtoms([
     atomTextOfModule(moduleJsName),
@@ -565,6 +577,15 @@ export function defineRuntimeGlobals() {
   // The script with the Unicode data comes with the compiler's.
   ERTS.regexUnicode = REGEX_UNICODE;
 
+  CodeTable.install({ERTS, Interpreter, Type});
+  CodeLoader.install({
+    ERTS,
+    HologramBoxedError,
+    HologramInterpreterError,
+    Interpreter,
+    Type,
+  });
+
   // The error bundle does this in a browser.
   ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
 
@@ -578,6 +599,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Beam_Lib", Erlang_Beam_Lib);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
+  defineGlobalModule("Erlang_Code_Server", Erlang_Code_Server);
   defineGlobalModule("Erlang_Compile", Erlang_Compile);
   defineGlobalModule("Erlang_Crypto", Erlang_Crypto);
   defineGlobalModule("Erlang_Elixir", Erlang_Elixir);
@@ -586,10 +608,12 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
+  defineGlobalModule("Erlang_Erts_Code_Purger", Erlang_Erts_Code_Purger);
   defineGlobalModule("Erlang_Erts_Debug", Erlang_Erts_Debug);
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
   defineGlobalModule("Erlang_Ets", Erlang_Ets);
   defineGlobalModule("Erlang_File", Erlang_File);
+  defineGlobalModule("Erlang_Global", Erlang_Global);
   defineGlobalModule("Erlang_Inet_Config", Erlang_Inet_Config);
   defineGlobalModule("Erlang_Init", Erlang_Init);
   defineGlobalModule("Erlang_Io", Erlang_Io);

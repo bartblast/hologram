@@ -3333,7 +3333,7 @@ const Erlang = {
 
     const process = scheduler.spawn(
       () => scheduler.apply(module, fun, args),
-      [],
+      [module, fun, args],
     );
 
     if (options.flags !== null) {
@@ -3344,7 +3344,7 @@ const Erlang = {
       scheduler.link(current, process, options.isPriorityLink);
     }
 
-    if (options.monitorOptions !== null) {
+    if (options.monitorOptions) {
       scheduler.monitor(
         current,
         process,
@@ -5704,6 +5704,22 @@ const Erlang = {
   // End cancel_timer/2
   // Deps: [:erlang._stop_or_read_timer/3]
 
+  // Runs the on_load function of a module whose loading waits for it, and returns its result.
+  // Start call_on_load_function/1
+  "call_on_load_function/1": (module) => {
+    const name = Type.isAtom(module) ? Type.atomToString(module) : null;
+
+    if (name === null || !ERTS.codeLoader.hasPendingCode(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "call_on_load_function", [
+        module,
+      ]);
+    }
+
+    return ERTS.codeLoader.callOnLoad(name);
+  },
+  // End call_on_load_function/1
+  // Deps: []
+
   // Start ceil/1
   "ceil/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -5717,6 +5733,17 @@ const Erlang = {
     return Type.integer(Math.ceil(Type.floatToNumber(number)));
   },
   // End ceil/1
+  // Deps: []
+
+  // Start check_old_code/1
+  "check_old_code/1": (module) => {
+    if (!Type.isAtom(module)) {
+      Interpreter.raiseBifError("badarg", "erlang", "check_old_code", [module]);
+    }
+
+    return Type.boolean(ERTS.codeTable.hasOldCode(Type.atomToString(module)));
+  },
+  // End check_old_code/1
   // Deps: []
 
   // The error for bad data can have other arguments on the BEAM (see adler32/1).
@@ -5964,6 +5991,22 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End delete_element/2
+  // Deps: []
+
+  // Deleting a module that came with the page gives true and changes nothing, since calls to it have to
+  // keep working, as on the server, where the code server loads it again. So it has no old code, and
+  // deleting it again gives true too. So does deleting a module once its code was deleted and purged.
+  // Start delete_module/1
+  "delete_module/1": (module) => {
+    const name = Type.isAtom(module) ? Type.atomToString(module) : null;
+
+    if (name === null || ERTS.codeTable.hasOldCode(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "delete_module", [module]);
+    }
+
+    return Type.atom(ERTS.codeTable.deleteModule(name) ? "true" : "undefined");
+  },
+  // End delete_module/1
   // Deps: []
 
   // Start demonitor/1
@@ -6345,6 +6388,37 @@ const Erlang = {
   },
   // End external_size/2
   // Deps: [:erlang._encode_external_term/2, :erlang._external_term_options/1]
+
+  // Given false, it leaves the code as it is: erts_code_purger:finish_after_on_load/2 drops it.
+  // Start finish_after_on_load/2
+  "finish_after_on_load/2": (module, isKept) => {
+    const name = Type.isAtom(module) ? Type.atomToString(module) : null;
+
+    if (
+      name === null ||
+      !Type.isBoolean(isKept) ||
+      !ERTS.codeLoader.hasPendingCode(name)
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "finish_after_on_load", [
+        module,
+        isKept,
+      ]);
+    }
+
+    if (Type.isTrue(isKept)) {
+      ERTS.codeLoader.finishOnLoad(name, true);
+    }
+
+    return Type.boolean(true);
+  },
+  // End finish_after_on_load/2
+  // Deps: []
+
+  // Start finish_loading/1
+  "finish_loading/1": (preparedCodes) =>
+    ERTS.codeLoader.finishLoadingTerm(preparedCodes),
+  // End finish_loading/1
+  // Deps: []
 
   // Start float/1
   "float/1": (number) => {
@@ -7004,6 +7078,24 @@ const Erlang = {
     return Type.listHead(list);
   },
   // End hd/1
+  // Deps: []
+
+  // Start has_prepared_code_on_load/1
+  "has_prepared_code_on_load/1": (preparedCode) => {
+    const code = ERTS.codeLoader.preparedCode(preparedCode);
+
+    if (code === null) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "has_prepared_code_on_load",
+        [preparedCode],
+      );
+    }
+
+    return Type.boolean(code.onLoad !== null);
+  },
+  // End has_prepared_code_on_load/1
   // Deps: []
 
   // Start hibernate/3
@@ -7870,6 +7962,13 @@ const Erlang = {
   // End localtime/0
   // Deps: [:erlang.universaltime/0, :erlang.universaltime_to_localtime/1]
 
+  // Start loaded/0
+  "loaded/0": () => {
+    return Type.list(ERTS.codeTable.loadedNames().map(Type.atom));
+  },
+  // End loaded/0
+  // Deps: []
+
   // Ports ERTS's local_to_univ, which calls the C function mktime. The search
   // for the DST state follows mktime from glibc 2.37+, since servers usually run
   // Linux.
@@ -8428,6 +8527,21 @@ const Erlang = {
   // End min/2
   // Deps: []
 
+  // Start module_loaded/1
+  "module_loaded/1": (module) => {
+    if (!Type.isAtom(module)) {
+      ERTS.argErrors.set("module_loaded", (args) =>
+        args?.length === 1 ? ["not_atom"] : [],
+      );
+
+      Interpreter.raiseBifError("badarg", "erlang", "module_loaded", [module]);
+    }
+
+    return Type.boolean(Interpreter.moduleProxy(module) !== undefined);
+  },
+  // End module_loaded/1
+  // Deps: []
+
   // Start monitor/2
   "monitor/2": (type, item) => {
     return Erlang["_monitor/3"](type, item, null);
@@ -8979,6 +9093,18 @@ const Erlang = {
     ]);
   },
   // End posixtime_to_universaltime/1
+  // Deps: []
+
+  // The client has only some of the server's preloaded modules.
+  // Start pre_loaded/0
+  "pre_loaded/0": () => {
+    const names = ERTS.codeTable.preLoadedNames.filter((name) =>
+      ERTS.codeTable.isLoaded(name),
+    );
+
+    return Type.list(names.map(Type.atom));
+  },
+  // End pre_loaded/0
   // Deps: []
 
   // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one
@@ -9698,18 +9824,16 @@ const Erlang = {
     const scheduler = Interpreter.scheduler();
 
     // The BEAM takes a {module, function} tuple too, and the process fails with badfun.
-    if (
-      !Type.isAnonymousFunction(fun) &&
-      !(
-        Type.isTuple(fun) &&
+    if (!(
+      Type.isAnonymousFunction(fun) ||
+      (Type.isTuple(fun) &&
         Type.tupleSize(fun) === 2 &&
-        Type.tupleToArray(fun).every(Type.isAtom)
-      )
-    ) {
+        Type.tupleToArray(fun).every(Type.isAtom))
+    )) {
       Interpreter.raiseBifError("badarg", "erlang", "spawn", [fun]);
     }
 
-    return scheduler.spawn(() => scheduler.callFun(fun, []), []).pid;
+    return scheduler.spawn(() => scheduler.callFun(fun, []), [fun]).pid;
   },
   // End spawn/1
   // Deps: []

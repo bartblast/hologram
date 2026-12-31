@@ -1,8 +1,8 @@
 "use strict";
 
-// The functions below, except _crc32/2, are a translation of parts of zlib to JavaScript, so they are
-// an altered version of it, not the original software. _crc32_combine/3 follows zlib 1.3.2, the others
-// zlib 1.2.11. zlib's license notice:
+// The functions below, except _crc32/2 and gunzip/1, are a translation of parts of zlib to JavaScript,
+// so they are an altered version of it, not the original software. _crc32_combine/3 follows zlib 1.3.2,
+// the others zlib 1.2.11. zlib's license notice:
 //
 // Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 //
@@ -24,6 +24,11 @@
 //
 // Jean-loup Gailly        Mark Adler
 // jloup@gzip.org          madler@alumni.caltech.edu
+
+import Bitstring from "../bitstring.mjs";
+import Erlang from "./erlang.mjs";
+import Interpreter from "../interpreter.mjs";
+import Type from "../type.mjs";
 
 // IMPORTANT!
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
@@ -1210,6 +1215,38 @@ const Erlang_Zlib = {
   },
   // End _inflate/2
   // Deps: [:zlib._adler32/2]
+
+  // Only data that can't be a gzip file is handled, with the error the BEAM raises for it. Data that
+  // starts like a gzip file and is long enough for one raises a not yet ported error, also when it's
+  // damaged further on, where the BEAM raises the data error.
+  // Start gunzip/1
+  "gunzip/1": (data) => {
+    // The smallest file has a header of 10 bytes, 2 bytes of data and a trailer of 8 bytes.
+    const MIN_FILE_SIZE = 20;
+
+    // There's no binary when the data is empty.
+    const [binary = Type.bitstring("")] = Type.listToArray(
+      Erlang["iolist_to_iovec/1"](data),
+    );
+
+    const bytes = Bitstring.toBytes(binary);
+
+    // The magic number, the compression method, and flags without the reserved ones
+    const isGzip =
+      bytes.length >= MIN_FILE_SIZE &&
+      bytes[0] === 0x1f &&
+      bytes[1] === 0x8b &&
+      bytes[2] === 8 &&
+      bytes[3] < 0x20;
+
+    if (isGzip) {
+      Interpreter.raiseNotYetPortedError("zlib", "gunzip", 1, "gzip data");
+    }
+
+    Interpreter.raiseBifError("data_error", "zlib", "gunzip", [data], null);
+  },
+  // End gunzip/1
+  // Deps: [:erlang.iolist_to_iovec/1]
 };
 
 export default Erlang_Zlib;

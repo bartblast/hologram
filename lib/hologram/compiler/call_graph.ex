@@ -500,10 +500,24 @@ defmodule Hologram.Compiler.CallGraph do
   # both, so the edges would add about 37 KB gzipped to the error bundle, more than doubling it.
   @exceptions_without_blame_edge [KeyError, UndefinedFunctionError]
 
-  # The exceptions whose blame/2 gets no chunk. For a missing module, the one of UndefinedFunctionError
-  # calls :code.all_available/0, which raises in the browser. Once loaded, it would also run for every
-  # such error on the page, and hide the hints the client's interpreter adds to the message.
+  # The exceptions whose blame/2 gets no chunk. Once loaded, the one of UndefinedFunctionError would run
+  # for every such error on the page, and hide the hints the client's interpreter adds to the message.
   @exceptions_without_blame_chunk [UndefinedFunctionError]
+
+  # The modules whose calls of is_loaded/1 don't need the code table. OTP's behaviours and GenEvent call
+  # it when they report a crash with undef, which every page with a GenServer reaches, and Ecto when it
+  # raises for a module that isn't a schema. They only check whether it gives false. The callers of the
+  # functions of code get their own edge or need the table anyway, except code:all_available/0 and
+  # code:which/1, whose ports do without it.
+  @modules_without_loaded_file_edge [
+    :code,
+    Ecto.Queryable.Atom,
+    GenEvent,
+    :gen_event,
+    :gen_fsm,
+    :gen_server,
+    :gen_statem
+  ]
 
   # TODO: Determine automatically based on deps annotations next to function implementations
   @erlang_mfa_edges [
@@ -545,6 +559,17 @@ defmodule Hologram.Compiler.CallGraph do
     {{:binary, :split, 3}, {:binary, :_parse_search_opts, 1}},
     {{:binary, :split, 3}, {:binary, :compile_pattern, 1}},
     {{:binary, :split, 3}, {:binary, :match, 3}},
+    {{:code, :all_available, 0}, {:code, :which, 1}},
+    {{:code, :get_coverage, 2}, {:code, :_raise_badarg, 2}},
+    {{:code, :get_coverage_mode, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :get_debug_info, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :reset_coverage, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :set_coverage_mode, 1}, {:code, :_raise_badarg, 2}},
+    {{:code, :which, 1}, {:code_server, :is_loaded, 1}},
+    {{:code_server, :call, 1}, {:code_server, :_folder_name, 1}},
+    {{:code_server, :call, 1}, {:code_server, :_path_chars, 1}},
+    {{:code_server, :call, 1}, {:erlang, :self, 0}},
+    {{:code_server, :is_sticky, 1}, {:erlang, :module_loaded, 1}},
     {{:crypto, :_cipher_final, 2}, {:crypto, :_raise_error, 3}},
     {{:crypto, :_cipher_init, 6}, {:crypto, :_aes_cipher, 1}},
     {{:crypto, :_cipher_init, 6}, {:crypto, :_cipher_info, 3}},
@@ -815,6 +840,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_debug, :_term_words, 2}, {:erlang, :_fun_identity, 1}},
     {{:erts_debug, :flat_size, 1}, {:erts_debug, :_term_words, 2}},
     {{:erts_debug, :size, 1}, {:erts_debug, :_term_words, 2}},
+    {{:erts_internal, :beamfile_chunk, 2}, {:erts_internal, :_beam_chunks, 1}},
+    {{:erts_internal, :beamfile_module_md5, 1}, {:erlang, :md5, 1}},
+    {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_beam_chunks, 1}},
+    {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_has_valid_beam_tables, 1}},
+    {{:erts_internal, :check_process_code, 3}, {:erlang, :self, 0}},
+    {{:erts_internal, :check_process_code, 3}, {:erts_internal, :check_process_code, 1}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_atomic, 3}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_increment, 1}},
     {{:erts_internal, :counters_get, 2}, {:atomics, :_get_atomic, 3}},
@@ -824,6 +855,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :crasher, 6}, {:erlang, :exit, 1}},
     {{:erts_internal, :dist_spawn_request, 4}, {:erlang, :_monitor_options, 1}},
     {{:erts_internal, :group_leader, 2}, {:io, :put_chars, 2}},
+    {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_chunks, 1}},
+    {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_module_name, 1}},
+    {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_has_valid_beam_tables, 1}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_spawn_options, 2}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_start_with_options, 5}},
     {{:ets, :_ms_compile, 1}, {:erlang, :*, 2}},
@@ -935,6 +969,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
+    {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
+    {{:global, :register_name, 3}, {:global, :_check_args, 4}},
+    {{:global, :register_name, 3}, {:logger, :log, 3}},
     {{:io, :_format_ansi_fragment, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
@@ -983,7 +1020,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate, 2}, {:zlib, :_adler32, 2}},
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
-    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}}
+    {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}},
+    {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}}
   ]
 
   # The private port that explains why a call of a function of :io that takes a format failed. The
@@ -3975,8 +4013,11 @@ defmodule Hologram.Compiler.CallGraph do
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
         mfa = {module, name, arity},
         tracked_calls = tracked_call_vertices(call_graph, mfa, clause, protocol?),
-        targets =
-          child_vertices(call_graph, mfa, clause) ++ DynamicCallSites.list_named_targets(clause),
+        named_targets =
+          clause
+          |> DynamicCallSites.list_named_targets()
+          |> Enum.flat_map(&erlang_call_targets(&1, module, true)),
+        targets = child_vertices(call_graph, mfa, clause) ++ named_targets,
         tracked_calls != [] or targets != [],
         {host_function, host_arity} = host <- beam_ir_hosts({name, arity}, info, ir_callers),
         host_targets = if(Map.has_key?(info.compiled, host), do: targets, else: []),
@@ -4283,6 +4324,13 @@ defmodule Hologram.Compiler.CallGraph do
   defp erlang_call_targets({kind, _rule} = sign, _module, _names_modules?)
        when kind in [:option, :option_by_name],
        do: [option_sign_vertex(sign)]
+
+  # The file is_loaded/1 gives depends on erlang:pre_loaded/0, whose names are in the code table's
+  # script (see Hologram.Compiler.list_code_scripts/1).
+  defp erlang_call_targets({server, :is_loaded, 1} = mfa, from_module, _names_modules?)
+       when server in [:code, :code_server] and
+              from_module not in @modules_without_loaded_file_edge,
+       do: [mfa, {:erlang, :pre_loaded, 0}]
 
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]

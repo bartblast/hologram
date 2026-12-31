@@ -37,17 +37,8 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
            :stop8,
            :stop9
          ]},
-        {"use the global name server, which the client doesn't have (#3220)",
-         [
-           :call_format_status,
-           :multicall_down,
-           :otp_5854,
-           :otp_7669,
-           :spec_init,
-           :spec_init_global_registered_parent,
-           :start,
-           :stop6
-         ]},
+        {"calls the global name server process, which the client doesn't have (#3241)",
+         [:multicall_down]},
         {"need the logger's process, handlers and table, which the client doesn't have (#3219)",
          [
            :crash,

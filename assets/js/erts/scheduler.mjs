@@ -178,9 +178,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
-// frees the registered names and drops the aliases and the ETS tables. The counter also starts over
-// in each page load, but each has its own creation (see NodeTable.clientCreation), so the PIDs of
-// another page load or tab match no process here.
+// frees the registered and the global names and drops the aliases and the ETS tables. The counter also
+// starts over in each page load, but each has its own creation (see NodeTable.clientCreation), so the
+// PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -507,6 +507,7 @@ function closeProcess(process, status, reason, signals) {
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
   ERTS.systemFlags.releaseHeldBy(process.pid);
+  ERTS.globalNames.releaseOwnedBy(process.pid);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -817,6 +818,16 @@ function failureReason(error) {
 function finishPlainCall(result) {
   state.x[0] = result;
   return state.stack.pop();
+}
+
+// Takes away the running function's call stack frame when its tail call enters the given block, null
+// when the called function can't pause. Returns the block.
+function enterLast(entry) {
+  if (entry !== null) {
+    Scheduler.dropFrame();
+  }
+
+  return entry;
 }
 
 // The block tracedEntry() puts below everything a function pushes: pops the function's call stack
@@ -1354,13 +1365,11 @@ function startOnDemand(nameText) {
     return null;
   }
 
-  const lastProcess = onDemandProcesses.get(nameText);
-
-  if (lastProcess !== undefined && lastProcess.exitReason === null) {
+  if (onDemandProcesses.get(nameText)?.exitReason === null) {
     return null;
   }
 
-  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+  const module = Interpreter.moduleProxy("hologram_kernel");
 
   if (module === undefined || !Object.hasOwn(module, startKey)) {
     return null;
@@ -1426,6 +1435,9 @@ export default class Scheduler {
   static inspect1 = waitingPortEntry("inspect/1", 1, INSPECT_FRAME);
   static inspect2 = waitingPortEntry("inspect/2", 2, INSPECT_FRAME);
   static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
+
+  // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
+  static processTable = processTable;
 
   static state = state;
 
@@ -1500,26 +1512,18 @@ export default class Scheduler {
 
   // For blocks: the applyFun() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyFunLast(fun, argsList) {
-    const entry = Scheduler.applyFunEntry(fun, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Erlang["apply/2"](fun, argsList));
+    return (
+      enterLast(Scheduler.applyFunEntry(fun, argsList)) ??
+      finishPlainCall(Erlang["apply/2"](fun, argsList))
+    );
   }
 
   // For blocks: the apply() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyLast(module, name, argsList) {
-    const entry = Scheduler.applyEntry(module, name, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Interpreter.applySync(module, name, argsList));
+    return (
+      enterLast(Scheduler.applyEntry(module, name, argsList)) ??
+      finishPlainCall(Interpreter.applySync(module, name, argsList))
+    );
   }
 
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
@@ -1721,10 +1725,9 @@ export default class Scheduler {
       Interpreter.raiseFunCallError(fun, args);
     }
 
-    const entry = callableFunEntry(fun, args);
+    const entry = enterLast(callableFunEntry(fun, args));
 
     if (entry !== null) {
-      Scheduler.dropFrame();
       return entry;
     }
 
@@ -2157,6 +2160,7 @@ export default class Scheduler {
     state.x.length = 0;
     ERTS.etsTables.reset();
     ERTS.systemFlags.releaseAllHeld();
+    ERTS.globalNames.reset();
     ProcessDictionary.clear();
   }
 

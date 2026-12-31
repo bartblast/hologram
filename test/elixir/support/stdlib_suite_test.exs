@@ -391,6 +391,21 @@ defmodule Hologram.Test.StdlibSuiteTest do
                |> compile_otp!(beam_dir, called)
     end
 
+    test "leaves out a module in the suite's data dir that isn't one of the called modules", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      write_modules!([
+        {tmp_dir, :fixture_SUITE, "fixture_direct:run()"},
+        {Path.join(tmp_dir, "fixture_SUITE_data"), :fixture_direct, "undefined_function()"}
+      ])
+
+      assert %{modules: [:fixture_SUITE], helpers: []} =
+               tmp_dir
+               |> Path.join("fixture_SUITE.erl")
+               |> compile_otp!(beam_dir)
+    end
+
     test "takes a helper from the suite's dir, then its data dir, then the emulator's tests", %{
       beam_dir: beam_dir,
       tmp_dir: tmp_dir

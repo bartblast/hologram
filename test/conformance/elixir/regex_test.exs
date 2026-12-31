@@ -3,9 +3,9 @@ defmodule Hologram.Conformance.Elixir.RegexTest do
 
   @failing [
     {"defines a module, which waits for a message, and a case can't do that until it runs " <>
-       "in its own process (#2996), and past that loads the module's code, which the client " <>
-       "can't do yet either (#2318)", [:"test module attribute"]},
-    {"evaluates code that defines a module, which the client can't do yet (#2318), and which waits for " <>
+       "in its own process (#2996), and past that compiles it, which the client " <>
+       "can't do yet either (#2330)", [:"test module attribute"]},
+    {"evaluates code that defines a module, which the client can't do yet (#2330), and which waits for " <>
        "a message first, and a case can't do that until it runs in its own process (#2996)",
      [:"test module attribute in match context"]}
   ]

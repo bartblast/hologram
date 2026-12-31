@@ -50,7 +50,28 @@ const CONTAINER_TYPES = new Set([
 const MAX_RECEIVE_TIMEOUT = 2 ** 32 - 1;
 
 // The pairs an equality check has put off, the left and the right term of each, one after another.
+// It's kept outside the class, as private static fields are slow in the es2021 bundle.
 const deferredPairs = [];
+
+// The parts of the modules that aren't on their proxies. They're kept outside the class for the same
+// reason, and Interpreter.moduleMaps gives them to the code table.
+
+// The lambdas of compiled funs, as a Map of module atom text to a Map of module version to a Map
+// of index to entry (see defineCompiledLambda() and #lambdaVersion()).
+const compiledLambdas = new Map();
+
+// The clause heads of manually ported functions, by the module's name, without the Elixir prefix, and
+// then by "function/arity" (see defineFunctionClauseHeads()).
+const functionClauseHeads = Object.create(null);
+
+// What builds the info of each module whose info is in a loaded bundle, by the module's atom text
+// (see defineModuleInfo()).
+const moduleInfos = new Map();
+
+// The native record definitions compiled modules register, as a Map of module atom text to a Map
+// of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
+// joined string, since atom text can hold any separator.
+const nativeRecords = new Map();
 
 // A function that gives the text naming the place whose code runs now and can't wait, or null when
 // there's no such place or it isn't known. Set by Interpreter.withNoWaitPlace(), and kept outside the
@@ -73,21 +94,19 @@ export default class Interpreter {
   // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
   static definingScriptDigest = null;
 
-  // The lambdas of compiled funs, as a Map of module atom text to a Map of module version to a Map
-  // of index to entry (see defineCompiledLambda() and #lambdaVersion()).
-  static #compiledLambdas = new Map();
-
-  // The clause heads of manually ported functions, keyed by "Module.function/arity" (see
-  // defineFunctionClauseHeads()).
-  static #functionClauseHeads = {};
+  // What the code table takes out and puts back when a module is deleted or replaced (see
+  // erts/code_table.mjs), which is in a script of its own. A list, since every page carries it and
+  // the names of an object's keys aren't minified.
+  static moduleMaps = [
+    compiledLambdas,
+    functionClauseHeads,
+    moduleInfos,
+    nativeRecords,
+  ];
 
   // The proxies a call to a module the client doesn't have reads its functions from, by the
   // module's atom text (see missingModule()).
   static #missingModules = new Map();
-
-  // What builds the info of each module whose info is in a loaded bundle, by the module's atom text
-  // (see defineModuleInfo()).
-  static #moduleInfos = new Map();
 
   // The prototype of every module proxy, including a missing module's (see missingModule()). A
   // function that exists is the module proxy's own property, so it's read without this handler,
@@ -145,11 +164,6 @@ export default class Interpreter {
       },
     },
   );
-
-  // The native record definitions compiled modules register, as a Map of module atom text to a Map
-  // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
-  // joined string, since atom text can hold any separator.
-  static #nativeRecords = new Map();
 
   // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
   // functions, by the copy's key, with null for a copy defined outside a script, like the
@@ -738,7 +752,7 @@ export default class Interpreter {
   // oldUniq when newUniq is null, which is how the BEAM finds a fun's code.
   static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
-      Interpreter.#compiledLambdas
+      compiledLambdas
         .get(module)
         ?.get(Interpreter.#lambdaVersion(oldUniq, newUniq))
         ?.get(index) ?? null
@@ -759,7 +773,8 @@ export default class Interpreter {
   // returns undefined. The record shares the entry's definition.
   // Deps: [:erlang.error/1]
   static createNativeRecord(module, name, external, fieldNames, values, raise) {
-    const entry = Interpreter.nativeRecordEntry(module, name);
+    // The code loader reads external, to find the entry of the version that a local create is in.
+    const entry = Interpreter.nativeRecordEntry(module, name, external);
 
     if (
       external &&
@@ -801,7 +816,7 @@ export default class Interpreter {
 
     const missingIndex = recordValues.indexOf(undefined);
 
-    if (missingIndex !== -1) {
+    if (missingIndex >= 0) {
       if (!raise) return undefined;
 
       const fieldName = Type.atomToString(
@@ -863,11 +878,11 @@ export default class Interpreter {
     lambda,
     newUniq = null,
   ) {
-    let moduleVersions = Interpreter.#compiledLambdas.get(module);
+    let moduleVersions = compiledLambdas.get(module);
 
     if (moduleVersions === undefined) {
       moduleVersions = new Map();
-      Interpreter.#compiledLambdas.set(module, moduleVersions);
+      compiledLambdas.set(module, moduleVersions);
     }
 
     const version = Interpreter.#lambdaVersion(oldUniq, newUniq);
@@ -994,9 +1009,10 @@ export default class Interpreter {
     visibility,
     clauseHeads,
   ) {
-    const key = `${moduleExName}.${functionName}/${arity}`;
-
-    Interpreter.#functionClauseHeads[key] = {visibility, clauses: clauseHeads};
+    (functionClauseHeads[moduleExName] ??= {})[`${functionName}/${arity}`] = {
+      visibility,
+      clauses: clauseHeads,
+    };
   }
 
   // The waiting version is what waiting code calls in place of the function, for a function that calls
@@ -1096,7 +1112,7 @@ export default class Interpreter {
       };
     };
 
-    Interpreter.#moduleInfos.set(module, () => (info ??= buildInfo()));
+    moduleInfos.set(module, () => (info ??= buildInfo()));
   }
 
   // Registers a native record definition of a compiled module and returns its entry:
@@ -1115,11 +1131,11 @@ export default class Interpreter {
       defaults: Object.freeze([...defaults]),
     });
 
-    let moduleRecords = Interpreter.#nativeRecords.get(module);
+    let moduleRecords = nativeRecords.get(module);
 
     if (moduleRecords === undefined) {
       moduleRecords = new Map();
-      Interpreter.#nativeRecords.set(module, moduleRecords);
+      nativeRecords.set(module, moduleRecords);
     }
 
     moduleRecords.set(name, entry);
@@ -1266,9 +1282,9 @@ export default class Interpreter {
   // Returns the registered clause heads of the given function, or null when it
   // has none.
   static functionClauseHeads(moduleExName, functionName, arity) {
-    const key = `${moduleExName}.${functionName}/${arity}`;
-
-    return Interpreter.#functionClauseHeads[key] ?? null;
+    return (
+      functionClauseHeads[moduleExName]?.[`${functionName}/${arity}`] ?? null
+    );
   }
 
   // Renders the exception struct's module the way the server renders it in
@@ -1637,7 +1653,7 @@ export default class Interpreter {
   // Returns the info defineModuleInfo() registered for the given module (atom text), as an object of
   // terms by the item's name, or undefined when there is none.
   static moduleInfo(module) {
-    return Interpreter.#moduleInfos.get(module)?.();
+    return moduleInfos.get(module)?.();
   }
 
   // Based on: Hologram.Compiler.JsCode.encode_as_class_name/1
@@ -1694,7 +1710,7 @@ export default class Interpreter {
   // Returns the entry defineNativeRecord() registered for the given module and record name (atom
   // texts), or undefined when there is none.
   static nativeRecordEntry(module, name) {
-    return Interpreter.#nativeRecords.get(module)?.get(name);
+    return nativeRecords.get(module)?.get(name);
   }
 
   // Turns an :error reason into its exception struct, mirroring Elixir's
@@ -3587,7 +3603,7 @@ export default class Interpreter {
   // none of the fun's module version (one build can give a module more than one, see
   // defineCompiledLambda()), or the fun's own one taking another number of args.
   static #hasNoLambdaOfFun(fun) {
-    const moduleVersions = Interpreter.#compiledLambdas.get(
+    const moduleVersions = compiledLambdas.get(
       Type.atomToString(fun.context.module),
     );
 
