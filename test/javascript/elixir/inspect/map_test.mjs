@@ -3,13 +3,17 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildBadMapErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Map from "../../../../assets/js/elixir/inspect/map.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
+import Inspector from "../../../../assets/js/inspector.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -83,6 +87,59 @@ describe("Elixir_Inspect_Map", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Map.inspect/2", args),
       );
+    });
+
+    it("raises BadMapError for a term of another type", () => {
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused(
+          "Inspect.Map",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "BadMapError",
+            message: buildBadMapErrorMsg(term),
+            frames: [
+              ["maps", "to_list", [term]],
+              ["Inspect.Map", "inspect_as_map", 2],
+            ],
+          },
+        );
+      }
+    });
+
+    describe("query term", () => {
+      let originalStructFromQueryTerm;
+
+      beforeEach(() => {
+        originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+      });
+
+      afterEach(() => {
+        Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+      });
+
+      it("prints as the map of its struct", () => {
+        Inspector.structFromQueryTerm = (term) =>
+          Type.struct("Hologram.Query", [
+            [Type.atom("entity"), Type.alias(term.entity)],
+          ]);
+
+        const opts = inspectOptsFixture({
+          custom_options: Type.keywordList([
+            [Type.atom("sort_maps"), Type.boolean(true)],
+          ]),
+        });
+
+        const result = inspect({entity: "MyApp.Task"}, opts);
+
+        assert.equal(
+          InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+          "%{__struct__: Hologram.Query, entity: MyApp.Task}",
+        );
+      });
     });
   });
 });

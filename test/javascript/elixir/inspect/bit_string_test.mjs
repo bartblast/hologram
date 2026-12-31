@@ -3,8 +3,11 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
@@ -95,6 +98,29 @@ describe("Elixir_Inspect_BitString", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.BitString.inspect/2", args),
       );
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      for (const [limit, functionName] of [
+        [0, "byte_size"],
+        [200, "bit_size"],
+      ]) {
+        const opts = inspectOptsFixture({limit: Type.integer(limit)});
+
+        for (const term of [
+          Type.atom("a"),
+          ...Object.values(identifierFixtures()),
+        ]) {
+          assertTermRefused("Inspect.BitString", inspect, [term, opts], {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not a bitstring"),
+            frames: [
+              ["erlang", functionName, [term]],
+              ["Inspect.BitString", "inspect_bitstring", 2],
+            ],
+          });
+        }
+      }
     });
   });
 });

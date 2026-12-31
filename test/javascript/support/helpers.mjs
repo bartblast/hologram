@@ -28,6 +28,7 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
@@ -325,6 +326,59 @@ export function assertPortOnceInTrace(
 
   assert.deepStrictEqual(error.stacktrace[0].arityOrArgs, Type.list(args));
   assert.equal(error.stacktrace[1], callerFrame);
+}
+
+// Calls inspect/2 of an Inspect implementation with a term it refuses from my_module:my_fun/1, and checks
+// the error and the top two frames of its trace, each [module, function, args or arity]. The frame of
+// my_fun/1 is ["my_module", "my_fun", 1].
+export function assertTermRefused(
+  moduleName,
+  inspect,
+  args,
+  {errorType, message, frames},
+) {
+  assertBoxedError(() => inspect(...args), errorType, message);
+
+  const frame = {file: null, line: null, errorInfo: null, hidden: false};
+
+  const error = raiseWithFrames(() => {
+    CallStack.push({
+      ...frame,
+      module: "my_module",
+      function: "my_fun",
+      arityOrArgs: 1,
+    });
+
+    CallStack.push({
+      ...frame,
+      module: moduleName,
+      function: "inspect",
+      arityOrArgs: 2,
+    });
+
+    inspect(...args);
+  });
+
+  const boxFrames = (rows) =>
+    Type.list(
+      rows.map(([module, name, arityOrArgs]) =>
+        Type.tuple([
+          Type.bitstring(module),
+          Type.bitstring(name),
+          Array.isArray(arityOrArgs)
+            ? Type.list(arityOrArgs)
+            : typeof arityOrArgs === "number"
+              ? Type.integer(arityOrArgs)
+              : arityOrArgs,
+        ]),
+      ),
+    );
+
+  const topFrames = error.stacktrace
+    .slice(0, 2)
+    .map((entry) => [entry.module, entry.function, entry.arityOrArgs]);
+
+  assertBoxedStrictEqual(boxFrames(topFrames), boxFrames(frames));
 }
 
 // Asserts that what the callable queued with queueMicrotask raises one error, of the given class
@@ -812,6 +866,17 @@ export function hideFormProperties(form) {
       }
     }
   }
+}
+
+// A pid, a port and a reference of the client.
+export function identifierFixtures() {
+  const {CLIENT_NODE, clientCreation} = NodeTable;
+
+  return {
+    pid: Type.pid(CLIENT_NODE, [11, 222, clientCreation]),
+    port: Type.port(CLIENT_NODE, [11, clientCreation]),
+    reference: Type.reference(CLIENT_NODE, clientCreation, [3, 2, 1]),
+  };
 }
 
 export function initComponentRegistryEntry(cid, module) {

@@ -3,14 +3,18 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   buildKeyErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Integer from "../../../../assets/js/elixir/inspect/integer.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
+import Inspector from "../../../../assets/js/inspector.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -63,6 +67,55 @@ describe("Elixir_Inspect_Integer", () => {
         "KeyError",
         buildKeyErrorMsg(Type.atom("base"), opts),
       );
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      const opts = inspectOptsFixture({base: Type.atom("hex")});
+
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused("Inspect.Integer", inspect, [term, opts], {
+          errorType: "ArgumentError",
+          message: buildArgumentErrorMsg(1, "not an integer"),
+          frames: [
+            ["erlang", "integer_to_binary", [term, Type.integer(16)]],
+            ["Inspect.Integer", "inspect", 2],
+          ],
+        });
+      }
+    });
+
+    describe("query term", () => {
+      let originalStructFromQueryTerm;
+
+      beforeEach(() => {
+        originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+      });
+
+      afterEach(() => {
+        Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+      });
+
+      it("is refused with its struct in the error", () => {
+        const struct = Type.struct("Hologram.Query", [
+          [Type.atom("entity"), Type.alias("MyApp.Task")],
+        ]);
+
+        Inspector.structFromQueryTerm = () => struct;
+
+        const args = [{entity: "MyApp.Task"}, inspectOptsFixture()];
+
+        assertTermRefused("Inspect.Integer", inspect, args, {
+          errorType: "ArgumentError",
+          message: buildArgumentErrorMsg(1, "not an integer"),
+          frames: [
+            ["erlang", "integer_to_binary", [struct, Type.integer(10)]],
+            ["Inspect.Integer", "inspect", 2],
+          ],
+        });
+      });
     });
   });
 });
