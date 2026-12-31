@@ -3889,7 +3889,8 @@ defmodule Hologram.Compiler do
       `:relist_all?`. A kept page it has no list for is rebuilt then.
     * `:pending_pages` - the pages an earlier compile left unbuilt (see
       `Hologram.Compiler.Cache.put_pending_pages/1`); they are rebuilt whether or not the edit reaches
-      them. Defaults to none.
+      them. It can also hold removed pages that haven't been reported yet, which match none of the
+      given pages. Defaults to none.
     * `:reaching_modules` - the modules whose JavaScript can differ from what the kept bundles hold:
       the ones that reach the changed ones, from
       `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the ones whose waiting functions or
@@ -4161,9 +4162,10 @@ defmodule Hologram.Compiler do
 
   @doc """
   Removes the data model bundles in the given static dir, each with its gzip copy, except the one
-  at the given path, if any, and returns whether it removed any file. A data model bundle is found
-  by scanning the static dir rather than through a registry, so a replaced one must go before the
-  asset path registry next scans it, or the scan can pick it over its successor.
+  at the given path, if any, and returns whether it removed any file. One that can't be deleted
+  doesn't count, since it can still be loaded, and it would count again on every compile. A data model
+  bundle is found by scanning the static dir rather than through a registry, so a replaced one must
+  go before the asset path registry next scans it, or the scan can pick it over its successor.
   """
   @spec remove_data_model_bundles(T.file_path(), T.file_path() | nil) :: boolean
   def remove_data_model_bundles(static_dir, kept_bundle_path \\ nil) do
@@ -4177,9 +4179,7 @@ defmodule Hologram.Compiler do
       |> File.ls!()
       |> Enum.filter(&String.starts_with?(&1, "#{@data_model_bundle_name}-"))
       |> Enum.map(&Path.join(static_dir, &1))
-      |> Enum.reject(&(&1 in kept_paths))
-
-    Enum.each(removed_paths, &File.rm/1)
+      |> Enum.filter(&(&1 not in kept_paths and File.rm(&1) == :ok))
 
     removed_paths != []
   end
