@@ -7,8 +7,8 @@ defmodule Hologram.Conformance.OTP.DictSuiteTest do
       case_timeout: 30_000,
       failing:
         from_otp(29, [
-          {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
-             "and past that needs its BEAM file, which the browser doesn't have",
+          {"open the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
+             "and past that need the file, which the browser doesn't have",
            [:doctests_dict, :doctests_gb_trees, :doctests_orddict]}
         ]),
       own_process: true

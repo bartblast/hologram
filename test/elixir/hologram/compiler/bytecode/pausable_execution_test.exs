@@ -24,6 +24,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Framework
   alias Hologram.MisuseError
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module10
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module61
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module62
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
@@ -67,6 +68,46 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     path = String.to_charlist(dir)
     true = :code.add_patha(path)
     on_exit(fn -> :code.del_path(path) end)
+  end
+
+  # The run_js/4 options of a module that calls hand ports, with every function pausable. The given
+  # modules are compiled with it, without their ports.
+  defp hand_port_opts(erlang_modules, elixir_modules, extra_opts) do
+    other_modules =
+      for module <- erlang_modules ++ elixir_modules do
+        {^module, binary, _file} = :code.get_object_code(module)
+        binary
+      end
+
+    erlang_ports =
+      for module <- erlang_modules,
+          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
+          do: {module, name, arity}
+
+    Keyword.merge(
+      [
+        other_modules: other_modules,
+        pausable: :all,
+        ported: CallGraph.manually_ported_elixir_mfas() ++ erlang_ports,
+        setup_js: ported_functions_js()
+      ],
+      extra_opts
+    )
+  end
+
+  # The compiled String.Chars, with the implementations that the tests of the hand ports and the crash
+  # reports use.
+  # Module10's one waits for a message, and then gives the text or raises.
+  defp string_chars_modules do
+    [
+      String.Chars,
+      String.Chars.Atom,
+      String.Chars.BitString,
+      String.Chars.Integer,
+      String.Chars.List,
+      Module10,
+      String.Chars.impl_for!(%Module10{})
+    ]
   end
 
   describe "families/0" do
@@ -540,35 +581,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     @forms [:direct, :tail, :apply, :apply_tail, :capture, :capture_tail]
 
     defp callbacks_opts(extra_opts) do
-      other_modules =
-        for module <- [
-              :erl_posix_msg,
-              :erlang,
-              :file,
-              :lists,
-              :unicode,
-              :unicode_util,
-              Enum,
-              Keyword,
-              Regex,
-              String
-            ] do
-          {^module, binary, _file} = :code.get_object_code(module)
-          binary
-        end
-
-      erlang_ports =
-        for module <- [:erl_posix_msg, :erlang, :file, :lists, :unicode, :unicode_util],
-            {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
-            do: {module, name, arity}
-
-      Keyword.merge(
-        [
-          other_modules: other_modules,
-          pausable: :all,
-          ported: CallGraph.manually_ported_elixir_mfas() ++ erlang_ports,
-          setup_js: ported_functions_js()
-        ],
+      hand_port_opts(
+        [:erl_posix_msg, :erlang, :file, :lists, :unicode, :unicode_util],
+        [Enum, Keyword, Regex, String],
         extra_opts
       )
     end
@@ -907,6 +922,638 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
         assert {:error, :error, %MisuseError{message: message}} = read
         assert message =~ "can't wait for #{port} here"
         assert started == {:ok, 0}
+      end
+    end
+  end
+
+  describe "a hand port that waits for an output device" do
+    @describetag :tmp_dir
+
+    @devices_module :pausable_execution_test_devices
+
+    # The device is a process that keeps the requests it gets. An ok one replies ok to them, a refusing
+    # one replies with an error, and an ending one ends in place of a reply. In forms/3 it's the group
+    # leader too, since IO.inspect/1,2 print to that one.
+    @devices_source """
+    -module(pausable_execution_test_devices).
+    -export([after_error/2, between/1, forms/3, frames/2, given/2, labelled/2, labelled_browser/1,
+             labelled_frames/2, labelled_trace/2, trace/2, twice/1]).
+
+    forms(Arity, Form, X) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = inspect(Arity, Form, D, X),
+      {R, requests(D)}.
+
+    inspect(1, direct, _, X) -> R = 'Elixir.IO':inspect(X), {R, X};
+    inspect(1, tail, _, X) -> 'Elixir.IO':inspect(X);
+    inspect(1, apply, _, X) -> R = apply(id('Elixir.IO'), inspect, [X]), {R, X};
+    inspect(1, apply_tail, _, X) -> apply(id('Elixir.IO'), inspect, [X]);
+    inspect(1, capture, _, X) -> F = id(fun 'Elixir.IO':inspect/1), R = F(X), {R, X};
+    inspect(1, capture_tail, _, X) -> F = id(fun 'Elixir.IO':inspect/1), F(X);
+    inspect(2, direct, _, X) -> R = 'Elixir.IO':inspect(X, [{label, l}]), {R, X};
+    inspect(2, tail, _, X) -> 'Elixir.IO':inspect(X, [{label, l}]);
+    inspect(2, apply, _, X) -> R = apply(id('Elixir.IO'), inspect, [X, [{label, l}]]), {R, X};
+    inspect(2, apply_tail, _, X) -> apply(id('Elixir.IO'), inspect, [X, [{label, l}]]);
+    inspect(2, capture, _, X) -> F = id(fun 'Elixir.IO':inspect/2), R = F(X, [{label, l}]), {R, X};
+    inspect(2, capture_tail, _, X) -> F = id(fun 'Elixir.IO':inspect/2), F(X, [{label, l}]);
+    inspect(3, direct, D, X) -> R = 'Elixir.IO':inspect(D, X, []), {R, X};
+    inspect(3, tail, D, X) -> 'Elixir.IO':inspect(D, X, []);
+    inspect(3, apply, D, X) -> R = apply(id('Elixir.IO'), inspect, [D, X, []]), {R, X};
+    inspect(3, apply_tail, D, X) -> apply(id('Elixir.IO'), inspect, [D, X, []]);
+    inspect(3, capture, D, X) -> F = id(fun 'Elixir.IO':inspect/3), R = F(D, X, []), {R, X};
+    inspect(3, capture_tail, D, X) -> F = id(fun 'Elixir.IO':inspect/3), F(D, X, []).
+
+    given(pid, Opts) -> D = device(ok), given(D, D, Opts);
+    given(name, Opts) ->
+      D = device(ok),
+      register(pausable_execution_test_device, D),
+      R = 'Elixir.IO':inspect(pausable_execution_test_device, {a, 1}, Opts),
+      unregister(pausable_execution_test_device),
+      {R, requests(D)};
+    given(group_leader, Opts) -> D = device(ok), group_leader(D, self()), given(stdio, D, Opts).
+
+    given(Given, D, Opts) -> R = 'Elixir.IO':inspect(Given, {a, 1}, Opts), {R, requests(D)}.
+
+    twice(X) ->
+      D = device(ok),
+      R1 = 'Elixir.IO':inspect(D, X, []),
+      R2 = 'Elixir.IO':inspect(D, {R1}, []),
+      {R1, R2, requests(D)}.
+
+    between(X) ->
+      D = device(ok),
+      R1 = 'Elixir.IO':inspect(D, X, []),
+      R2 = 'Elixir.IO':inspect(user, {R1}, []),
+      R3 = 'Elixir.IO':inspect(D, {R2}, []),
+      {R1, R2, R3, requests(D)}.
+
+    after_error(Kind, X) ->
+      Bad = device(Kind),
+      Caught = try 'Elixir.IO':inspect(Bad, X, []) catch C:E -> {C, E, X} end,
+      Good = device(ok),
+      R = 'Elixir.IO':inspect(Good, X, []),
+      {Caught, R, requests(Good)}.
+
+    labelled(Arity, Opts) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = try labelled_inspect(Arity, D, Opts) catch C:E -> {C, E, Arity} end,
+      {R, requests(D)}.
+
+    labelled_browser(Opts) ->
+      R = 'Elixir.IO':inspect(user, x, Opts),
+      {R, pausable_execution_test_js:logged()}.
+
+    labelled_frames(Arity, Opts) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = labelled_inspect(Arity, D, Opts),
+      {R, bytecode_runner_js:frames()}.
+
+    labelled_trace(Arity, Opts) ->
+      try labelled_inspect(Arity, self(), Opts)
+      catch error:E:St -> {E, lists:sublist([{M, F, A} || {M, F, A, _} <- St], 4)}
+      end.
+
+    labelled_inspect(2, _, Opts) -> R = 'Elixir.IO':inspect({a, 1}, Opts), {R, Opts};
+    labelled_inspect(3, D, Opts) -> R = 'Elixir.IO':inspect(D, {a, 1}, Opts), {R, Opts}.
+
+    trace(Form, Kind) ->
+      D = device(Kind),
+      group_leader(D, self()),
+      try traced(Form, D)
+      catch error:E:St ->
+        {E, [{M, F, without_pids(A)} || {M, F, A, _} <- St, lists:member(M, [io, 'Elixir.IO', pausable_execution_test_devices])]}
+      end.
+
+    without_pids(Args) when is_list(Args) -> [case is_pid(A) of true -> pid; false -> A end || A <- Args];
+    without_pids(Arity) -> Arity.
+
+    traced(Form, D) -> R = traced_in(Form, D), {R}.
+
+    traced_in({Arity, Form}, D) -> inspect(Arity, Form, D, x).
+
+    frames(Arity, Form) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = inspect(Arity, Form, D, x),
+      {R, bytecode_runner_js:frames()}.
+
+    device(Kind) -> spawn(fun() -> device(Kind, []) end).
+
+    device(Kind, Requests) ->
+      receive
+        {io_request, From, Ref, Request} when Kind =:= ok ->
+          erlang:yield(),
+          From ! {io_reply, Ref, ok},
+          device(Kind, [Request | Requests]);
+        {io_request, From, Ref, Request} when Kind =:= refusing ->
+          From ! {io_reply, Ref, {error, refused}},
+          device(Kind, [Request | Requests]);
+        {io_request, _From, _Ref, _Request} -> ended;
+        {requests, From} -> From ! {requests, self(), lists:reverse(Requests)}
+      end.
+
+    requests(D) -> D ! {requests, self()}, receive {requests, D, Requests} -> Requests end.
+
+    id(X) -> X.
+    """
+
+    # With pausable execution on, as only then io:execute_request/3 is compiled, and waits.
+    defp devices_opts(extra_opts) do
+      enable_pausable_execution()
+      hand_port_opts([:erlang, :io, :lists, :unicode], string_chars_modules(), extra_opts)
+    end
+
+    defp assert_prints_like_beam(calls, tmp_dir) do
+      binary = compile_erlang(@devices_source)
+      expected = run_beam(binary, calls)
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: stacktraces?)) == expected
+      end
+
+      # The calls catch the errors they're about.
+      for result <- expected, do: assert({:ok, _value} = result)
+
+      expected
+    end
+
+    test "IO.inspect/1,2,3, however it's called", %{tmp_dir: tmp_dir} do
+      calls = for arity <- 1..3, form <- @forms, do: {:forms, [arity, form, {:a, 1}]}
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      assert hd(expected) ==
+               {:ok, {{{:a, 1}, {:a, 1}}, [{:put_chars, :unicode, "{:a, 1}\n"}]}}
+    end
+
+    test "a device given by its PID, by its name or as the group leader", %{tmp_dir: tmp_dir} do
+      calls =
+        for device <- [:pid, :name, :group_leader], opts <- [[], [label: "my label"]] do
+          {:given, [device, opts]}
+        end
+
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      assert Enum.at(expected, 1) ==
+               {:ok, {{:a, 1}, [{:put_chars, :unicode, "my label: {:a, 1}\n"}]}}
+    end
+
+    test "a device that ends before it replies, or refuses", %{tmp_dir: tmp_dir} do
+      calls = for kind <- [:ending, :refusing], do: {:after_error, [kind, :x]}
+      requests = [{:put_chars, :unicode, ":x\n"}]
+
+      assert assert_prints_like_beam(calls, tmp_dir) == [
+               {:ok, {{:error, :terminated, :x}, :x, requests}},
+               {:ok, {{:error, :badarg, :x}, :x, requests}}
+             ]
+    end
+
+    test "two calls in a row", %{tmp_dir: tmp_dir} do
+      assert_prints_like_beam([twice: [:x]], tmp_dir)
+    end
+
+    # Only on the client, since on the BEAM it would print to the test VM's own output.
+    test "a call to a browser's device between two that wait", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      requests = [{:put_chars, :unicode, ":x\n"}, {:put_chars, :unicode, "{{:x}}\n"}]
+
+      for stacktraces? <- [false, true] do
+        opts = devices_opts(stacktraces: stacktraces?)
+
+        assert run_js(binary, [between: [:x]], tmp_dir, opts) == [
+                 {:ok, {:x, {:x}, {{:x}}, requests}}
+               ]
+      end
+    end
+
+    test "a label whose String.Chars code waits, or raises after a wait", %{tmp_dir: tmp_dir} do
+      # The text of the label comes before the term is inspected, so its error does too.
+      calls =
+        for arity <- 2..3,
+            opts <- [
+              [label: %Module10{kind: :waits}],
+              [label: %Module10{kind: :raises}],
+              [label: %Module10{kind: :raises}, width: :abc]
+            ],
+            do: {:labelled, [arity, opts]}
+
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      assert Enum.take(expected, 3) == [
+               {:ok,
+                {{{:a, 1}, [label: %Module10{kind: :waits}]},
+                 [{:put_chars, :unicode, "my text: {:a, 1}\n"}]}},
+               {:ok, {{:error, :my_error, 2}, []}},
+               {:ok, {{:error, :my_error, 2}, []}}
+             ]
+    end
+
+    # The String.Chars code of the label would raise my_error if it was called.
+    test "options that aren't a keyword list, before the String.Chars code of a label", %{
+      tmp_dir: tmp_dir
+    } do
+      label = {:label, %Module10{kind: :raises}}
+
+      calls =
+        for arity <- 2..3, opts <- [[label, :bad], [:bad, label], [label | :bad]] do
+          {:labelled, [arity, opts]}
+        end
+
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      for {{:labelled, [arity, _opts]}, result} <- Enum.zip(calls, expected) do
+        assert result == {:ok, {{:error, :function_clause, arity}, []}}
+      end
+    end
+
+    # The client has no frame of Keyword.pop/3, which the server calls in between.
+    test "the stacktrace of options that aren't a keyword list", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      opts = [{:label, %Module10{kind: :raises}}, :bad]
+      calls = for arity <- 2..3, do: {:labelled_trace, [arity, opts]}
+
+      traces =
+        for results <- [
+              run_beam(binary, calls),
+              run_js(binary, calls, tmp_dir, devices_opts(stacktraces: true))
+            ] do
+          for {:ok, {:function_clause, trace}} <- results do
+            trace
+            |> Enum.reject(&match?({Keyword, :pop, 3}, &1))
+            |> Enum.take(3)
+          end
+        end
+
+      expected_trace = [
+        {Keyword, :delete_key, [[:bad], :label]},
+        {IO, :inspect, 3},
+        {@devices_module, :labelled_inspect, 3}
+      ]
+
+      assert traces == List.duplicate([expected_trace, expected_trace], 2)
+    end
+
+    # Only on the client, since on the BEAM it would print to the test VM's own output.
+    test "a label whose String.Chars code waits, for a browser's device", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      calls = [labelled_browser: [[label: %Module10{kind: :waits}]]]
+
+      # Keeps what the port prints, and still prints it.
+      logged_js = """
+      const logged = [];
+      const log = console.log;
+
+      console.log = (...args) => {
+        logged.push(args.join(" "));
+        log(...args);
+      };
+
+      Interpreter.defineErlangFunction("pausable_execution_test_js", "logged", 0, () =>
+        Type.list(logged.map((text) => Type.bitstring(text))),
+      );
+      """
+
+      for stacktraces? <- [false, true] do
+        opts =
+          devices_opts(
+            setup_js: ported_functions_js() <> logged_js,
+            stacktraces: stacktraces?
+          )
+
+        assert run_js(binary, calls, tmp_dir, opts) == [{:ok, {:x, ["my text: :x"]}}]
+      end
+    end
+
+    test "the stacktrace of an error in the String.Chars code of a label", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      calls = for arity <- 2..3, do: {:labelled_trace, [arity, [label: %Module10{kind: :raises}]]}
+      expected = run_beam(binary, calls)
+
+      assert {:ok,
+              {:my_error,
+               [
+                 {_impl, :text, 1},
+                 {IO, :inspect, 3},
+                 {@devices_module, :labelled_inspect, 3} | _callers
+               ]}} = hd(expected)
+
+      assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: true)) == expected
+    end
+
+    test "the stacktrace of an error", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+
+      calls =
+        for arity <- 1..3, form <- @forms, kind <- [:ending, :refusing] do
+          {:trace, [{arity, form}, kind]}
+        end
+
+      expected = run_beam(binary, calls)
+
+      # The tail call of IO.inspect/1, with only the frame of IO.inspect/3 between the error and traced/2.
+      assert {:ok,
+              {:terminated,
+               [
+                 {:io, :put_chars, _args},
+                 {IO, :inspect, 3},
+                 {@devices_module, :traced, 2} | _callers
+               ]}} = Enum.at(expected, 2)
+
+      assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: true)) == expected
+    end
+
+    # Like the test of the ports with a callback above, and with no frame of the wait left behind. The
+    # wait's frame names its module "IO", so :IO selects it.
+    test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+
+      calls =
+        for(arity <- 1..3, form <- [:direct, :tail], do: {:frames, [arity, form]}) ++
+          for arity <- 2..3, do: {:labelled_frames, [arity, [label: %Module10{kind: :waits}]]}
+
+      [caller_results, wait_results] =
+        for module <- [@devices_module, :IO] do
+          setup_js = ported_functions_js() <> frames_js(module)
+          run_js(binary, calls, tmp_dir, devices_opts(setup_js: setup_js, stacktraces: true))
+        end
+
+      for {{function, _args}, result} <- Enum.zip(calls, caller_results) do
+        assert {:ok, {_result, [{^function, _line}]}} = result
+      end
+
+      for result <- wait_results do
+        assert {:ok, {_result, []}} = result
+      end
+    end
+  end
+
+  describe "a hand port that prints a warning to an app's process" do
+    @describetag :tmp_dir
+
+    @warnings_module :pausable_execution_test_warnings
+
+    # Each function of IO with its args, where K is the key of the warning.
+    @warning_calls [
+      {1, "warn", ~s'<<"my warning">>'},
+      {2, "warn", ~s'<<"my warning">>, [{file, <<"lib/my_module.ex">>}, {line, 7}]'},
+      {3, "warn_once", ~s'K, fun() -> <<"my warning">> end, 2'}
+    ]
+
+    @warning_forms Enum.map_join(@warning_calls, ";\n", fn {arity, name, args} ->
+                     """
+                     warn(#{arity}, direct, K) -> R = 'Elixir.IO':#{name}(#{args}), {R, K};
+                     warn(#{arity}, tail, K) -> 'Elixir.IO':#{name}(#{args});
+                     warn(#{arity}, apply, K) -> R = apply(id('Elixir.IO'), #{name}, [#{args}]), {R, K};
+                     warn(#{arity}, apply_tail, K) -> apply(id('Elixir.IO'), #{name}, [#{args}]);
+                     warn(#{arity}, capture, K) -> F = id(fun 'Elixir.IO':#{name}/#{arity}), R = F(#{args}), {R, K};
+                     warn(#{arity}, capture_tail, K) -> F = id(fun 'Elixir.IO':#{name}/#{arity}), F(#{args})\
+                     """
+                   end)
+
+    # The process that has the name standard_error keeps the requests it gets.
+    @warnings_source """
+    -module(pausable_execution_test_warnings).
+    -export([forms/3, frames/3, message/2, term/3, term_frames/3, term_trace/3]).
+
+    forms(Arity, Form, K) -> printed(fun() -> R = warn(Arity, Form, K), {R} end).
+
+    frames(Arity, Form, K) ->
+      printed(fun() -> R = warn(Arity, Form, K), {R, bytecode_runner_js:frames()} end).
+
+    message(Kind, K) ->
+      printed(fun() ->
+        try 'Elixir.IO':warn_once(K, message_fun(Kind), 2) of R -> {R, K}
+        catch C:E -> {C, E, K}
+        end
+      end).
+
+    message_fun(waits) -> fun() -> wait(), <<"my warning">> end;
+    message_fun(raises) -> fun() -> wait(), error(my_error) end;
+    message_fun(not_a_function) -> id(abc);
+    message_fun(wrong_arity) -> fun(X) -> X end.
+
+    term(Kind, Message, K) ->
+      printed(fun() ->
+        try warn_term(Kind, Message, K) of R -> {R, K}
+        catch C:E -> {C, E, K}
+        end
+      end).
+
+    term_frames(Kind, Message, K) ->
+      printed(fun() -> R = warn_term(Kind, Message, K), {R, bytecode_runner_js:frames()} end).
+
+    term_trace(Kind, Message, K) ->
+      try warn_term(Kind, Message, K)
+      catch error:E:St -> {E, lists:sublist([{M, F, A} || {M, F, A, _} <- St], 4)}
+      end.
+
+    warn_term(current, Message, _) -> R = 'Elixir.IO':warn(Message), {R};
+    warn_term(empty, Message, _) -> R = 'Elixir.IO':warn(Message, []), {R};
+    warn_term(location, Message, _) ->
+      R = 'Elixir.IO':warn(Message, [{file, <<"lib/my_module.ex">>}, {line, 7}]),
+      {R};
+    warn_term(once, Message, K) ->
+      R = 'Elixir.IO':warn_once(K, fun() -> wait(), Message end, 2),
+      {R}.
+
+    wait() -> self() ! go, erlang:yield(), receive go -> ok end.
+
+    #{@warning_forms}.
+
+    printed(F) ->
+      Device = whereis(standard_error),
+      D = spawn(fun() -> device([]) end),
+      unregister(standard_error),
+      register(standard_error, D),
+      R = try F() after unregister(standard_error), register(standard_error, Device) end,
+      D ! {requests, self()},
+      receive {requests, D, Requests} -> {R, Requests} end.
+
+    device(Requests) ->
+      receive
+        {io_request, From, Ref, Request} ->
+          erlang:yield(),
+          From ! {io_reply, Ref, ok},
+          device([Request | Requests]);
+        {requests, From} -> From ! {requests, self(), lists:reverse(Requests)}
+      end.
+
+    id(X) -> X.
+    """
+
+    defp warnings_opts(extra_opts) do
+      enable_pausable_execution()
+      hand_port_opts([:erlang, :io, :lists, :unicode], string_chars_modules(), extra_opts)
+    end
+
+    # The key stays in the VM's table, so each call needs one of its own.
+    defp warning_key, do: {__MODULE__, System.unique_integer()}
+
+    defp simplify_warnings(results) do
+      for {:ok, {result, requests}} <- results do
+        {result, Enum.map(requests, &simplify_warning/1)}
+      end
+    end
+
+    # Leaves out the color codes, which the text has when the tests run in a terminal, and turns the
+    # stacktrace into the test module's functions it starts with. The entries after them are the test
+    # runner's, and the app, the file and the line of an entry differ.
+    defp simplify_warning({:put_chars, :unicode, text}) do
+      [message | entries] =
+        text
+        |> String.replace(~r/\e\[\d+m/, "")
+        |> String.trim_trailing()
+        |> String.split("\n  ")
+
+      functions =
+        entries
+        |> Enum.map(&Regex.run(~r/:#{@warnings_module}\.\S+/, &1))
+        |> Enum.take_while(& &1)
+        |> List.flatten()
+
+      {message, functions}
+    end
+
+    # Without client stacktraces the warnings have none either.
+    defp assert_warns_like_beam(calls, tmp_dir) do
+      binary = compile_erlang(@warnings_source)
+
+      expected =
+        binary
+        |> run_beam(calls)
+        |> simplify_warnings()
+
+      assert length(expected) == length(calls)
+
+      without_stacktraces =
+        for {result, warnings} <- expected do
+          {result, Enum.map(warnings, fn {message, _functions} -> {message, []} end)}
+        end
+
+      for {stacktraces?, expected_results} <- [{true, expected}, {false, without_stacktraces}] do
+        results = run_js(binary, calls, tmp_dir, warnings_opts(stacktraces: stacktraces?))
+        assert simplify_warnings(results) == expected_results
+      end
+
+      expected
+    end
+
+    test "IO.warn/1,2 and IO.warn_once/3, however they're called", %{tmp_dir: tmp_dir} do
+      calls = for arity <- 1..3, form <- @forms, do: {:forms, [arity, form, warning_key()]}
+      expected = assert_warns_like_beam(calls, tmp_dir)
+
+      assert {{{:ok, _key}},
+              [{"warning: my warning", [":pausable_execution_test_warnings.warn/3" | _callers]}]} =
+               hd(expected)
+
+      for {_result, warnings} <- expected, do: assert([_warning] = warnings)
+    end
+
+    test "a message function that waits, raises after a wait or isn't one", %{tmp_dir: tmp_dir} do
+      calls =
+        for kind <- [:waits, :raises, :not_a_function, :wrong_arity],
+            do: {:message, [kind, warning_key()]}
+
+      # The error of the wrong arity holds the function, which isn't the same term on the client.
+      {same_calls, [arity_call]} = Enum.split(calls, 3)
+
+      assert [
+               {{:ok, _key1}, [{"warning: my warning", _functions}]},
+               {{:error, :my_error, _key2}, []},
+               {{:error, {:badfun, :abc}, _key3}, []}
+             ] = assert_warns_like_beam(same_calls, tmp_dir)
+
+      binary = compile_erlang(@warnings_source)
+
+      for results <- [
+            run_beam(binary, [arity_call]),
+            run_js(binary, [arity_call], tmp_dir, warnings_opts(stacktraces: true))
+          ] do
+        assert [{:ok, {{:error, {:badarity, {_fun, []}}, _key}, []}}] = results
+      end
+    end
+
+    test "a message whose String.Chars code waits, or raises after a wait", %{tmp_dir: tmp_dir} do
+      calls =
+        for message_kind <- [:waits, :raises], kind <- [:current, :empty, :location, :once] do
+          {:term, [kind, %Module10{kind: message_kind}, warning_key()]}
+        end
+
+      {printed, raised} =
+        calls
+        |> assert_warns_like_beam(tmp_dir)
+        |> Enum.split(4)
+
+      assert [
+               {{{:ok}, _key1},
+                [
+                  {"warning: my text",
+                   [":pausable_execution_test_warnings.warn_term/3" | _callers1]}
+                ]},
+               {{{:ok}, _key2}, [{"warning: my text", []}]},
+               {{{:ok}, _key3}, [{"warning: my text\n└─ lib/my_module.ex:7: " <> _location, []}]},
+               {{{:ok}, _key4},
+                [
+                  {"warning: my text",
+                   [":pausable_execution_test_warnings.warn_term/3" | _callers4]}
+                ]}
+             ] = printed
+
+      for result <- raised, do: assert({{:error, :my_error, _key}, []} = result)
+    end
+
+    # On the BEAM IO.warn_once/3 tail calls IO.warn/2 once its message function returned.
+    test "the stacktrace of an error in turning a message into text", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@warnings_source)
+
+      calls =
+        for message <- [%Module10{kind: :raises}, {1, 2}],
+            kind <- [:current, :empty, :location, :once],
+            do: {:term_trace, [kind, message, warning_key()]}
+
+      expected = run_beam(binary, calls)
+
+      for {:ok, {_error, trace}} <- expected do
+        frames = Enum.drop_while(trace, fn {module, _name, _args} -> module != IO end)
+        assert [{IO, :warn, 2}, {@warnings_module, :warn_term, 3} | _callers] = frames
+      end
+
+      # The other modules make the error of a term with no String.Chars implementation.
+      enable_pausable_execution()
+      elixir_modules = [Enum, Kernel, Protocol.UndefinedError | string_chars_modules()]
+      erlang_modules = [:erlang, :io, :lists, :unicode]
+      opts = hand_port_opts(erlang_modules, elixir_modules, stacktraces: true)
+
+      assert run_js(binary, calls, tmp_dir, opts) == expected
+    end
+
+    # Like the test of IO.inspect/1,2,3 above.
+    test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@warnings_source)
+
+      calls =
+        for(
+          arity <- 1..3,
+          form <- [:direct, :tail],
+          do: {:frames, [arity, form, warning_key()]}
+        ) ++
+          for kind <- [:current, :empty, :location, :once],
+              do: {:term_frames, [kind, %Module10{kind: :waits}, warning_key()]}
+
+      [caller_results, wait_results] =
+        for module <- [@warnings_module, :IO] do
+          setup_js = ported_functions_js() <> frames_js(module)
+          run_js(binary, calls, tmp_dir, warnings_opts(setup_js: setup_js, stacktraces: true))
+        end
+
+      for result <- caller_results do
+        assert {:ok, {{_result, [_fun_frame, printed: _line]}, _requests}} = result
+      end
+
+      for result <- wait_results do
+        assert {:ok, {{_result, []}, _requests}} = result
       end
     end
   end

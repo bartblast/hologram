@@ -75,6 +75,31 @@ defmodule Hologram.Test.StdlibPageTest do
       end
     end
 
+    test "loads the code table's script before the runner when a case uses code loading",
+         %{tmp_dir: tmp_dir} do
+      scripts =
+        ~s'false = erlang:check_old_code(my_module)'
+        |> compile_case!(tmp_dir)
+        |> build_and_read_scripts(tmp_dir)
+
+      assert Enum.map(scripts, &elem(&1, 0)) == ["functions", "code_table", "runner"]
+    end
+
+    test "loads the code loader's script with the table's when a case loads a module",
+         %{tmp_dir: tmp_dir} do
+      scripts =
+        ~s'false = erlang:has_prepared_code_on_load(make_ref())'
+        |> compile_case!(tmp_dir)
+        |> build_and_read_scripts(tmp_dir)
+
+      assert Enum.map(scripts, &elem(&1, 0)) == [
+               "functions",
+               "code_loader",
+               "code_table",
+               "runner"
+             ]
+    end
+
     test "tells the page whether each case has a process of its own", %{tmp_dir: tmp_dir} do
       suite = compile_case!("ok", tmp_dir)
 

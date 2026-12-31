@@ -5,7 +5,9 @@ import ActionRunner from "./action_runner.mjs";
 import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import ComponentRegistry from "./component_registry.mjs";
+import HologramBoxedError from "./errors/boxed_error.mjs";
 import Interpreter from "./interpreter.mjs";
+import JsError from "./errors/js_error.mjs";
 import JsInterop from "./js_interop.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
@@ -26,18 +28,26 @@ export default class ActionScheduler {
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
   // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
+  //
+  // The caller can be JS that Elixir code called, which can let an error out to where no catcher can
+  // settle it, like in a rejected promise. So the error's report is built before it leaves.
   static dispatch(actionName, target, params = {}) {
-    const action = Type.actionStruct({
-      name: JsInterop.atomFromName(actionName),
-      params: JsInterop.boxActionParam(params),
-      target: Type.bitstring(target),
-    });
+    HologramBoxedError.withReport(() => {
+      const action = Type.actionStruct({
+        name: JsInterop.atomFromName(actionName),
+        params: JsInterop.boxActionParam(params),
+        target: Type.bitstring(target),
+      });
 
-    // Everything arriving here comes from script the page's own markup carries, so it belongs to
-    // the page on screen - which during a transition is not yet the page the registry answers
-    // for. The stamp is what lets it wait for that page's mount instead of resolving against the
-    // page being left.
-    $.schedule(action, PageEpochs.domEpoch);
+      // Everything arriving here comes from script the page's own markup carries, so it belongs to
+      // the page on screen - which during a transition is not yet the page the registry answers
+      // for. The stamp is what lets it wait for that page's mount instead of resolving against the
+      // page being left.
+      //
+      // An error of the runtime is marked as one, so Elixir code can't catch it. What the values above
+      // throw while they're converted is about those values, so it isn't.
+      JsError.runRuntime(() => $.schedule(action, PageEpochs.domEpoch));
+    });
   }
 
   // Forgets what is buffered. The array is replaced, not emptied in place.

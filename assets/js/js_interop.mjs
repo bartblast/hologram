@@ -43,6 +43,13 @@ export default class JsInterop {
     return $._boxValue(value, true);
   }
 
+  // Boxes an object, a function or a symbol as a reference to it, without reading anything from it.
+  static boxOpaqueNativeValue(value) {
+    const ref = ERTS.registerNativeObject(value);
+
+    return Type.nativeValueStruct(typeof value, ref);
+  }
+
   // Boxes a value nested the given number of levels deep in what box() or boxActionParam() was
   // given. It's the step of DeepWalk.fold(), with no walk for a value that holds no other values.
   static _boxStep(value, depth, results, walk) {
@@ -125,7 +132,7 @@ export default class JsInterop {
       return Type.map(pairs);
     }
 
-    return $._registerOnce(value, $.#boxOpaqueNativeValue, results, walk);
+    return $._registerOnce(value, $.boxOpaqueNativeValue, results, walk);
   }
 
   // Float terms can't hold NaN or infinity, so these box as native values
@@ -142,12 +149,6 @@ export default class JsInterop {
     }
 
     return Type.nativeValueStruct("number", Type.atom(name));
-  }
-
-  static #boxOpaqueNativeValue(value) {
-    const ref = ERTS.registerNativeObject(value);
-
-    return Type.nativeValueStruct(typeof value, ref);
   }
 
   // A value nested thousands of levels deep would overflow the stack in a plain recursion, so the

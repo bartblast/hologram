@@ -39,16 +39,15 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"test format_exit/1 with supervisor errors"
          ]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that load the module's code, which the " <>
-           "client can't do yet either (#2318)",
+           "in its own process (#2996), and past that compile it, which the client can't do " <>
+           "yet either (#2330)",
          [
            :"test blaming does not annotate undefined function clause error with callback hints when callback is optional",
            :"test message/1"
          ]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that load the module's code (#2318), write " <>
-           "it to a file (#3180) and look it up through the code server (#2318), which the " <>
-           "client can't do yet either",
+           "in its own process (#2996), and past that compile it (#2330) and write it to a file " <>
+           "(#3180), which the client can't do yet either",
          [
            :"test blaming annotates function clause errors",
            :"test blaming annotates undefined function error with module suggestions",
@@ -57,15 +56,14 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"test blaming unit tests annotates clauses errors"
          ]},
         {"defines a module, which waits for a message, and a case can't do that until it " <>
-           "runs in its own process (#2996), and past that loads the module's code (#2318), " <>
-           "writes it to a file (#3180) and looks it up through the code server (#2318), which " <>
-           "the client can't do yet either",
+           "runs in its own process (#2996), and past that compiles it (#2330) and writes it to a " <>
+           "file (#3180), which the client can't do yet either",
          [:"test blaming reverts is_struct macro on guards for blaming"]},
-        {"evaluates code that defines a module, which the client can't do yet (#2318), and which " <>
+        {"evaluates code that defines a module, which the client can't do yet (#2330), and which " <>
            "waits for a message first, and a case can't do that until it runs in its own process " <>
            "(#2996)", [:"test format_stacktrace/1 from module"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
-           "evaluates code that defines a module (#2318), which the client can't do yet",
+           "evaluates code that defines a module (#2330), which the client can't do yet",
          [:"test blaming annotates undefined function clause error with callback hints"]},
         {"expects the BEAM's order of a small map's atom keys, which Elixir doesn't promise, and " <>
            "the client orders them differently on purpose",

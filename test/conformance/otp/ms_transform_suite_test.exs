@@ -10,11 +10,11 @@ defmodule Hologram.Conformance.OTP.MsTransformSuiteTest do
       failing: [
         {"write a file, which the client can't do yet (#3180), and past that compile it, and the " <>
            "client doesn't have the compiler",
-         [:no_warnings, :otp_16824, :unused_record, :warnings]},
-        {"write a file, which the client can't do yet (#3180), and past that compile it, and the " <>
-           "client doesn't have the compiler, and load the module's code, which it can't do yet " <>
-           "either (#2318)",
          [
+           :no_warnings,
+           :otp_16824,
+           :unused_record,
+           :warnings,
            :action_function,
            :andalso_orelse,
            :autoimported,

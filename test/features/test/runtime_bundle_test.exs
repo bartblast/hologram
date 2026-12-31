@@ -39,7 +39,9 @@ defmodule HologramFeatureTests.RuntimeBundleTest do
     runtime_bundle = read_runtime_bundle()
 
     assert String.contains?(runtime_bundle, "Hologram.sync")
-    refute String.contains?(runtime_bundle, "Hologram.sync=")
+
+    # An assignment, not a comparison.
+    refute runtime_bundle =~ ~r/Hologram\.sync=(?!=)/
   end
 
   defp carries_data_layer?(bundle) do

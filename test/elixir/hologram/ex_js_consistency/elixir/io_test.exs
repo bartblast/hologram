@@ -253,6 +253,53 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
+    for {name, label} <- [
+          {"string", "abc"},
+          {"nil", nil},
+          {"without a String.Chars implementation", Macro.escape({})}
+        ] do
+      test "options that aren't a keyword list: label: #{name}" do
+        pair = {:label, unquote(label)}
+
+        for {opts, rest} <- [
+              {[pair, :bad], [:bad]},
+              {[:bad, pair], [:bad, pair]},
+              {[pair, {:label, 1, 2}], [{:label, 1, 2}]},
+              {[pair | :bad], :bad}
+            ] do
+          # The server's message goes on with the function's clauses
+          expected_msg =
+            "Keyword.delete_key/2"
+            |> build_function_clause_error_msg([rest, :label])
+            |> Regex.escape()
+            |> then(&Regex.compile!("^" <> &1))
+
+          assert_error FunctionClauseError, expected_msg, fn ->
+            # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+            IO.inspect(:stdio, 1, wrap_term(opts))
+          end
+        end
+      end
+    end
+
+    test "options that aren't a keyword list: label that isn't in a pair" do
+      for {tuple, text} <- [{{:label, 1, 2}, "{:label, 1, 2}"}, {{:label}, "{:label}"}] do
+        assert_error CaseClauseError, "no case clause matching:\n\n    #{text}\n", fn ->
+          # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+          IO.inspect(:stdio, 1, wrap_term([tuple, :bad]))
+        end
+      end
+    end
+
+    test "options that aren't a keyword list: no label" do
+      expected_msg = ~r'^no function clause matching in anonymous fn/2 in Kernel\.struct/2'
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:stdio, 1, wrap_term([:bad]))
+      end
+    end
+
     test "prints a struct with its implementation" do
       assert inspect_output(10..20, base: :hex) == "0xA..0x14\n"
     end

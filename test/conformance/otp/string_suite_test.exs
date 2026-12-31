@@ -11,8 +11,8 @@ defmodule Hologram.Conformance.OTP.StringSuiteTest do
            [:meas]}
         ] ++
           from_otp(29, [
-            {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
-               "and past that needs its BEAM file, which the browser doesn't have", [:doctests]}
+            {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
+               "and past that needs the file, which the browser doesn't have", [:doctests]}
           ])
     )
   end

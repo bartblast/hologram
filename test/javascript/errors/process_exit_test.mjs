@@ -37,11 +37,30 @@ describe("ProcessExit", () => {
       }
     });
 
-    it("is false for a value whose class can't be checked", () => {
+    it("is false for a revoked proxy", () => {
       const {proxy, revoke} = Proxy.revocable({}, {});
       revoke();
 
       assert.isFalse(ProcessExit.is(proxy));
+    });
+
+    it("runs no trap of a proxy, and is false for one around a ProcessExit", () => {
+      const traps = [];
+
+      // Every trap the engine looks up is read from the handler.
+      const handler = new Proxy(
+        {},
+        {
+          get(_target, trap) {
+            traps.push(trap);
+          },
+        },
+      );
+
+      const proxy = new Proxy(new ProcessExit(reason), handler);
+
+      assert.isFalse(ProcessExit.is(proxy));
+      assert.deepStrictEqual(traps, []);
     });
   });
 

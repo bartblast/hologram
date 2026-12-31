@@ -3,8 +3,8 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
 
   @failing [
     {"define a module, which waits for a message, and a case can't do that until it runs in " <>
-       "its own process (#2996), and past that load the module's code, which the client " <>
-       "can't do yet either (#2318)",
+       "its own process (#2996), and past that compile it, which the client can't do yet " <>
+       "either (#2330)",
      [
        :"test outdated functions",
        :"test passing a non-list to the :only option",
@@ -15,9 +15,9 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
 
   # The test file of Elixir 1.19 doesn't have this test, and it skips itself before OTP 29.
   @failing_since_1_20_on_otp_29 [
-    {"writes a file, which the client can't do yet (#3180), and past that runs a " <>
-       "command, which needs a port, and the client has none, and loads a module's code, which " <>
-       "it can't do yet either (#2318)", [{Inspect.NativeRecordTest, :"test basic"}]}
+    {"opens a file (#3184) to write it (#3180), which the client can't do yet, and past that " <>
+       "runs a command, which needs a port, and the client has none, and loads a BEAM file, " <>
+       "which it can't do yet either (#2330)", [{Inspect.NativeRecordTest, :"test basic"}]}
   ]
 
   test "inspect_test.exs", %{tmp_dir: tmp_dir} do

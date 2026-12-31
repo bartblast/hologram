@@ -6,9 +6,8 @@ defmodule Hologram.Conformance.OTP.UriStringSuiteTest do
       failing:
         from_otp(29, [
           {"reads a file of the suite, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that needs the file, which the page doesn't have, and asks the " <>
-             "code server, which the client doesn't have (#2318), for the module's docs",
-           [:doctests]}
+             "(#2996), and past that needs the file and the module's BEAM file, which the browser " <>
+             "doesn't have", [:doctests]}
         ])
     )
   end

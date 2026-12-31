@@ -2,12 +2,20 @@ defmodule Hologram.JSTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.JS, only: [element: 1]
 
+  alias Hologram.JS
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.JS.Module1
   alias Hologram.Test.Fixtures.JS.Module2
   alias Hologram.Test.Fixtures.JS.Module3
   alias Hologram.Test.Fixtures.JS.Module4
   alias Hologram.Test.Fixtures.JS.Module6
+
+  # The browser makes the call. A server render gets the placeholder every JS function returns there.
+  describe "call/2" do
+    test "returns the placeholder on the server" do
+      assert JS.call(:focus, []) == :ok
+    end
+  end
 
   describe "element/1" do
     # The browser looks the element up. A server render gets the placeholder every JS function

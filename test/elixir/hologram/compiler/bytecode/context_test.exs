@@ -34,9 +34,9 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     [context: for_function(new(@beam_file), @function)]
   end
 
-  test "new/1 makes the alias atoms an Elixir-named module names calls" do
-    assert new(%{@beam_file | module: MyModule}).names_modules?
-    refute new(@beam_file).names_modules?
+  test "names_modules?/1 is true for an Elixir-named module only" do
+    assert names_modules?(new(%{@beam_file | module: MyModule}))
+    refute names_modules?(new(@beam_file))
   end
 
   test "new/1 names no BIF stub" do
@@ -250,7 +250,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
   describe "put_alias/2" do
     setup %{context: context} do
-      [elixir_context: %{context | module: MyModule, names_modules?: true}]
+      [elixir_context: %{context | module: MyModule}]
     end
 
     test "records an Elixir alias as a named module", %{elixir_context: context} do
@@ -356,7 +356,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
 
     test "records the alias atoms of a term", %{context: context} do
-      elixir_context = %{context | module: MyModule, names_modules?: true}
+      elixir_context = %{context | module: MyModule}
       term = %{__struct__: MyStruct, value: {:ok, [MyOtherModule]}}
 
       {_name, new_context} = constant(elixir_context, term)
