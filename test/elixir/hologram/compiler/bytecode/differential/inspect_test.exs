@@ -46,6 +46,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     Module7,
     Module8,
     Module9,
+    Query,
     RaisingModule,
     RuntimeError,
     Version
@@ -215,6 +216,23 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   # so test/javascript/elixir/inspect checks them.
   defp built_in_terms do
     scalars() ++ bitstrings() ++ lists() ++ nested_terms()
+  end
+
+  # The implementations of the built-in types, each with a term of another type.
+  defp built_in_impls do
+    [
+      {Inspect.Atom, 1},
+      {Inspect.BitString, :a},
+      {Inspect.Float, :a},
+      {Inspect.Function, :a},
+      {Inspect.Integer, :a},
+      {Inspect.List, :a},
+      {Inspect.Map, :a},
+      {Inspect.PID, :a},
+      {Inspect.Port, :a},
+      {Inspect.Reference, :a},
+      {Inspect.Tuple, :a}
+    ]
   end
 
   defp charlists, do: [~c"abc", ~c"a\"b\n"]
@@ -439,6 +457,24 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     ]
   end
 
+  # Without pids, ports and references (see built_in_terms/0).
+  defp terms_of_each_type do
+    [
+      :a,
+      255,
+      1.5,
+      "abc",
+      <<3::3>>,
+      [],
+      [1, 2],
+      {1, 2},
+      %{a: 1},
+      1..2,
+      %Query{entity: Foo},
+      &String.trim/1
+    ]
+  end
+
   defp terms, do: scalars() ++ bitstrings() ++ lists() ++ ranges() ++ nested_terms()
 
   test "no options", context do
@@ -640,8 +676,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   # Without terms that aren't structs, which Elixir 1.20 takes for native records.
   test "the implementation of structs that have none", context do
     calls =
-      for term <- [%Module8{}, 1..2, ~D[2026-01-02], %RuntimeError{}],
-          opts <- impl_opts(),
+      for term <- [%Module8{}, 1..2, ~D[2026-01-02], %RuntimeError{} | queries()],
+          opts <- [nil, [], %{limit: 1}, %Query{entity: Foo} | impl_opts()],
           do: [Inspect.Any, term, opts]
 
     assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
@@ -675,6 +711,82 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     calls = for term <- built_in_terms(), opts <- impl_opts(), do: [term, opts]
 
     assert_calls_run_like_beam(%{{:inspect, 2} => calls}, context)
+  end
+
+  test "the built-in implementations with a term of any type", context do
+    calls =
+      for {impl, _wrong_term} <- built_in_impls(),
+          term <- terms_of_each_type(),
+          opts <- impl_opts(),
+          do: [impl, term, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "the built-in implementations with a wrong term and options that raise too", context do
+    refused_opts =
+      for opts <- [
+            [base: :abc],
+            [syntax_colors: Enum.map(@colors, fn {key, _color} -> {key, :pink} end)],
+            [syntax_colors: [reset: :pink] ++ @colors],
+            [syntax_colors: nil],
+            [syntax_colors: [number: :pink], base: :abc],
+            [syntax_colors: [list: :pink], charlists: :as_lists],
+            [syntax_colors: [binary: :pink], limit: 0]
+          ],
+          do: struct!(Inspect.Opts, opts)
+
+    calls =
+      for {impl, wrong_term} <- built_in_impls(),
+          opts <- [%Inspect.Opts{custom_options: nil} | refused_opts],
+          do: [impl, wrong_term, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "the implementation of lists with a wrong term and char_lists", context do
+    calls =
+      for term <- terms_of_each_type(), not is_list(term) do
+        [Inspect.List, term, %Inspect.Opts{char_lists: :as_lists}]
+      end
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  # Without a printable limit of 0, which the client treats as any other.
+  @tag skip: @skip_with_older_charlists
+  test "the implementation of lists with a wrong term and :as_charlists", context do
+    calls =
+      for term <- terms_of_each_type(),
+          not is_list(term),
+          opts <- [[charlists: :as_charlists], [char_lists: :as_char_lists]],
+          limit <- [1, 4_096, :infinity, -1, 1.0, :abc] do
+        [Inspect.List, term, struct!(Inspect.Opts, [printable_limit: limit] ++ opts)]
+      end
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "the implementation of floats with an integer", context do
+    integers = [
+      1,
+      -1,
+      255,
+      9_999_999_999_999_999,
+      9_007_199_254_740_993,
+      # refused
+      0,
+      10_000_000_000_000_000,
+      -10_000_000_000_000_000,
+      Integer.pow(2, 70)
+    ]
+
+    calls =
+      for integer <- integers, colors <- [[], [number: :red]] do
+        [Inspect.Float, integer, %Inspect.Opts{syntax_colors: colors}]
+      end
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
   end
 
   test "the implementation of maps on a struct", context do

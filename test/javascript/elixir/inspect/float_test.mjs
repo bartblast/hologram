@@ -3,8 +3,11 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
+  identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
@@ -49,6 +52,63 @@ describe("Elixir_Inspect_Float", () => {
         "FunctionClauseError",
         buildFunctionClauseErrorMsg("Inspect.Float.inspect/2", args),
       );
+    });
+
+    it("raises ArgumentError for a term of another type", () => {
+      for (const term of [
+        Type.atom("a"),
+        ...Object.values(identifierFixtures()),
+      ]) {
+        assertTermRefused(
+          "Inspect.Float",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not a number"),
+            frames: [
+              ["erlang", "abs", [term]],
+              ["Inspect.Float", "inspect", 2],
+            ],
+          },
+        );
+      }
+    });
+
+    it("gives the text of an integer that prints like a whole float", () => {
+      for (const [value, expected] of [
+        [-1n, "-1.0"],
+        [9_007_199_254_740_993n, "9007199254740993.0"],
+      ]) {
+        assert.deepStrictEqual(
+          inspect(Type.integer(value), inspectOptsFixture()),
+          Type.bitstring(expected),
+        );
+      }
+    });
+
+    it("raises ArgumentError for any other integer", () => {
+      for (const value of [0n, 10_000_000_000_000_000n]) {
+        const term = Type.integer(value);
+
+        assertTermRefused(
+          "Inspect.Float",
+          inspect,
+          [term, inspectOptsFixture()],
+          {
+            errorType: "ArgumentError",
+            message: buildArgumentErrorMsg(1, "not a float"),
+            frames: [
+              [
+                "erlang",
+                "float_to_list",
+                [term, Type.list([Type.atom("short")])],
+              ],
+              ["Inspect.Float", "inspect", 2],
+            ],
+          },
+        );
+      }
     });
   });
 });

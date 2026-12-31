@@ -65,7 +65,8 @@ defmodule Hologram.Test.StdlibCase do
   ## Options
 
     * `:called` - the modules the suite calls by a name known only at run time, whose exported
-      functions all go on the page (default: none)
+      functions all go on the page. For a Common Test suite the ones beside the suite or in its data
+      dir get compiled too, like the helpers it calls (default: none)
     * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
       module, may run, in ms (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
@@ -95,8 +96,7 @@ defmodule Hologram.Test.StdlibCase do
             ":own_process is only for Common Test suites, and #{name} is an ExUnit one"
     end
 
-    compiled = compile!(kind, name, Path.join(tmp_dir, "beams"))
-    suite = %{compiled | called: opts[:called]}
+    suite = compile!(kind, name, Path.join(tmp_dir, "beams"), opts[:called])
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
@@ -294,25 +294,28 @@ defmodule Hologram.Test.StdlibCase do
           "#{inspect(name)} is in several modules, so list it with its module, like #{inspect(key)}"
   end
 
-  defp compile!(:elixir, name, beam_dir) do
-    :elixir
-    |> StdlibSources.fetch!()
-    |> Path.join("lib/elixir/test/elixir/#{name}.exs")
-    |> StdlibSuite.compile_elixir!(beam_dir)
+  defp compile!(:elixir, name, beam_dir, called) do
+    suite =
+      :elixir
+      |> StdlibSources.fetch!()
+      |> Path.join("lib/elixir/test/elixir/#{name}.exs")
+      |> StdlibSuite.compile_elixir!(beam_dir)
+
+    %{suite | called: called}
   end
 
-  defp compile!(:erts, name, beam_dir) do
+  defp compile!(:erts, name, beam_dir, called) do
     :otp
     |> StdlibSources.fetch!()
     |> Path.join("erts/emulator/test/#{name}.erl")
-    |> StdlibSuite.compile_otp!(beam_dir)
+    |> StdlibSuite.compile_otp!(beam_dir, called)
   end
 
-  defp compile!(:otp, name, beam_dir) do
+  defp compile!(:otp, name, beam_dir, called) do
     :otp
     |> StdlibSources.fetch!()
     |> Path.join("lib/stdlib/test/#{name}.erl")
-    |> StdlibSuite.compile_otp!(beam_dir)
+    |> StdlibSuite.compile_otp!(beam_dir, called)
   end
 
   # Names a case's module only when several modules have a case of that name, and its groups only when

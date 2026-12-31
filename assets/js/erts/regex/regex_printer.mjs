@@ -27,24 +27,11 @@ const MODIFIERS = {
 };
 
 // Returns what the Inspect implementation of regexes gives. It's kept with the engine, not in the
-// runtime, since every page that can hold a regex loads the engine.
+// runtime, since every page that can hold a regex loads the engine. The port of the implementation
+// checks the arguments first.
 // Based on Inspect.Regex.inspect/2
 export function inspectImplResult(term, opts) {
-  const regexOpts = Type.isMap(term)
-    ? Type.mapGet(term, Type.atom("opts"))
-    : undefined;
-
-  if (
-    regexOpts === undefined ||
-    !Type.isList(regexOpts) ||
-    !Type.isStruct(opts, "Inspect.Opts")
-  ) {
-    Interpreter.raiseFunctionClauseError("Inspect.Regex", "inspect", 2, [
-      term,
-      opts,
-    ]);
-  }
-
+  const regexOpts = Type.mapGet(term, Type.atom("opts"));
   const source = Interpreter.dotOperator(term, Type.atom("source"));
   const modifiers = literalModifiers(regexOpts);
 

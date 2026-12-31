@@ -634,8 +634,9 @@ defmodule Hologram.Compiler.OtpChildrenTest do
   end
 
   describe "list/1, modules that servers are started with" do
-    test "each start function" do
-      for {{module, function, arity} = mfa, {index, kind}} <- OtpBehaviours.start_functions() do
+    test "each function that takes a callback module" do
+      for {{module, function, arity} = mfa, {index, kind}} <-
+            OtpBehaviours.callback_module_functions() do
         argument = if kind == :new_handler, do: "{:my_server, y}", else: ":my_server"
 
         args =
@@ -670,6 +671,16 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
       assert children(":gen_event.add_handler(x, MyHandler, y)") == [server_vertex(MyHandler)]
       assert children("GenServer.start_link(MyServer, x)") == [server_vertex(MyServer)]
+    end
+
+    test "special process that hands sys a system message" do
+      assert children(":sys.handle_system_msg(x, y, z, :my_process, [], :my_state)") ==
+               [otp_vertex(:my_process)]
+
+      assert children(":sys.handle_system_msg(x, y, z, MyProcess, [], :my_state)") ==
+               [server_vertex(MyProcess)]
+
+      assert children(":sys.handle_system_msg(x, y, z, module, [], :my_state)") == []
     end
 
     # The handler with its id could be a child with its arg too.
