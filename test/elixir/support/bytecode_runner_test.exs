@@ -1180,6 +1180,27 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              ) == [{:ok, {:a, :b}}, {:crash, "Error: my_message"}, {:ok, {:c, :b}}]
     end
 
+    test "a process that another process's promise wakes ends its call", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_pausable_other_promise).
+      -export([f/0]).
+      f() ->
+        Self = self(),
+        spawn(fun() -> Self ! bytecode_runner_test_js:later(a) end),
+        receive Term -> Term end.
+      """
+
+      setup_js = """
+      Interpreter.defineWaitingPort("bytecode_runner_test_js", "later", 1, async (term) => term);
+      """
+
+      assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+               pausable: :all,
+               setup_js: setup_js,
+               waiting_ports: [{:bytecode_runner_test_js, :later, 1}]
+             ) == [{:ok, :a}]
+    end
+
     test "a process left waiting crashes its call only", %{tmp_dir: tmp_dir} do
       # Entered as a pausable function would be, but it waits for nothing.
       setup_js = """

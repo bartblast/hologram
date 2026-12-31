@@ -281,10 +281,15 @@ export function finishedResult(process) {
 // and a call from JS can't. Returns or throws as finishedResult does. While the process waits for a
 // promise, like the one of a file read, or a timer is pending, like the one of a receive with a timeout,
 // the process can still be woken, so it's waited for. A promise that never settles is up to the time
-// limit of the node run. A promise that only another process waits for isn't seen.
+// limit of the node run. A promise that only another process waits for isn't seen, but one that has
+// settled wakes that process in a microtask, so the first turn is always waited for.
 async function processResult(entry, args) {
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
+
+  if (process.status === "waiting") {
+    await nextMacrotask();
+  }
 
   // A process that was woken can wait again, so each turn looks at what it waits for now.
   while (
