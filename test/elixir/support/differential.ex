@@ -153,13 +153,15 @@ defmodule Hologram.Test.Differential do
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
-  # What BytecodeRunner.prepare_other_modules/3 gives, and the exports left out because they can't
+  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
   # compile.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
           names: MapSet.t(),
+          pausable: :all | [mfa] | nil,
+          pausable_mfas: MapSet.t(mfa),
           ported: [mfa],
           removed_exports: [mfa],
           struct_fields_js: String.t()
@@ -723,7 +725,7 @@ defmodule Hologram.Test.Differential do
     {beam_files, removed_exports} = compilable_others(binaries, opts[:families], opts[:ported])
 
     beam_files
-    |> BytecodeRunner.prepare_other_modules(opts[:families], opts[:ported])
+    |> BytecodeRunner.prepare_other_modules(families: opts[:families], ported: opts[:ported])
     |> Map.put(:removed_exports, removed_exports)
   end
 

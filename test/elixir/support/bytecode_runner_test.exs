@@ -836,7 +836,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         g(X) -> {bytecode_runner_test_prepared:g(X)}.
         """)
 
-      prepared = prepare_other_modules([BeamFile.read(other_binary)], families())
+      prepared = prepare_other_modules([BeamFile.read(other_binary)])
 
       [binary: binary, other_binary: other_binary, prepared: prepared]
     end
@@ -905,7 +905,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       expected_script = File.read!(script_path)
       File.rm!(script_path)
 
-      prepared = prepare_other_modules([BeamFile.read(other_binary)], families(), ported)
+      prepared = prepare_other_modules([BeamFile.read(other_binary)], ported: ported)
 
       assert run_js(binary, calls, tmp_dir,
                prepared_other_modules: prepared,
@@ -917,7 +917,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     test "registers the field names of the struct types", %{tmp_dir: tmp_dir} do
       {Range, range_binary, _file} = :code.get_object_code(Range)
-      prepared = prepare_other_modules([BeamFile.read(range_binary)], families())
+      prepared = prepare_other_modules([BeamFile.read(range_binary)])
       binary = compile_erlang(@identity_source)
       calls = [{:id, [{:js, @range_fields_js}]}]
 
@@ -931,7 +931,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       tmp_dir: tmp_dir
     } do
       ported = [{:bytecode_runner_test_prepared, :f, 1}, {:another_module, :g, 1}]
-      prepared = prepare_other_modules([BeamFile.read(other_binary)], families(), ported)
+      prepared = prepare_other_modules([BeamFile.read(other_binary)], ported: ported)
       calls = [{:f, [1]}, {:g, [1]}]
 
       assert [js] = prepared.js
@@ -964,6 +964,190 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                        ])
                      end
       end
+    end
+  end
+
+  describe "the :prepared_other_modules option with pausable modules" do
+    # Each function gives the process it runs in: JS runs a plain function as the root process, and a
+    # pausable one runs as a process of its own. The first module names an atom only in a function
+    # body, as a case of a switch, and the second one makes it on load, in a literal.
+    setup do
+      first_binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_pausable_first).
+        -export([f/1, g/1]).
+        f(X) -> {self(), kind(X), bytecode_runner_test_pausable_second:f(X)}.
+        kind(bytecode_runner_test_shared_atom) -> 1;
+        kind(bytecode_runner_test_other_atom) -> 2;
+        kind(_X) -> 3.
+        g(Fun) -> {self(), Fun(1)}.
+        """)
+
+      second_binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_pausable_second).
+        -export([f/1]).
+        f(X) -> {self(), X, {bytecode_runner_test_shared_atom, [1]}}.
+        """)
+
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_pausable).
+        -export([f/1, g/1, h/0]).
+        f(X) -> {self(), bytecode_runner_test_pausable_first:f(X)}.
+        g(Fun) -> {bytecode_runner_test_pausable_first:g(Fun)}.
+        h() -> self().
+        """)
+
+      naming_binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_names_main).
+        -export([f/0]).
+        f() -> {bytecode_runner_test_calls_pausable:h()}.
+        """)
+
+      [
+        beam_files: Enum.map([first_binary, second_binary], &BeamFile.read/1),
+        binary: binary,
+        naming_beam_file: BeamFile.read(naming_binary),
+        root: {:js_term, :pid, "#PID<0.0.0>"},
+        spawned: {:js_term, :pid, "#PID<0.3.0>"}
+      ]
+    end
+
+    defp run_with_script(binary, calls, tmp_dir, opts) do
+      script_path = Path.join(tmp_dir, "run.mjs")
+      results = run_js(binary, calls, tmp_dir, opts)
+      script = File.read!(script_path)
+      File.rm!(script_path)
+
+      {results, script}
+    end
+
+    test "gives the results and the script of :other_modules", %{
+      beam_files: beam_files,
+      binary: binary,
+      root: root,
+      spawned: spawned,
+      tmp_dir: tmp_dir
+    } do
+      calls = [f: [:bytecode_runner_test_shared_atom], g: [MadeFun.build(1, {{:value, 7}})]]
+
+      list = [
+        {:bytecode_runner_test_calls_pausable, :f, 1},
+        {:bytecode_runner_test_pausable_first, :f, 1}
+      ]
+
+      for {pausable, pid} <- [{nil, root}, {:all, spawned}, {list, spawned}] do
+        {results, script} =
+          run_with_script(binary, calls, tmp_dir, other_modules: beam_files, pausable: pausable)
+
+        assert [{:ok, {^pid, {^pid, 1, {^pid, _atom, _literal}}}}, {:ok, _g}] = results
+
+        prepared = prepare_other_modules(beam_files, pausable: pausable)
+
+        assert "bytecode_runner_test_shared_atom" in prepared.body_atoms
+
+        assert run_with_script(binary, calls, tmp_dir, prepared_other_modules: prepared) ==
+                 {results, script}
+      end
+    end
+
+    test "raises when a prepared module names a pausable function it was prepared without", %{
+      binary: binary,
+      naming_beam_file: naming_beam_file,
+      tmp_dir: tmp_dir
+    } do
+      prepared = prepare_other_modules([naming_beam_file], pausable: :all)
+
+      assert_raise ArgumentError,
+                   "the prepared modules were compiled without knowing that these functions they " <>
+                     "name are pausable: :bytecode_runner_test_calls_pausable.h/0",
+                   fn -> run_js(binary, [h: []], tmp_dir, prepared_other_modules: prepared) end
+    end
+
+    test "takes a prepared module that names a pausable function of the list it was prepared with",
+         %{
+           naming_beam_file: naming_beam_file,
+           spawned: spawned,
+           tmp_dir: tmp_dir
+         } do
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_pausable).
+        -export([f/0, h/0]).
+        f() -> {bytecode_runner_test_names_main:f()}.
+        h() -> self().
+        """)
+
+      pausable = [
+        {:bytecode_runner_test_calls_pausable, :f, 0},
+        {:bytecode_runner_test_calls_pausable, :h, 0},
+        {:bytecode_runner_test_names_main, :f, 0}
+      ]
+
+      prepared = prepare_other_modules([naming_beam_file], pausable: pausable)
+
+      {results, script} =
+        run_with_script(binary, [f: []], tmp_dir,
+          other_modules: [naming_beam_file],
+          pausable: pausable
+        )
+
+      assert results == [{:ok, {{spawned}}}]
+
+      assert run_with_script(binary, [f: []], tmp_dir, prepared_other_modules: prepared) ==
+               {results, script}
+    end
+
+    test "raises when :async_mfas has a pausable function of a prepared module", %{
+      beam_files: beam_files,
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      prepared = prepare_other_modules(beam_files, pausable: :all)
+
+      assert_raise ArgumentError,
+                   "the other modules were prepared with these functions of :async_mfas as " <>
+                     "pausable: :bytecode_runner_test_pausable_second.f/1",
+                   fn ->
+                     run_js(binary, [h: []], tmp_dir,
+                       async_mfas: MapSet.new([{:bytecode_runner_test_pausable_second, :f, 1}]),
+                       prepared_other_modules: prepared
+                     )
+                   end
+    end
+
+    test "raises together with :pausable", %{
+      beam_files: beam_files,
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      prepared = prepare_other_modules(beam_files, pausable: :all)
+
+      assert_raise ArgumentError,
+                   ":prepared_other_modules can't be given together with :pausable",
+                   fn ->
+                     run_js(binary, [h: []], tmp_dir,
+                       pausable: :all,
+                       prepared_other_modules: prepared
+                     )
+                   end
+    end
+
+    test "can't be prepared with :listed", %{beam_files: beam_files} do
+      assert_raise ArgumentError, ~r/^modules can't be prepared with pausable: :listed/, fn ->
+        prepare_other_modules(beam_files, pausable: :listed)
+      end
+    end
+
+    test "takes :all with no modules", %{binary: binary, spawned: spawned, tmp_dir: tmp_dir} do
+      prepared = prepare_other_modules([], pausable: :all)
+
+      assert prepared.js == []
+
+      assert run_js(binary, [h: []], tmp_dir, prepared_other_modules: prepared) ==
+               [{:ok, spawned}]
     end
   end
 
@@ -1293,6 +1477,25 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     test "leaves the second run out with pausable: nil", %{tmp_dir: tmp_dir} do
       assert_differing_runs(@differing_source, tmp_dir, pausable: nil)
+    end
+
+    test "runs the calls once with modules prepared as pausable", %{tmp_dir: tmp_dir} do
+      prepared = prepare_other_modules([], pausable: :all)
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/gave \{:ok, :different\} on JS as pausable code and \{:ok, :same\} on the BEAM/,
+                   fn ->
+                     assert_differing_runs(@differing_source, tmp_dir,
+                       prepared_other_modules: prepared
+                     )
+                   end
+
+      script =
+        tmp_dir
+        |> Path.join("run.mjs")
+        |> File.read!()
+
+      assert length(String.split(script, "await runCalls(")) == 2
     end
   end
 
