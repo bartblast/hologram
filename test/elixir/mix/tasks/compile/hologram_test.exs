@@ -9917,6 +9917,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  :looks_up_atoms?,
                  :modules,
                  :reached_copies,
+                 :shared_bundle_infos,
                  :waiting_mfas
                ]
       end)
