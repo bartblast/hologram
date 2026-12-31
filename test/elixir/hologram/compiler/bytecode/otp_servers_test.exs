@@ -119,6 +119,76 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert message =~
                ~r/^\[error\] global: <[0-9.]+> registered under several names: \[my_name_2,my_name_1\]\n\z/
     end
+
+    # OTP's own suites, run in test/conformance/otp, cover the rest of what the behaviours do with
+    # global names.
+    test "reaches processes of OTP's behaviours by their names", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global).
+      -export([events/0, kill/0, send/0, server/0, supervisor/0]).
+      -export([init/1, handle_call/2, handle_call/3, handle_cast/2, handle_event/2]).
+      events() ->
+        Name = {global, otp_servers_test_global_events},
+        {ok, _Pid} = gen_event:start(Name),
+        ok = gen_event:add_handler(Name, otp_servers_test_global, []),
+        ok = gen_event:notify(Name, a),
+        ok = gen_event:sync_notify(Name, b),
+        {gen_event:call(Name, otp_servers_test_global, get), gen_event:stop(Name)}.
+      kill() ->
+        Name = {otp_servers_test_global, killed},
+        {ok, Pid} = gen_server:start({global, Name}, otp_servers_test_global, [], []),
+        Before = global:whereis_name(Name) =:= Pid,
+        Ref = monitor(process, Pid),
+        exit(Pid, kill),
+        receive {'DOWN', Ref, process, Pid, killed} -> ok end,
+        {Before, global:whereis_name(Name), catch gen_server:call({global, Name}, get)}.
+      send() ->
+        Name = otp_servers_test_global_send,
+        Unknown = (catch global:send(Name, my_msg)),
+        yes = global:register_name(Name, self()),
+        Known = global:send(Name, my_msg) =:= self(),
+        Received = receive my_msg -> true after 0 -> false end,
+        global:unregister_name(Name),
+        {Unknown, Known, Received}.
+      server() ->
+        Name = {global, otp_servers_test_global_server},
+        {ok, _Pid} = gen_server:start(Name, otp_servers_test_global, [], []),
+        ok = gen_server:cast(Name, a),
+        {gen_server:call(Name, get), gen_server:stop(Name)}.
+      supervisor() ->
+        process_flag(trap_exit, true),
+        Name = {global, otp_servers_test_global_supervisor},
+        {ok, Pid} = supervisor:start_link(Name, otp_servers_test_global, supervisor),
+        {error, {already_started, Other}} =
+          supervisor:start_link(Name, otp_servers_test_global, supervisor),
+        {Other =:= Pid, supervisor:which_children(Name), gen_server:stop(Name)}.
+      init(supervisor) -> {ok, {\#{}, []}};
+      init(State) -> {ok, State}.
+      handle_call(get, State) -> {ok, State, State}.
+      handle_call(get, _From, State) -> {reply, State, State}.
+      handle_cast(Msg, State) -> {noreply, [Msg | State]}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      """
+
+      binary = compile_erlang(source)
+      calls = [events: [], kill: [], send: [], server: [], supervisor: []]
+      otp_modules = [:gen_event, :global, :supervisor]
+
+      results = run_js_with_otp(binary, calls, tmp_dir, otp_modules: otp_modules)
+
+      assert results == run_beam(binary, calls)
+
+      killed_name = {:global, {:otp_servers_test_global, :killed}}
+
+      assert results == [
+               ok: {[:b, :a], :ok},
+               ok:
+                 {true, :undefined, {:EXIT, {:noproc, {:gen_server, :call, [killed_name, :get]}}}},
+               ok: {{:EXIT, {:badarg, {:otp_servers_test_global_send, :my_msg}}}, true, true},
+               ok: {[:a], :ok},
+               ok: {true, [], :ok}
+             ]
+    end
   end
 
   describe "logger" do
