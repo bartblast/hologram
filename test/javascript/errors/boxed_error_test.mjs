@@ -23,6 +23,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import JsError from "../../../assets/js/errors/js_error.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
+import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
 
 defineRuntimeGlobals();
 
@@ -1713,6 +1714,232 @@ describe("HologramBoxedError", () => {
           assert.isTrue(Object.hasOwn(error, "message"));
         }
       }
+    });
+  });
+
+  describe("Inspect implementation that calls JS", () => {
+    const faultyStruct = Type.struct("MyApp.Faulty", [
+      [Type.atom("a"), Type.integer(1)],
+    ]);
+
+    const faultyText = "%{__struct__: MyApp.Faulty, a: 1}";
+    const uninspectable = "a value that can't be inspected";
+
+    const holderStruct = Type.struct("MyApp.Holder", [
+      [Type.atom("b"), Type.integer(2)],
+    ]);
+
+    const userStruct = Type.struct("MyApp.User", [
+      [Type.atom("secret"), Type.integer(42)],
+    ]);
+
+    const caseClause = Type.tuple([Type.atom("case_clause"), faultyStruct]);
+
+    // What the implementation gives when its callback raises caseClause.
+    const inspectErrorText = `#Inspect.Error<
+    got CaseClauseError with message:
+
+      """
+      no case clause matching:
+
+          ${faultyText}
+      """
+
+  while inspecting:
+
+      ${faultyText}
+>`;
+
+    let callbackError;
+    let implSpy;
+    let messages;
+    let undefineInspectFixture;
+
+    // Calls a JS callback that throws the boxed error the function builds, and keeps the message the JS
+    // code reads from it.
+    const callThrowingCallback = (buildError) => {
+      const callback = unbox(
+        Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          0,
+          0,
+          12345,
+          [],
+          () => {
+            throw buildError();
+          },
+        ),
+        Type.atom("my_module"),
+      );
+
+      try {
+        callback();
+      } catch (error) {
+        messages.push(error.message);
+        throw error;
+      }
+    };
+
+    const putDelegatingInspectFun = () =>
+      putDefaultInspectFun((term, opts) =>
+        Type.isStruct(term, "MyApp.User")
+          ? Bitstring.fromText("[redacted]")
+          : globalThis.Elixir_Inspect["inspect/2"](term, opts),
+      );
+
+    beforeEach(() => {
+      messages = [];
+
+      // Capped, as endless calls would exhaust the memory instead of failing the test.
+      implSpy = sinon.spy(() =>
+        implSpy.callCount > 100
+          ? Type.bitstring("#Faulty<>")
+          : callThrowingCallback(
+              () => new HologramBoxedError(...callbackError),
+            ),
+      );
+
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {
+          "MyApp.Faulty": implSpy,
+          "MyApp.Holder": () => {
+            try {
+              callThrowingCallback(
+                () =>
+                  new HologramBoxedError(
+                    Type.tuple([Type.atom("badmatch"), userStruct]),
+                  ),
+              );
+            } catch {
+              // The JS code goes on.
+            }
+
+            return Type.bitstring("#Holder<>");
+          },
+          "MyApp.User": () => Type.bitstring("#User<>"),
+        },
+        structFields: {
+          "MyApp.Faulty": ["a"],
+          "MyApp.Holder": ["b"],
+          "MyApp.User": ["secret"],
+        },
+      });
+    });
+
+    afterEach(() => {
+      eraseDefaultInspectFun();
+      undefineInspectFixture();
+    });
+
+    describe("whose callback throws the same struct", () => {
+      const thrownText = `(throw) ${faultyText} (message derivation failed: ** (throw) ${faultyText})`;
+
+      beforeEach(() => {
+        callbackError = [faultyStruct, Type.atom("throw")];
+      });
+
+      it("isn't run over and over for an uncaught throw", () => {
+        const error = new HologramBoxedError(faultyStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), thrownText);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for an uncaught error", () => {
+        const error = new HologramBoxedError(caseClause);
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(CaseClauseError) %{__struct__: CaseClauseError, __exception__: true, term: ${faultyText}} (message derivation failed: ** (throw) ${faultyText})`,
+        );
+
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for a plain inspect", () => {
+        const error = thrownBy(() => Interpreter.inspect(faultyStruct));
+
+        assert.equal(boxedErrorMessage(error), thrownText);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("doesn't show the value in any of the messages with a custom default inspect_fun", () => {
+        putDelegatingInspectFun();
+
+        const error = new HologramBoxedError(faultyStruct, Type.atom("throw"));
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(throw) ${uninspectable} (message derivation failed: ** (throw) ${uninspectable})`,
+        );
+
+        // The first message is the one of the error raised deepest.
+        assert.deepStrictEqual(messages, [
+          `\n\n** (throw) ${uninspectable}\nJavaScript stacktrace:`,
+          `\n\n** (throw) ${uninspectable} (message derivation failed: ** (throw) ${uninspectable})\nJavaScript stacktrace:`,
+        ]);
+      });
+    });
+
+    describe("whose callback raises an error with the same struct", () => {
+      beforeEach(() => {
+        callbackError = [caseClause];
+      });
+
+      it("isn't run over and over for an uncaught throw", () => {
+        const error = new HologramBoxedError(faultyStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), `(throw) ${inspectErrorText}`);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for an uncaught error", () => {
+        const error = new HologramBoxedError(caseClause);
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(CaseClauseError) no case clause matching:\n\n    ${inspectErrorText}\n`,
+        );
+
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for a plain inspect", () => {
+        assert.equal(Interpreter.inspect(faultyStruct), inspectErrorText);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+    });
+
+    describe("that catches an error about another struct", () => {
+      const holderMessage = (termText) =>
+        `\n\n** (MatchError) %{__struct__: MatchError, __exception__: true, term: ${termText}}\nJavaScript stacktrace:`;
+
+      it("reads a message with the other struct's Inspect text", () => {
+        const error = new HologramBoxedError(holderStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), "(throw) #Holder<>");
+        assert.deepStrictEqual(messages, [holderMessage("#User<>")]);
+      });
+
+      it("reads a message printed with the custom default inspect_fun", () => {
+        putDelegatingInspectFun();
+
+        const error = new HologramBoxedError(holderStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), "(throw) #Holder<>");
+        assert.deepStrictEqual(messages, [holderMessage("[redacted]")]);
+      });
+
+      it("reads the same message after an implementation that ran into the limit", () => {
+        callbackError = [faultyStruct, Type.atom("throw")];
+        new HologramBoxedError(faultyStruct, Type.atom("throw"));
+        messages = [];
+
+        new HologramBoxedError(holderStruct, Type.atom("throw"));
+
+        assert.deepStrictEqual(messages, [holderMessage("#User<>")]);
+      });
     });
   });
 

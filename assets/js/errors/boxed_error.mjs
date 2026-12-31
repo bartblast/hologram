@@ -20,6 +20,10 @@ const KEY_ERROR_MAP_INDEXES = {
 // after the text, because a text that can't be derived changes the type to its raw form.
 const PARTS = ["struct", "blamedStruct", "text", "type"];
 
+// The most nested derivations in which a value is still printed with the app's code. The second one is
+// for JS code in a callback that catches an error and reads its message.
+const MAX_INSPECTING_DERIVATIONS = 2;
+
 // What stands for a value in a text when nothing else can be shown of it.
 const UNINSPECTABLE_TEXT = "a value that can't be inspected";
 
@@ -72,14 +76,21 @@ export default class HologramBoxedError extends Error {
   // leave the flag on.
   static deferring = false;
 
-  // The derivation of the error whose struct and message are being worked out, or null. Both run transpiled Elixir, which can
-  // itself raise - a port that isn't in the bundle, a formatter that fails on the term it is
-  // given. Deriving that inner error would run the same code and raise the same way, so an error
-  // raised while a derivation is under way isn't derived: it keeps the raw form it arrived in, and
-  // the outer error names it as what its derivation failed with, rather than the two of them looping
-  // until the JavaScript stack is exhausted. Code that doesn't get the error, like the stubs of the
-  // error bundle, finds the derivation here to note a failure on it. Actions run sequentially, so a
-  // single field is enough - the same reasoning the shadow call stack rests on.
+  // How many derivations are running, each inside the one before it. Steps of the same error's
+  // derivation count once. An Inspect implementation can call JS whose callback raises an error with
+  // the same struct, and that error's text runs the implementation again. Without a limit, that goes
+  // on until the JavaScript stack is exhausted (see #inspectedText()).
+  static #derivationDepth = 0;
+
+  // The derivation of the error whose struct and message are being worked out, or null. Both run
+  // transpiled Elixir, which can itself raise - a port that isn't in the bundle, a formatter that
+  // fails on the term it is given. Deriving that inner error would run the same code and raise the
+  // same way, so an error raised while a derivation is under way isn't derived: it keeps the raw
+  // form it arrived in, and the outer error names it as what its derivation failed with, rather than
+  // the two of them looping until the JavaScript stack is exhausted. Code that doesn't get the
+  // error, like the stubs of the error bundle, finds the derivation here to note a failure on it.
+  // Actions run sequentially, so a single field is enough - the same reasoning the shadow call stack
+  // rests on.
   static #runningDerivation = null;
 
   // The map a key is missing from, when the raising frame's args have it, or nil. A KeyError has it
@@ -651,11 +662,15 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // The inspected value, or what #textWithoutStructs() gives when inspecting it fails. The failure is
-  // then set as the fault of the running derivation, if any and if it has none yet. A ProcessExit is
-  // thrown on, unless catchesExit is true. It never is for the stubs of the error bundle, as the app's
-  // code can call them, and must not go on once its process has ended.
+  // The inspected value, or what #textWithoutStructs() gives when too many derivations are running or
+  // when inspecting it fails. A failure is set as the fault of the running derivation, if any and if it
+  // has none yet. A ProcessExit is thrown on, unless catchesExit is true. It never is for the stubs of
+  // the error bundle, as the app's code can call them, and must not go on once its process has ended.
   static #inspectedText(value, catchesExit = false) {
+    if ($.#derivationDepth > MAX_INSPECTING_DERIVATIONS) {
+      return $.#textWithoutStructs(value);
+    }
+
     try {
       return Interpreter.inspect(value);
     } catch (error) {
@@ -698,8 +713,10 @@ export default class HologramBoxedError extends Error {
   // form, and its report isn't built unless it passes through code that turns the deferring flag off, as
   // building it could run the code that raised the error over and over.
   static #runDerivation(derivation, step) {
+    const outerDepth = $.#derivationDepth;
     const outerDerivation = $.#runningDerivation;
     const wasDeferring = $.deferring;
+    if (derivation !== outerDerivation) $.#derivationDepth = outerDepth + 1;
     $.#runningDerivation = derivation;
     $.deferring = true;
 
@@ -707,6 +724,7 @@ export default class HologramBoxedError extends Error {
       return step();
     } finally {
       // Reset even when the step raises, so the next error still derives.
+      $.#derivationDepth = outerDepth;
       $.#runningDerivation = outerDerivation;
       $.deferring = wasDeferring;
     }
