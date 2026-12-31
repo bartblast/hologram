@@ -92,7 +92,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     * the chunk registry dump - the chunks each struct type and each exception callback needs and
       the chunks each page preloads, the files with the code it shares with other pages among them,
-      which the server reads when it renders a page or encodes a value.
+      which the server reads when it renders a page or encodes a value. Also the digest of the
+      build's chunks and the digest of all its bundles, which the server sends with every page.
 
     * the compile inputs dump - what a compile with nothing to do is decided by, as the last compile
       that built every page saw it (see `Hologram.Compiler.CompileInputs`).
@@ -1499,12 +1500,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Whatever ended the batches, the static dir keeps the bundles the page digest PLT names, the
       # runtime bundle, the error bundle, the data model bundle, the chunk bundles and the files with
       # the code that those pages share.
-      served_bundles_info =
-        Enum.reject(
-          [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
-            Map.values(bundles.chunks) ++ list_shared_bundles_info(bundles),
-          &is_nil/1
-        )
+      served_bundles_info = list_served_bundles_info(bundles)
 
       named_build_static_artifacts =
         served_bundles_info
@@ -2129,7 +2125,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
   # the Unicode data they read, the one with the runtime's atoms when the page looks up atoms, and the
   # code table's and the code loader's when the page or every page needs them, and the files with the
-  # code the page shares with other pages.
+  # code the page shares with other pages. It also holds the digest of all the bundles the given ones
+  # name and the data model bundle, so in the middle of a compile the digest covers the old bundles of
+  # the pages still to build, which are served until then.
   defp dump_chunk_registry_plt(bundles, context) do
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
@@ -2153,6 +2151,14 @@ defmodule Mix.Tasks.Compile.Hologram do
           supervisor: context.supervisor
         )
       )
+
+    build_digest =
+      bundles
+      |> list_served_bundles_info()
+      |> Enum.concat(List.wrap(context.data_model_bundle))
+      |> Compiler.build_digest()
+
+    PLT.put(chunk_registry_plt, :build_digest, build_digest)
 
     PLT.dump(chunk_registry_plt, chunk_registry_plt_dump_path)
     PLT.stop(chunk_registry_plt)
@@ -3741,6 +3747,16 @@ defmodule Mix.Tasks.Compile.Hologram do
         :error -> []
       end
     end)
+  end
+
+  # The bundles the given ones name, without the data model bundle: the pages' and the chunks', the
+  # files with the code that pages share, and the runtime and error bundles once they are built.
+  defp list_served_bundles_info(bundles) do
+    Enum.reject(
+      [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
+        Map.values(bundles.chunks) ++ list_shared_bundles_info(bundles),
+      &is_nil/1
+    )
   end
 
   # The given old states of the pages whose bundle can still be served, with the files of the code it

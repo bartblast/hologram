@@ -136,6 +136,7 @@ describe("PageMount", () => {
     LiveReload.requestedPageDigests = new Map();
     MountData.drop();
     PageCode.chunkDigests.clear();
+    PageCode.pageBuild = null;
 
     document.body.replaceChildren();
   });

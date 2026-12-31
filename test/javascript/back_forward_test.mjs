@@ -87,6 +87,7 @@ describe("BackForward", () => {
 
   const documentFieldNames = [
     "assetManifest",
+    "buildDigest",
     "chunksDigest",
     "csrfToken",
     "identityTag",

@@ -33,7 +33,11 @@ defmodule Hologram.Compiler.CompileInputs do
   # version is not loaded. The :hologram application's manifest, which the record holds, doesn't cover
   # an upgrade of Hologram: a VM still running the old code can compile after the new code was built,
   # and then records the new manifest with entries of the old shape.
-  @dump_version 4
+  #
+  # Also bumped when a dump that the app's boot reads gets a new key the server requires, like the
+  # chunk registry's :build_digest. That same VM writes the dump without the key, and the next one
+  # would skip the compile that adds it.
+  @dump_version 5
 
   # The version of the manifests Elixir 1.20 writes (see manifest_content/1).
   @elixir_1_20_manifest_version 35

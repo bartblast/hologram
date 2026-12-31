@@ -2129,6 +2129,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     os_pid
   end
 
+  # The build digest of the bundles in the static dir.
+  defp static_dir_build_digest(opts) do
+    opts[:static_dir]
+    |> Path.join("{chunk,data-model,page,runtime}-*.js")
+    |> Path.wildcard()
+    |> Enum.map(&%{static_bundle_path: &1})
+    |> Compiler.build_digest()
+  end
+
   defp test_build_artifacts(opts) do
     test_call_graph(opts)
     test_chunk_bundles(opts)
@@ -2240,7 +2249,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
              |> Enum.sort()
   end
 
-  # The chunk registry dump names every page, and no chunk the static dir does not have.
+  # The chunk registry dump names every page, and no chunk the static dir does not have. Its build
+  # digest is the one of the bundles in the static dir.
   defp test_chunk_registry_plt(opts) do
     items = load_chunk_registry_items(opts)
 
@@ -2266,6 +2276,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert Enum.sort(page_modules) == Enum.sort(list_test_pages())
     assert Enum.sort(chunk_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
+    assert items[:build_digest] == static_dir_build_digest(opts)
   end
 
   defp test_dirs(opts) do
@@ -5873,6 +5884,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     } do
       run(opts)
 
+      old_build_digest = load_chunk_registry_items(opts)[:build_digest]
       old_bundle = data_model_bundle(opts)
       runtime_bundle_path = cache_state().runtime.bundle_info.static_bundle_path
 
@@ -5893,6 +5905,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert list_data_model_files(opts) == data_model_file_names(new_bundle)
       assert cache_state().runtime.bundle_info.static_bundle_path == runtime_bundle_path
       assert recorded_built.() == [[:data_model]]
+
+      build_digest = load_chunk_registry_items(opts)[:build_digest]
+      assert build_digest != old_build_digest
+      assert build_digest == static_dir_build_digest(opts)
     end
 
     test "replaces a data model bundle of an older build", %{opts: opts} do
@@ -9248,20 +9264,40 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       # The chunk registry dump is read as the first batch is asked for, and as it is reported.
       next_batch = fn remaining_pages, _links ->
-        record_digests.(load_chunk_registry_items(opts)[{:type, type}])
+        items = load_chunk_registry_items(opts)
+        record_digests.({items[{:type, type}], items[:build_digest]})
         MapSet.to_list(remaining_pages)
       end
 
       bundles_built = fn _built ->
-        record_digests.(load_chunk_registry_items(opts)[{:type, type}])
+        items = load_chunk_registry_items(opts)
+        record_digests.({items[{:type, type}], items[:build_digest]})
       end
 
       run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
 
-      assert [digests_before, digests_after] = recorded_digests.()
+      assert [{digests_before, build_digest_before}, {digests_after, build_digest_after}] =
+               recorded_digests.()
+
       assert old_bundle_info.digest in digests_before
       refute old_bundle_info.digest in digests_after
+      assert build_digest_before != build_digest_after
       test_chunk_registry_plt(opts)
+    end
+
+    test "the build digest in the chunk registry changes when a page is removed", %{opts: opts} do
+      run(opts)
+
+      old_build_digest = load_chunk_registry_items(opts)[:build_digest]
+      page_modules = List.delete(list_test_pages(), Module1)
+
+      run(Keyword.put(opts, :page_modules, page_modules))
+
+      items = load_chunk_registry_items(opts)
+
+      refute Map.has_key?(items, {:page, Module1})
+      assert items[:build_digest] != old_build_digest
+      assert items[:build_digest] == static_dir_build_digest(opts)
     end
 
     test "a page preloads the chunks of the struct types its client code names", %{opts: opts} do
@@ -10100,7 +10136,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       keys_with = fn info ->
         keys =
           for {key, digests} <- registry_items,
-              key != :chunks_digest,
+              key not in [:build_digest, :chunks_digest],
               info.digest in digests,
               do: key
 
@@ -10133,7 +10169,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert [digest] = items[{:type, :runtime_atoms}]
 
       keys_with_it =
-        for {key, digests} <- items, key != :chunks_digest, digest in digests, do: key
+        for {key, digests} <- items,
+            key not in [:build_digest, :chunks_digest],
+            digest in digests,
+            do: key
 
       assert Enum.sort(keys_with_it) == [
                {:page, @page_looking_up_atoms},
@@ -11932,6 +11971,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> put_incremental_pages()
 
       [opts: new_opts]
+    end
+
+    # Both builds use the same dirs, because the dirs end up in the digests of the bundles.
+    @tag timeout: 600_000
+    test "have the same build digest when built from scratch twice", %{opts: opts} do
+      restore_initial_build(opts)
+      build_digest = load_chunk_registry_items(opts)[:build_digest]
+
+      build_from_scratch(opts)
+
+      assert load_chunk_registry_items(opts)[:build_digest] == build_digest
+      assert static_dir_build_digest(opts) == build_digest
     end
 
     # All the builds use the same dirs, one after the other, because the dirs end up in the digests.
