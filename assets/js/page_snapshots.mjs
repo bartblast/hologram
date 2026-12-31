@@ -88,11 +88,12 @@ export default class PageSnapshots {
     await $.#store($.key(historyId, url), pageSnapshot, forceSync);
   }
 
-  // Stores a snapshot in memory again, under the key it has, after it changed there.
-  static async putAgain(pageSnapshot) {
+  // Stores a snapshot in memory again, under the key it has, after it changed there. With forceSync it
+  // goes to session storage alone, as in put.
+  static async putAgain(pageSnapshot, forceSync = false) {
     for (const [snapshotKey, heldSnapshot] of $.#snapshots) {
       if (heldSnapshot === pageSnapshot) {
-        await $.#store(snapshotKey, pageSnapshot, false);
+        await $.#store(snapshotKey, pageSnapshot, forceSync);
 
         return;
       }

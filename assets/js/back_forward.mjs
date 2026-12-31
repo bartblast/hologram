@@ -14,6 +14,7 @@ import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
+import LeftPageStores from "./left_page_stores.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
@@ -1028,11 +1029,12 @@ export default class BackForward {
   // was added to the list they hold, or the reply to a command came, with an action or none. The
   // state they share with the page can have changed since they were saved too, as the page went on
   // running until it was left, so they get every chunk loaded by now, not only an action's. Those
-  // include the ones each had: its page ran in this document, with all of them loaded.
-  static storeAgain(pageSnapshots) {
+  // include the ones each had: its page ran in this document, with all of them loaded. With forceSync
+  // they are stored before this returns (see PageSnapshots.put).
+  static storeAgain(pageSnapshots, forceSync = false) {
     for (const pageSnapshot of pageSnapshots) {
       pageSnapshot.chunkDigests = PageCode.loadedChunkDigests();
-      PageSnapshots.putAgain(pageSnapshot);
+      PageSnapshots.putAgain(pageSnapshot, forceSync);
     }
   }
 
@@ -1705,6 +1707,10 @@ export default class BackForward {
   // mount to render. The digest of the page's bundle has to be recorded by then (see
   // #restoreAnswers).
   static #restore(pageSnapshot) {
+    // The entries noted below are taken for the ones the stored copy has, so a store still held for the
+    // page is made first.
+    LeftPageStores.flush(pageSnapshot.pendingActions);
+
     // Before the mount, which can drop some of them.
     const awaitingEntries = [...(pageSnapshot.awaitingActions ?? [])];
     const pendingEntries = [...(pageSnapshot.pendingActions ?? [])];

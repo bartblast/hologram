@@ -45,6 +45,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import LeftPageStores from "../../assets/js/left_page_stores.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
@@ -2392,6 +2393,135 @@ describe("PageMount", () => {
         "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
         ":tick_2",
       );
+    });
+
+    describe("from a process, on a page that is away", () => {
+      let historyId, origin, putAgainSpy;
+
+      const dispatch = (name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin);
+
+      const leaveDocument = () => {
+        const windowStub = sinon.stub(window, "addEventListener");
+        const documentStub = sinon.stub(document, "addEventListener");
+        LeftPageStores.listen();
+        windowStub.restore();
+        documentStub.restore();
+
+        // Handles pagehide.
+        windowStub.firstCall.args[1]();
+      };
+
+      beforeEach(async () => {
+        historyId = await mountPage("PageA");
+        origin = PageUser.originOf(PageEpochs.registryEpoch);
+        await mountPage("PageB");
+
+        putAgainSpy = sinon.spy(PageSnapshots, "putAgain");
+      });
+
+      afterEach(() => {
+        putAgainSpy.restore();
+      });
+
+      it("are stored at once, and then once a second, up to the last one", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        assert.deepStrictEqual(storedActionNames(historyId), ["tick_1"]);
+
+        dispatch("tick_2");
+        dispatch("tick_3");
+        await clock.tickAsync(999);
+        assert.deepStrictEqual(storedActionNames(historyId), ["tick_1"]);
+        sinon.assert.calledOnce(putAgainSpy);
+
+        await clock.tickAsync(1);
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+          "tick_3",
+        ]);
+
+        await clock.tickAsync(10_000);
+        sinon.assert.calledTwice(putAgainSpy);
+      });
+
+      it("are stored as the document is left", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        dispatch("tick_2");
+
+        leaveDocument();
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+        ]);
+      });
+
+      it("are stored later when that fails as the document is left, and the document comes back", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        dispatch("tick_2");
+
+        const setItemStub = sinon
+          .stub(Object.getPrototypeOf(sessionStorage), "setItem")
+          .throws(new Error("full"));
+
+        try {
+          leaveDocument();
+        } finally {
+          setItemStub.restore();
+        }
+
+        assert.deepStrictEqual(storedActionNames(historyId), ["tick_1"]);
+
+        await clock.tickAsync(1000);
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+        ]);
+      });
+
+      // Pagehide saves a restored page again only when its actions changed since the restore.
+      it("are stored when the page is restored before the second is over", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+        dispatch("tick_2");
+
+        await goTo(historyId);
+        await clock.tickAsync(0);
+        hidePage();
+
+        assert.deepStrictEqual(storedActionNames(historyId), [
+          "tick_1",
+          "tick_2",
+        ]);
+      });
+
+      it("are dropped at once when the logged-in user changes before the second is over", async () => {
+        dispatch("tick_1");
+        await clock.tickAsync(0);
+
+        const changesStub = sinon
+          .stub(PageUser, "actorKeyChanges")
+          .returns(origin.actorKeyChanges + 1);
+
+        try {
+          ActionScheduler.storeLeftPageAgain(origin.epoch);
+
+          assert.deepStrictEqual(PendingActions.list(origin.epoch), []);
+          sinon.assert.calledOnce(warnStub);
+          sinon.assert.calledOnce(putAgainSpy);
+
+          await clock.tickAsync(1000);
+          assert.deepStrictEqual(storedActionNames(historyId), []);
+        } finally {
+          changesStub.restore();
+        }
+      });
     });
 
     it("stay marked as pushed by the server", async () => {

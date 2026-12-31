@@ -9,6 +9,7 @@ import HologramBoxedError from "./errors/boxed_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsError from "./errors/js_error.mjs";
 import JsInterop from "./js_interop.mjs";
+import LeftPageStores from "./left_page_stores.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageUser from "./page_user.mjs";
@@ -435,24 +436,16 @@ export default class ActionScheduler {
   // it's away, so that another document finds it as it is now. Does nothing while the page is the
   // latest one, restored or never left, since it's saved when it's left, nor when no snapshot in
   // memory can bring it back.
+  //
+  // The snapshots are stored at most once a second (see LeftPageStores). The actions whose user changed
+  // since they were scheduled are dropped at once, though.
   static storeLeftPageAgain(epoch) {
-    if (
-      !PageEpochs.isLeft(epoch) ||
-      PendingActions.isSamePage(epoch, PageEpochs.latest())
-    ) {
-      return;
+    if ($.#refreshLeftPage(epoch).length > 0) {
+      LeftPageStores.request(PendingActions.list(epoch), (forceSync) =>
+        // The page can have been restored, or the user can have changed, since the store was asked for.
+        BackForward.storeAgain($.#refreshLeftPage(epoch), forceSync),
+      );
     }
-
-    const pageSnapshots = BackForward.restorableSnapshots(epoch);
-
-    if (pageSnapshots.length === 0) {
-      return;
-    }
-
-    // As before any save: it also drops the actions whose user changed since they were scheduled.
-    $.refreshPendingActions(epoch);
-
-    BackForward.storeAgain(pageSnapshots);
   }
 
   // Takes over what the shim buffered while the runtime was starting (see queuePendingJsInterop).
@@ -532,6 +525,26 @@ export default class ActionScheduler {
       entry.needsExactCount,
       entry,
     );
+  }
+
+  // Readies the page of the given epoch to be stored again while it's away, as before any save (see
+  // refreshPendingActions), and returns the snapshots to store. There are none while the page is the
+  // latest one, nor when no snapshot in memory can bring it back.
+  static #refreshLeftPage(epoch) {
+    if (
+      !PageEpochs.isLeft(epoch) ||
+      PendingActions.isSamePage(epoch, PageEpochs.latest())
+    ) {
+      return [];
+    }
+
+    const pageSnapshots = BackForward.restorableSnapshots(epoch);
+
+    if (pageSnapshots.length > 0) {
+      $.refreshPendingActions(epoch);
+    }
+
+    return pageSnapshots;
   }
 
   // Schedules a pushed action whose chunks are in. When its page has been left, the action goes to

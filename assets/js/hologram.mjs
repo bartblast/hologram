@@ -15,6 +15,7 @@ import ErrorCode from "./error_code.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
+import LeftPageStores from "./left_page_stores.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
@@ -229,6 +230,9 @@ export default class Hologram {
       Sse.suspend();
       IdentityBroadcast.suspend();
     });
+
+    // After BackForward's listener, so that the page on screen gets its room in session storage first.
+    LeftPageStores.listen();
 
     window.addEventListener("pageshow", $.handlePageshowEvent);
 
