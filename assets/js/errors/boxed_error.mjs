@@ -20,6 +20,9 @@ const KEY_ERROR_MAP_INDEXES = {
 // after the text, because a text that can't be derived changes the type to its raw form.
 const PARTS = ["struct", "blamedStruct", "text", "type"];
 
+// What stands for a value in a text when nothing else can be shown of it.
+const UNINSPECTABLE_TEXT = "a value that can't be inspected";
+
 // How far the derivation of each error's parts got, by error. It isn't kept in private fields, because
 // ChromeDriver counts those among the error's first five properties, which must include the message
 // (see the end of the file). Every boxed error is in it, which is() relies on.
@@ -40,6 +43,12 @@ const derivations = new WeakMap();
 //     don't have it
 //
 // A throw or an exit has no struct and no blamedStruct.
+//
+// Working the parts out runs the app's code, like message/1, blame/2 and Inspect implementations. When
+// that code fails, whether it raises, throws, exits or faults with a JS error, the error stays the one
+// that was raised: its parts take their raw form, and the text names the failure. Two things are still
+// thrown to the code that reads a part: a ProcessExit, and what normalizing raises when the struct
+// itself is read, as rescue does.
 //
 // A browser takes the message of an uncaught error only from a real own property, set by the time
 // the error is last thrown. So an error builds its whole report as soon as it's constructed, unless
@@ -63,18 +72,15 @@ export default class HologramBoxedError extends Error {
   // leave the flag on.
   static deferring = false;
 
-  // On while an error in its raw form works out its parts and report. Terms are then printed without
-  // the default inspect_fun, as that may be what raised the error, and would raise again for its report.
-  static isRawForm = false;
-
-  // Set while an error is deriving its struct and message. Both run transpiled Elixir, which can
+  // The derivation of the error whose struct and message are being worked out, or null. Both run transpiled Elixir, which can
   // itself raise - a port that isn't in the bundle, a formatter that fails on the term it is
   // given. Deriving that inner error would run the same code and raise the same way, so an error
   // raised while a derivation is under way isn't derived: it keeps the raw form it arrived in, and
-  // the outer derivation fails with it rather than the two of them looping until the JavaScript
-  // stack is exhausted. Actions run sequentially, so a single flag is enough - the same reasoning
-  // the shadow call stack rests on.
-  static #isDeriving = false;
+  // the outer error names it as what its derivation failed with, rather than the two of them looping
+  // until the JavaScript stack is exhausted. Code that doesn't get the error, like the stubs of the
+  // error bundle, finds the derivation here to note a failure on it. Actions run sequentially, so a
+  // single field is enough - the same reasoning the shadow call stack rests on.
+  static #runningDerivation = null;
 
   // The map a key is missing from, when the raising frame's args have it, or nil. A KeyError has it
   // whether or not the code that builds error messages is there.
@@ -95,37 +101,16 @@ export default class HologramBoxedError extends Error {
   }
 
   // The text of an exception struct without the code that builds its message: the message field when
-  // it's a binary, else the inspected struct. A custom default inspect_fun that raises is left out, as
-  // reading a message must not raise. Returns a JS string.
+  // it's a binary, else the inspected struct (see #inspectedText()). Returns a JS string.
   static rawMessage(struct) {
-    const message = Type.mapGet(struct, Type.atom("message"));
-
-    if (message !== undefined && Type.isBinary(message)) {
-      return Bitstring.toDisplayText(message);
-    }
-
-    try {
-      return Interpreter.inspect(struct);
-    } catch (error) {
-      if ($.isRawForm || !$.isError(error)) {
-        throw error;
-      }
-
-      $.isRawForm = true;
-
-      try {
-        return Interpreter.inspect(struct);
-      } finally {
-        $.isRawForm = false;
-      }
-    }
+    return $.#ownMessage(struct) ?? $.#inspectedText(struct);
   }
 
   // The exception struct Exception.normalize/3 gives the reason, built without that function, so
   // rescue still catches the error when it can't be used. To stay small, it leaves out what the
   // function adds: the details of why a call failed, and the message about a key read from a term
-  // that isn't a map.
-  static rawStruct(reason, boxedStacktrace) {
+  // that isn't a map. A ProcessExit is thrown on, unless catchesExit is true.
+  static rawStruct(reason, boxedStacktrace, catchesExit = false) {
     // Elixir below 1.20, which has BadStructError, wraps a struct whose __exception__ isn't true in an
     // ErlangError.
     if (
@@ -147,6 +132,7 @@ export default class HologramBoxedError extends Error {
         Type.atomText(tag),
         terms,
         boxedStacktrace,
+        catchesExit,
       );
     }
 
@@ -173,11 +159,14 @@ export default class HologramBoxedError extends Error {
     super();
 
     derivations.set(this, {
-      // The text of the JS error that stopped the derivation, which the raw form names.
+      // Whether a ProcessExit counts as a fault (see settleEnding()).
+      catchesExit: false,
+
+      // The text of what stopped the derivation, which the raw form names.
       fault: null,
 
       // Whether the parts that aren't worked out yet take their raw form.
-      isRaw: $.#isDeriving,
+      isRaw: $.#runningDerivation !== null,
 
       // The most entries the boxed stacktrace has (see maxTraceDepth).
       maxTraceDepth: CallStack.maxTraceDepth(),
@@ -233,7 +222,8 @@ export default class HologramBoxedError extends Error {
 
   // Ends the catching of an error by a catcher that turned the deferring flag on: writes the flag's
   // previous value back, and when that's off, builds the report of a boxed error, as nothing above
-  // may do it. Returns the error to throw. A derivation that raises throws out of here instead.
+  // may do it. Returns the error to throw. When an exit signal ends the process while the report is
+  // built, the ProcessExit is thrown out of here instead.
   static settle(error, previous) {
     $.deferring = previous;
 
@@ -242,6 +232,17 @@ export default class HologramBoxedError extends Error {
     }
 
     return error;
+  }
+
+  // Like settle(), but for an error that is about to end its process. An exit signal that arrives while
+  // the parts or the report are worked out doesn't replace the error then: its ProcessExit counts as a
+  // fault, like any other failure. That holds for later reads of the error too.
+  static settleEnding(error, previous) {
+    if ($.is(error)) {
+      derivations.get(error).catchesExit = true;
+    }
+
+    return $.settle(error, previous);
   }
 
   // Calls the function with the deferring flag off, for code that can let an error out to the
@@ -359,7 +360,7 @@ export default class HologramBoxedError extends Error {
   // have been replaced since construction.
   rederive() {
     this.#derivation().fault = null;
-    this.#derivation().isRaw = $.#isDeriving;
+    this.#derivation().isRaw = $.#runningDerivation !== null;
     this.#derivation().readsStacktrace = true;
     this.#derivation().trace = null;
     delete this.message;
@@ -403,27 +404,16 @@ export default class HologramBoxedError extends Error {
   }
 
   // Runs a step of the derivation, and when it throws, leaves the error in its raw form before
-  // throwing on. A struct already worked out stays, since rescue may have given it to the code. A
-  // throw or an exit keeps its form, as its raw form would only drop a custom default inspect_fun,
-  // and the next read could show data that the function hides.
+  // throwing on. A struct already worked out stays, since rescue may have given it to the code.
   #guardDerivation(step) {
-    const wasDeriving = $.#isDeriving;
-    const wasRawForm = $.isRawForm;
-    $.#isDeriving = true;
-    $.isRawForm = this.#derivation().isRaw;
-
     try {
-      return step();
+      return $.#runDerivation(this.#derivation(), step);
     } catch (error) {
       const {struct} = this.#derivation().parts;
       this.#derivation().parts = struct === undefined ? {} : {struct};
-      this.#derivation().isRaw ||= HologramBoxedError.isError(this);
+      this.#derivation().isRaw = true;
 
       throw error;
-    } finally {
-      // Reset even when the derivation raises, so the error carrying that raise out still derives.
-      $.#isDeriving = wasDeriving;
-      $.isRawForm = wasRawForm;
     }
   }
 
@@ -445,17 +435,21 @@ export default class HologramBoxedError extends Error {
           wasRaw ? this.#rawPart(nextName) : this.#derivedPart(nextName),
         );
       } catch (error) {
-        // A boxed error means the derivation raised the way Elixir code does, and it names what is
-        // wrong better than this error could, so it is carried out. An exit signal that ended the
-        // process in the middle of the derivation is carried out too, since nothing may go on after
-        // it. Anything else is the derivation machinery itself faulting, which must not cost the
-        // caller the error they raised: they keep it in its raw form, with the fault named alongside
-        // so it doesn't pass unnoticed. A fault in the raw form has nothing to fall back to.
-        if (wasRaw || HologramBoxedError.is(error) || ProcessExit.is(error)) {
+        // An exit signal that ended the process in the middle of the derivation is carried out, since
+        // nothing may go on after it.
+        if (ProcessExit.is(error) && !this.#derivation().catchesExit) {
           throw error;
         }
 
-        this.#derivation().fault = $.#faultText(error);
+        // Any other failure must not cost the caller the error they raised: they keep it in its raw
+        // form, with the failure named alongside so it doesn't pass unnoticed.
+        this.#derivation().fault ??= $.#faultText(error, this.#derivation());
+
+        // Code that reads the struct, like rescue, gets what normalizing raised, as on the server. A
+        // failure in the raw form has nothing to fall back to.
+        if (wasRaw || (name === "struct" && $.is(error))) {
+          throw $.settle(error, $.deferring);
+        }
       }
     }
 
@@ -497,75 +491,57 @@ export default class HologramBoxedError extends Error {
         return Interpreter.getErrorType(this);
 
       case "text":
-        return Interpreter.resolveErrorMessage(
-          this.#derivation().parts.blamedStruct,
+        return this.#withFault(
+          Interpreter.resolveErrorMessage(
+            this.#derivation().parts.blamedStruct,
+          ),
         );
     }
   }
 
   // Works out a part of the error without the code that refines it (see rawStruct() and
-  // rawMessage()). A fault that stopped the refining is named in the text so it isn't swallowed.
+  // rawMessage()). What stopped the refining is named in the text so it isn't swallowed.
   #rawPart(name) {
     switch (name) {
       case "struct":
-        return $.rawStruct(this.value, this.#boxedTrace());
+        return $.rawStruct(
+          this.value,
+          this.#boxedTrace(),
+          this.#derivation().catchesExit,
+        );
 
       // The struct can have been derived before the fault, with more details than the raw one.
       case "blamedStruct":
         return this.#derivation().parts.struct;
 
       case "type":
-        return Interpreter.inspect(
-          Type.mapGet(
-            this.#derivation().parts.blamedStruct,
-            Type.atom("__struct__"),
-          ),
-        );
+        return $.#moduleText(this.#derivation().parts.blamedStruct);
 
       case "text":
         return this.#rawText();
     }
   }
 
-  // The text of what was raised, thrown or exited with, which names the JS error that stopped the
-  // refining or, for a throw or an exit, the printing.
+  // The text of what was raised, thrown or exited with, which names what stopped the refining or the
+  // printing.
   #rawText() {
-    const text = this.#rawValueText();
+    const {catchesExit, parts} = this.#derivation();
+    const {blamedStruct} = parts;
 
-    return this.#derivation().fault === null
-      ? text
-      : `${text} (message derivation failed: ${this.#derivation().fault})`;
+    return this.#withFault(
+      (blamedStruct === undefined ? null : $.#ownMessage(blamedStruct)) ??
+        $.#inspectedText(blamedStruct ?? this.value, catchesExit),
+    );
   }
 
-  // An Inspect implementation that throws a JS error would replace this error with its own, so the
-  // structs are printed as maps then. A custom default inspect_fun, which the raw form doesn't print
-  // with, isn't dropped for that, as it could show data that the function hides.
-  #rawValueText() {
-    const isError = HologramBoxedError.isError(this);
-    const {blamedStruct} = this.#derivation().parts;
+  // The text with the failure noted on the derivation, if any. A derivation that goes through can have
+  // one too, when the stubs of the error bundle couldn't inspect a value.
+  #withFault(text) {
+    const {fault} = this.#derivation();
 
-    try {
-      return isError
-        ? $.rawMessage(blamedStruct)
-        : Interpreter.inspect(this.value);
-    } catch (error) {
-      if (
-        HologramBoxedError.is(error) ||
-        ProcessExit.is(error) ||
-        Inspector.hasCustomDefaultFun()
-      ) {
-        throw error;
-      }
-
-      if (!isError) {
-        this.#derivation().fault = $.#faultText(error);
-      }
-
-      return Interpreter.inspect(
-        isError ? blamedStruct : this.value,
-        Type.keywordList([[Type.atom("structs"), Type.boolean(false)]]),
-      );
-    }
+    return fault === null
+      ? text
+      : `${text} (message derivation failed: ${fault})`;
   }
 
   // The boxed stacktrace the parts derive from. The frames are boxed only when a part needs them, by
@@ -614,7 +590,10 @@ export default class HologramBoxedError extends Error {
       return `\n\n${Interpreter.formatBoxedError(error)}\nJavaScript stacktrace:`;
     } catch (renderingError) {
       // An exit signal ended the process in the middle of the rendering, so nothing may go on.
-      if (ProcessExit.is(renderingError)) {
+      if (
+        ProcessExit.is(renderingError) &&
+        !derivations.get(error).catchesExit
+      ) {
         throw renderingError;
       }
 
@@ -648,13 +627,105 @@ export default class HologramBoxedError extends Error {
     );
   }
 
-  // The text that names a JS error. JS code can throw anything, also a value that can't be turned into
-  // a string.
-  static #faultText(fault) {
+  // The text that names what a derivation failed with. It's worked out without the app's code, as an
+  // Inspect implementation can throw the struct it's for, and printing that one would throw again.
+  static #faultText(error, derivation) {
+    if ($.is(error)) {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const value = error.value;
+      const message = Type.isException(value) ? $.#ownMessage(value) : null;
+
+      // Printing an unusual atom runs transpiled code, which can raise the same error again.
+      return $.#runDerivation(derivation, () =>
+        message === null
+          ? `** (${Type.atomToString(error.kind)}) ${$.#textWithoutStructs(value)}`
+          : `** (${$.#moduleText(value)}) ${message}`,
+      );
+    }
+
+    // JS code can throw anything, also a value that can't be turned into a string.
     try {
-      return String(fault instanceof Error ? fault.message : fault);
+      return String(error instanceof Error ? error.message : error);
     } catch {
       return "unprintable JavaScript value";
+    }
+  }
+
+  // The inspected value, or what #textWithoutStructs() gives when inspecting it fails. The failure is
+  // then set as the fault of the running derivation, if any and if it has none yet. A ProcessExit is
+  // thrown on, unless catchesExit is true. It never is for the stubs of the error bundle, as the app's
+  // code can call them, and must not go on once its process has ended.
+  static #inspectedText(value, catchesExit = false) {
+    try {
+      return Interpreter.inspect(value);
+    } catch (error) {
+      if (ProcessExit.is(error) && !catchesExit) {
+        throw error;
+      }
+
+      const derivation = $.#runningDerivation;
+
+      if (derivation !== null) {
+        derivation.fault ??= $.#faultText(error, derivation);
+      }
+
+      return $.#textWithoutStructs(value);
+    }
+  }
+
+  // The name of the struct's module, the way an error banner has it, without a custom default
+  // inspect_fun. The code that quotes an unusual name may not be there.
+  static #moduleText(struct) {
+    const module = Type.mapGet(struct, Type.atom("__struct__"));
+
+    try {
+      return Inspector.inspectAtom(module);
+    } catch {
+      return Type.atomToString(module);
+    }
+  }
+
+  // The message field of a struct as a JS string when it's a binary, else null.
+  static #ownMessage(struct) {
+    const message = Type.mapGet(struct, Type.atom("message"));
+
+    return message !== undefined && Type.isBinary(message)
+      ? Bitstring.toDisplayText(message)
+      : null;
+  }
+
+  // Runs a step of the given derivation. An error raised meanwhile stays in its raw
+  // form, and its report isn't built unless it passes through code that turns the deferring flag off, as
+  // building it could run the code that raised the error over and over.
+  static #runDerivation(derivation, step) {
+    const outerDerivation = $.#runningDerivation;
+    const wasDeferring = $.deferring;
+    $.#runningDerivation = derivation;
+    $.deferring = true;
+
+    try {
+      return step();
+    } finally {
+      // Reset even when the step raises, so the next error still derives.
+      $.#runningDerivation = outerDerivation;
+      $.deferring = wasDeferring;
+    }
+  }
+
+  // The value printed without the app's code, with structs as maps. With a custom default inspect_fun
+  // the value isn't shown, as that could give away data that the function hides.
+  static #textWithoutStructs(value) {
+    if (Inspector.hasCustomDefaultFun()) {
+      return UNINSPECTABLE_TEXT;
+    }
+
+    try {
+      return Interpreter.inspect(
+        value,
+        Type.keywordList([[Type.atom("structs"), Type.boolean(false)]]),
+      );
+    } catch {
+      return UNINSPECTABLE_TEXT;
     }
   }
 
@@ -692,14 +763,14 @@ export default class HologramBoxedError extends Error {
   }
 
   // Returns null for a tuple that has no exception of its own.
-  static #rawStructOfTaggedTuple(tag, terms, boxedStacktrace) {
+  static #rawStructOfTaggedTuple(tag, terms, boxedStacktrace, catchesExit) {
     const [term1, term2] = terms;
 
     switch (`${tag}/${terms.length}`) {
       case "badarg/1":
         return Type.errorStruct(
           "ArgumentError",
-          `argument error: ${Interpreter.inspect(term1)}`,
+          `argument error: ${$.#inspectedText(term1, catchesExit)}`,
         );
 
       case "badarity/1":

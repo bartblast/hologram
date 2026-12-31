@@ -849,14 +849,10 @@ export default class Inspector {
   // Based on Inspect.Opts.default_inspect_fun/0
   // Deps: [:persistent_term.get/2]
   static #defaultInspectFun() {
-    const protocolFun = Inspector.#protocolInspectFun();
-
-    return HologramBoxedError.isRawForm
-      ? protocolFun
-      : Erlang_Persistent_Term["get/2"](
-          Type.tuple([Type.alias("Inspect.Opts"), Type.atom("inspect_fun")]),
-          protocolFun,
-        );
+    return Erlang_Persistent_Term["get/2"](
+      Type.tuple([Type.alias("Inspect.Opts"), Type.atom("inspect_fun")]),
+      Inspector.#protocolInspectFun(),
+    );
   }
 
   // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't

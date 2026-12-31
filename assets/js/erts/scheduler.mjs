@@ -1316,8 +1316,8 @@ function runProcess(process) {
     process.status = "running";
 
     // The loop runs with the deferring flag off, so an error thrown here has its report built, and
-    // the crash log can read it. An error whose report can't be built is already replaced by what
-    // building it raised. Only start() can be called with the flag on, and then the code that turned it
+    // the crash log can read it. Only an exit signal sent while the report is built replaces the error,
+    // with its ProcessExit. Only start() can be called with the flag on, and then the code that turned it
     // on builds the report.
     try {
       const returned = runBlocks(process, block, 0);

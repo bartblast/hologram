@@ -11141,7 +11141,7 @@ describe("Interpreter", () => {
       });
 
       // On the client only, as on the server the function would break the tests that run at the same time.
-      // The report of the error prints terms too, so it can't use the function, which would raise again.
+      // The report of the error prints terms too, with the function, which raises again.
       it("raises what a default function that raises for every term raises", () => {
         const term = Type.list([Type.integer(1)]);
         let callCount = 0;
@@ -11175,7 +11175,8 @@ describe("Interpreter", () => {
 
         assert.isTrue(HologramBoxedError.is(thrownError));
         assert.deepEqual(thrownError.kind, Type.atom("throw"));
-        assert.include(thrownError.message, "[1]");
+        assert.include(thrownError.message, "a value that can't be inspected");
+        assert.notInclude(thrownError.message, "[1]");
 
         assert.isBelow(callCount, 20);
       });

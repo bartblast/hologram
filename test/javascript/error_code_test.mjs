@@ -1,12 +1,18 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  defineInspectFixture,
+  defineRuntimeGlobals,
+  sinon,
+} from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import ErrorCode from "../../assets/js/error_code.mjs";
+import Erlang_Persistent_Term from "../../assets/js/erlang/persistent_term.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -27,6 +33,7 @@ const WARNING =
 describe("ErrorCode", () => {
   // Global module proxies, which the tests define themselves.
   const PROXY_NAMES = [
+    "Elixir_CaseClauseError",
     "Elixir_Exception",
     "Elixir_MyException",
     "Elixir_MyModule",
@@ -404,6 +411,7 @@ describe("ErrorCode", () => {
         failedLoad();
 
         ErrorCode.defineStubs({
+          "Elixir.CaseClauseError": ["message/1"],
           "Elixir.Exception": ["blame/3", "message/1", "normalize/3"],
           "Elixir.MyModule": ["message/1", "my_fun/1"],
         });
@@ -543,6 +551,158 @@ describe("ErrorCode", () => {
           defineMessage(overflow);
 
           assert.equal(report(struct), reportOf("MyException", "my field"));
+        });
+
+        describe("whose value can't be inspected", () => {
+          const faulty = Type.struct("MyApp.Faulty", [
+            [Type.atom("a"), Type.integer(1)],
+          ]);
+
+          const faultyText = "%{__struct__: MyApp.Faulty, a: 1}";
+
+          // The value is inspected by the stub of normalize/3 for the first reason, and by the one of
+          // message/1 for the second.
+          const reasons = [
+            ["badarg", "ArgumentError", `argument error: ${faultyText}`],
+            [
+              "case_clause",
+              "CaseClauseError",
+              `%{__struct__: CaseClauseError, __exception__: true, term: ${faultyText}}`,
+            ],
+          ];
+
+          const faults = {
+            "a throw": [
+              () => new HologramBoxedError(faulty, Type.atom("throw")),
+              `** (throw) ${faultyText}`,
+            ],
+            "an exit": [
+              () =>
+                new HologramBoxedError(Type.atom("my_exit"), Type.atom("exit")),
+              "** (exit) :my_exit",
+            ],
+            "a JS error": [() => new TypeError("my fault"), "my fault"],
+          };
+
+          let buildFault, undefineInspectFixture;
+
+          beforeEach(() => {
+            undefineInspectFixture = defineInspectFixture({
+              implementations: {
+                "MyApp.Faulty": () => {
+                  throw buildFault();
+                },
+              },
+              structFields: {"MyApp.Faulty": ["a"]},
+            });
+          });
+
+          afterEach(() => undefineInspectFixture());
+
+          for (const [tag, type, text] of reasons) {
+            const reason = Type.tuple([Type.atom(tag), faulty]);
+
+            for (const [name, [build, faultText]] of Object.entries(faults)) {
+              it(`names ${name} for a ${tag}`, () => {
+                buildFault = build;
+
+                assert.equal(
+                  report(reason),
+                  reportOf(
+                    type,
+                    `${text} (message derivation failed: ${faultText})`,
+                  ),
+                );
+              });
+            }
+          }
+
+          describe("because of an exit signal, in an error that ends its process", () => {
+            const calls = {
+              "blame/3": () => [
+                Type.atom("error"),
+                Type.tuple([Type.atom("badarg"), faulty]),
+                Type.list(),
+              ],
+              "message/1": () => [
+                Type.struct("CaseClauseError", [
+                  [Type.atom("__exception__"), Type.boolean(true)],
+                  [Type.atom("term"), faulty],
+                ]),
+              ],
+              "normalize/3": () => [
+                Type.atom("error"),
+                Type.tuple([Type.atom("badarg"), faulty]),
+                Type.list(),
+              ],
+            };
+
+            for (const [functionArity, buildArgs] of Object.entries(calls)) {
+              it(`names the exit, and stops the code that called ${functionArity}`, () => {
+                const processExit = new ProcessExit(Type.atom("my_reason"));
+                const afterExit = sinon.spy();
+
+                buildFault = () => processExit;
+
+                defineMessage(() => {
+                  globalThis.Elixir_Exception[functionArity](...buildArgs());
+                  afterExit();
+
+                  return Type.bitstring("my own message");
+                });
+
+                const error = HologramBoxedError.underived(struct);
+
+                assert.strictEqual(
+                  HologramBoxedError.settleEnding(error, false),
+                  error,
+                );
+
+                assert.equal(
+                  error.message,
+                  reportOf(
+                    "MyException",
+                    "my field (message derivation failed: ** (exit) :my_reason)",
+                  ),
+                );
+
+                sinon.assert.notCalled(afterExit);
+              });
+            }
+          });
+
+          it("names the failure without the value with a custom default inspect_fun", () => {
+            const key = Type.tuple([
+              Type.alias("Inspect.Opts"),
+              Type.atom("inspect_fun"),
+            ]);
+
+            const inspectFun = Type.compiledFunction(
+              Type.atom("my_module"),
+              "-my_fun/0-fun-0-",
+              2,
+              0,
+              12345,
+              [],
+              (term, opts) =>
+                globalThis.Elixir_Inspect["inspect/2"](term, opts),
+            );
+
+            buildFault = () => new TypeError("my fault");
+            Erlang_Persistent_Term["put/2"](key, inspectFun);
+
+            try {
+              assert.equal(
+                report(Type.tuple([Type.atom("case_clause"), faulty])),
+                reportOf(
+                  "CaseClauseError",
+                  "a value that can't be inspected (message derivation failed: my fault)",
+                ),
+              );
+            } finally {
+              Erlang_Persistent_Term["erase/1"](key);
+            }
+          });
         });
       });
 
