@@ -144,6 +144,38 @@ function processesAt(marker) {
   ].filter((process) => isAt(process, marker));
 }
 
+// Returns the entry of the lambda with the given key, the arguments of Interpreter.compiledLambda() after
+// the module's name, in the versions of the given module that are kept besides the current one, or null
+// when none has it. lookup is the interpreter's own compiledLambda(), which reads only the current
+// version, so each kept one takes its place for the call.
+function keptLambda(lookup, name, key) {
+  const [compiledLambdas] = Interpreter.moduleMaps;
+  const currentLambdas = compiledLambdas.get(name);
+
+  try {
+    for (const instances of [oldModules, pendingModules, pageModules]) {
+      const lambdas = instances.get(name)?.lambdas;
+
+      if (lambdas !== undefined) {
+        compiledLambdas.set(name, lambdas);
+        const entry = lookup(name, ...key);
+
+        if (entry !== null) {
+          return entry;
+        }
+      }
+    }
+  } finally {
+    if (currentLambdas === undefined) {
+      compiledLambdas.delete(name);
+    } else {
+      compiledLambdas.set(name, currentLambdas);
+    }
+  }
+
+  return null;
+}
+
 function putPageModules() {
   for (const [name, instance] of pageModules) {
     setAsideModules.set(name, CodeTable.takeModule(name));
@@ -264,6 +296,13 @@ export default class CodeTable {
         }
       },
     });
+
+    const lookupLambda = Interpreter.compiledLambda;
+
+    // A fun that was encoded before its module was replaced still works after it's decoded, until the
+    // version it's from is purged.
+    Interpreter.compiledLambda = (name, ...key) =>
+      lookupLambda(name, ...key) ?? keptLambda(lookupLambda, name, key);
 
     // Null in a build with pausable execution off.
     if (ERTS.scheduler !== null) {

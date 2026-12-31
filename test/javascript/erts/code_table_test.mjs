@@ -2,14 +2,18 @@
 
 import {
   assert,
+  assertBoxedError,
+  buildBadFunctionErrorMsg,
   contextFixture,
   defineFunctionFixture,
   defineRuntimeGlobals,
   loadVersion,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -272,6 +276,135 @@ describe("CodeTable", () => {
       }
 
       assert.deepStrictEqual(calls, [["table"], ["scheduler", scheduler]]);
+    });
+  });
+
+  describe("a decoded fun", () => {
+    const MD5S = {
+      page: Bitstring.fromBytes(new Uint8Array(16).fill(1)),
+      v1: Bitstring.fromBytes(new Uint8Array(16).fill(2)),
+      v2: Bitstring.fromBytes(new Uint8Array(16).fill(3)),
+    };
+
+    // Defines a version of the module that has a local fun, which returns the version's name.
+    const defineWithFun = (value) => {
+      define(NAME, value);
+
+      return Interpreter.defineCompiledLambda(
+        NAME,
+        "-version/0-fun-0-",
+        0,
+        0,
+        1,
+        buildFun(value),
+        MD5S[value],
+      );
+    };
+
+    const loadWithFun = (value) =>
+      loadVersion(NAME, () => defineWithFun(value));
+
+    const encodeFun = (value) =>
+      Erlang["term_to_binary/1"](
+        Type.compiledFunctionOf(defineWithFun(value), []),
+      );
+
+    const callDecoded = (binary) =>
+      Type.atomToString(
+        Interpreter.callAnonymousFunction(
+          Erlang["binary_to_term/1"](binary),
+          [],
+        ),
+      );
+
+    // The fun of each version, encoded without leaving anything of the versions.
+    let funs;
+
+    beforeEach(() => {
+      funs = {page: encodeFun("page"), v1: encodeFun("v1")};
+      CodeTable.takeModule(NAME);
+    });
+
+    it("runs the current version", () => {
+      loadWithFun("v1");
+
+      assert.equal(callDecoded(funs.v1), "v1");
+    });
+
+    it("runs the old code", () => {
+      loadWithFun("v1");
+      loadWithFun("v2");
+
+      assert.equal(callDecoded(funs.v1), "v1");
+      assert.equal(call(NAME), "v2");
+    });
+
+    it("runs the old code of a deleted module", () => {
+      loadWithFun("v1");
+      CodeTable.deleteModule(NAME);
+
+      assert.equal(callDecoded(funs.v1), "v1");
+      assert.isFalse(CodeTable.isLoaded(NAME));
+      assert.isFalse(Interpreter.moduleMaps[0].has(NAME));
+    });
+
+    it("runs the page's version of a replaced module", () => {
+      defineWithFun("page");
+      loadWithFun("v1");
+
+      assert.equal(callDecoded(funs.page), "page");
+      assert.equal(callDecoded(funs.v1), "v1");
+    });
+
+    it("runs a version whose on_load function hasn't been accepted yet", () => {
+      CodeLoader.finishLoading([
+        {name: NAME, define: () => defineWithFun("v1"), onLoad: "version"},
+      ]);
+
+      assert.isTrue(CodeLoader.hasPendingCode(NAME));
+      assert.equal(callDecoded(funs.v1), "v1");
+    });
+
+    it("doesn't run purged code of a module that has a current version", () => {
+      loadWithFun("v1");
+      loadWithFun("v2");
+      CodeTable.purge(NAME);
+
+      const fun = Erlang["binary_to_term/1"](funs.v1);
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, []),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(fun),
+      );
+    });
+
+    it("doesn't run purged code of a module whose current version has no funs", () => {
+      loadWithFun("v1");
+      load(NAME, "v2");
+      CodeTable.purge(NAME);
+
+      const fun = Erlang["binary_to_term/1"](funs.v1);
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, []),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(fun),
+      );
+    });
+
+    it("doesn't run purged code of a deleted module", () => {
+      loadWithFun("v1");
+      CodeTable.deleteModule(NAME);
+      CodeTable.purge(NAME);
+
+      const fun = Erlang["binary_to_term/1"](funs.v1);
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, []),
+        "UndefinedFunctionError",
+        "undefined function",
+      );
     });
   });
 

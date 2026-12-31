@@ -118,6 +118,10 @@ function defineInstance(name, define, onLoadName) {
     table.putModule(name, current);
   }
 
+  // A version without funs is still loaded, so calling another version's fun raises badfun. Without the
+  // map it would raise undef, as for a module that isn't loaded.
+  instance.lambdas ??= new Map();
+
   return instance;
 }
 
