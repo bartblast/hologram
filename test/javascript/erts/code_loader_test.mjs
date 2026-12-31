@@ -1107,6 +1107,21 @@ describe("CodeLoader", () => {
       });
 
       assert.equal(ERTS.etsTables.all().length, formerCount);
+
+      const table = Erlang_Ets["new/2"](
+        Type.atom("my_table"),
+        Type.list([Type.atom("public")]),
+      );
+
+      loadFromRoot(() => {
+        Erlang["exit/2"](self(), Type.atom("kill"));
+        return Erlang_Ets["safe_fixtable/2"](table, Type.boolean(true));
+      });
+
+      const fixed = Erlang_Ets["info/2"](table, Type.atom("fixed"));
+      Erlang_Ets["delete/1"](table);
+
+      assert.deepStrictEqual(fixed, Type.boolean(false));
       assert.equal(Scheduler.current(), root);
       assert.isNull(root.exitReason);
     });

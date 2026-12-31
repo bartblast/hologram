@@ -348,6 +348,7 @@ function runOnLoad(name, file) {
       if (process.exitReason !== null) {
         isKept = false;
         ERTS.etsTables.releaseOwnedBy(process.pid);
+        ERTS.etsTables.releaseFixedBy(process.pid);
       } else {
         process.trapExit = false;
 
