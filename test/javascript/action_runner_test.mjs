@@ -2177,7 +2177,7 @@ describe("ActionRunner", () => {
             action: nextActionStruct,
             epoch: 7,
             actorKeyChanges: 0,
-            isPushed: false,
+            needsExactCount: false,
             pendingEntry: null,
           },
         ]);
@@ -3015,7 +3015,7 @@ describe("ActionRunner", () => {
           action: action2,
           epoch: 0,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: PendingActions.list(0)[0],
         },
       ]);
@@ -3031,7 +3031,13 @@ describe("ActionRunner", () => {
       ActionRunner.run();
 
       assert.deepStrictEqual(PendingActions.list(0), [
-        {action: action2, actorKeyChanges: 0, dueAt: 0, isPushed: false},
+        {
+          action: action2,
+          actorKeyChanges: 0,
+          dueAt: 0,
+          needsExactCount: false,
+          origin: null,
+        },
       ]);
 
       pendingSettles[0]();
@@ -3046,6 +3052,167 @@ describe("ActionRunner", () => {
       assert.deepStrictEqual(PendingActions.list(0), []);
       assert.deepStrictEqual(ActionQueue.entries, []);
       sinon.assert.notCalled(warnStub);
+    });
+
+    describe("with actions from processes", () => {
+      const origin = {epoch: 0, actorKeyChanges: 0};
+
+      // Puts an action on the queue as its timer does.
+      const queueFromProcess = (action, actionOrigin = origin) => {
+        const entry = PendingActions.add(
+          0,
+          action,
+          actionOrigin.actorKeyChanges,
+          0,
+          true,
+          null,
+          actionOrigin,
+        );
+
+        ActionQueue.enqueue(
+          action,
+          0,
+          actionOrigin.actorKeyChanges,
+          true,
+          entry,
+        );
+      };
+
+      const ranActions = () =>
+        executeActionStub.getCalls().map((call) => call.args[0]);
+
+      // The clock holds back what queueMicrotask() was given, but not the promises' own jobs.
+      const runMicrotasks = async () => {
+        for (let i = 0; i < 10; i++) {
+          await Promise.resolve();
+          clock.runMicrotasks();
+        }
+      };
+
+      it("runs no second one in the microtasks of the first one", async () => {
+        const nextAction = actionNamed("next_action");
+
+        // As the runner does for a next action with no delay.
+        executeActionStub.callsFake((action) => {
+          if (action !== nextAction) {
+            ActionQueue.enqueue(nextAction, 0, 0);
+            queueMicrotask(() => ActionRunner.run());
+          }
+        });
+
+        queueFromProcess(action1);
+        queueFromProcess(action2);
+        ActionRunner.runForProcess();
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(ranActions(), [action1, nextAction]);
+        assert.equal(clock.countTimers(), 1);
+
+        clock.next();
+
+        assert.deepStrictEqual(ranActions(), [
+          action1,
+          nextAction,
+          action2,
+          nextAction,
+        ]);
+      });
+
+      it("runs no second one when the first one, asynchronous, settles in a microtask", async () => {
+        executeActionStub.callsFake(() => Promise.resolve());
+        queueFromProcess(action1);
+        queueFromProcess(action2);
+        ActionRunner.runForProcess();
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(ranActions(), [action1]);
+        assert.equal(clock.countTimers(), 1);
+
+        await clock.nextAsync();
+        assert.deepStrictEqual(ranActions(), [action1, action2]);
+      });
+
+      it("runs one in a walk, and each of the others in a timer of its own", () => {
+        queueFromProcess(action1);
+        queueFromProcess(otherComponentAction);
+        queueFromProcess(action3);
+
+        ActionRunner.runForProcess();
+        assert.deepStrictEqual(ranActions(), [action1]);
+        assert.equal(clock.countTimers(), 1);
+
+        clock.next();
+        assert.deepStrictEqual(ranActions(), [action1, otherComponentAction]);
+        assert.equal(clock.countTimers(), 1);
+
+        clock.next();
+        assert.deepStrictEqual(ranActions(), [
+          action1,
+          otherComponentAction,
+          action3,
+        ]);
+
+        assert.equal(clock.countTimers(), 0);
+        assert.deepStrictEqual(ActionQueue.entries, []);
+        assert.deepStrictEqual(PendingActions.list(0), []);
+      });
+
+      it("runs a component's other actions before the ones left for later", () => {
+        queueFromProcess(action1);
+        queueFromProcess(action2);
+        ActionQueue.enqueue(action3, 0, 0);
+
+        ActionRunner.runForProcess();
+        assert.deepStrictEqual(ranActions(), [action1, action3]);
+
+        clock.next();
+        assert.deepStrictEqual(ranActions(), [action1, action3, action2]);
+      });
+
+      it("runs one at a time after an action their component awaited", async () => {
+        executeActionStub.onFirstCall().returns(pendingPromise());
+        ActionScheduler.enqueue(action1, 0);
+
+        queueFromProcess(action2);
+        queueFromProcess(action3);
+        ActionRunner.runForProcess();
+        assert.deepStrictEqual(ranActions(), [action1]);
+
+        pendingSettles[0]();
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(ranActions(), [action1, action2]);
+
+        clock.next();
+        assert.deepStrictEqual(ranActions(), [action1, action2, action3]);
+      });
+
+      it("warns once for each origin when the logged-in user changed", () => {
+        const otherOrigin = {epoch: 0, actorKeyChanges: 0};
+        sinon.stub(PageUser, "actorKeyChanges").returns(1);
+        queueFromProcess(action1);
+        queueFromProcess(action2);
+        queueFromProcess(action3, otherOrigin);
+
+        ActionRunner.run();
+
+        sinon.assert.notCalled(executeActionStub);
+        assert.deepStrictEqual(PendingActions.list(0), []);
+
+        const message =
+          "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:";
+
+        assert.deepStrictEqual(
+          warnStub.getCalls().map((call) => call.args),
+          [
+            [message, ":action_1"],
+            [message, ":action_3"],
+          ],
+        );
+      });
     });
 
     it("drops an action that waited for its component with a warning when its page has been left and no snapshot holds the list", () => {

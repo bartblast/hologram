@@ -50,6 +50,51 @@ export default class ActionScheduler {
     });
   }
 
+  // Schedules an action a process dispatched, given the process's origin (see erts/process.mjs), for
+  // the page the process works for. It only schedules, since the caller is code of a process, during
+  // which no action can start (see ActionRunner.run).
+  //
+  // On the page that is there now, restored or never left, the action runs in a timer of its own, so
+  // that the browser can paint between two of them. It has no delay of its own, since a process can
+  // sleep before it dispatches one. When the page has been left, the action goes on the list the
+  // page's snapshots hold, with no timer, since the restore sets one (see queuePendingActions). With
+  // no snapshot the page could be restored from, it's dropped.
+  //
+  // The process works for the user of its start, so once the logged-in user changed, its actions are
+  // dropped. The count of changes only grows, so that lasts. A page no snapshot could restore can
+  // become one that a snapshot can, as when a rollback of a deploy makes the tab hold the page's earlier
+  // bundle again. So each action is checked afresh, and only the warning is given once (see
+  // ActionRunner.warnLeft).
+  static dispatchFromProcess(action, origin) {
+    const {actorKeyChanges} = origin;
+
+    if (!PageUser.isCurrent(origin.epoch, actorKeyChanges, true)) {
+      ActionRunner.warnUserChanged(action, origin);
+      return;
+    }
+
+    const latestEpoch = PageEpochs.latest();
+
+    const epoch = PendingActions.isSamePage(origin.epoch, latestEpoch)
+      ? latestEpoch
+      : origin.epoch;
+
+    const isLeft = PageEpochs.isLeft(epoch);
+
+    if (isLeft && BackForward.restorableSnapshots(epoch).length === 0) {
+      ActionRunner.warnLeft(action, origin);
+      return;
+    }
+
+    PendingActions.add(epoch, action, actorKeyChanges, 0, true, null, origin);
+
+    if (isLeft) {
+      $.storeLeftPageAgain(epoch);
+    } else {
+      $.#setProcessTimer(epoch);
+    }
+  }
+
   // Forgets what is buffered. The array is replaced, not emptied in place.
   static dropPendingJsInterop() {
     $.pendingJsInteropActions = [];
@@ -61,14 +106,14 @@ export default class ActionScheduler {
   // they are done. An action carries the epoch of the page it was reasoning about when it was
   // created, and how many times the logged-in user had changed by then, and ActionRunner.run
   // compares both against where the client has got to by the time the action reaches the head of the
-  // queue. A pushed action is marked as such (see schedulePushed).
+  // queue. An action can need that count to be exactly the one of now (see PageUser.isCurrent).
   static enqueue(
     action,
     epoch = PageEpochs.registryEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
-    isPushed = false,
+    needsExactCount = false,
   ) {
-    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
+    ActionQueue.enqueue(action, epoch, actorKeyChanges, needsExactCount);
     ActionRunner.run();
   }
 
@@ -145,6 +190,9 @@ export default class ActionScheduler {
   // The timer set before the page was left can still be running. Whichever of the two comes second
   // finds the action gone from the list (see #enqueuePending and ActionRunner.run).
   //
+  // An action from a process gets a timer of its own, as on a page that stays, since any number of them
+  // can wait, and the browser has to paint between them (see dispatchFromProcess).
+  //
   // The count of changes of the logged-in user must be exactly the count of now. The queue's own
   // check allows for a change the page's mount made (see PageUser.isCurrent), and the mount it would
   // go by here is the restore's, not the one these actions were scheduled under. An action any user
@@ -173,7 +221,9 @@ export default class ActionScheduler {
         entry.actorKeyChanges !== PageUser.actorKeyChanges()
       ) {
         PendingActions.remove(epoch, entry);
-        ActionRunner.warnUserChanged(entry.action);
+        ActionRunner.warnUserChanged(entry.action, entry.origin);
+      } else if (entry.origin) {
+        $.#setProcessTimer(epoch);
       } else if (entry.dueAt <= now) {
         $.#queuePending(entry, epoch);
       } else {
@@ -249,9 +299,11 @@ export default class ActionScheduler {
     const list = PendingActions.list(epoch);
 
     for (const entry of [...list]) {
-      if (!PageUser.isCurrent(epoch, entry.actorKeyChanges, entry.isPushed)) {
+      if (
+        !PageUser.isCurrent(epoch, entry.actorKeyChanges, entry.needsExactCount)
+      ) {
         PendingActions.remove(epoch, entry);
-        ActionRunner.warnUserChanged(entry.action);
+        ActionRunner.warnUserChanged(entry.action, entry.origin);
       }
     }
 
@@ -278,20 +330,20 @@ export default class ActionScheduler {
   // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
   // and a pushed action the page it was sent to (see schedulePushed). The count of changes of the
   // logged-in user is read when the action is scheduled, not when the timer fires, so an action
-  // whose user changed during the delay is dropped rather than run as the new one. A pushed action
-  // stays marked as such on the queue (see schedulePushed).
+  // whose user changed during the delay is dropped rather than run as the new one. An action that needs
+  // that count to be exactly the one of now, like a pushed one, stays marked as such on the queue.
   static schedule(
     action,
     epoch = PageEpochs.registryEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
-    isPushed = false,
+    needsExactCount = false,
     onRun = null,
   ) {
     const delay = $.#delayOf(action);
 
     if (PageEpochs.isLeft(epoch)) {
       setTimeout(() => {
-        $.enqueue(action, epoch, actorKeyChanges, isPushed);
+        $.enqueue(action, epoch, actorKeyChanges, needsExactCount);
       }, delay);
 
       return;
@@ -302,7 +354,7 @@ export default class ActionScheduler {
       action,
       actorKeyChanges,
       delay,
-      isPushed,
+      needsExactCount,
       onRun,
     );
 
@@ -336,9 +388,9 @@ export default class ActionScheduler {
   // who the user is comes here only once it has, on the page it arrived on (see
   // Sse.#takeServedUser).
   //
-  // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
-  // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
-  // page's own scripts dispatched (see PageUser.isCurrent).
+  // The action goes on the queue marked as needing the exact count: it was sent for the user the tab
+  // followed when it arrived, so a mount that takes up another user doesn't keep it the way it keeps
+  // what the page's own scripts dispatched (see PageUser.isCurrent).
   //
   // A broadcast on a subscription that nobody in particular authorized is for whoever is logged in,
   // so it comes with a null count, and a change of user doesn't drop it. It waits for its own page
@@ -421,6 +473,41 @@ export default class ActionScheduler {
     return Type.integerToNumber(delay);
   }
 
+  // Puts the next action from a process on the queue, when a timer set for one fired, and runs the
+  // queue. It's the first one of the page's list that isn't on the queue yet, rather than the one the
+  // timer was set for, which keeps them in the order they were dispatched: the browser can hold back a
+  // timer set by a timer, so timers can fire out of order, and a page being restored can get a new
+  // action before the ones it waited for have their timers. There is a timer for each action, so none is
+  // left behind.
+  //
+  // The page's list tells whether the page is the latest one, as in #enqueuePending. When it isn't, the
+  // action stays on the list, unless no snapshot can bring the page back.
+  static #enqueueNextFromProcess(epoch) {
+    const latestEpoch = PageEpochs.latest();
+
+    // What the queue still holds under the epoch of a page left won't run from there.
+    const queuedEntries = new Set(
+      ActionQueue.entries
+        .filter((queueEntry) => !PageEpochs.isLeft(queueEntry.epoch))
+        .map((queueEntry) => queueEntry.pendingEntry),
+    );
+
+    const entry = PendingActions.list(epoch).find(
+      (entry) => entry.origin && !queuedEntries.has(entry),
+    );
+
+    if (entry === undefined) {
+      return;
+    }
+
+    if (PendingActions.isSamePage(epoch, latestEpoch)) {
+      $.#queuePending(entry, latestEpoch);
+      ActionRunner.runForProcess();
+    } else {
+      ActionRunner.dropUnlessSaved(epoch, entry);
+    }
+  }
+
   // Runs a pending action whose timer fired, when the page that waits for it is the latest one. The
   // list tells that rather than the epoch it was scheduled under, since a page that was restored
   // since has a new epoch and the same list. An action of a page that is away stays on its list,
@@ -442,7 +529,7 @@ export default class ActionScheduler {
       entry.action,
       epoch,
       entry.actorKeyChanges,
-      entry.isPushed,
+      entry.needsExactCount,
       entry,
     );
   }
@@ -481,6 +568,10 @@ export default class ActionScheduler {
 
     // This also drops the action, when the user changed while its chunks loaded.
     $.storeLeftPageAgain(epoch);
+  }
+
+  static #setProcessTimer(epoch) {
+    setTimeout(() => $.#enqueueNextFromProcess(epoch));
   }
 
   static #setTimer(entry, epoch, delay) {

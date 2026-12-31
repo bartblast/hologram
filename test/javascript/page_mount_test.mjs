@@ -1037,7 +1037,7 @@ describe("PageMount", () => {
                 action: broadcastNamed("late"),
                 epoch: PageEpochs.registryEpoch,
                 actorKeyChanges: 0,
-                isPushed: true,
+                needsExactCount: true,
                 pendingEntry: PendingActions.list(PageEpochs.registryEpoch)[0],
               },
             ]);
@@ -2321,6 +2321,79 @@ describe("PageMount", () => {
       assert.equal(ran.at(-1), "later_action on PageA");
     });
 
+    it("run one in each timer, in order, when many from a process wait for Back", async () => {
+      const historyId = await mountPage("PageA");
+      const origin = PageUser.originOf(PageEpochs.registryEpoch);
+      await mountPage("PageB");
+
+      const names = Array.from({length: 50}, (_item, index) => `tick_${index}`);
+
+      names.forEach((name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin),
+      );
+
+      clock.tick(1000);
+      assert.deepStrictEqual(ran, []);
+
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, []);
+
+      // Other timers of the page can fire in between.
+      while (clock.countTimers() > 0 && ran.length < names.length) {
+        const ranBefore = ran.length;
+        clock.next();
+        assert.isAtMost(ran.length - ranBefore, 1);
+      }
+
+      clock.tick(1000);
+
+      assert.deepStrictEqual(
+        ran,
+        names.map((name) => `${name} on PageA`),
+      );
+
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("run in order in another document when they are from a process, with one warning when the user changes first", async () => {
+      const historyId = await mountPage("PageA");
+      const origin = PageUser.originOf(PageEpochs.registryEpoch);
+      await mountPage("PageB");
+
+      ["tick_1", "tick_2", "tick_3"].forEach((name) =>
+        ActionScheduler.dispatchFromProcess(actionNamed(name), origin),
+      );
+
+      await clock.tickAsync(1000);
+      await startAnotherDocument(historyId);
+      await goToAndRender(historyId);
+      assert.deepStrictEqual(ran, []);
+
+      while (ran.length === 0) {
+        clock.next();
+      }
+
+      assert.deepStrictEqual(ran, ["tick_1 on PageA"]);
+
+      const changesStub = sinon
+        .stub(PageUser, "actorKeyChanges")
+        .returns(PageUser.actorKeyChanges() + 1);
+
+      try {
+        clock.tick(1000);
+      } finally {
+        changesStub.restore();
+      }
+
+      assert.deepStrictEqual(ran, ["tick_1 on PageA"]);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
+        ":tick_2",
+      );
+    });
+
     it("stay marked as pushed by the server", async () => {
       const historyId = await mountPage("PageA");
 
@@ -2336,7 +2409,7 @@ describe("PageMount", () => {
       await goTo(historyId);
 
       assert.deepStrictEqual(
-        ActionQueue.entries.map((entry) => entry.isPushed),
+        ActionQueue.entries.map((entry) => entry.needsExactCount),
         [true],
       );
     });

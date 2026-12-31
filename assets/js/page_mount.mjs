@@ -139,7 +139,10 @@ export default class PageMount {
     // Another document saved only the actions of the user its snapshot was taken for, and the
     // snapshot is restored only for that user, so they take this document's count.
     if (!IdentityTracker.isOwnPeriod(pageSnapshot.identityPeriod)) {
-      PendingActions.stamp(restoredActions, PageUser.actorKeyChanges());
+      PendingActions.takeOver(
+        restoredActions,
+        PageUser.originOf(PageEpochs.registryEpoch),
+      );
     }
 
     PendingActions.restore(PageEpochs.registryEpoch, restoredActions);

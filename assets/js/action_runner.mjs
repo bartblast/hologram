@@ -41,13 +41,24 @@ export default class ActionRunner {
   // parent.
   static #isRunning = false;
 
+  // Whether an action from a process ran since the last timer that lets one run (see
+  // runForProcess).
+  static #hasRunFromProcess = false;
+
+  // Whether a timer is set for the actions from processes that a walk skipped (see
+  // #setProcessTimer).
+  static #isProcessTimerSet = false;
+
+  // The origins of the processes that were told that their actions get dropped (see #warnDropped).
+  static #warnedOrigins = new WeakSet();
+
   // Drops a scheduled action of a page that has been left, with the warning, unless a snapshot in
   // memory holds the page's list of pending actions. With no snapshot, as when the page was left
   // before it finished loading, nothing can bring the page back as it was.
   static dropUnlessSaved(epoch, pendingEntry) {
     if (PageSnapshots.holding(PendingActions.list(epoch)).length === 0) {
       PendingActions.remove(epoch, pendingEntry);
-      $.#warnLeft(pendingEntry.action);
+      $.warnLeft(pendingEntry.action, pendingEntry.origin);
     }
   }
 
@@ -195,6 +206,11 @@ export default class ActionRunner {
   // An action that has to wait for its component goes on that list too, as a scheduled action that is
   // due, so that it isn't lost when its page is left meanwhile.
   //
+  // After an action from a process, no walk runs another one until a timer allows it (see
+  // runForProcess), so that the browser can paint between them. Several can be on the queue at once,
+  // after a wait for the page or for their component. The ones left for later don't hold back the other
+  // actions of their component, like a click, or the next action the one that ran put.
+  //
   // The command and the page a component's init put wait on the queue as an entry of their own (see
   // ActionScheduler.queueInitResult), and are dropped for the same reasons as an action. They run no
   // code of the component, so they don't wait for its awaiting action.
@@ -244,7 +260,7 @@ export default class ActionRunner {
           action,
           epoch,
           actorKeyChanges,
-          isPushed,
+          needsExactCount,
           pendingEntry,
           initResult,
         } = queueEntry;
@@ -261,7 +277,7 @@ export default class ActionRunner {
           if (initResult) {
             $.#warnInitResultLeft(initResult);
           } else if (pendingEntry === null) {
-            $.#warnLeft(action);
+            $.warnLeft(action);
           } else {
             $.dropUnlessSaved(epoch, pendingEntry);
           }
@@ -277,14 +293,14 @@ export default class ActionRunner {
         // whether the page's user is the one the tab took up while its code loaded (see
         // PageUser.isCurrent). Dropped while its component is blocked, though: it has nothing to
         // wait for then.
-        if (!PageUser.isCurrent(epoch, actorKeyChanges, isPushed)) {
+        if (!PageUser.isCurrent(epoch, actorKeyChanges, needsExactCount)) {
           ActionQueue.removeAt(index);
 
           if (initResult) {
             $.#warnInitResultUserChanged(initResult);
           } else {
             PendingActions.remove(epoch, pendingEntry);
-            $.warnUserChanged(action);
+            $.warnUserChanged(action, pendingEntry?.origin);
           }
 
           continue;
@@ -314,11 +330,21 @@ export default class ActionRunner {
             action,
             actorKeyChanges,
             0,
-            isPushed,
+            needsExactCount,
           );
 
           index++;
           continue;
+        }
+
+        if (pendingEntry?.origin) {
+          if ($.#hasRunFromProcess) {
+            $.#setProcessTimer();
+            index++;
+            continue;
+          }
+
+          $.#hasRunFromProcess = true;
         }
 
         ActionQueue.removeAt(index);
@@ -376,11 +402,35 @@ export default class ActionRunner {
     }
   }
 
-  // Says that an action was dropped because the logged-in user changed since it was dispatched.
-  static warnUserChanged(action) {
+  // Runs the queue with one more action from a process allowed. Called only from a timer: the walks a
+  // microtask starts, as after an asynchronous action or for a next action, come before the browser can
+  // paint, so they must not allow another one.
+  static runForProcess() {
+    $.#hasRunFromProcess = false;
+    $.run();
+  }
+
+  // Says that an action was dropped because its page has been left. The origin is the one of the process
+  // that dispatched the action, if one did.
+  static warnLeft(action, origin = null) {
     $.#warnDropped(
-      "dropped an action that was waiting to run when the logged-in user changed:",
+      origin
+        ? "dropped an action from a process whose page has been left, and won't report its later ones:"
+        : "dropped an action dispatched on a page that has been left:",
       action,
+      origin,
+    );
+  }
+
+  // Says that an action was dropped because the logged-in user changed since it was dispatched, or
+  // since the process that dispatched it started, when its origin is given.
+  static warnUserChanged(action, origin = null) {
+    $.#warnDropped(
+      origin
+        ? "dropped an action from a process started before the logged-in user changed, and won't report its later ones:"
+        : "dropped an action that was waiting to run when the logged-in user changed:",
+      action,
+      origin,
     );
   }
 
@@ -693,7 +743,7 @@ export default class ActionRunner {
     // done. An asynchronous parent resolves when no walk is running, and the microtask starts one -
     // a microtask runs before the paint, and an error raised in it is an "error" event, the way a
     // timer-driven action's is, not the rejection of the parent's promise (see the result.finally
-    // in run()). After a synchronous parent the microtask's walk finds nothing left to do. A chain
+    // in run()). After a synchronous parent the microtask's walk finds nothing left that can run. A chain
     // with no delay doesn't yield until it ends, so an action that puts itself again with no delay
     // is an infinite loop.
     if (Type.isInteger(delay) && Type.integerToNumber(delay) === 0) {
@@ -835,9 +885,32 @@ export default class ActionRunner {
     }
   }
 
-  // Says why an action was dropped rather than run.
+  static #setProcessTimer() {
+    if ($.#isProcessTimerSet) {
+      return;
+    }
+
+    $.#isProcessTimerSet = true;
+
+    setTimeout(() => {
+      $.#isProcessTimerSet = false;
+      $.runForProcess();
+    });
+  }
+
+  // Says why an action was dropped rather than run. Only once for the actions of one origin, since a
+  // process can go on dispatching them for as long as it runs. The processes it spawned share its
+  // origin, and the warning.
   // Deps: [:maps.get/2]
-  static #warnDropped(message, action) {
+  static #warnDropped(message, action, origin) {
+    if (origin) {
+      if ($.#warnedOrigins.has(origin)) {
+        return;
+      }
+
+      $.#warnedOrigins.add(origin);
+    }
+
     console.warn(
       `Hologram: ${message}`,
       Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
@@ -855,13 +928,6 @@ export default class ActionRunner {
     console.warn(
       "Hologram: dropped the command or page put in the init of a component that was waiting when the logged-in user changed:",
       Interpreter.inspect(target),
-    );
-  }
-
-  static #warnLeft(action) {
-    $.#warnDropped(
-      "dropped an action dispatched on a page that has been left:",
-      action,
     );
   }
 }

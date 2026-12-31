@@ -76,11 +76,12 @@ export default class PageUser {
   // dispatched for the user the tab follows now. It was when no user change happened since, and when
   // the only changes since are the tab taking up the user of the page it was dispatched for, during
   // that page's transition (see #mountedChange) - however many times the count moved on the way,
-  // since all the page's scripts dispatched then was for the page's user. A pushed action was sent
-  // for the user the tab followed when it arrived, not for the page, so it counts only when no user
-  // change happened since. An action with a null count is for whoever is logged in (see
+  // since all the page's scripts dispatched then was for the page's user. An action that needs the
+  // exact count counts only when no user change happened since: a pushed one, sent for the user the tab
+  // followed when it arrived, not for the page, and one from a process, which works for the user of its
+  // start (see originOf). An action with a null count is for whoever is logged in (see
   // ActionScheduler.schedulePushed).
-  static isCurrent(epoch, actorKeyChanges, isPushed = false) {
+  static isCurrent(epoch, actorKeyChanges, needsExactCount = false) {
     const current = $.actorKeyChanges();
 
     if (actorKeyChanges === null || actorKeyChanges === current) {
@@ -91,7 +92,7 @@ export default class PageUser {
 
     // A stamp never exceeds the current count, so one from the change's start on is within it.
     return (
-      !isPushed &&
+      !needsExactCount &&
       change !== null &&
       change.epoch === epoch &&
       actorKeyChanges >= change.before &&
