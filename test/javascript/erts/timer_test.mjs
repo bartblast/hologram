@@ -232,6 +232,29 @@ describe("Timer", () => {
       assert.strictEqual(timer.deadline, 106.25);
     });
 
+    it("keeps the order of timers with the same deadline when they get the same now", () => {
+      const now = stubNow(0);
+      const expired = [];
+      const first = new Timer(10, () => expired.push("first"));
+      const second = new Timer(10, () => expired.push("second"));
+
+      first.pause(3.5);
+      second.pause(3.5);
+
+      // The clock crosses a whole millisecond of the time left between the two calls.
+      now.returns(50);
+      first.resume(50);
+      now.returns(50.6);
+      second.resume(50);
+
+      assert.strictEqual(first.deadline, 56.5);
+      assert.strictEqual(second.deadline, 56.5);
+
+      now.returns(100);
+      clock.tick(100);
+      assert.deepStrictEqual(expired, ["first", "second"]);
+    });
+
     it("goes on after each of several pauses", () => {
       const timer = new Timer(10, onExpire);
 

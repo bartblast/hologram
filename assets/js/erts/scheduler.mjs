@@ -253,16 +253,24 @@ import WaitingCall from "./waiting_call.mjs";
 // suspend() keeps another process from running until unsuspend() has taken the suspend away. A
 // process can suspend another one more than once, and several processes can suspend the same one: it
 // goes on when all of their suspends are gone. The end of a process takes the suspends it made away.
-// Only the queue knows about suspends. A suspended process keeps its status, and what wakes a waiting
-// one, like a message, makes it runnable as always, but it isn't queued until its last suspend is
-// gone, and the loop skips one that was queued already. Messages wait in its mailbox, and an exit
-// signal ends it at once, or becomes a message when it traps exits. The process that is switched in is
-// never suspended, since only another process can suspend it and none runs meanwhile.
+// Only the queue and the timers know about suspends. A suspended process keeps its status, and what
+// wakes a waiting one, like a message, makes it runnable as always, but it isn't queued until its last
+// suspend is gone, and the loop skips one that was queued already. Messages wait in its mailbox, and an
+// exit signal ends it at once, or becomes a message when it traps exits. The process that is switched
+// in is never suspended, since only another process can suspend it and none runs meanwhile.
+//
+// While a process is suspended, the timeout of its receive and the message timers to it are paused.
+// They go on with the time they had left when its last suspend is gone, and a message timer set
+// meanwhile starts then, with its full time. A message timer to a name goes on, also when a suspended
+// process has the name. This is what OTP 29 does. OTP 28 pauses only the receive timeouts. But on
+// OTP 29 a paused message timer can't be found by its reference, so a cancel says it's gone and its
+// message still comes. Here readTimer() gives the time it has left, which stands still, and
+// cancelTimer() cancels it.
 //
 // The root process and the standard output devices can be suspended like any other process, but it
-// stops nothing, since the loop doesn't run their code. The root's code still runs, and a device still
-// answers a message sent to it at once. The root never ends, so its suspends last until its code takes
-// them away or reset() runs.
+// stops only the message timers to them, since the loop doesn't run their code. The root's code still
+// runs, and a device still answers a message sent to it at once. The root never ends, so its suspends
+// last until its code takes them away or reset() runs.
 //
 // A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
 // go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
@@ -384,9 +392,9 @@ let rootProcess = null;
 // before the first.
 const onDemandProcesses = new Map();
 
-// The active message timers by the map key of their reference. An entry is {timer, process, key}:
-// the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
-// in this map.
+// The active message timers, paused ones included, by the map key of their reference. An entry is
+// {timer, process, key}: the timer (erts/timer.mjs), the destination process, which is null for a
+// name, and the entry's key in this map.
 const messageTimers = new Map();
 
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
@@ -487,6 +495,7 @@ function dropSuspender(target, process) {
   }
 
   target.suspendedBy = null;
+  resumeTimers(target);
 
   if (target.status === "runnable") {
     enqueue(target);
@@ -1187,6 +1196,20 @@ function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
 }
 
+// Pauses the timers of a process, for its first suspend: the one of its current receive and the
+// message timers set to send to it.
+function pauseTimers(process) {
+  const now = performance.now();
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.pause(now);
+    }
+  }
+
+  process.receiveTimer?.pause(now);
+}
+
 // The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
 // exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
 // catches it.
@@ -1333,6 +1356,20 @@ function runProcess(process) {
       logCrash(process, process.error);
     }
   }
+}
+
+// Lets the timers paused by pauseTimers(), and the ones set since, go on. When a message timer and the
+// receive have the same time left, the message comes first, so the receive can still take it.
+function resumeTimers(process) {
+  const now = performance.now();
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.resume(now);
+    }
+  }
+
+  process.receiveTimer?.resume(now);
 }
 
 // Schedules a run() on a microtask, unless there is one already.
@@ -2091,7 +2128,8 @@ export default class Scheduler {
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the
-  // reference has no active timer. 0 when its time has passed and its message isn't sent yet.
+  // reference has no active timer. 0 when its time has passed and its message isn't sent yet. The time
+  // of a paused timer stands still.
   static readTimer(ref) {
     const entry = messageTimers.get(Type.encodeMapKey(ref));
     return entry === undefined ? null : entry.timer.timeLeft();
@@ -2363,7 +2401,8 @@ export default class Scheduler {
 
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
   // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
-  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive.
+  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive. One
+  // for a suspended process starts paused.
   static startTimer(ref, dest, message, deadline) {
     const isName = Type.isAtom(dest);
     const process = isName ? null : Scheduler.lookup(dest);
@@ -2390,6 +2429,10 @@ export default class Scheduler {
     if (process !== null) {
       process.timers ??= new Set();
       process.timers.add(entry);
+
+      if (process.suspendedBy !== null) {
+        entry.timer.pause();
+      }
     }
   }
 
@@ -2406,7 +2449,11 @@ export default class Scheduler {
     process.suspending ??= new Map();
     process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
 
-    target.suspendedBy ??= new Set();
+    if (target.suspendedBy === null) {
+      target.suspendedBy = new Set();
+      pauseTimers(target);
+    }
+
     target.suspendedBy.add(process);
   }
 
