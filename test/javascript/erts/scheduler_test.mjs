@@ -4629,6 +4629,21 @@ describe("Scheduler", () => {
       sinon.assert.notCalled(pauseSpy);
     });
 
+    it("runs the function at once when the receive cursor is past all the messages", () => {
+      const hibernator = buildHibernator([module, fun, Type.list([a, b])]);
+
+      const process = Scheduler.spawn((stack) => {
+        Scheduler.nextMessage();
+        return hibernator(stack);
+      }, []);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, [a, b]);
+    });
+
     it("fails the process when the function raises", () => {
       const error = new HologramBoxedError(Type.atom("my_error"));
 
@@ -5365,12 +5380,12 @@ describe("Scheduler", () => {
         assertMailbox(process, [p3, a], 1);
       });
 
-      it("move the cursor back only when it's past their place", () => {
+      it("are what the receive sees next when it's past the other priority ones, and then it goes on where it was", () => {
         for (const [index, expected] of [
-          [2, p3],
-          [3, c],
-          [4, c],
-          [5, c],
+          [2, [p3, c, a, b, undefined]],
+          [3, [c, a, b, undefined]],
+          [4, [c, b, undefined]],
+          [5, [c, undefined]],
         ]) {
           Scheduler.reset();
           const process = filledRoot();
@@ -5381,7 +5396,11 @@ describe("Scheduler", () => {
 
           sendPriority(process, c);
 
-          assert.strictEqual(Scheduler.peekMessage(), expected);
+          for (const message of expected) {
+            assert.strictEqual(Scheduler.peekMessage(), message);
+            Scheduler.nextMessage();
+          }
+
           assertMailbox(process, [p1, p2, p3, c, a, b], 4);
         }
       });
@@ -5402,13 +5421,13 @@ describe("Scheduler", () => {
         sendPriority(process, p1);
         Scheduler.run();
 
-        assert.deepStrictEqual(seen, [a, b, p1, a, b]);
+        assert.deepStrictEqual(seen, [a, b, p1]);
         assert.isTrue(process.waitingForMessage);
 
         sendPriority(process, p2);
         Scheduler.run();
 
-        assert.deepStrictEqual(seen, [a, b, p1, a, b, p2]);
+        assert.deepStrictEqual(seen, [a, b, p1, p2]);
         assertMailbox(process, [p1, a, b], 1);
       });
     });

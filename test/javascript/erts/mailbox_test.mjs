@@ -39,6 +39,14 @@ describe("Mailbox", () => {
     assert.strictEqual(mailbox.length, messages.length);
   }
 
+  // Checks the messages the receive sees from the cursor on, with undefined for the end.
+  function assertNext(messages) {
+    for (const message of messages) {
+      assert.strictEqual(mailbox.peek(), message);
+      mailbox.next();
+    }
+  }
+
   function skip(count) {
     for (let i = 0; i < count; ++i) {
       mailbox.next();
@@ -94,13 +102,13 @@ describe("Mailbox", () => {
       assert.strictEqual(mailbox.peek(), b);
     });
 
-    it("of a priority message moves the cursor back to it only when it's past its place", () => {
+    it("of a priority message makes it the next one after the other priority ones, and then the receive goes on where it was", () => {
       for (const [count, expected] of [
-        [0, p1],
-        [1, p2],
-        [2, p3],
-        [3, p3],
-        [4, p3],
+        [0, [p1, p2, p3, a, b]],
+        [1, [p2, p3, a, b]],
+        [2, [p3, a, b]],
+        [3, [p3, b]],
+        [4, [p3]],
       ]) {
         mailbox = new Mailbox();
         addPriority(p1, p2);
@@ -109,8 +117,19 @@ describe("Mailbox", () => {
 
         addPriority(p3);
 
-        assert.strictEqual(mailbox.peek(), expected);
+        assertNext([...expected, undefined]);
+        assertMessages([p1, p2, p3, a, b]);
       }
+    });
+
+    it("of messages of both kinds at the end shows the priority one first", () => {
+      add(a);
+      skip(1);
+
+      add(b);
+      addPriority(p1);
+
+      assertNext([p1, b, undefined]);
     });
   });
 
@@ -119,10 +138,18 @@ describe("Mailbox", () => {
       add(a, b);
       addPriority(p1);
 
-      for (const message of [p1, a, b, undefined]) {
-        assert.strictEqual(mailbox.peek(), message);
-        mailbox.next();
-      }
+      assertNext([p1, a, b, undefined]);
+    });
+
+    it("next() skips a priority message that arrived since the last peek() at an ordinary one", () => {
+      add(a, b);
+      assert.strictEqual(mailbox.peek(), a);
+      addPriority(p1);
+
+      mailbox.next();
+
+      assertNext([a, b, undefined]);
+      assertMessages([p1, a, b]);
     });
 
     it("stay at the end, where the next message is seen", () => {
@@ -172,6 +199,28 @@ describe("Mailbox", () => {
       assert.strictEqual(mailbox.peek(), b);
     });
 
+    it("takes out a priority message that arrived since the last peek() at an ordinary one", () => {
+      add(a, b);
+      skip(1);
+      assert.strictEqual(mailbox.peek(), b);
+      addPriority(p1);
+
+      mailbox.remove();
+
+      assertMessages([a, b]);
+      assertNext([a, b, undefined]);
+    });
+
+    it("moves the cursor back to the first message of both kinds", () => {
+      add(a, b);
+      addPriority(p1, p2);
+      skip(3);
+
+      mailbox.remove();
+
+      assertNext([p1, p2, a, undefined]);
+    });
+
     it("keeps the place of the next priority message", () => {
       for (const [count, rest] of [
         [0, [p2, p3, a, b]],
@@ -214,12 +263,13 @@ describe("Mailbox", () => {
   });
 
   it("reset() moves the cursor back to the first message", () => {
-    add(a, b, c);
-    skip(2);
+    add(a, b);
+    addPriority(p1, p2);
+    skip(3);
 
     mailbox.reset();
 
-    assert.strictEqual(mailbox.peek(), a);
+    assertNext([p1, p2, a, b, undefined]);
   });
 
   describe("take()", () => {
@@ -263,6 +313,39 @@ describe("Mailbox", () => {
 
         assert.strictEqual(mailbox.peek(), expected);
       }
+    });
+
+    it("leaves the cursor where it is among messages of both kinds", () => {
+      for (const [count, taken, expected] of [
+        [1, p1, [p2, a, b]],
+        [1, p2, [a, b]],
+        [1, a, [p2, b]],
+        [2, p2, [a, b]],
+        [3, p1, [b]],
+        [3, p2, [b]],
+        [3, a, [b]],
+        [3, b, []],
+      ]) {
+        mailbox = new Mailbox();
+        addPriority(p1, p2);
+        add(a, b);
+        skip(count);
+
+        assert.isTrue(take(taken));
+
+        assertNext([...expected, undefined]);
+      }
+    });
+
+    it("of the last priority message leaves the place of the next one", () => {
+      addPriority(p1);
+      add(a, b);
+      skip(2);
+
+      take(p1);
+      addPriority(p2);
+
+      assertNext([p2, b, undefined]);
     });
 
     it("leaves the cursor at the end when it takes out the last message", () => {

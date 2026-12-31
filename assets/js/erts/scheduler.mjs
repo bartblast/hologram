@@ -221,11 +221,10 @@ import Utils from "../utils.mjs";
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
-// looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
-// the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
-// messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
-// that resets the cursor too), so the next receive starts at the first message. Only an error raised by
-// the fun of prim_eval:'receive'/2 leaves the cursor where it was, as on the BEAM.
+// looks only at the new messages, a priority one included, although that one goes in before the
+// ordinary ones (see erts/mailbox.mjs). Every receive ends with removeMessage() or resetReceive() (or
+// an error that resets the cursor too), so the next receive starts at the first message. Only an error
+// raised by the fun of prim_eval:'receive'/2 leaves the cursor where it was.
 // takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
@@ -1712,8 +1711,9 @@ export default class Scheduler {
 
     const next = () => Scheduler.apply(module, name, argsList);
 
-    // Every receive ends with the cursor at the first message, so this finds any message there is.
-    return Scheduler.peekMessage() === undefined
+    // Any message counts, also one before the receive cursor, which can be past the first message (see
+    // the header).
+    return Scheduler.current().mailbox.length === 0
       ? Scheduler.waitForMessage(next)
       : next();
   }
@@ -1939,8 +1939,8 @@ export default class Scheduler {
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
-  // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
-  // Ends the receive, so its timeout is dropped.
+  // moves the cursor back to the first message (remove_message). Takes nothing out when the cursor is
+  // past the last message. Ends the receive, so its timeout is dropped.
   static removeMessage() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
@@ -2261,9 +2261,8 @@ export default class Scheduler {
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on, unless a priority one moves
-  // the cursor back (see the header). Raises in the root process and in a call from JS, which can't
-  // wait, and ends the receive then.
+  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
+  // and in a call from JS, which can't wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout
