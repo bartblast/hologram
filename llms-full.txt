@@ -2742,6 +2742,8 @@ The table then lasts until a full page load, also when the user navigates to ano
 
 Give a `receive` in an action an `after`, as above. If the message never comes, an action without an `after` never ends, and later actions of its component wait behind it.
 
+A global name registered in the browser, like `{:global, "counter"}`, belongs to one tab. Actions can't find a process by a name registered on the server or in another tab, and the server can't find one by a name registered in the browser. Each tab can have its own process under the same name. A full page load clears the names, but navigating to another page of the app doesn't.
+
 #### Writing Data
 
 If your app uses Hologram's data layer, an action can create, update and delete entities itself, with no command:
