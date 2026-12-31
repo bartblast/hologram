@@ -1016,7 +1016,22 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
     {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}},
-    {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}}
+    {{:zlib, :_inflate, 2}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :_inflate_blocks, 5}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_crc32, 2}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_decompress, 4}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :uncompress, 1}, {:erlang, :iolist_to_iovec, 1}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_adler32, 2}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_decompress, 4}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :unzip, 1}, {:erlang, :iolist_to_iovec, 1}},
+    {{:zlib, :unzip, 1}, {:zlib, :_decompress, 4}},
+    {{:zlib, :unzip, 1}, {:zlib, :_inflate_blocks, 5}}
   ]
 
   # The private port that explains why a call of a function of :io that takes a format failed. The
