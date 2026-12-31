@@ -169,9 +169,10 @@ defmodule Hologram.Compiler.OtpChildren do
   in a call or as a start function listed here (see
   `Hologram.Compiler.OtpBehaviours.callback_module_functions/0`), when it takes as many args as the code
   shows. It's listed as its server vertex (see `Hologram.Compiler.CallGraph.server_vertex/1`) when it's an
-  Elixir module, and as its OTP vertex when it's an Erlang one. When none takes as many as a start function is written with, like in
-  `{:gen_server, :start_link, [:my_server]}`, the server is taken from the written args of the one with
-  the fewest args that has an atom in the server's place, since a supervisor can add the rest after them.
+  Elixir module, and as its OTP vertex when it's an Erlang one. When none takes as many as a start
+  function is written with, like in `{:gen_server, :start_link, [:my_server]}`, the server is taken from
+  the written args of the one with the fewest args that has an atom in the server's place, since a
+  supervisor can add the rest after them.
 
   The module that a special process gives `:sys.handle_system_msg/6,7` is listed as the same vertices.
 
