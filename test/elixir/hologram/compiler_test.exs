@@ -5523,8 +5523,15 @@ defmodule Hologram.CompilerTest do
       mfas = [{Module22, :my_fun, 0}]
       opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
 
-      shared = build_chunk_js(mfas, ir_plt, @mfa_sets, [{:shared_page_code?, true} | opts])
-      not_shared = build_chunk_js(mfas, ir_plt, @mfa_sets, opts)
+      shared =
+        mfas
+        |> build_chunk_js(ir_plt, @mfa_sets, [{:shared_page_code?, true} | opts])
+        |> normalize_newlines()
+
+      not_shared =
+        mfas
+        |> build_chunk_js(ir_plt, @mfa_sets, opts)
+        |> normalize_newlines()
 
       assert shared =~
                ~r/pendingScripts\.push\(\{\n  digest: .+,\n  isSharedPageCode: true,\n  define: /
