@@ -778,6 +778,51 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
 
         assert_waits_like_beam(source, calls, [first, changed, dropped], tmp_dir)
       end
+
+      test "records that another module creates of a module whose new version changed, dropped or stopped exporting them",
+           %{tmp_dir: tmp_dir} do
+        source = """
+        -module(code_loading_test_external_records).
+        -export([runs/2]).
+
+        load(Binary) -> {module, _} = erlang:load_module(code_loading_test_new, Binary).
+
+        create() ->
+          try #code_loading_test_new:point{}
+          catch Class:Reason -> {Class, Reason}
+          end.
+
+        x(Point) -> Point#code_loading_test_new:point.x.
+
+        runs(Binary1, Binary2) ->
+          code:purge(code_loading_test_new),
+          code:delete(code_loading_test_new),
+          code:purge(code_loading_test_new),
+          load(Binary1),
+          Former = create(),
+          load(Binary2),
+          New = create(),
+          code:purge(code_loading_test_new),
+          {Former, x(Former), New, is_record(New) andalso x(New), Former =:= New}.
+        """
+
+        version_with = fn attributes ->
+          compile_erlang("""
+          -module(code_loading_test_new).
+          -compile(nowarn_unused_record).
+          #{attributes}
+          """)
+        end
+
+        first = version_with.("-export_record([point]).\n-record #point{x = 1, y = 2}.")
+        changed = version_with.("-export_record([point]).\n-record #point{x = 3}.")
+        dropped = version_with.("")
+        private = version_with.("-record #point{x = 1, y = 2}.")
+
+        calls = for new <- [first, changed, dropped, private], do: {:runs, [first, new]}
+
+        assert_loads_like_beam(source, calls, [first, changed, dropped, private], tmp_dir)
+      end
     end
 
     test "raises an error that names the issue in an app, which can't compile BEAM files yet", %{
