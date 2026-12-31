@@ -10475,7 +10475,7 @@ The browser can't load a new module or a new version of one yet, because it can'
 
 A module that came with the page can't be deleted. `:code.delete/1` returns `true`, but the module's functions keep working.
 
-There are no files to look modules up in, so `:code.priv_dir/1` and `:code.lib_dir/1` return `{:error, :bad_name}`, and `:code.which/1` returns an empty charlist for the modules of your app that the browser has, and `:non_existing` for the others. Read files from `priv` on the server.
+There are no files to look modules up in, so `:code.priv_dir/1` and `:code.lib_dir/1` return `{:error, :bad_name}`, and `:code.which/1` returns `:preloaded` for the modules built into Erlang's runtime, like `:erlang`, an empty charlist for the other modules that the browser has, and `:non_existing` for the ones it doesn't have. Read files from `priv` on the server.
 
 #### Evaluating Code
 
