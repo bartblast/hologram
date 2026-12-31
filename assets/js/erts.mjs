@@ -75,8 +75,9 @@ export default class ERTS {
 
   // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
   // start of its own page or worker. It starts at 0 in a page, and in a worker at how far the worker is
-  // behind the page, so that both give the same monotonic time. It goes up when a message comes from a
-  // thread whose time is ahead (see erts/threads.mjs), and never down.
+  // behind the page, so that both give the same monotonic time. A worker works it out again before it
+  // gets its ports. From then on, and always in a page, it goes up when a message comes from a thread
+  // whose time is ahead (see erts/threads.mjs), and never down.
   static clockOffset = 0;
 
   // Gives the field names of the entity type with the given name, or null for any other type. Set by

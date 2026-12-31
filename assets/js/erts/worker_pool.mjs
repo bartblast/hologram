@@ -195,8 +195,7 @@ export default class WorkerPool {
       assetManifest:
         AssetPathRegistry.manifest ?? globalThis.Hologram.assetManifest,
       clientCreation: NodeTable.clientCreation,
-      // When the page's monotonic time was 0. Not performance.timeOrigin, see WorkerRuntime.
-      clockOrigin: Date.now() - performance.now() - ERTS.clockOffset,
+      clockOrigin: $.#clockOrigin(),
       localTermHashSeed: ERTS.localTermHashSeed,
       maxSize: $.maxSize,
       scripts: $.scripts,
@@ -243,6 +242,16 @@ export default class WorkerPool {
     $.#takeHeldPorts(slot).forEach(([peerSlot, port]) =>
       Threads.connect(slot, peerSlot, port),
     );
+  }
+
+  // When the page's monotonic time was 0, by the OS clock of now. Not performance.timeOrigin, see
+  // WorkerRuntime.
+  static #clockOrigin() {
+    // Read first, so that a pause between the two clocks leaves the worker behind and not ahead. The other
+    // threads would move their monotonic time up to that of a worker that's ahead.
+    const now = performance.now();
+
+    return Date.now() - now - ERTS.clockOffset;
   }
 
   // Returns null when the worker can't be created, for example because Trusted Types refused the URL.
@@ -327,7 +336,12 @@ export default class WorkerPool {
     const ports = $.#takeHeldPorts(slot);
 
     $.workers.get(slot).postMessage(
-      {type: "connect", ports: ports},
+      {
+        type: "connect",
+        clockOrigin: $.#clockOrigin(),
+        ports: ports,
+        times: Threads.times(),
+      },
       ports.map(([_peerSlot, port]) => port),
     );
   }

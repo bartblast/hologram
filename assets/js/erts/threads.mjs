@@ -19,10 +19,11 @@ const CONFIRM_INTERVAL = 256;
 //   here too: a "spawn" starts a process on the slot it's sent to, an "entry" is a change to the state the
 //   threads share, see makeEntry(), and a "confirm" has no handler and only brings what the page knows.
 // - clock: the sender's clock, see tick().
-// - knows: how many entries and spawns the sender has seen, as {entries, spawns}. The entries are
-//   [origin, count] pairs, with the own slot of the thread that made them, and the spawns are
-//   [pair, count] ones, with ProcessNumber.slotPair() of the spawner and the home. Only the counts that
-//   changed since the last envelope on the channel are there.
+// - knows: how many entries and spawns the sender had seen when it made the body, as {entries, spawns}.
+//   The entries are [origin, count] pairs, with the own slot of the thread that made them, and the spawns
+//   are [pair, count] ones, with ProcessNumber.slotPair() of the spawner and the home. Only the counts
+//   that changed since the last envelope on the channel are there, or all of them with an entry that a
+//   worker kept for a slot that starts later, see postEntry().
 // - lastNow: the highest value of :erlang.now/0 that the sender has used or got, in microseconds. Left out
 //   when there is none.
 // - now: the sender's monotonic time in milliseconds.
@@ -30,8 +31,9 @@ const CONFIRM_INTERVAL = 256;
 // A port keeps the order of two threads' messages, and knows keeps the order across three. An envelope
 // waits until every entry its sender had seen, and every spawn to the receiving slot, has arrived. So a
 // process that gets a message sees all the changes its sender saw, and a message can't overtake the spawn
-// of its target. The envelopes after it on the channel wait as well, and the other channels go on. What an
-// envelope waits for was always sent before it, so channels can't wait for each other in a circle.
+// of its target. The envelopes after it on the channel wait as well, and the other channels go on. The
+// bodies on a channel are in the order they were made, and an envelope waits only for what was made before
+// its body, so channels can't wait for each other in a circle.
 export default class Threads {
   // How many slots there can be, the page's included.
   static SLOT_COUNT = 256;
@@ -70,8 +72,8 @@ export default class Threads {
   // How many entries of each thread this one has seen, its own included, by the thread's own slot.
   static #entryCounts = new Map();
 
-  // The entries of a worker that the page hasn't confirmed yet, oldest first. The page's snapshot for a
-  // new worker may not have them.
+  // The entries of a worker that the page hasn't confirmed yet, oldest first, each as {entry, knows}, with
+  // what the worker knew when it made the entry. The page's snapshot for a new worker may not have them.
   static #keptEntries = [];
 
   // The slot whose envelope is being handled, or null.
@@ -89,6 +91,17 @@ export default class Threads {
     return number < ProcessNumber.FIRST_SPAWNED
       ? ($.#receivingSlot ?? $.ownSlot)
       : ProcessNumber.homeSlot(number);
+  }
+
+  // Moves this thread's times up to the ones that times() gave in another thread, and never down. So
+  // neither goes back from a message's sender to its receiver.
+  static catchUp({lastNow = 0n, now}) {
+    // The time is read once, since the offset could go down if it moved on between two reads.
+    ERTS.clockOffset += Math.max(now - $.#monotonicTime(), 0);
+
+    if (lastNow > ERTS.lastNowMicroseconds) {
+      ERTS.lastNowMicroseconds = lastNow;
+    }
   }
 
   // Starts to use the port as the given slot's end of its channel with the peer slot. What was sent to the
@@ -150,7 +163,16 @@ export default class Threads {
     const entry = $.makeEntry(fields);
 
     if ($.ownSlot !== 0) {
-      $.#keptEntries.push(entry);
+      $.#keptEntries.push({
+        entry: entry,
+        knows: {
+          // The entry's number tells the own count.
+          entries: [...$.#entryCounts].filter(
+            ([origin]) => origin !== $.ownSlot,
+          ),
+          spawns: [...$.#spawnCounts],
+        },
+      });
     }
 
     [0, ...$.slotStates.keys(), ...$.#earlySlots]
@@ -176,11 +198,13 @@ export default class Threads {
   }
 
   // Takes over what snapshot() gave in the page, in a worker that has just started. So the worker waits
-  // only for the entries made after the snapshot.
-  static restore({clock, entryCounts, slotStates}) {
+  // only for the entries made after the snapshot, and tells the others of the spawns behind the PIDs that
+  // the shared state has.
+  static restore({clock, entryCounts, slotStates, spawnCounts}) {
     $.clock = clock;
     $.#entryCounts = entryCounts;
     $.slotStates = slotStates;
+    $.#spawnCounts = spawnCounts;
   }
 
   // Notes the state that the page has given to the slot. A worker that hears of a new slot this way posts
@@ -204,6 +228,7 @@ export default class Threads {
       clock: $.clock,
       entryCounts: new Map($.#entryCounts),
       slotStates: new Map($.slotStates),
+      spawnCounts: new Map($.#spawnCounts),
     };
   }
 
@@ -215,6 +240,16 @@ export default class Threads {
     $.clock = Math.max($.clock + 1, Math.floor($.#monotonicTime() * 1_000));
 
     return $.clock;
+  }
+
+  // This thread's times for the catchUp() of another one, as the lastNow and now of an envelope.
+  static times() {
+    return {
+      ...(ERTS.lastNowMicroseconds > 0n && {
+        lastNow: ERTS.lastNowMicroseconds,
+      }),
+      now: $.#monotonicTime(),
+    };
   }
 
   // Returns the next value for :erlang.unique_integer/0, a BigInt. No other thread can make the same one,
@@ -245,9 +280,20 @@ export default class Threads {
 
     for (const [origin, count] of seenEntries) {
       if (origin === $.ownSlot) {
-        $.#keptEntries = $.#keptEntries.filter(({number}) => number > count);
+        $.#keptEntries = $.#keptEntries.filter(
+          ({entry}) => entry.number > count,
+        );
       }
     }
+  }
+
+  static #envelope(body, knows) {
+    return {
+      body: body,
+      clock: $.clock,
+      knows: knows,
+      ...$.times(),
+    };
   }
 
   // Whether this thread posts its entries to the slot. An adopted slot shares the page's state.
@@ -259,16 +305,9 @@ export default class Threads {
     );
   }
 
-  static #handle(channel, {body, clock, knows, lastNow = 0n, now}) {
+  static #handle(channel, {body, clock, knows, lastNow, now}) {
     $.clock = Math.max($.clock, clock);
-
-    // The monotonic time must not go back from a message's sender to its receiver. The time is read once,
-    // since the offset could go down if it moved on between two reads.
-    ERTS.clockOffset += Math.max(now - $.#monotonicTime(), 0);
-
-    if (lastNow > ERTS.lastNowMicroseconds) {
-      ERTS.lastNowMicroseconds = lastNow;
-    }
+    $.catchUp({lastNow: lastNow, now: now});
 
     knows.spawns.forEach(([pair, count]) => $.#setSpawnCount(pair, count));
 
@@ -353,8 +392,16 @@ export default class Threads {
   }
 
   // Without calling beforePost, whose entries would come before the kept ones.
+  //
+  // Each entry goes with what this worker knew when it made it. With what it knows now, the kept entries of
+  // two workers that have seen each other's would wait for each other. The changed counts of the channel
+  // stay, so the next envelope brings the current ones.
   static #postKeptEntries(slot) {
-    $.#keptEntries.forEach((entry) => $.#send(slot, entry));
+    const pair = ProcessNumber.slotPair(slot, $.actingSlot);
+
+    $.#keptEntries.forEach(({entry, knows}) =>
+      $.#channels.get(pair).port.postMessage($.#envelope(entry, knows)),
+    );
   }
 
   static #send(peerSlot, body) {
@@ -367,23 +414,17 @@ export default class Threads {
     // entries can go over the channel of another slot of this thread.
     const skippedOrigin = body.type === "entry" ? body.origin : null;
 
-    channel.port.postMessage({
-      body: body,
-      clock: $.clock,
-      knows: {
-        entries: [...changedEntries]
-          .filter((origin) => origin !== skippedOrigin)
-          .map((origin) => [origin, $.#entryCounts.get(origin)]),
-        spawns: [...changedSpawns].map((pair) => [
-          pair,
-          $.#spawnCounts.get(pair),
-        ]),
-      },
-      ...(ERTS.lastNowMicroseconds > 0n && {
-        lastNow: ERTS.lastNowMicroseconds,
-      }),
-      now: $.#monotonicTime(),
-    });
+    const knows = {
+      entries: [...changedEntries]
+        .filter((origin) => origin !== skippedOrigin)
+        .map((origin) => [origin, $.#entryCounts.get(origin)]),
+      spawns: [...changedSpawns].map((pair) => [
+        pair,
+        $.#spawnCounts.get(pair),
+      ]),
+    };
+
+    channel.port.postMessage($.#envelope(body, knows));
 
     const isSkippedLeft =
       changedEntries.has(skippedOrigin) &&

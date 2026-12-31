@@ -669,6 +669,91 @@ describe("Threads", () => {
       assert.deepStrictEqual(entryNames(envelopes), ["a", "b", "c", "d"]);
     });
 
+    it("gives a slot each kept entry with what the worker knew when it made it, and then what it knows now", async () => {
+      const [, peer2, peer3] = becomeWorker();
+      Threads.setSlotState(2, "ready");
+
+      await peer2.send(entry(2, 1), {spawns: [[pair(2, 0), 1]]});
+      Threads.postEntry({name: "a"});
+      await peer2.send(entry(2, 2), {spawns: [[pair(2, 0), 2]]});
+      Threads.postEntry({name: "b"});
+      await peer2.send(entry(2, 3), {spawns: [[pair(2, 0), 3]]});
+
+      Threads.setSlotState(3, "starting");
+      Threads.post(3, message("c"));
+
+      const envelopes = await peer3.receive(3);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body, knows}) => [body.name, knows]),
+        [
+          ["a", {entries: [[2, 1]], spawns: [[pair(2, 0), 1]]}],
+          ["b", {entries: [[2, 2]], spawns: [[pair(2, 0), 2]]}],
+          [
+            "c",
+            {
+              entries: [
+                [2, 3],
+                [1, 2],
+              ],
+              spawns: [[pair(2, 0), 3]],
+            },
+          ],
+        ],
+      );
+    });
+
+    [
+      {
+        how: "hear of from the page",
+        reachSlot3: () => Threads.setSlotState(3, "starting"),
+      },
+      {how: "post to before they hear of it", reachSlot3: () => {}},
+    ].forEach(({how, reachSlot3}) => {
+      it(`doesn't block a new slot with the kept entries of two workers that have seen each other's, in a slot they ${how}`, async () => {
+        const becomeSlot = (slot, peerSlots) => {
+          Threads.reset();
+          Threads.ownSlot = slot;
+          Threads.slotStates = new Map([
+            [1, "ready"],
+            [2, "ready"],
+          ]);
+
+          return peerSlots.map((peerSlot) => connectPeer(peerSlot, slot));
+        };
+
+        // Plays worker 1, which makes its entry before it gets the one of worker 2.
+        const [, worker2, slot3Of1] = becomeSlot(1, [0, 2, 3]);
+        Threads.postEntry({name: "a"});
+        await worker2.send(entry(2, 1, "b"), {entries: [[1, 1]]});
+        reachSlot3();
+        Threads.post(3, message("c"));
+        const envelopes1 = await slot3Of1.receive(2);
+
+        // Plays worker 2, which makes its entry after it got the one of worker 1.
+        const [, worker1, slot3Of2] = becomeSlot(2, [0, 1, 3]);
+        await worker1.send(entry(1, 1, "a"));
+        Threads.postEntry({name: "b"});
+        reachSlot3();
+        Threads.post(3, message("d"));
+        const envelopes2 = await slot3Of2.receive(2);
+
+        // Plays the new slot, whose snapshot has neither entry.
+        const [sender1, sender2] = becomeSlot(3, [1, 2]);
+        handled = [];
+
+        for (const {body, knows} of envelopes1) {
+          await sender1.send(body, knows);
+        }
+
+        for (const {body, knows} of envelopes2) {
+          await sender2.send(body, knows);
+        }
+
+        assert.deepStrictEqual(handledNames(), ["a", "b", "c", "d"]);
+      });
+    });
+
     it("gives nothing to a slot that the page adopts", async () => {
       const [peer0, peer2] = becomeWorker();
       Threads.postEntry({name: "a"});
@@ -1031,6 +1116,23 @@ describe("Threads", () => {
       await peer0.send(entry(0, 3, "d"));
       assert.deepStrictEqual(handledNames(), ["a", "d", "b"]);
     });
+
+    it("makes a new thread tell the others of the spawns before the snapshot", async () => {
+      const pagePeer = connectPeer(1);
+      await pagePeer.send(message("a"), {spawns: [[pair(1, 2), 1]]});
+      const snapshot = Threads.snapshot();
+
+      // Plays the new thread.
+      Threads.reset();
+      Threads.ownSlot = 3;
+      Threads.restore(snapshot);
+
+      const peer = connectPeer(2, 3);
+      Threads.post(2, message("b"));
+      const [envelope] = await peer.receive(1);
+
+      assert.deepStrictEqual(envelope.knows.spawns, [[pair(1, 2), 1]]);
+    });
   });
 
   describe("snapshot()", () => {
@@ -1044,6 +1146,7 @@ describe("Threads", () => {
         clock: 0,
         entryCounts: new Map(),
         slotStates: new Map(),
+        spawnCounts: new Map(),
       });
     });
   });

@@ -53,6 +53,7 @@ describe("WorkerRuntime", () => {
       [
         "clockOffset",
         "keptTimeOffset",
+        "lastNowMicroseconds",
         "localTermHashSeed",
         "scheduler",
         "threads",
@@ -114,12 +115,24 @@ describe("WorkerRuntime", () => {
       clock: 7,
       entryCounts: new Map([[0, 3]]),
       slotStates: new Map([[1, "ready"]]),
+      spawnCounts: new Map(),
     },
     timeOffset: 789n,
     ...fields,
   });
 
   const start = (fields = {}) => send(startMessage(fields));
+
+  const connect = (
+    ports,
+    {clockOrigin = Date.now() - performance.now(), times = {now: 0}} = {},
+  ) =>
+    send({
+      type: "connect",
+      clockOrigin: clockOrigin,
+      ports: ports,
+      times: times,
+    });
 
   beforeEach(() => {
     const saved = SAVED.flatMap(([owner, names]) =>
@@ -969,7 +982,7 @@ describe("WorkerRuntime", () => {
       });
 
       start();
-      send({type: "connect", ports: [[0, port1]]});
+      connect([[0, port1]]);
 
       while (!Threads.slotStates.has(3)) {
         await waitForEventLoop();
@@ -982,6 +995,65 @@ describe("WorkerRuntime", () => {
       Threads.post(0, {type: "start", slot: 1});
 
       assert.deepStrictEqual((await received).body, {type: "start", slot: 1});
+    });
+
+    it("puts right a clock offset that a change of the OS clock made wrong while the worker loaded", async () => {
+      const {port1, port2} = new MessageChannel();
+      const received = new Promise((resolve) => {
+        port2.onmessage = ({data}) => resolve(data);
+      });
+
+      const dateNow = sinon.stub(Date, "now");
+      sinon.stub(performance, "now").returns(200);
+
+      // The page posted start at 50 s, and the OS clock moved an hour ahead before the worker read it.
+      dateNow.returns(50_000 + 3_600_000);
+      start({clockOrigin: 40_000});
+      assert.equal(ERTS.clockOffset, 3_609_800);
+
+      // What the page works out after the change.
+      connect([[0, port1]], {clockOrigin: 40_000 + 3_600_000});
+      assert.equal(ERTS.clockOffset, 9_800);
+
+      Threads.post(0, {type: "start", slot: 1});
+      assert.equal((await received).now, 10_000);
+
+      port2.close();
+    });
+
+    it("leaves the worker behind, not ahead, after a pause between reading the clocks", () => {
+      // Each reading takes 10 ms.
+      let elapsed = 0;
+      sinon.stub(Date, "now").callsFake(() => 50_000 + (elapsed += 10));
+      sinon.stub(performance, "now").callsFake(() => 200 + (elapsed += 10));
+
+      start({clockOrigin: 40_000});
+      assert.equal(ERTS.clockOffset, 9_790);
+
+      connect([], {clockOrigin: 40_000});
+      assert.equal(ERTS.clockOffset, 9_790);
+    });
+
+    it("moves the worker's times up to the page's, and never down", () => {
+      sinon.stub(Date, "now").returns(50_000);
+      sinon.stub(performance, "now").returns(200);
+      ERTS.lastNowMicroseconds = 0n;
+
+      // By the clock origin alone, the monotonic time would be 10 s.
+      start({clockOrigin: 40_000});
+
+      connect([], {
+        clockOrigin: 40_000,
+        times: {lastNow: 500n, now: 10_000.5},
+      });
+
+      assert.equal(performance.now() + ERTS.clockOffset, 10_000.5);
+      assert.equal(ERTS.lastNowMicroseconds, 500n);
+
+      connect([], {clockOrigin: 40_000, times: {lastNow: 499n, now: 9_999}});
+
+      assert.equal(performance.now() + ERTS.clockOffset, 10_000);
+      assert.equal(ERTS.lastNowMicroseconds, 500n);
     });
 
     it("starts to share the worker's own changes, but not its code's atoms", async () => {
@@ -998,10 +1070,11 @@ describe("WorkerRuntime", () => {
           clock: 0,
           entryCounts: new Map(),
           slotStates: new Map(),
+          spawnCounts: new Map(),
         },
       });
 
-      send({type: "connect", ports: [[0, port1]]});
+      connect([[0, port1]]);
       OsEnv.put("NAME", "a");
 
       while (received.length === 0) {

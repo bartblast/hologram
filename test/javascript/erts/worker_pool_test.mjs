@@ -56,6 +56,7 @@ describe("WorkerPool", () => {
       [
         "clockOffset",
         "keptTimeOffset",
+        "lastNowMicroseconds",
         "localTermHashSeed",
         "scheduler",
         "threads",
@@ -742,6 +743,7 @@ describe("WorkerPool", () => {
             clock: 0,
             entryCounts: new Map([[0, 2]]),
             slotStates: new Map(),
+            spawnCounts: new Map(),
           },
           timeOffset: ERTS.keptTimeOffset,
         },
@@ -756,6 +758,55 @@ describe("WorkerPool", () => {
       WorkerPool.startWorker();
 
       assert.equal(created[0].posted[0].clockOrigin, 49_770);
+    });
+
+    it("sends a new clock origin with the ports once the worker is ready", () => {
+      const dateNow = sinon.stub(Date, "now").returns(50_000);
+      const now = sinon.stub(performance, "now").returns(200);
+
+      WorkerPool.startWorker();
+
+      // The OS clock moved an hour ahead while the worker loaded, and the page's monotonic time went up.
+      dateNow.returns(50_100 + 3_600_000);
+      now.returns(300);
+      ERTS.clockOffset = 30;
+      created[0].getReady();
+
+      const [start, connect] = created[0].posted;
+
+      assert.equal(start.clockOrigin, 49_800);
+      assert.equal(connect.type, "connect");
+      assert.equal(connect.clockOrigin, 49_770 + 3_600_000);
+    });
+
+    it("sends the page's times with the ports", () => {
+      const now = sinon.stub(performance, "now").returns(200);
+      WorkerPool.startWorker();
+
+      now.returns(300);
+      ERTS.clockOffset = 30.5;
+      ERTS.lastNowMicroseconds = 500n;
+      created[0].getReady();
+
+      assert.deepStrictEqual(created[0].posted[1].times, {
+        lastNow: 500n,
+        now: 330.5,
+      });
+    });
+
+    it("sends a clock origin that leaves the worker behind, not ahead, after a pause between reading the clocks", () => {
+      // Each reading takes 10 ms.
+      let elapsed = 0;
+      sinon.stub(Date, "now").callsFake(() => 50_000 + (elapsed += 10));
+      sinon.stub(performance, "now").callsFake(() => 200 + (elapsed += 10));
+
+      WorkerPool.startWorker();
+      created[0].getReady();
+
+      assert.deepStrictEqual(
+        created[0].posted.map(({clockOrigin}) => clockOrigin),
+        [49_810, 49_810],
+      );
     });
 
     it("sends an up-to-date time offset", () => {

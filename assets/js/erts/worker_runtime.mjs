@@ -22,7 +22,8 @@ import Utils from "../utils.mjs";
 // messages to it, plain objects with a type:
 //
 //   * start - the worker's slot, the page's values, and the scripts it has loaded so far
-//   * connect - the worker's ports, each with its peer slot, once the worker is ready
+//   * connect - the worker's ports, each with its peer slot, and the page's clock again, with its times
+//     (see Threads.times()), once the worker is ready
 //
 // Everything else comes over the channels (see Threads), in envelopes with these bodies:
 //
@@ -67,6 +68,15 @@ export default class WorkerRuntime {
 
     switch (message.type) {
       case "connect":
+        // Again, since the OS clock can have changed, or the computer slept, while the worker loaded. The
+        // worker is idle now, so there's hardly any time for that between the page's reading and this one.
+        // Before the ports, as the other threads move their monotonic time up to the worker's.
+        $.#setClockOffset(message.clockOrigin);
+
+        // The shared state can have times that the page has read, and another worker's envelope, which can
+        // come before the page's first one, can be behind them.
+        Threads.catchUp(message.times);
+
         message.ports.forEach(([peerSlot, port]) =>
           Threads.connect(Threads.ownSlot, peerSlot, port),
         );
@@ -275,11 +285,7 @@ export default class WorkerRuntime {
     ERTS.localTermHashSeed = localTermHashSeed;
     ERTS.keptTimeOffset = timeOffset;
 
-    // The page works out its clockOrigin the same way when it posts the message. The difference between
-    // the two performance.timeOrigin values would be wrong for a worker started after a sleep or a
-    // change of the OS clock: browsers set timeOrigin from the OS clock once, when the page or worker
-    // starts.
-    ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
+    $.#setClockOffset(clockOrigin);
 
     globalThis.Hologram.assetManifest = assetManifest;
 
@@ -299,6 +305,17 @@ export default class WorkerRuntime {
 
     AssetPathRegistry.populate(assetManifest);
     SharedState.restore(sharedState);
+  }
+
+  // Puts the worker's monotonic time in step with the page's. The page works out its clockOrigin the same
+  // way when it posts the message. The difference between the two performance.timeOrigin values would be
+  // wrong for a worker started after a sleep or a change of the OS clock: browsers set timeOrigin from the
+  // OS clock once, when the page or worker starts.
+  //
+  // Date.now() is read first, so that a pause between the two clocks leaves the worker behind and not
+  // ahead, as in WorkerPool.
+  static #setClockOffset(clockOrigin) {
+    ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
   }
 
   static #start(message) {
