@@ -376,6 +376,9 @@ export default class FileSystem {
       }
 
       if (name === "..") {
+        // The parent of a directory that is gone can't be reached through it.
+        await handles.at(-1)?.checkFolder?.();
+
         // The parent of "/" is "/".
         handles.pop();
         names.pop();

@@ -693,6 +693,22 @@ describe("FileSystem", () => {
 
         assert.equal(ERTS.workingDirectory, workingDirectory);
       });
+
+      it(`the parent of a folder that was deleted after the drop, with ${errorName}`, async () => {
+        DroppedFileRegistry.put("id_2", unreadableFolder(errorName));
+
+        const path = `${DROPS}/id_2/photos/..`;
+        const {workingDirectory} = ERTS;
+
+        assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
+
+        assert.deepStrictEqual(
+          await FileSystem.setWorkingDirectory(path),
+          error("enoent"),
+        );
+
+        assert.equal(ERTS.workingDirectory, workingDirectory);
+      });
     }
 
     it("a folder that is there but can't be read", async () => {
