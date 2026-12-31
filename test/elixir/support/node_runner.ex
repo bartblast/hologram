@@ -6,8 +6,8 @@ defmodule Hologram.Test.NodeRunner do
   @doc """
   Runs node with the given args, the script's path first, in the given dir, and returns its output,
   stderr included, and its exit status. Past the timeout, in milliseconds, it kills node, which a
-  script that never ends would otherwise hang the test with, and raises. The message names the work
-  with the given text, like "running MyModule".
+  script that never ends would otherwise hang the test with, and raises. The message names the OS
+  process it killed, and the work with the given text, like "running MyModule".
   """
   @spec run([String.t()], Path.t(), String.t(), pos_integer) :: {String.t(), non_neg_integer}
   def run(args, dir, work, timeout) do
@@ -28,9 +28,10 @@ defmodule Hologram.Test.NodeRunner do
         {output, status}
 
       {:timeout, output} ->
-        kill_port_process(port)
+        os_pid = kill_port_process(port)
+        os_process_info = if os_pid, do: " (OS process #{os_pid})", else: ""
 
-        raise "node didn't finish #{work} in #{timeout} ms, so it was " <>
+        raise "node#{os_process_info} didn't finish #{work} in #{timeout} ms, so it was " <>
                 "killed. Output so far:\n#{output}"
     end
   end
@@ -65,9 +66,15 @@ defmodule Hologram.Test.NodeRunner do
   end
 
   # Closing the port doesn't stop node, so its OS process is killed, and the port closes once it
-  # exits.
+  # exits. Returns the OS pid, or nil when node already exited by itself.
   defp kill_port_process(port) do
-    with {:os_pid, os_pid} <- Port.info(port, :os_pid) do
+    os_pid =
+      case Port.info(port, :os_pid) do
+        {:os_pid, os_pid} -> os_pid
+        nil -> nil
+      end
+
+    if os_pid do
       case :os.type() do
         {:win32, _name} -> System.cmd("taskkill", ["/F", "/PID", "#{os_pid}"])
         _unix -> System.cmd("kill", ["-KILL", "#{os_pid}"])
@@ -75,6 +82,8 @@ defmodule Hologram.Test.NodeRunner do
     end
 
     await_port_exit(port)
+
+    os_pid
   end
 
   defp node! do

@@ -1017,7 +1017,7 @@ defmodule Hologram.LiveReloadTest do
       refute LiveReload.replaced_bundle?("chunk-BBBBBBBB.js", 0)
     end
 
-    # A pass that builds no bundle deletes the chunks and pages gone before the registries reload.
+    # The registry lets go of a chunk the app no longer has when the pass that drops it reloads it.
     test "chunk the registry lets go of during the wait" do
       task = Task.async(fn -> LiveReload.replaced_bundle?("chunk-BBBBBBBB.js", 5_000) end)
 

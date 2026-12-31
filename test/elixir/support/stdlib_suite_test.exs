@@ -32,6 +32,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
             :fixture_SUITE,
             :fixture_direct,
             :fixture_indirect,
+            :fixture_named,
             Evaluated,
             FirstByName,
             Helper,
@@ -217,7 +218,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
     end
   end
 
-  describe "compile_otp!/2" do
+  describe "compile_otp!/3" do
     test "gives the cases of all/0 once per group they're in, each place of a group with its own id",
          %{beam_dir: beam_dir} do
       outer = %{id: 1, name: :outer}
@@ -330,22 +331,12 @@ defmodule Hologram.Test.StdlibSuiteTest do
       emulator_dir = Path.join(tmp_dir, "erts/emulator/test")
 
       # The suite's own dir wins, also for a helper that one from the other dir calls.
-      sources = [
+      write_modules!([
         {stdlib_dir, :fixture_SUITE, "fixture_direct:run()"},
         {stdlib_dir, :fixture_indirect, "beside_suite"},
         {emulator_dir, :fixture_direct, "fixture_indirect:run()"},
         {emulator_dir, :fixture_indirect, "in_emulator"}
-      ]
-
-      for {dir, module, body} <- sources do
-        File.mkdir_p!(dir)
-
-        dir
-        |> Path.join("#{module}.erl")
-        |> File.write!(
-          "-module(#{module}).\n-export([all/0, run/0]).\nall() -> [].\nrun() -> #{body}.\n"
-        )
-      end
+      ])
 
       %{modules: [suite_module], helpers: helpers} =
         stdlib_dir
@@ -354,6 +345,76 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       assert helpers == [:fixture_direct, :fixture_indirect]
       assert suite_module.run() == :beside_suite
+    end
+
+    test "compiles the called modules beside the suite or in its data dir, with their helpers", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      write_modules!([
+        {tmp_dir, :fixture_SUITE, "ok"},
+        {tmp_dir, :fixture_named, "beside_suite"},
+        {Path.join(tmp_dir, "fixture_SUITE_data"), :fixture_direct, "fixture_indirect:run()"},
+        {Path.join(tmp_dir, "fixture_SUITE_data"), :fixture_indirect, "in_data_dir"}
+      ])
+
+      called = [:fixture_named, :fixture_direct]
+
+      suite =
+        tmp_dir
+        |> Path.join("fixture_SUITE.erl")
+        |> compile_otp!(beam_dir, called)
+
+      assert %{
+               modules: [:fixture_SUITE],
+               called: ^called,
+               helpers: [:fixture_named, :fixture_direct, :fixture_indirect]
+             } = suite
+
+      assert Enum.map(called, & &1.run()) == [:beside_suite, :in_data_dir]
+    end
+
+    test "leaves out the called modules that have no source there, or are compiled already", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      write_modules!([
+        {tmp_dir, :fixture_SUITE, "fixture_direct:run()"},
+        {tmp_dir, :fixture_direct, "ok"}
+      ])
+
+      called = [:fixture_SUITE, :fixture_direct, :gen_server]
+
+      assert %{modules: [:fixture_SUITE], called: ^called, helpers: [:fixture_direct]} =
+               tmp_dir
+               |> Path.join("fixture_SUITE.erl")
+               |> compile_otp!(beam_dir, called)
+    end
+
+    test "takes a helper from the suite's dir, then its data dir, then the emulator's tests", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      suite_dir = Path.join(tmp_dir, "lib/stdlib/test")
+      data_dir = Path.join(suite_dir, "fixture_SUITE_data")
+      emulator_dir = Path.join(tmp_dir, "erts/emulator/test")
+
+      write_modules!([
+        {suite_dir, :fixture_SUITE, "ok"},
+        {suite_dir, :fixture_named, "beside_suite"},
+        {data_dir, :fixture_named, "in_data_dir"},
+        {data_dir, :fixture_direct, "in_data_dir"},
+        {emulator_dir, :fixture_direct, "in_emulator"},
+        {emulator_dir, :fixture_indirect, "in_emulator"}
+      ])
+
+      called = [:fixture_named, :fixture_direct, :fixture_indirect]
+
+      suite_dir
+      |> Path.join("fixture_SUITE.erl")
+      |> compile_otp!(beam_dir, called)
+
+      assert Enum.map(called, & &1.run()) == [:beside_suite, :in_data_dir, :in_emulator]
     end
 
     test "raises with the compile errors", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
@@ -430,4 +491,17 @@ defmodule Hologram.Test.StdlibSuiteTest do
   end
 
   defp fixture_case(name, groups), do: %{module: :fixture_SUITE, name: name, groups: groups}
+
+  # Writes each module, given with its dir and the body of its run/0, to a file. It has no cases.
+  defp write_modules!(sources) do
+    for {dir, module, body} <- sources do
+      File.mkdir_p!(dir)
+
+      dir
+      |> Path.join("#{module}.erl")
+      |> File.write!(
+        "-module(#{module}).\n-export([all/0, run/0]).\nall() -> [].\nrun() -> #{body}.\n"
+      )
+    end
+  end
 end

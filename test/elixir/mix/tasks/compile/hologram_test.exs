@@ -1669,6 +1669,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
     System.put_env("HOLOGRAM_ENV", env)
   end
 
+  # Keeps the bundle of a chunk of a type the app doesn't have, as a compile that dropped the chunk and
+  # failed before reporting it leaves it, with its files, and returns their paths, the bundle's first.
+  defp put_dropped_chunk(opts) do
+    [bundle_path | _other_paths] = paths = put_stray_chunk_files(opts)
+
+    bundle_info = %{
+      bundle_name: "chunk",
+      digest: "NOSUCH11",
+      entry_name: "nosuch11",
+      js_inputs: %{},
+      static_bundle_path: bundle_path,
+      static_source_map_path: bundle_path <> ".map"
+    }
+
+    chunks = cache_state().chunks
+    bundle_infos = Map.put(chunks.bundle_infos, MapSet.new([NoSuchStruct]), bundle_info)
+    Cache.put_chunks(%{chunks | bundle_infos: bundle_infos})
+
+    paths
+  end
+
   # Makes the first kept pages by name pending, so that a run rebuilds them with no edit, and
   # returns them.
   defp put_pending_kept_pages(count) do
@@ -1685,6 +1706,43 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Cache.put_pending_pages(page_modules)
 
     MapSet.new(page_modules)
+  end
+
+  # Keeps the state of a page the app doesn't have, as a build that had the page would have left it,
+  # with its bundle files, and returns their paths.
+  defp put_removed_page(opts) do
+    bundle_path = Path.join(opts[:static_dir], "page-gone_page-AAAAAAAA.js")
+    source_map_path = bundle_path <> ".map"
+    File.write!(bundle_path, "bundle")
+    File.write!(source_map_path, "map")
+
+    Cache.put_page(
+      :gone_page,
+      %{
+        bundle_info: %{
+          bundle_name: "page",
+          digest: "AAAAAAAA",
+          entry_name: :gone_page,
+          js_inputs: %{},
+          static_bundle_path: bundle_path,
+          static_source_map_path: source_map_path
+        },
+        modules: MapSet.new()
+      },
+      []
+    )
+
+    [bundle_path, source_map_path]
+  end
+
+  # Writes the files of a chunk bundle the app doesn't have, and returns their paths, the bundle's
+  # first.
+  defp put_stray_chunk_files(opts) do
+    bundle_path = Path.join(opts[:static_dir], "chunk-NOSUCH11.js")
+    paths = [bundle_path, Compiler.gzip_path(bundle_path), bundle_path <> ".map"]
+    Enum.each(paths, &File.write!(&1, ""))
+
+    paths
   end
 
   # A :data_model_ready option that fails.
@@ -7481,7 +7539,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {11, compile_state} = load_compile_state_dump(opts)
+      {12, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7504,7 +7562,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {11, compile_state} = load_compile_state_dump(opts)
+      {12, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7723,7 +7781,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 2 + num_chunk_bundles()
 
-      assert {11, _compile_state} = load_compile_state_dump(opts)
+      assert {12, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -7831,7 +7889,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {11, compile_state} = load_compile_state_dump(opts)
+      {12, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8335,34 +8393,129 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "forgets the state and the bundle of a page that no longer exists", %{opts: opts} do
       run(opts)
-
-      digest = "AAAAAAAA"
-      bundle_path = Path.join(opts[:static_dir], "page-gone_page-#{digest}.js")
-      source_map_path = bundle_path <> ".map"
-      File.write!(bundle_path, "bundle")
-      File.write!(source_map_path, "map")
-
-      Cache.put_page(
-        :gone_page,
-        %{
-          bundle_info: %{
-            bundle_name: "page",
-            digest: digest,
-            entry_name: :gone_page,
-            js_inputs: %{},
-            static_bundle_path: bundle_path,
-            static_source_map_path: source_map_path
-          },
-          modules: MapSet.new()
-        },
-        []
-      )
+      paths = put_removed_page(opts)
 
       run(opts)
 
       assert PLT.get(cache_state().pages_plt, :gone_page) == :error
-      refute File.exists?(bundle_path)
-      refute File.exists?(source_map_path)
+      refute Enum.any?(paths, &File.exists?/1)
+    end
+
+    test "reports a page that no longer exists when there is no page to build", %{opts: opts} do
+      run(opts)
+      put_removed_page(opts)
+
+      assert run_recording_built(opts) == [:gone_page]
+    end
+
+    test "reports a page that no longer exists with the first batch, after the page built", %{
+      opts: opts
+    } do
+      run(opts)
+      put_removed_page(opts)
+
+      [page_1, page_2] =
+        2
+        |> put_pending_kept_pages()
+        |> Enum.sort()
+
+      {record_built, recorded_built} = record_calls()
+      next_batch = fn remaining_pages, _links -> [Enum.min(remaining_pages)] end
+
+      run(Keyword.merge(opts, bundles_built: record_built, next_batch: next_batch))
+
+      assert recorded_built.() == [[page_1, :gone_page], [page_2]]
+    end
+
+    test "reports a page that no longer exists when the first answer is to stop", %{opts: opts} do
+      run(opts)
+      put_removed_page(opts)
+      put_pending_kept_pages(1)
+
+      next_batch = fn _remaining_pages, _links -> :stop end
+
+      assert run_recording_built(Keyword.put(opts, :next_batch, next_batch)) == [:gone_page]
+    end
+
+    test "reports a page that no longer exists once, after a compile that failed while bundling",
+         %{opts: opts} do
+      run(opts)
+      put_removed_page(opts)
+
+      # A page to build, so that the compile reaches esbuild.
+      [page_module] =
+        1
+        |> put_pending_kept_pages()
+        |> MapSet.to_list()
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      assert run_recording_built(opts) == [page_module, :gone_page]
+      assert run_recording_built(opts) == []
+    end
+
+    test "reports a page that no longer exists though no compile has built it", %{opts: opts} do
+      run(opts)
+      kept_pages = put_pending_kept_pages(1)
+      [page_module] = MapSet.to_list(kept_pages)
+      Cache.put_pending_pages([page_module, :gone_page])
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      assert run_recording_built(opts) == [page_module, :gone_page]
+      assert cache_state().pending_pages == MapSet.new()
+    end
+
+    test "a new VM reports a page that no longer exists after a compile that failed while bundling",
+         %{opts: opts} do
+      run(opts)
+      kept_pages = put_pending_kept_pages(1)
+      [page_module] = MapSet.to_list(kept_pages)
+      Cache.put_pending_pages([page_module, :gone_page])
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      Cache.reset()
+
+      assert run_recording_built(opts) == [page_module, :gone_page]
+    end
+
+    test "rebuilds a page restored after a compile that failed before reporting its removal", %{
+      opts: opts
+    } do
+      run(opts)
+
+      # A page to build, so that the compile reaches esbuild.
+      kept_pages = put_pending_kept_pages(1)
+      [page_module] = MapSet.to_list(kept_pages)
+
+      beam_path = :code.which(Module7)
+      bytecode = File.read!(beam_path)
+      remove_beam(Module7)
+      fake_recompile()
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+      assert MapSet.member?(cache_state().pending_pages, Module7)
+
+      File.write!(beam_path, bytecode)
+      fake_recompile()
+
+      built_entries = run_recording_built(opts)
+
+      assert page_module in built_entries
+      assert Module7 in built_entries
     end
 
     test "rebundles the runtime when a module it carries was edited", %{opts: opts} do
@@ -8604,30 +8757,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       chunks = cache_state().chunks
 
       # A chunk of a type the app does not have, as a build that had the type would have left it.
-      signature = MapSet.new([NoSuchStruct])
-      bundle_path = Path.join(opts[:static_dir], "chunk-NOSUCH11.js")
-      File.write!(bundle_path, "")
-
-      bundle_path
-      |> Compiler.gzip_path()
-      |> File.write!("")
-
-      File.write!(bundle_path <> ".map", "")
-
-      bundle_info = %{
-        bundle_name: "chunk",
-        digest: "NOSUCH11",
-        entry_name: "nosuch11",
-        js_inputs: %{},
-        static_bundle_path: bundle_path,
-        static_source_map_path: bundle_path <> ".map"
-      }
+      [bundle_path | _other_paths] = put_dropped_chunk(opts)
 
       Cache.put_chunks(%{
-        chunks
-        | bundle_infos: Map.put(chunks.bundle_infos, signature, bundle_info),
-          mfas_by_signature:
-            Map.put(chunks.mfas_by_signature, signature, [{NoSuchStruct, :__struct__, 0}])
+        cache_state().chunks
+        | mfas_by_signature:
+            Map.put(chunks.mfas_by_signature, MapSet.new([NoSuchStruct]), [
+              {NoSuchStruct, :__struct__, 0}
+            ])
       })
 
       fake_edit(@chunk_only_impl)
@@ -8640,6 +8777,141 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute Map.has_key?(items, {:type, NoSuchStruct})
       assert cache_state().chunks == chunks
       test_chunk_bundles(opts)
+    end
+
+    test "deletes a chunk file that no state names, and reports nothing", %{opts: opts} do
+      run(opts)
+      paths = put_stray_chunk_files(opts)
+
+      assert run_recording_built(opts) == []
+      refute Enum.any?(paths, &File.exists?/1)
+      test_chunk_bundles(opts)
+    end
+
+    test "reports a chunk the app no longer has once, with nothing to build", %{opts: opts} do
+      run(opts)
+      chunks = cache_state().chunks
+      paths = put_dropped_chunk(opts)
+
+      assert run_recording_built(opts) == [:chunks]
+      refute Enum.any?(paths, &File.exists?/1)
+      assert cache_state().chunks == chunks
+
+      assert run_recording_built(opts) == []
+    end
+
+    test "reports a chunk the app no longer has once, after a compile that failed while bundling",
+         %{opts: opts} do
+      run(opts)
+      chunks = cache_state().chunks
+
+      # As a compile in another OS process, which got to the build dir first, leaves it.
+      opts
+      |> put_dropped_chunk()
+      |> Enum.each(&File.rm!/1)
+
+      # A page to build, so that the compile reaches esbuild.
+      kept_pages = put_pending_kept_pages(1)
+      [page_module] = MapSet.to_list(kept_pages)
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      assert run_recording_built(opts) == [:chunks, page_module]
+      assert run_recording_built(opts) == []
+      assert cache_state().chunks == chunks
+    end
+
+    test "a new VM reports a chunk the app no longer has after a compile that failed while bundling",
+         %{opts: opts} do
+      run(opts)
+      put_dropped_chunk(opts)
+      kept_pages = put_pending_kept_pages(1)
+      [page_module] = MapSet.to_list(kept_pages)
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      Cache.reset()
+
+      assert run_recording_built(opts) == [:chunks, page_module]
+      assert run_recording_built(opts) == []
+    end
+
+    test "reports a chunk that goes before compiles that failed have rebuilt it", %{opts: opts} do
+      run(opts)
+
+      [signature] = signatures_carrying(cache_state().chunks, @chunk_only_impl)
+      bundle_path = cache_state().chunks.bundle_infos[signature].static_bundle_path
+      fake_edit(@chunk_only_impl)
+
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      # Twice, so that the second one has to carry the mark over.
+      for _run <- 1..2 do
+        assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+      end
+
+      remove_beam(@chunk_only_impl)
+      remove_beam(@chunk_only_type)
+
+      assert run_recording_built(opts) == [:chunks]
+      refute Map.has_key?(cache_state().chunks.mfas_by_signature, signature)
+      refute File.exists?(bundle_path)
+
+      assert run_recording_built(opts) == []
+    end
+
+    test "the chunk registry names no chunk whose file is gone while chunks are rebuilt", %{
+      opts: opts
+    } do
+      run(opts)
+
+      opts
+      |> put_dropped_chunk()
+      |> Enum.each(&File.rm!/1)
+
+      items = load_chunk_registry_items(opts)
+      fake_edit(@chunk_only_impl)
+
+      # The registry stays as written before the first batch.
+      missing_esbuild_path = Path.join(opts[:build_dir], "missing_esbuild")
+      failing_opts = Keyword.put(opts, :esbuild_bin_path, missing_esbuild_path)
+
+      assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
+
+      assert load_chunk_registry_items(opts) == items
+    end
+
+    test "reports a dropped chunk and a removed page once when a later batch fails", %{
+      opts: opts
+    } do
+      run(opts)
+      put_removed_page(opts)
+      put_dropped_chunk(opts)
+
+      [page_1, page_2] =
+        2
+        |> put_pending_kept_pages()
+        |> Enum.sort()
+
+      {record_built, recorded_built} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        if MapSet.size(remaining_pages) == 2, do: [page_1], else: raise("batch failed")
+      end
+
+      failing_opts = Keyword.merge(opts, bundles_built: record_built, next_batch: next_batch)
+
+      assert_raise RuntimeError, "batch failed", fn -> run(failing_opts) end
+      assert recorded_built.() == [[:chunks, page_1, :gone_page]]
+
+      assert run_recording_built(opts) == [page_2]
     end
 
     test "rebundles the chunks when one's source map is gone", %{opts: opts} do
@@ -9276,7 +9548,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert_raise RuntimeError, ~r/executable not found/, fn -> run(failing_opts) end
 
-      assert cache_state().chunks.bundle_infos == Map.delete(chunks.bundle_infos, signature)
+      assert cache_state().chunks.bundle_infos ==
+               Map.update!(chunks.bundle_infos, signature, &Map.put(&1, :outdated?, true))
+
       assert cache_state().chunks.mfas_by_signature == chunks.mfas_by_signature
 
       assert count_built_bundles(fn -> run(opts) end) == 1
@@ -9796,11 +10070,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
       built = run_recording_built(opts)
 
       assert {:erlang, :_existing_atom, 1} in cache_state().runtime.mfas
-      assert Enum.sort(built -- [:runtime]) == Enum.sort(list_test_pages())
+      assert [:runtime, :chunks | built_pages] = built
+      assert Enum.sort(built_pages) == Enum.sort(list_test_pages())
       assert page_state(Module1).lists_atoms?
       refute page_state(Module1).looks_up_atoms?
 
-      # The runtime lists its atoms itself, so there is no chunk of them, and no page needs it.
+      # The runtime lists its atoms itself, so there is no chunk of them, and no page needs it. The
+      # one there was is removed, which is why the chunks are reported.
       refute Map.has_key?(cache_state().chunks.mfas_by_signature, @runtime_atoms_signature)
       refute Map.has_key?(cache_state().chunks.bundle_infos, @runtime_atoms_signature)
 

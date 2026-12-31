@@ -99,9 +99,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
   # run time, the native record definitions of a module, an Elixir module its code names by its
-  # alias atom, a module whose callbacks OTP calls because the code starts a server with it or
-  # makes a running one switch to it, or the code that only some option values of the functions it
-  # calls need (see Hologram.Compiler.FixedOptions).
+  # alias atom, a module whose callbacks OTP calls because the code starts a server with it, makes a
+  # running one switch to it or hands sys a system message with it, or the code that only some option
+  # values of the functions it calls need (see Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
           | mfa

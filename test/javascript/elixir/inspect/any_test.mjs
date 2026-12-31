@@ -8,6 +8,9 @@ import {
   defineRuntimeGlobals,
   inspectOptsFixture,
   nativeRecordFixture,
+  raiseWithFrames,
+  sinon,
+  withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Any from "../../../../assets/js/elixir/inspect/any.mjs";
@@ -27,7 +30,10 @@ describe("Elixir_Inspect_Any", () => {
 
     before(() => {
       undefineInspectFixture = defineInspectFixture({
-        structFields: {"Aaa.Bbb": ["__exception__", "c", "a"]},
+        structFields: {
+          "Aaa.Bbb": ["__exception__", "c", "a"],
+          "Hologram.Query": ["entity", "cardinality"],
+        },
       });
     });
 
@@ -67,6 +73,61 @@ describe("Elixir_Inspect_Any", () => {
         inspect(term, inspectOptsFixture()),
         Type.bitstring(Interpreter.inspect(term)),
       );
+    });
+
+    it("prints a query term as its struct", () => {
+      const result = withQueryTermFixture(({term}) =>
+        inspect(term, inspectOptsFixture()),
+      );
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "%Hologram.Query{entity: MyApp.Task, cardinality: :set}",
+      );
+    });
+
+    // The compiled inspect_as_struct/4 refuses the options, not Inspect.Any.
+    it("passes on wrong options with the struct of a query term", () => {
+      const opts = Type.list();
+      const result = Type.atom("my_result");
+
+      const stub = sinon
+        .stub(globalThis.Elixir_Inspect_Map, "inspect_as_struct/4")
+        .returns(result);
+
+      try {
+        withQueryTermFixture(({struct, term}) => {
+          assert.strictEqual(inspect(term, opts), result);
+          sinon.assert.calledOnce(stub);
+
+          const [passedStruct, name, , passedOpts] = stub.firstCall.args;
+
+          assert.strictEqual(passedStruct, struct);
+          assert.deepStrictEqual(name, Type.bitstring("Hologram.Query"));
+          assert.strictEqual(passedOpts, opts);
+        });
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("raises FunctionClauseError for an object that isn't a query term", () => {
+      withQueryTermFixture(({struct, term}) => {
+        const object = {entity: 1};
+
+        for (const [opts, boxedOpts] of [
+          [inspectOptsFixture(), inspectOptsFixture()],
+          [term, struct],
+        ]) {
+          const error = raiseWithFrames(() => inspect(object, opts));
+          const [{module, function: name, arityOrArgs}] = error.stacktrace;
+
+          assert.deepStrictEqual(
+            [module, name, arityOrArgs],
+            ["Inspect.Any", "inspect", Type.list([object, boxedOpts])],
+          );
+        }
+      });
     });
 
     it("raises UndefinedFunctionError for a type whose field names the client doesn't have", () => {
