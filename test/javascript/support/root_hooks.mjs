@@ -227,6 +227,7 @@ export const mochaHooks = {
     PendingActions.lists.clear();
 
     ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+    ERTS.systemFlags.reset();
 
     for (const [name, original] of Object.entries(ORIGINALS)) {
       if (globalThis[name] !== original) {

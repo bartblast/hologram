@@ -13,6 +13,7 @@ import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
 import StandardDevices from "./erts/standard_devices.mjs";
+import SystemFlags from "./erts/system_flags.mjs";
 import GraphemeUnicode from "./erts/unicode/grapheme_unicode.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
@@ -252,6 +253,12 @@ export default class ERTS {
   // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
   static get StringUnicode() {
     return StringUnicode;
+  }
+
+  // What :erlang.system_flag/2 changes, but for the backtrace depth, which callStack keeps.
+  // Lazy getter for the same reason as regex: system flags -> type -> erts is a module cycle.
+  static get systemFlags() {
+    return SystemFlags;
   }
 
   // The server's answers to questions about Unicode characters, which the constructors of the Unicode

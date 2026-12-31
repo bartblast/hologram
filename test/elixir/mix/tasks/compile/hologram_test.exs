@@ -9992,8 +9992,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  ~r/beamfile|check_old_code|check_process_code|delete_module|finish_loading|module_loaded|on_load|prepare_loading|purge/
       end
 
-      # The scheduler compares exit reasons with "kill", so only the list can be checked for it.
-      refute File.read!(runtime_atoms_info.static_bundle_path) =~ ~s/"kill"/
+      # The code table keeps the name of this atom in a constant, so that the list leaves it out.
+      refute File.read!(runtime_atoms_info.static_bundle_path) =~ ~s/"preloaded"/
 
       registry_items = load_chunk_registry_items(opts)
 

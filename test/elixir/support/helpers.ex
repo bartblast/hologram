@@ -294,6 +294,31 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Evaluates the quoted code on a fresh node with this node's code path, and returns its result.
+
+  It's for code that changes a setting of the whole node, since a change on this one would reach the
+  tests that run at the same time.
+  """
+  @spec eval_on_peer(Macro.t()) :: any
+  def eval_on_peer(quoted) do
+    {:ok, peer, _node} =
+      :peer.start_link(%{
+        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1]),
+        connection: :standard_io,
+        wait_boot: 45_000
+      })
+
+    try do
+      {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir], 30_000)
+      {result, _binding} = :peer.call(peer, Code, :eval_quoted, [quoted], 30_000)
+
+      result
+    after
+      :peer.stop(peer)
+    end
+  end
+
+  @doc """
   Determines whether the given ETS table exists.
   """
   @spec ets_table_exists?(ETS.tid()) :: boolean
