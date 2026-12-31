@@ -20644,6 +20644,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"
     # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
     # "throws the error of a function that isn't ported for the other valid items"
     # "when the build doesn't ship the scheduler", with all its tests
@@ -20908,6 +20909,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       Process.unlink(pid)
       Process.exit(pid, :kill)
+    end
+
+    test "status: a suspended process, waiting or ready to run" do
+      waiting = spawn_waiting_process()
+
+      busy =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      for pid <- [waiting, busy] do
+        :erlang.suspend_process(pid)
+        assert_info(pid, :status, :suspended)
+
+        :erlang.resume_process(pid)
+        assert {:status, status} = :erlang.process_info(pid, :status)
+        assert status != :suspended
+
+        end_process(pid)
+      end
     end
 
     test "trap_exit: the process itself" do
@@ -21844,6 +21867,107 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :rem, [5, 0], @erts_info}
+    end
+  end
+
+  describe "resume_process/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, after checking the argument"
+
+    @not_suspended_msg "process is not suspended or is not alive"
+
+    defp spawn_idle_process, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+    test "resumes a process that the caller suspends" do
+      pid = spawn_idle_process()
+      :erlang.suspend_process(pid)
+
+      assert :erlang.resume_process(pid) == true
+      refute Process.info(pid, :status) == {:status, :suspended}
+    end
+
+    test "takes one suspend away on each call" do
+      pid = spawn_idle_process()
+      :erlang.suspend_process(pid)
+      :erlang.suspend_process(pid)
+
+      assert :erlang.resume_process(pid) == true
+      assert Process.info(pid, :status) == {:status, :suspended}
+
+      assert :erlang.resume_process(pid) == true
+      refute Process.info(pid, :status) == {:status, :suspended}
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the process is not suspended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [spawn_idle_process()]}
+    end
+
+    test "raises ArgumentError if only another process suspends the process" do
+      test_pid = self()
+      pid = spawn_idle_process()
+
+      spawn_link(fn ->
+        :erlang.suspend_process(pid)
+        send(test_pid, :suspended)
+        Process.sleep(:infinity)
+      end)
+
+      assert_receive :suspended
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+
+      assert Process.info(pid, :status) == {:status, :suspended}
+    end
+
+    test "raises ArgumentError if the PID is of the caller" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [self()]}
+
+      fn ->
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, @not_suspended_msg),
+                     {:erlang, :resume_process, [self()]}
+      end
+      |> Task.async()
+      |> Task.await()
+    end
+
+    test "raises ArgumentError if the process has ended" do
+      pid = spawn_idle_process()
+      end_process(pid)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the PID is of the client's node from another creation" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local pid"),
+                   {:erlang, :resume_process, [remote_pid()]}
+    end
+
+    test "raises ArgumentError if the argument is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :resume_process, [:a]}
     end
   end
 
