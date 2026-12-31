@@ -8,9 +8,10 @@
 // - enter: a function that starts the call. It's given the scheduler, and returns what the
 //   scheduler's apply() or callFun() returns, so it runs as the end of a block.
 // - finish: a function that's given the result of the call, and returns the port's result, or another
-//   WaitingCall.
+//   WaitingCall. Without one the call is a tail call: the port's call stack frame is dropped first, and
+//   the result of the call is the port's.
 export default class WaitingCall {
-  constructor(enter, finish) {
+  constructor(enter, finish = null) {
     this.enter = enter;
     this.finish = finish;
   }

@@ -4648,6 +4648,22 @@ describe("Scheduler", () => {
       });
     }
 
+    it("makes the call of a WaitingCall without a finish as a tail call", async () => {
+      const frames = [];
+      const tailCall = buildWaitingCall(2, frames);
+
+      sinon
+        .stub(globalThis.Elixir_IO, "warn_once/3")
+        .returns(buildWaitingCall(1, frames, () => tailCall));
+
+      assert.deepStrictEqual(await startBlock("warnOnce", [term, term, term]), {
+        returned: Type.integer(2),
+      });
+
+      assert.deepStrictEqual(frames, [["IO.warn_once/3"], []]);
+      assert.deepStrictEqual(CallStack.frames(), []);
+    });
+
     it("gives an error of the finish to the caller, with no frame left", async () => {
       const error = new HologramBoxedError(Type.atom("my_error"));
 

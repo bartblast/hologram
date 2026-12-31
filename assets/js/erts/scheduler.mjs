@@ -320,7 +320,8 @@ const INSPECT_FRAME = {
 // IO.warn/2, so it's the one of both.
 const WARN_FRAME = {...INSPECT_FRAME, function: "warn", arityOrArgs: 2};
 
-// The call stack frame of Scheduler.warnOnce while it waits.
+// The call stack frame of Scheduler.warnOnce while its message function runs. Then it tail calls
+// IO.warn/2, as on the BEAM, which has the frame above.
 const WARN_ONCE_FRAME = {...INSPECT_FRAME, function: "warn_once"};
 
 // The call stack frame of Scheduler.noParensRemote.
@@ -926,9 +927,14 @@ function callNoParensRemote(stack) {
   return Scheduler.apply(module, name, Type.list());
 }
 
-// Makes the call a port waits for, and goes on in finishWaitingCall() with its result.
+// Makes the call a port waits for, and goes on in finishWaitingCall() with its result. A tail call
+// takes the port's place instead, so nothing of the port is left on the stack.
 function enterWaitingCall(stack, waitingCall) {
-  stack.push(waitingCall, finishWaitingCall);
+  if (waitingCall.finish === null) {
+    Scheduler.dropFrame();
+  } else {
+    stack.push(waitingCall, finishWaitingCall);
+  }
 
   return waitingCall.enter(Scheduler);
 }

@@ -1077,7 +1077,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # The process that has the name standard_error keeps the requests it gets.
     @warnings_source """
     -module(pausable_execution_test_warnings).
-    -export([forms/3, frames/3, message/2, term/3, term_frames/3]).
+    -export([forms/3, frames/3, message/2, term/3, term_frames/3, term_trace/3]).
 
     forms(Arity, Form, K) -> printed(fun() -> R = warn(Arity, Form, K), {R} end).
 
@@ -1105,6 +1105,11 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
     term_frames(Kind, Message, K) ->
       printed(fun() -> R = warn_term(Kind, Message, K), {R, bytecode_runner_js:frames()} end).
+
+    term_trace(Kind, Message, K) ->
+      try warn_term(Kind, Message, K)
+      catch error:E:St -> {E, lists:sublist([{M, F, A} || {M, F, A, _} <- St], 4)}
+      end.
 
     warn_term(current, Message, _) -> R = 'Elixir.IO':warn(Message), {R};
     warn_term(empty, Message, _) -> R = 'Elixir.IO':warn(Message, []), {R};
@@ -1259,6 +1264,31 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
              ] = printed
 
       for result <- raised, do: assert({{:error, :my_error, _key}, []} = result)
+    end
+
+    # On the BEAM IO.warn_once/3 tail calls IO.warn/2 once its message function returned.
+    test "the stacktrace of an error in turning a message into text", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@warnings_source)
+
+      calls =
+        for message <- [%Module10{kind: :raises}, {1, 2}],
+            kind <- [:current, :empty, :location, :once],
+            do: {:term_trace, [kind, message, warning_key()]}
+
+      expected = run_beam(binary, calls)
+
+      for {:ok, {_error, trace}} <- expected do
+        frames = Enum.drop_while(trace, fn {module, _name, _args} -> module != IO end)
+        assert [{IO, :warn, 2}, {@warnings_module, :warn_term, 3} | _callers] = frames
+      end
+
+      # The other modules make the error of a term with no String.Chars implementation.
+      enable_pausable_execution()
+      elixir_modules = [Enum, Kernel, Protocol.UndefinedError | string_chars_modules()]
+      erlang_modules = [:erlang, :io, :lists, :unicode]
+      opts = hand_port_opts(erlang_modules, elixir_modules, stacktraces: true)
+
+      assert run_js(binary, calls, tmp_dir, opts) == expected
     end
 
     # Like the test of IO.inspect/1,2,3 above.

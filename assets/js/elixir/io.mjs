@@ -111,21 +111,28 @@ const Elixir_IO = {
       return Type.atom("ok");
     }
 
-    const warnWith = (message) =>
-      Elixir_IO["warn/2"](message, stacktrace, canWait);
-
-    return canWait
-      ? new WaitingCall(
-          (scheduler) => scheduler.callFun(messageFun, []),
-          warnWith,
-        )
-      : warnWith(
-          Interpreter.callAnonymousFunctionSync(
-            messageFun,
-            [],
-            "IO.warn_once/3",
+    if (canWait) {
+      // The call of warn/2 is a tail call, as on the BEAM, so its errors have no frame of this function.
+      return new WaitingCall(
+        (scheduler) => scheduler.callFun(messageFun, []),
+        (message) =>
+          new WaitingCall((scheduler) =>
+            scheduler.apply(
+              Type.alias("IO"),
+              Type.atom("warn"),
+              Type.list([message, stacktrace]),
+            ),
           ),
-        );
+      );
+    }
+
+    const message = Interpreter.callAnonymousFunctionSync(
+      messageFun,
+      [],
+      "IO.warn_once/3",
+    );
+
+    return Elixir_IO["warn/2"](message, stacktrace);
   },
 };
 

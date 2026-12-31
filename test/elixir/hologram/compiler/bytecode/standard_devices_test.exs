@@ -325,7 +325,7 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
       expected_starts = [
         [{:io, :put_chars, 2}, {IO, :warn, 2}, {@warnings_module, :call, 2}],
         [{:io, :put_chars, 2}, {IO, :warn, 2}, {@warnings_module, :call, 2}],
-        [{:io, :put_chars, 2}, {IO, :warn_once, 3}, {@warnings_module, :warn_once, 1}]
+        [{:io, :put_chars, 2}, {IO, :warn, 2}, {@warnings_module, :warn_once, 1}]
       ]
 
       assert Enum.map(results, fn {:ok, trace} -> Enum.take(trace, 3) end) == expected_starts
