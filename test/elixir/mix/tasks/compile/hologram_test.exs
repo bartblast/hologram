@@ -230,26 +230,55 @@ defmodule Mix.Tasks.Compile.HologramTest do
     UI.Link.Module3
   )
 
-  # The dependencies that are build tools, test tools or servers, whose modules no page reaches.
+  # Every library neither the test pages nor the tests use. LazyHTML stays in, since the regex chunk tests
+  # need a struct type whose code makes a regex pattern. Only the test that builds the whole test project
+  # leaves these in.
   @ignored_apps [
     :bandit,
+    :beam_file,
+    :bunt,
+    :cc_precompiler,
     :credo,
     :db_connection,
+    :decimal,
     :dialyxir,
     :doctor,
+    :ecto,
+    :ecto_sql,
+    :eex,
+    :elixir_make,
+    :erlex,
     :ex_check,
     :ex_unit,
+    :file_system,
+    :fine,
+    :hpax,
+    :html_entities,
     :httpoison,
+    :iex,
+    :interceptor,
+    :jason,
+    :logger,
+    :mime,
+    :mix,
     :mix_audit,
+    :mox,
+    :nimble_ownership,
     :phoenix,
+    :phoenix_pubsub,
+    :phoenix_template,
     :plug,
+    :plug_crypto,
     :postgrex,
     :sobelow,
     :tesla,
     :thousand_island,
+    :uuid,
     :wallaby,
     :web_driver_client,
-    :websock_adapter
+    :websock,
+    :websock_adapter,
+    :yaml_elixir
   ]
 
   # A protocol implementation's name holds its protocol's and its type's, so it can name two fixtures.
@@ -2201,7 +2230,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   defp test_module_info_plt(opts) do
     module_info_items = load_module_info_items(opts)
 
-    assert map_size(module_info_items) > 1_000
+    assert map_size(module_info_items) > 500
 
     assert %{digest: digest, page?: true, component?: false} = module_info_items[Module1]
     assert is_integer(digest)
@@ -2999,14 +3028,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
-  # Builds the fake app with a module that is an Ecto repo or not, as given, and that only the client
-  # code of the given bundle calls, a page's or the chunk's of Struct1. Then turns the module into the
-  # other one, and checks that this rebuilds the bundle and no other, and that each build has the call
-  # raise the server-only error when the module is a repo, and the module's function when it isn't.
-  defp test_repo_change(bundle, repo?, opts) do
+  # Builds the fake app with a module that isn't an Ecto repo and that only the client code of the given
+  # bundle calls, a page's or the chunk's of Struct1. Then turns the module into a repo and back, and
+  # checks that each change rebuilds the bundle and no other, and that each build has the call raise the
+  # server-only error when the module is a repo, and the module's function when it isn't.
+  defp test_repo_changes(bundle, opts) do
     on_exit(fn -> Enum.each([IncrementalBuild.RepoPage, IncrementalBuild.Repo], &unload/1) end)
 
-    edit_incremental_source(IncrementalBuild.Repo, repo_source(repo?))
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(false))
 
     call = "Hologram.Test.IncrementalBuild.Repo.all(:items)"
 
@@ -3023,16 +3052,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     opts = put_incremental_pages(opts)
 
-    initial_record = build_from_scratch(opts)
-    assert_repo_call(bundle, repo?, initial_record)
+    plain_scratch_record = build_from_scratch(opts)
+    assert_repo_call(bundle, false, plain_scratch_record)
 
-    edit_incremental_source(IncrementalBuild.Repo, repo_source(not repo?))
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(true))
 
-    record = build_incrementally(opts)
-    assert_repo_call(bundle, not repo?, record)
-    assert record.built == expected_built([bundle])
+    repo_record = build_incrementally(opts)
+    assert_repo_call(bundle, true, repo_record)
+    assert repo_record.built == expected_built([bundle])
 
-    assert_equals_scratch(record, opts)
+    repo_scratch_record = build_from_scratch(opts)
+    assert_repo_call(bundle, true, repo_scratch_record)
+    assert_equals_scratch_record(repo_record, repo_scratch_record)
+
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(false))
+
+    plain_record = build_incrementally(opts)
+    assert_repo_call(bundle, false, plain_record)
+    assert plain_record.built == expected_built([bundle])
+
+    assert_equals_scratch_record(plain_record, plain_scratch_record)
   end
 
   # The graph holds the module only when client code can run its function.
@@ -4046,7 +4085,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "isn't installed when a path is given", %{esbuild_dir: esbuild_dir, opts: opts} do
-      run(opts)
+      run_building(opts, [])
 
       refute File.exists?(esbuild_dir)
     end
@@ -12235,29 +12274,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     @tag timeout: 600_000
-    test "rebuild the page whose client code calls a module that becomes an Ecto repo", %{
-      opts: opts
-    } do
-      test_repo_change({:page, IncrementalBuild.RepoPage}, false, opts)
+    test "rebuild the page whose client code calls a module that becomes an Ecto repo and stops being one",
+         %{opts: opts} do
+      test_repo_changes({:page, IncrementalBuild.RepoPage}, opts)
     end
 
     @tag timeout: 600_000
-    test "rebuild the page whose client code calls a module that stops being an Ecto repo", %{
-      opts: opts
-    } do
-      test_repo_change({:page, IncrementalBuild.RepoPage}, true, opts)
-    end
-
-    @tag timeout: 600_000
-    test "rebuild the chunk whose code calls a module that becomes an Ecto repo", %{opts: opts} do
-      test_repo_change({:chunk, [IncrementalBuild.Struct1]}, false, opts)
-    end
-
-    @tag timeout: 600_000
-    test "rebuild the chunk whose code calls a module that stops being an Ecto repo", %{
-      opts: opts
-    } do
-      test_repo_change({:chunk, [IncrementalBuild.Struct1]}, true, opts)
+    test "rebuild the chunk whose code calls a module that becomes an Ecto repo and stops being one",
+         %{opts: opts} do
+      test_repo_changes({:chunk, [IncrementalBuild.Struct1]}, opts)
     end
 
     # No page reaches the function that makes the call, but its module is in the graph.
