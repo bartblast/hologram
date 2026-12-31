@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
   alias HologramFeatureTests.JavaScriptInterop.DispatchEventPage
   alias HologramFeatureTests.JavaScriptInterop.DOMPatchingPage
+  alias HologramFeatureTests.JavaScriptInterop.JSErrorsPage
   alias HologramFeatureTests.JavaScriptInterop.LoneSurrogatesPage
   alias HologramFeatureTests.JavaScriptInterop.NativeValuesPage
   alias HologramFeatureTests.JavaScriptInterop.NpmImportPage
@@ -15,6 +16,9 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsSourcePage
   alias HologramFeatureTests.JavaScriptInterop.SyncPage
+
+  @dismiss_overlay_button css("#hologram-uncaught-error-overlay button[aria-label='Dismiss']")
+  @error_overlay css("#hologram-uncaught-error-overlay")
 
   describe "JS.call/2" do
     feature "calls imported function directly", %{session: session} do
@@ -668,6 +672,133 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
+  describe "JS errors" do
+    feature "rescue and after of an action that awaits a rejected promise", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Load user"))
+      |> assert_text(css("#result"), ~s("Couldn't load the user"))
+      |> click(button("Read spinner"))
+      |> assert_text(css("#result"), "{:spinner_visible, false}")
+    end
+
+    feature "rescue of a thrown error", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Rescue throw"))
+      |> assert_text(
+        css("#result"),
+        ~s({:rescued, "TypeError", "offline", "TypeError: offline"})
+      )
+    end
+
+    feature "rescue of a rejected promise", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Rescue rejection"))
+      |> assert_text(
+        css("#result"),
+        ~s({:rescued, "TypeError", "offline", "TypeError: offline"})
+      )
+    end
+
+    feature "catch of a thrown error", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Catch throw"))
+      |> assert_text(css("#result"), ~s({:caught, "TypeError", "offline"}))
+    end
+
+    feature "catch of a rejected promise", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Catch rejection"))
+      |> assert_text(css("#result"), ~s({:caught, "TypeError", "offline"}))
+    end
+
+    feature "after of a thrown error that nothing handles", %{session: session} do
+      session
+      |> assert_js_error_report("After throw", "read_user/0")
+      |> click(@dismiss_overlay_button)
+      |> click(button("Read spinner"))
+      |> assert_text(css("#result"), "{:spinner_visible, false}")
+    end
+
+    feature "after of a rejected promise that nothing handles", %{session: session} do
+      session
+      |> assert_js_error_report("After rejection", "fetch_user/0")
+      |> click(@dismiss_overlay_button)
+      |> click(button("Read spinner"))
+      |> assert_text(css("#result"), "{:spinner_visible, false}")
+    end
+
+    feature "property of the original error", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Read code"))
+      |> assert_text(css("#result"), ~s({:code, "ERR_OFFLINE"}))
+    end
+
+    feature "thrown string", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("String throw"))
+      |> assert_text(
+        css("#result"),
+        ~s({:thrown, %Hologram.JSError{message: "my reason", name: nil, value: "my reason"}})
+      )
+    end
+
+    feature "promise rejected with a string", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("String rejection"))
+      |> assert_text(
+        css("#result"),
+        ~s({:rejected, %Hologram.JSError{message: "my reason", name: nil, value: "my reason"}})
+      )
+    end
+
+    feature "thrown undefined", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Undefined throw"))
+      |> assert_text(
+        css("#result"),
+        ~s({:thrown, %Hologram.JSError{message: "undefined", name: nil, value: %Hologram.JS.NativeValue{type: :undefined, value: nil}}})
+      )
+    end
+
+    feature "promise rejected with undefined", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Undefined rejection"))
+      |> assert_text(
+        css("#result"),
+        ~s({:rejected, %Hologram.JSError{message: "undefined", name: nil, value: %Hologram.JS.NativeValue{type: :undefined, value: nil}}})
+      )
+    end
+
+    # The report has the function the error was first raised in, not only the one that raised it again.
+    feature "reraise of a thrown error", %{session: session} do
+      assert_js_error_report(session, "Reraise throw", "read_user/0")
+    end
+
+    feature "reraise of a rejected promise", %{session: session} do
+      assert_js_error_report(session, "Reraise rejection", "fetch_user/0")
+    end
+
+    # The browser reports it with an "error" event.
+    feature "thrown error that left a callback called by a timer", %{session: session} do
+      assert_js_error_report(session, "Throw in timer", "read_user/0")
+    end
+
+    # The browser reports it with an "unhandledrejection" event.
+    feature "thrown error that left a callback called in a promise", %{session: session} do
+      assert_js_error_report(session, "Throw in promise", "read_user/0")
+    end
+  end
+
   describe "lone surrogates" do
     feature "two halves of a pair don't join when concatenated", %{session: session} do
       session
@@ -754,6 +885,21 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#command_status"), ":replied")
       |> assert_text(css("#result"), "25")
     end
+  end
+
+  # Clicks the button and asserts that the browser reports the JS error as an uncaught Elixir error,
+  # with the given function of the page in the stacktrace. The browser's log leaves out the middle of
+  # a long entry, so the stacktrace is read from the error overlay.
+  defp assert_js_error_report(session, button_text, function) do
+    session = visit(session, JSErrorsPage)
+
+    assert_js_error(session, "** (Hologram.JSError) TypeError: offline", fn ->
+      click(session, button(button_text))
+    end)
+
+    session
+    |> assert_text(@error_overlay, "** (Hologram.JSError) TypeError: offline")
+    |> assert_text(@error_overlay, "#{inspect(JSErrorsPage)}.#{function}")
   end
 
   defp can_not_wait_message(place) do
