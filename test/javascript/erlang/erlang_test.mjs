@@ -6976,6 +6976,15 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
+
+    it("too many characters, with an invalid one", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("x" + "1".repeat(1_262_611)),
+        Type.integer(10),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("system_limit"));
+    });
   });
 
   describe("binary_part/2", () => {
