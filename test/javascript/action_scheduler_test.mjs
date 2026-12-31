@@ -13,8 +13,11 @@ import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
+import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
+import JsError from "../../assets/js/errors/js_error.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -96,6 +99,82 @@ describe("ActionScheduler", () => {
 
       assert.equal(clock.countTimers(), 0);
       assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    // The JS that dispatches can keep the error, like in a rejected promise, while the Elixir code that
+    // called it runs on.
+    it("gives an error its report, and a stacktrace that later lines don't change", () => {
+      const buildFrame = (functionName, line) => ({
+        module: "MyModule",
+        function: functionName,
+        arityOrArgs: 0,
+        file: "my_file.ex",
+        line,
+        errorInfo: null,
+        hidden: false,
+      });
+
+      const previousDeferring = HologramBoxedError.deferring;
+      HologramBoxedError.deferring = true;
+      CallStack.reset();
+
+      let error = null;
+
+      try {
+        CallStack.push(buildFrame("outer", 10));
+        CallStack.push(buildFrame("inner", 20));
+
+        try {
+          ActionScheduler.dispatch("a".repeat(256), "page");
+        } catch (thrown) {
+          error = thrown;
+        }
+
+        CallStack.frames().forEach((frame) => (frame.line = 99));
+      } finally {
+        CallStack.reset();
+        HologramBoxedError.deferring = previousDeferring;
+      }
+
+      const lines = Object.fromEntries(
+        error.stacktrace.map((frame) => [frame.function, frame.line]),
+      );
+
+      assert.equal(lines.outer, 10);
+      assert.equal(lines.inner, 20);
+      assert.isTrue(Object.hasOwn(error, "message"));
+    });
+
+    // The JS that dispatches can be called by Elixir code, which catches what JsError.wrap() makes a
+    // boxed error.
+    it("marks an error of the runtime, so Elixir code can't catch it", () => {
+      const original = new TypeError("my message");
+      const scheduleStub = sinon
+        .stub(ActionScheduler, "schedule")
+        .throws(original);
+
+      try {
+        assert.throws(() => ActionScheduler.dispatch("my_action", "page"));
+      } finally {
+        scheduleStub.restore();
+      }
+
+      assert.strictEqual(JsError.wrap(original), original);
+    });
+
+    it("doesn't mark an error of a getter in the params", () => {
+      const original = new TypeError("my message");
+
+      const params = {
+        get a() {
+          throw original;
+        },
+      };
+
+      assert.throws(() =>
+        ActionScheduler.dispatch("my_action", "page", params),
+      );
+      assert.isTrue(HologramBoxedError.is(JsError.wrap(original)));
     });
   });
 

@@ -1104,6 +1104,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Hologram.Entity, :validate, 1},
     {Hologram.Entity, :validate, 2},
     {Hologram.JS, :call, 4},
+    {Hologram.JS, :call_function, 3},
     {Hologram.JS, :delete, 3},
     {Hologram.JS, :dispatch_event, 5},
     {Hologram.JS, :element, 1},
@@ -1379,6 +1380,10 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :blame, 3},
       {Exception, :message, 1},
       {Exception, :normalize, 3}
+    ],
+    # JsError.wrap builds this by name, for the reason given at manually_ported_auth_module.
+    js_error_class: [
+      {Hologram.JSError, :message, 1}
     ],
     # The auth port raises this by name, the way the renderer raises Hologram.PropError (see
     # renderer_class), so no module atom appears in client-reachable code for the compiler to

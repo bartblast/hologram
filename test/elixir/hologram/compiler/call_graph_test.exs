@@ -10122,6 +10122,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       assert {Hologram.AccessDeniedError, :message, 1} in result
       assert {Hologram.AssetNotFoundError, :message, 1} in result
+      assert {Hologram.JSError, :message, 1} in result
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
@@ -13412,6 +13413,7 @@ defmodule Hologram.Compiler.CallGraphTest do
             {ArithmeticError, :message, 1},
             {Exception, :message, 1},
             {ArithmeticError, :blame, 2},
+            {Hologram.JSError, :message, 1},
             {:erl_stdlib_errors, :format_error, 2}
           ] do
         assert mfa in result.error_mfas

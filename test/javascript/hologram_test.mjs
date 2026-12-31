@@ -45,6 +45,7 @@ import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
+import UncaughtErrors from "../../assets/js/uncaught_errors.mjs";
 
 defineRuntimeGlobals();
 registerWebApis();
@@ -522,6 +523,26 @@ describe("Hologram", () => {
       goOnline();
 
       sinon.assert.calledOnce(preload);
+
+      // The event is passed on too, as a JS error that left a callback has its entry replaced
+      const handle = sandbox.stub(UncaughtErrors, "handle");
+      const error = new Error("my message");
+      const errorEvent = {error, target: window};
+      const rejectionEvent = {reason: error};
+
+      for (const [type, event] of [
+        ["error", errorEvent],
+        ["unhandledrejection", rejectionEvent],
+      ]) {
+        window.addEventListener.args
+          .filter(([listenedType]) => listenedType === type)
+          .forEach(([_type, listener]) => listener(event));
+      }
+
+      assert.deepStrictEqual(handle.args, [
+        [error, errorEvent],
+        [error, rejectionEvent],
+      ]);
     });
 
     it("shows the document's server exception over its error page", async () => {

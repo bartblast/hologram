@@ -3,13 +3,17 @@
 import {
   DEEP_NESTING,
   assert,
+  JSDOM,
   assertBoxedError,
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
+  compileInScriptElement,
+  compileInTestRealm,
   deepTermFixture,
   defineRuntimeGlobals,
   hideFormProperties,
   registerWebApis,
+  sinon,
   syncFunFixture,
 } from "../../support/helpers.mjs";
 
@@ -20,14 +24,17 @@ import Elixir_Hologram_JS, {
 
 import {box} from "../../../../assets/js/js_interop.mjs";
 
+import Bitstring from "../../../../assets/js/bitstring.mjs";
+import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../../assets/js/element_ref_registry.mjs";
 import Elixir_Task from "../../../../assets/js/elixir/task.mjs";
 import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
-import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
+import JsError from "../../../../assets/js/errors/js_error.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
+import ScriptEvaluator from "../../../../assets/js/script_evaluator.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -338,6 +345,12 @@ describe("resolveBinding()", () => {
     assert.strictEqual(result, instance);
   });
 
+  it("resolves nil to null", () => {
+    const result = resolveBinding(Type.nil(), Type.alias("Unused"));
+
+    assert.isNull(result);
+  });
+
   it("unboxes other receiver types", () => {
     const result = resolveBinding(Type.integer(42), Type.alias("Unused"));
 
@@ -353,15 +366,15 @@ describe("resolveBinding()", () => {
     );
 
     const expectedMessage =
-      'there is no JS binding or global named "__missingBinding__" in scope in TestModule2 (is a js_import declaration missing?)';
+      'there is no JS binding or global named "__missingBinding__" in scope in TestModule2 (is a js_import declaration missing, or does this browser not have it?)';
 
-    assert.throw(
+    assertBoxedError(
       () =>
         resolveBinding(
           Type.atom("__missingBinding__"),
           Type.alias("TestModule2"),
         ),
-      HologramInterpreterError,
+      "Hologram.MisuseError",
       expectedMessage,
     );
   });
@@ -1192,73 +1205,87 @@ describe("Elixir_Hologram_JS", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+  });
 
-    describe("receiverless (nil receiver)", () => {
-      it("calls imported binding directly", () => {
-        const myMultiply = (a, b) => a * b;
-        moduleProxy.__jsBindings__.set("multiply", myMultiply);
+  describe("call_function/3", () => {
+    const callFunction = Elixir_Hologram_JS["call_function/3"];
+    let moduleProxy;
 
-        const result = call(
-          Type.atom("nil"),
-          Type.atom("multiply"),
-          Type.list([Type.integer(3), Type.integer(7)]),
-          Type.alias("CallTestModule"),
-        );
+    beforeEach(() => {
+      delete globalThis.Elixir_CallFunctionTestModule;
 
-        assert.deepStrictEqual(result, Type.integer(21));
-      });
+      Interpreter.defineManuallyPortedFunction(
+        "CallFunctionTestModule",
+        "dummy/0",
+        "public",
+        () => {},
+      );
 
-      it("falls back to global function", () => {
-        globalThis.__testGlobalFn__ = (x) => x + 100;
+      moduleProxy = Interpreter.moduleProxy(
+        Type.alias("CallFunctionTestModule"),
+      );
+    });
 
-        const result = call(
-          Type.atom("nil"),
-          Type.atom("__testGlobalFn__"),
-          Type.list([Type.integer(5)]),
-          Type.alias("CallTestModule"),
-        );
+    it("calls imported binding directly", () => {
+      const myMultiply = (a, b) => a * b;
+      moduleProxy.__jsBindings__.set("multiply", myMultiply);
 
-        assert.deepStrictEqual(result, Type.integer(105));
+      const result = callFunction(
+        Type.atom("multiply"),
+        Type.list([Type.integer(3), Type.integer(7)]),
+        Type.alias("CallFunctionTestModule"),
+      );
 
-        delete globalThis.__testGlobalFn__;
-      });
+      assert.deepStrictEqual(result, Type.integer(21));
+    });
 
-      it("passes a NaN native value to the function as NaN", () => {
-        moduleProxy.__jsBindings__.set("isNaN", Number.isNaN);
+    it("falls back to global function", () => {
+      globalThis.__testGlobalFn__ = (x) => x + 100;
 
-        const result = call(
-          Type.atom("nil"),
-          Type.atom("isNaN"),
-          Type.list([Type.nativeValueStruct("number", Type.atom("nan"))]),
-          Type.alias("CallTestModule"),
-        );
+      const result = callFunction(
+        Type.atom("__testGlobalFn__"),
+        Type.list([Type.integer(5)]),
+        Type.alias("CallFunctionTestModule"),
+      );
 
-        assert.deepStrictEqual(result, Type.boolean(true));
-      });
+      assert.deepStrictEqual(result, Type.integer(105));
 
-      it("returns a Task struct when function returns a Promise", () => {
-        const myAsyncDouble = async (x) => x * 2;
-        moduleProxy.__jsBindings__.set("asyncDouble", myAsyncDouble);
+      delete globalThis.__testGlobalFn__;
+    });
 
-        const result = call(
-          Type.atom("nil"),
-          Type.atom("asyncDouble"),
-          Type.list([Type.integer(10)]),
-          Type.alias("CallTestModule"),
-        );
+    it("passes a NaN native value to the function as NaN", () => {
+      moduleProxy.__jsBindings__.set("isNaN", Number.isNaN);
 
-        const mfa = Type.tuple([
-          Type.alias("Hologram.JS"),
-          Type.atom("call"),
-          Type.integer(3),
-        ]);
+      const result = callFunction(
+        Type.atom("isNaN"),
+        Type.list([Type.nativeValueStruct("number", Type.atom("nan"))]),
+        Type.alias("CallFunctionTestModule"),
+      );
 
-        const ref = Type.mapGet(result, Type.atom("ref"));
+      assert.deepStrictEqual(result, Type.boolean(true));
+    });
 
-        const expected = Type.taskStruct(mfa, ERTS.INIT_PID, ref);
+    it("returns a Task struct when function returns a Promise", () => {
+      const myAsyncDouble = async (x) => x * 2;
+      moduleProxy.__jsBindings__.set("asyncDouble", myAsyncDouble);
 
-        assert.deepStrictEqual(result, expected);
-      });
+      const result = callFunction(
+        Type.atom("asyncDouble"),
+        Type.list([Type.integer(10)]),
+        Type.alias("CallFunctionTestModule"),
+      );
+
+      const mfa = Type.tuple([
+        Type.alias("Hologram.JS"),
+        Type.atom("call"),
+        Type.integer(3),
+      ]);
+
+      const ref = Type.mapGet(result, Type.atom("ref"));
+
+      const expected = Type.taskStruct(mfa, ERTS.INIT_PID, ref);
+
+      assert.deepStrictEqual(result, expected);
     });
   });
 
@@ -2120,6 +2147,12 @@ describe("Elixir_Hologram_JS", () => {
         ];
       },
 
+      "call_function/3": () => {
+        moduleProxy.__jsBindings__.set("run", runCallback);
+
+        return [Type.atom("run"), Type.list([raisingFun]), callerModule];
+      },
+
       "delete/3": () => {
         const receiver = new Proxy(
           {},
@@ -2239,6 +2272,973 @@ describe("Elixir_Hologram_JS", () => {
       assert.lengthOf(caughtErrors, 1);
       assertReportBuilt(caughtErrors[0]);
       assert.isTrue(HologramBoxedError.deferring);
+    });
+  });
+
+  describe("errors", () => {
+    const callerModule = Type.alias("ErrorsTestModule");
+    const receiver = Type.atom("receiver");
+    const prop = Type.atom("prop");
+    const original = new TypeError("offline");
+
+    let moduleProxy;
+
+    const throwOriginal = () => {
+      throw original;
+    };
+
+    const catchThrown = (fn) => {
+      try {
+        fn();
+      } catch (error) {
+        return error;
+      }
+
+      return assert.fail("nothing was thrown");
+    };
+
+    const callPort = (port, ...args) => Elixir_Hologram_JS[port](...args);
+
+    const catchFromPort = (port, ...args) =>
+      catchThrown(() => callPort(port, ...args));
+
+    const field = (error, name) =>
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      Type.mapGet(error.value, Type.atom(name));
+
+    const assertJsError = (error, name, message) => {
+      assert.isTrue(HologramBoxedError.isError(error));
+      assert.deepStrictEqual(
+        field(error, "__struct__"),
+        Type.alias("Hologram.JSError"),
+      );
+      assert.deepStrictEqual(
+        field(error, "name"),
+        name === null ? Type.nil() : Type.bitstring(name),
+      );
+
+      if (message !== undefined) {
+        assert.deepStrictEqual(
+          field(error, "message"),
+          Type.bitstring(message),
+        );
+      }
+    };
+
+    const assertOriginal = (error) => {
+      assertJsError(error, "TypeError", "offline");
+      assert.strictEqual(error.originalError, original);
+    };
+
+    const bind = (name, value) => moduleProxy.__jsBindings__.set(name, value);
+
+    const nativeValue = (value) =>
+      Type.nativeValueStruct(typeof value, ERTS.registerNativeObject(value));
+
+    beforeEach(() => {
+      delete globalThis.Elixir_ErrorsTestModule;
+
+      Interpreter.defineManuallyPortedFunction(
+        "ErrorsTestModule",
+        "dummy/0",
+        "public",
+        () => {},
+      );
+
+      moduleProxy = Interpreter.moduleProxy(callerModule);
+
+      globalThis.__throwOriginal__ = throwOriginal;
+
+      Object.defineProperty(globalThis, "__throwingGetter__", {
+        get: throwOriginal,
+        configurable: true,
+      });
+    });
+
+    afterEach(() => {
+      delete globalThis.__throwOriginal__;
+      delete globalThis.__throwingGetter__;
+    });
+
+    describe("an operation that throws", () => {
+      class ThrowingClass {
+        constructor() {
+          throwOriginal();
+        }
+
+        static [Symbol.hasInstance]() {
+          throwOriginal();
+        }
+      }
+
+      const throwingReceiver = new Proxy(
+        {},
+        {
+          deleteProperty: throwOriginal,
+          get: throwOriginal,
+          set: throwOriginal,
+        },
+      );
+
+      const empty = Type.list();
+
+      const cases = {
+        "call/4, a method": () => [
+          bind("receiver", {prop: throwOriginal}),
+          [receiver, prop, empty, callerModule],
+        ],
+        "call/4, reading the method": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, empty, callerModule],
+        ],
+        "call_function/3": () => [
+          bind("prop", throwOriginal),
+          [prop, empty, callerModule],
+        ],
+        "delete/3": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, callerModule],
+        ],
+        "dispatch_event/5, the constructor": () => [
+          bind("receiver", document.createElement("div")),
+          [
+            receiver,
+            nativeValue(ThrowingClass),
+            Type.bitstring("my_event"),
+            Type.map(),
+            callerModule,
+          ],
+        ],
+        "dispatch_event/5, the dispatch": () => [
+          bind("receiver", {dispatchEvent: throwOriginal}),
+          [
+            receiver,
+            Type.atom("CustomEvent"),
+            Type.bitstring("my_event"),
+            Type.map(),
+            callerModule,
+          ],
+        ],
+        "eval/1": () => [null, [Type.bitstring("__throwOriginal__()")]],
+        "exec/1": () => [null, [Type.bitstring("__throwOriginal__();")]],
+        "get/3": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, callerModule],
+        ],
+        "instanceof/3": () => [
+          null,
+          [Type.integer(1), nativeValue(ThrowingClass), callerModule],
+        ],
+        "new/3": () => [
+          null,
+          [nativeValue(ThrowingClass), empty, callerModule],
+        ],
+        "set/4": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, Type.integer(1), callerModule],
+        ],
+      };
+
+      for (const [name, build] of Object.entries(cases)) {
+        it(name, () => {
+          const [, args] = build();
+
+          assertOriginal(catchFromPort(name.split(",")[0], ...args));
+        });
+      }
+    });
+
+    describe("a call of something that isn't a function", () => {
+      const catchFromCall = (target, fun) =>
+        catchFromPort("call/4", target, fun, Type.list(), callerModule);
+
+      const catchFromCallFunction = (fun) =>
+        catchFromPort("call_function/3", fun, Type.list(), callerModule);
+
+      it("a method of a receiver given as an atom", () => {
+        bind("receiver", {});
+
+        assertJsError(
+          catchFromCall(receiver, prop),
+          "TypeError",
+          "receiver.prop is not a function",
+        );
+      });
+
+      it("a method of any other receiver", () => {
+        assertJsError(
+          catchFromCall(nativeValue({prop: 1}), prop),
+          "TypeError",
+          "prop is not a function",
+        );
+      });
+
+      it("a name without a receiver", () => {
+        bind("prop", {});
+
+        assertJsError(
+          catchFromCallFunction(prop),
+          "TypeError",
+          "prop is not a function",
+        );
+      });
+
+      it("a native value without a receiver", () => {
+        assertJsError(
+          catchFromCallFunction(box(undefined)),
+          "TypeError",
+          "a value of type undefined is not a function",
+        );
+      });
+
+      it("nil without a receiver", () => {
+        assertJsError(
+          catchFromCallFunction(Type.nil()),
+          "TypeError",
+          "nil is not a function",
+        );
+      });
+    });
+
+    describe("a target that can't receive events", () => {
+      const catchFromDispatch = (target) =>
+        catchFromPort(
+          "dispatch_event/5",
+          target,
+          Type.atom("CustomEvent"),
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        );
+
+      it("given as an atom", () => {
+        bind("receiver", {});
+
+        assertJsError(
+          catchFromDispatch(receiver),
+          "TypeError",
+          "receiver.dispatchEvent is not a function",
+        );
+      });
+
+      it("any other target", () => {
+        for (const target of [nativeValue({}), Type.bitstring("abc")]) {
+          assertJsError(
+            catchFromDispatch(target),
+            "TypeError",
+            "dispatchEvent is not a function",
+          );
+        }
+      });
+    });
+
+    describe("a null or undefined receiver", () => {
+      const eventArgs = [Type.bitstring("my_event"), Type.map(), callerModule];
+
+      const cases = {
+        "call/4": {
+          args: [prop, Type.list(), callerModule],
+          message: (text) =>
+            `Cannot read properties of ${text} (reading 'prop')`,
+        },
+        "delete/3": {
+          args: [prop, callerModule],
+          message: (text) =>
+            `Cannot delete properties of ${text} (deleting 'prop')`,
+        },
+        "dispatch_event/5": {
+          args: [Type.atom("CustomEvent"), ...eventArgs],
+          message: (text) =>
+            `Cannot dispatch events on ${text} (dispatching 'my_event')`,
+        },
+        "get/3": {
+          args: [prop, callerModule],
+          message: (text) =>
+            `Cannot read properties of ${text} (reading 'prop')`,
+        },
+        "set/4": {
+          args: [prop, Type.integer(1), callerModule],
+          message: (text) =>
+            `Cannot set properties of ${text} (setting 'prop')`,
+        },
+      };
+
+      const receivers = {
+        nil: () => [Type.nil(), "null"],
+        "an undefined native value": () => [box(undefined), "undefined"],
+        "a binding that is undefined": () => {
+          bind("receiver", undefined);
+          return [receiver, "undefined"];
+        },
+      };
+
+      for (const [port, {args, message}] of Object.entries(cases)) {
+        for (const [name, build] of Object.entries(receivers)) {
+          it(`${port}, ${name}`, () => {
+            const [target, text] = build();
+
+            assertJsError(
+              catchFromPort(port, target, ...args),
+              "TypeError",
+              message(text),
+            );
+          });
+        }
+      }
+
+      it("a method of nil that is the name of a global", () => {
+        globalThis.__globalFunction__ = sinon.spy();
+
+        try {
+          assertJsError(
+            catchFromPort(
+              "call/4",
+              Type.nil(),
+              Type.atom("__globalFunction__"),
+              Type.list(),
+              callerModule,
+            ),
+            "TypeError",
+            "Cannot read properties of null (reading '__globalFunction__')",
+          );
+
+          sinon.assert.notCalled(globalThis.__globalFunction__);
+        } finally {
+          delete globalThis.__globalFunction__;
+        }
+      });
+
+      it("instanceof/3 gives false for a null or undefined value", () => {
+        for (const value of [Type.nil(), box(undefined)]) {
+          assert.deepStrictEqual(
+            callPort("instanceof/3", value, Type.atom("Map"), callerModule),
+            Type.boolean(false),
+          );
+        }
+      });
+    });
+
+    describe("a class that can't be used", () => {
+      const constructorPorts = {
+        "dispatch_event/5": (term) => [
+          nativeValue(new EventTarget()),
+          term,
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ],
+        "new/3": (term) => [term, Type.list(), callerModule],
+      };
+
+      const ports = {
+        ...constructorPorts,
+        "instanceof/3": (term) => [Type.integer(1), term, callerModule],
+      };
+
+      const values = {
+        nil: () => [Type.nil(), "nil"],
+        "an undefined native value": () => [
+          box(undefined),
+          "a value of type undefined",
+        ],
+        "an object by its name": () => {
+          bind("receiver", {});
+          return [receiver, "receiver"];
+        },
+        "an object as a native value": () => [
+          nativeValue({}),
+          "a value of type object",
+        ],
+      };
+
+      for (const [port, buildArgs] of Object.entries(ports)) {
+        const expectation =
+          port === "instanceof/3" ? "is not a class" : "is not a constructor";
+
+        for (const [name, build] of Object.entries(values)) {
+          it(`${port}, ${name}`, () => {
+            const [term, text] = build();
+
+            assertJsError(
+              catchFromPort(port, ...buildArgs(term)),
+              "TypeError",
+              `${text} ${expectation}`,
+            );
+          });
+        }
+      }
+
+      for (const [port, buildArgs] of Object.entries(constructorPorts)) {
+        it(`${port}, an arrow function`, () => {
+          bind("prop", () => ({}));
+
+          assertJsError(
+            catchFromPort(port, ...buildArgs(prop)),
+            "TypeError",
+            "prop is not a constructor",
+          );
+        });
+
+        it(`${port}, a revoked proxy of a class`, () => {
+          const {proxy, revoke} = Proxy.revocable(class {}, {});
+          revoke();
+          bind("prop", proxy);
+
+          assertJsError(catchFromPort(port, ...buildArgs(prop)), "TypeError");
+        });
+      }
+
+      it("new/3, a stack that is full in the check", () => {
+        bind("prop", class {});
+
+        const stub = sinon
+          .stub(globalThis, "Proxy")
+          .throws(new RangeError("Maximum call stack size exceeded"));
+
+        let error;
+
+        // The assertions use Proxy too, so they come after the stub is gone
+        try {
+          error = catchFromPort("new/3", prop, Type.list(), callerModule);
+        } finally {
+          stub.restore();
+        }
+
+        assertJsError(error, "RangeError", "Maximum call stack size exceeded");
+      });
+
+      it("the args aren't unboxed for a class that isn't a constructor", () => {
+        assertJsError(
+          catchFromPort(
+            "new/3",
+            Type.nil(),
+            Type.list([Type.atom("__throwingGetter__")]),
+            callerModule,
+          ),
+          "TypeError",
+          "nil is not a constructor",
+        );
+      });
+
+      it("instanceof/3 takes an object with a Symbol.hasInstance method", () => {
+        bind("receiver", {[Symbol.hasInstance]: (value) => value === 1});
+
+        assert.deepStrictEqual(
+          callPort("instanceof/3", Type.integer(1), receiver, callerModule),
+          Type.boolean(true),
+        );
+      });
+
+      it("instanceof/3 takes a generator function", () => {
+        function* generate() {}
+        bind("prop", generate);
+
+        assert.deepStrictEqual(
+          callPort("instanceof/3", nativeValue(generate()), prop, callerModule),
+          Type.boolean(true),
+        );
+      });
+
+      it("instanceof/3, a Symbol.hasInstance getter that throws", () => {
+        bind("receiver", {
+          get [Symbol.hasInstance]() {
+            return throwOriginal();
+          },
+        });
+
+        assertOriginal(
+          catchFromPort(
+            "instanceof/3",
+            Type.integer(1),
+            receiver,
+            callerModule,
+          ),
+        );
+      });
+
+      // The operation runs the traps once, so a check that ran them too would add to the list
+      it("the check runs no trap of a proxied class", () => {
+        const traps = [];
+
+        // Records the name of each trap, and does what the proxy does without it
+        const handler = new Proxy(
+          {},
+          {
+            get: (_target, trap) => {
+              traps.push(trap);
+              return undefined;
+            },
+          },
+        );
+
+        const ProxiedEvent = new Proxy(CustomEvent, handler);
+        bind("prop", ProxiedEvent);
+
+        const operations = {
+          "dispatch_event/5": () => new ProxiedEvent("my_event", {}),
+          "instanceof/3": () => 1 instanceof ProxiedEvent,
+          "new/3": () => new ProxiedEvent("my_event"),
+        };
+
+        const args = {
+          ...ports,
+          "new/3": (term) => [
+            term,
+            Type.list([Type.bitstring("my_event")]),
+            callerModule,
+          ],
+        };
+
+        for (const [port, operation] of Object.entries(operations)) {
+          traps.length = 0;
+          operation();
+          const expected = [...traps];
+
+          traps.length = 0;
+          callPort(port, ...args[port](prop));
+
+          assert.isNotEmpty(expected);
+          assert.deepStrictEqual(traps, expected);
+        }
+      });
+    });
+
+    describe("a name that is neither a binding nor a global", () => {
+      const missing = Type.atom("__missing__");
+      const empty = Type.list();
+
+      const message =
+        'there is no JS binding or global named "__missing__" in scope in ErrorsTestModule (is a js_import declaration missing, or does this browser not have it?)';
+
+      const cases = {
+        "call/4, the receiver": [missing, prop, empty, callerModule],
+        "call_function/3": [missing, empty, callerModule],
+        "delete/3": [missing, prop, callerModule],
+        "dispatch_event/5, the target": [
+          missing,
+          Type.atom("CustomEvent"),
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ],
+        "dispatch_event/5, the event type": [
+          nativeValue(new EventTarget()),
+          missing,
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ],
+        "get/3": [missing, prop, callerModule],
+        "instanceof/3, the value": [missing, Type.atom("Map"), callerModule],
+        "instanceof/3, the class": [Type.integer(1), missing, callerModule],
+        "new/3": [missing, empty, callerModule],
+        "set/4": [missing, prop, Type.integer(1), callerModule],
+      };
+
+      for (const [name, args] of Object.entries(cases)) {
+        it(name, () => {
+          assertBoxedError(
+            () => callPort(name.split(",")[0], ...args),
+            "Hologram.MisuseError",
+            message,
+          );
+        });
+      }
+
+      // Does what a compiled function with a try does
+      const runWithHandler = (handler) => {
+        try {
+          return callPort("get/3", missing, prop, callerModule);
+        } catch (error) {
+          if (!(error instanceof HologramBoxedError)) throw error;
+
+          return handler(Interpreter.catchError(error));
+        }
+      };
+
+      it("can be rescued", () => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const struct = runWithHandler((error) => error.value);
+
+        assert.deepStrictEqual(
+          struct,
+          Type.errorStruct("Hologram.MisuseError", message),
+        );
+      });
+
+      it("runs an after block, and goes on with its report", () => {
+        const afterBlock = sinon.spy();
+
+        assertBoxedError(
+          () =>
+            runWithHandler((error) => {
+              afterBlock();
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              return Interpreter.rawRaise(error.kind, error.value, error);
+            }),
+          "Hologram.MisuseError",
+          message,
+        );
+
+        sinon.assert.calledOnce(afterBlock);
+      });
+    });
+
+    it("a property of a frozen object", () => {
+      bind("receiver", Object.freeze({prop: 1}));
+
+      assertJsError(
+        catchFromPort("set/4", receiver, prop, Type.integer(2), callerModule),
+        "TypeError",
+      );
+
+      assertJsError(
+        catchFromPort("delete/3", receiver, prop, callerModule),
+        "TypeError",
+      );
+    });
+
+    it("a syntax error in the code", () => {
+      for (const port of ["eval/1", "exec/1"]) {
+        assertJsError(
+          catchFromPort(port, Type.bitstring("return ((")),
+          "SyntaxError",
+        );
+      }
+    });
+
+    // A document that runs no scripts stands in for a Content Security Policy that refuses them
+    it("code the Content Security Policy refuses", () => {
+      const originalDocument = globalThis.document;
+      const originalWindow = globalThis.window;
+      const refusingWindow = new JSDOM("", {url: "http://localhost"}).window;
+
+      globalThis.document = refusingWindow.document;
+      globalThis.window = refusingWindow;
+      ScriptEvaluator.compile = compileInScriptElement;
+
+      try {
+        for (const port of ["eval/1", "exec/1"]) {
+          assertJsError(
+            catchFromPort(port, Type.bitstring("1")),
+            "EvalError",
+            "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
+          );
+        }
+      } finally {
+        ScriptEvaluator.compile = compileInTestRealm;
+        globalThis.document = originalDocument;
+        globalThis.window = originalWindow;
+      }
+    });
+
+    describe("a result that can't be boxed", () => {
+      it("a getter that throws", () => {
+        bind("receiver", {
+          prop: {
+            get a() {
+              return throwOriginal();
+            },
+          },
+        });
+
+        assertOriginal(catchFromPort("get/3", receiver, prop, callerModule));
+      });
+
+      it("a value that contains itself", () => {
+        const cyclic = [];
+        cyclic.push(cyclic);
+        bind("receiver", {prop: () => cyclic});
+
+        assertJsError(
+          catchFromPort("call/4", receiver, prop, Type.list(), callerModule),
+          "TypeError",
+          "cyclic value",
+        );
+      });
+    });
+
+    describe("a global whose getter throws", () => {
+      const global = Type.atom("__throwingGetter__");
+
+      it("as the receiver", () => {
+        assertOriginal(catchFromPort("get/3", global, prop, callerModule));
+      });
+
+      it("in the args", () => {
+        bind("receiver", {prop: () => 1});
+
+        assertOriginal(
+          catchFromPort(
+            "call/4",
+            receiver,
+            prop,
+            Type.list([global]),
+            callerModule,
+          ),
+        );
+      });
+    });
+
+    describe("a map key that can't be turned into text", () => {
+      class ThrowingKey {
+        toString() {
+          return throwOriginal();
+        }
+      }
+
+      const throwingKey = () => nativeValue(new ThrowingKey());
+
+      const keys = {
+        "an object": throwingKey,
+        "an object nested in a tuple": () => Type.tuple([throwingKey()]),
+        "an array whose length throws": () =>
+          nativeValue(
+            new Proxy([], {
+              get: (target, key) =>
+                key === "length" ? throwOriginal() : Reflect.get(target, key),
+            }),
+          ),
+      };
+
+      for (const [name, buildKey] of Object.entries(keys)) {
+        it(name, () => {
+          const term = Type.map([[buildKey(), Type.integer(1)]]);
+
+          assertOriginal(catchFromPort("typeof/2", term, callerModule));
+        });
+      }
+    });
+
+    it("a map key that becomes a symbol stays a symbol", () => {
+      const symbol = Symbol("my_symbol");
+      const key = nativeValue({[Symbol.toPrimitive]: () => symbol});
+
+      const result = unbox(Type.map([[key, Type.integer(1)]]), callerModule);
+
+      assert.equal(result[symbol], 1);
+    });
+
+    it("an error of the runtime in unboxing stays as it is", () => {
+      const error = new TypeError("my fault");
+      const stub = sinon.stub(Bitstring, "toText").throws(error);
+      bind("receiver", {prop: () => 1});
+
+      try {
+        assert.strictEqual(
+          catchFromPort(
+            "call/4",
+            receiver,
+            prop,
+            Type.list([Type.bitstring("a")]),
+            callerModule,
+          ),
+          error,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("the report is built when nothing puts it off", () => {
+      bind("receiver", {prop: throwOriginal});
+      const args = [receiver, prop, Type.list(), callerModule];
+
+      const error = catchFromPort("call/4", ...args);
+
+      assert.isTrue(Object.hasOwn(error, "message"));
+      assert.strictEqual(error.cause, original);
+
+      HologramBoxedError.deferring = true;
+
+      try {
+        assert.isFalse(
+          Object.hasOwn(catchFromPort("call/4", ...args), "message"),
+        );
+      } finally {
+        HologramBoxedError.deferring = false;
+      }
+    });
+
+    describe("through a callback", () => {
+      let seen;
+
+      const callbackFun = (body) =>
+        clauseFunFixture(
+          1,
+          [
+            {
+              params: (_context) => [Type.variablePattern("x")],
+              guards: [],
+              body: body,
+            },
+          ],
+          Interpreter.buildContext({module: "ErrorsTestModule"}),
+        );
+
+      // Calls JS that calls the callback with the given arg, keeps what that throws, and throws it on
+      const catchThroughCallback = (body, arg = 1) => {
+        bind("receiver", {
+          prop: (callback) => {
+            seen = catchThrown(() => callback(arg));
+            throw seen;
+          },
+        });
+
+        return catchFromPort(
+          "call/4",
+          receiver,
+          prop,
+          Type.list([callbackFun(body)]),
+          callerModule,
+        );
+      };
+
+      const throwInJs = (value) => {
+        let innerError;
+
+        const outerError = catchThroughCallback(() => {
+          bind("inner", () => {
+            throw value;
+          });
+
+          innerError = catchFromPort(
+            "call_function/3",
+            Type.atom("inner"),
+            Type.list(),
+            callerModule,
+          );
+
+          throw innerError;
+        });
+
+        return {innerError, outerError};
+      };
+
+      it("an error of the runtime stays uncatchable", () => {
+        const error = new TypeError("my fault");
+
+        const result = catchThroughCallback(() => {
+          throw error;
+        });
+
+        assert.strictEqual(seen, error);
+        assert.strictEqual(result, error);
+      });
+
+      it("an error of the runtime in unboxing the result stays uncatchable", () => {
+        const error = new TypeError("my fault");
+        const stub = sinon.stub(Bitstring, "toText").throws(error);
+
+        try {
+          const result = catchThroughCallback(() => Type.bitstring("a"));
+
+          assert.strictEqual(seen, error);
+          assert.strictEqual(result, error);
+        } finally {
+          stub.restore();
+        }
+      });
+
+      it("an error of Elixir code stays as it is", () => {
+        const result = catchThroughCallback(() =>
+          Interpreter.raiseArgumentError("my message"),
+        );
+
+        assert.isTrue(HologramBoxedError.is(result));
+        assert.strictEqual(seen, result);
+        assert.include(result.message, "(ArgumentError) my message");
+      });
+
+      it("a JS error is the original in JS, and the same boxed error after it", () => {
+        const {innerError, outerError} = throwInJs(original);
+
+        assert.strictEqual(seen, original);
+        assertOriginal(innerError);
+        assert.strictEqual(outerError, innerError);
+      });
+
+      it("a thrown plain object is the original in JS, and the same boxed error after it", () => {
+        const value = {code: 404};
+        const {innerError, outerError} = throwInJs(value);
+
+        assert.strictEqual(seen, value);
+        assert.strictEqual(outerError, innerError);
+      });
+
+      it("a thrown primitive is the original in JS, and wrapped again after it", () => {
+        const {innerError, outerError} = throwInJs("my text");
+
+        assert.strictEqual(seen, "my text");
+        assertJsError(outerError, null, "my text");
+        assert.notStrictEqual(outerError, innerError);
+      });
+
+      it("a getter that throws in an arg", () => {
+        const arg = {
+          get a() {
+            return throwOriginal();
+          },
+        };
+
+        const result = catchThroughCallback(() => Type.nil(), arg);
+
+        assert.strictEqual(seen, original);
+        assertOriginal(result);
+      });
+
+      it("a global in the result whose getter throws", () => {
+        const result = catchThroughCallback(() =>
+          Type.atom("__throwingGetter__"),
+        );
+
+        assert.strictEqual(seen, original);
+        assertOriginal(result);
+        assert.isTrue(Object.hasOwn(result, "message"));
+      });
+
+      it("has its report and stacktrace, with the line it was raised at, under a catcher that puts reports off", () => {
+        const frame = {
+          module: "MyPage",
+          moduleIsAtom: false,
+          function: "my_fun",
+          arityOrArgs: 0,
+          file: "my_page.ex",
+          line: 10,
+          errorInfo: null,
+          hidden: false,
+        };
+
+        const callback = unbox(
+          callbackFun(() => Type.atom("__throwingGetter__")),
+          callerModule,
+        );
+
+        HologramBoxedError.deferring = true;
+        CallStack.push(frame);
+
+        try {
+          assert.strictEqual(
+            catchThrown(() => callback(1)),
+            original,
+          );
+          assert.isTrue(HologramBoxedError.deferring);
+        } finally {
+          CallStack.pop();
+          HologramBoxedError.deferring = false;
+        }
+
+        // The code that called the callback runs on
+        frame.line = 99;
+
+        const error = JsError.takePassedError(original);
+
+        assert.isTrue(Object.hasOwn(error, "message"));
+        assert.include(error.message, "my_page.ex:10:");
+        // The overlay reads the frames, not the message
+        assert.equal(error.stacktrace.at(-1).line, 10);
+        assert.strictEqual(error.cause, original);
+      });
     });
   });
 });
