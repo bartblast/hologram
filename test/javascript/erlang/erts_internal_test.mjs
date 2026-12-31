@@ -1072,7 +1072,11 @@ describe("Erlang_Erts_Internal", () => {
       it("process of the client's node from another creation", () => {
         const [id, serial, creation] = spawnInOldCode().segments;
 
-        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [id, serial, creation + 1]);
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          id,
+          serial,
+          creation + 1,
+        ]);
 
         assertBoxedFalse(check(pid, module, noOptions));
 

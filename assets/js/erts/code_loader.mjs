@@ -422,9 +422,14 @@ function startMarker([first, functionName, args]) {
     fun = applyArgs.length === 2 ? applyArgs[0] : undefined;
   }
 
-  return fun !== undefined && Type.isAnonymousFunction(fun)
-    ? markersByEntry.get(fun.lambda?.entry)
-    : undefined;
+  if (fun === undefined || !Type.isAnonymousFunction(fun)) {
+    return undefined;
+  }
+
+  // A fun decoded before its module was loaded gets its code only when it's needed.
+  Interpreter.resolveCompiledFun(fun);
+
+  return markersByEntry.get(fun.lambda?.entry);
 }
 
 export default class CodeLoader {

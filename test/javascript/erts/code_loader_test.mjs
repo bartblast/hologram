@@ -687,6 +687,58 @@ describe("CodeLoader", () => {
       });
     }
 
+    it("is seen before its first turn when its fun was made before the version was loaded", () => {
+      const fun = Type.compiledFunction(
+        module,
+        null,
+        0,
+        0,
+        12345,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      Copy.finishLoading([
+        {
+          name: NAME,
+          define: (interpreter) =>
+            interpreter.defineCompiledLambda(
+              NAME,
+              "-run/0-fun-0-",
+              0,
+              0,
+              12345,
+              defineWaiting(NAME, interpreter),
+            ),
+          onLoad: null,
+        },
+      ]);
+
+      const process = processOf(Erlang["spawn/1"](fun));
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.isInOldCode(process, NAME));
+      assert.isFalse(CodeTable.softPurge(NAME));
+    });
+
+    it("isn't seen when the page has no code for its fun", () => {
+      const fun = Type.compiledFunction(
+        module,
+        null,
+        0,
+        0,
+        67890,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      loadWithFun();
+      const process = processOf(Erlang["spawn/1"](fun));
+      CodeTable.deleteModule(NAME);
+
+      assert.isFalse(CodeTable.isInOldCode(process, NAME));
+    });
+
     for (const [title, start] of Object.entries(otherStarts)) {
       it(`${title} doesn't run it before its first turn`, () => {
         loadWithFun();
