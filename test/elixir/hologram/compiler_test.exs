@@ -9225,7 +9225,6 @@ defmodule Hologram.CompilerTest do
       edges = CallGraph.edges(call_graph)
 
       for callee <- [
-            CallGraph.callback_call_vertex(),
             {module, :helper, 1},
             {:lists, :reverse, 1},
             {Enum, :reverse, 1}

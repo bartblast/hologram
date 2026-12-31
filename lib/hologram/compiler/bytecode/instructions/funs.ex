@@ -122,7 +122,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     {args, args_context} =
       Enum.map_reduce(0..(arity - 1)//1, fun_context, &Context.register(&2, {:x, &1}))
 
-    {"#{fun}, [#{Enum.join(args, ", ")}]", Context.put_call(args_context, :callback)}
+    {"#{fun}, [#{Enum.join(args, ", ")}]", args_context}
   end
 
   # A fun made in waiting code carries the waiting version of its lambda, which a waiting fun call

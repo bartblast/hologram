@@ -5,19 +5,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     only: [
       assert_runs_like_beam: 4,
       compile_erlang: 1,
-      load_beam: 1,
       ported_functions_js: 0,
+      run_beam: 2,
       run_js: 4
     ]
 
   import Hologram.Test.Differential
 
-  alias Hologram.Commons.PLT
   alias Hologram.Compiler.CallGraph
-  alias Hologram.Compiler.CompiledErlang
-  alias Hologram.Reflection
-
-  @erlang_js_dir Path.join(Reflection.root_dir(), "assets/js/erlang")
 
   @moduletag :tmp_dir
 
@@ -35,10 +30,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
   ]
 
   setup_all do
-    [
-      call_graph: start_call_graph(elixir_modules(:string_test_waiting_ports)),
-      prepared_other_modules: prepare_other_modules(elixir_modules(String))
-    ]
+    [prepared_other_modules: prepare_other_modules(elixir_modules(String))]
   end
 
   test "String", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do
@@ -171,65 +163,48 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     )
   end
 
-  # A fun that waits has no counterpart on the BEAM, where the same calls get a fun that returns the
-  # same value at once.
-  test "port of String.replace/3 waits for a replacement fun", %{
-    call_graph: call_graph,
-    tmp_dir: tmp_dir
-  } do
+  # In pausable code the scheduler's block for the port goes on in the compiled String.replace/4,
+  # where the replacement fun can wait for a message.
+  test "port of String.replace/3 waits for a replacement fun", %{tmp_dir: tmp_dir} do
     source = """
     -module(string_test_waiting_ports).
-    -export([replace/3, replace_regex/3]).
+    -export([replace/3, replace_fun/2, replace_fun_regex/2]).
 
     replace(Subject, Pattern, Replacement) ->
       {'Elixir.String':replace(Subject, Pattern, Replacement), done}.
 
-    replace_regex(Subject, Source, Replacement) ->
-      {'Elixir.String':replace(Subject, 'Elixir.Regex':'compile!'(Source), Replacement), done}.
-    """
+    replace_fun(Subject, Pattern) ->
+      {'Elixir.String':replace(Subject, Pattern, fun wait/1), done}.
 
-    binary = compile_erlang(source)
-    load_beam(binary)
+    replace_fun_regex(Subject, Source) ->
+      {'Elixir.String':replace(Subject, 'Elixir.Regex':'compile!'(Source), fun wait/1), done}.
 
-    # Its plain version raises, so a call that doesn't go through the waiting code fails.
-    waiting_fun = """
-    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
-      () => { throw new Error("plain version called"); }, null, null,
-      async (match) => {
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        return Type.bitstring("<" + Bitstring.toText(match) + ">");
-      })
+    wait(Match) ->
+      Parent = self(),
+      Ref = make_ref(),
+      spawn(fun() -> erlang:yield(), Parent ! {Ref, <<"<", Match/binary, ">">>} end),
+      receive {Ref, Replacement} -> Replacement end.
     """
 
     calls = [
-      replace: ["abcb", "b", :fun],
-      replace: ["abc", "", :fun],
-      replace: ["abc", ["b", "c"], :fun],
-      replace: ["abc", "z", :fun],
       replace: ["abc", "b", "x"],
       replace: ["abc", ["b", "c"], "x"],
-      replace_regex: ["a1b2", "\\d", :fun]
+      replace_fun: ["abcb", "b"],
+      replace_fun: ["abc", ""],
+      replace_fun: ["abc", ["b", "c"]],
+      replace_fun: ["abc", "z"],
+      replace_fun_regex: ["a1b2", "\\d"],
+      replace_fun_regex: ["abc", "\\d"]
     ]
 
-    waiting_names = %{replace: :replace@async, replace_regex: :replace_regex@async}
+    binary = compile_erlang(source)
 
-    js_calls =
-      for {function, args} <- calls,
-          do: {waiting_names[function], replace_fun_arg(args, {:js, waiting_fun})}
-
-    expected =
-      for {function, args} <- calls do
-        plain_args = replace_fun_arg(args, &"<#{&1}>")
-        {:ok, apply(:string_test_waiting_ports, function, plain_args)}
-      end
-
-    assert run_js(binary, js_calls, tmp_dir,
-             copy_mfas:
-               waiting_copies(call_graph, binary, :string_test_waiting_ports, calls, tmp_dir),
+    assert run_js(binary, calls, tmp_dir,
              other_modules: object_codes(@ports_modules),
+             pausable: :all,
              ported: CallGraph.manually_ported_elixir_mfas(),
              setup_js: ported_functions_js()
-           ) == expected
+           ) == run_beam(binary, calls)
   end
 
   defp object_codes(modules) do
@@ -237,48 +212,5 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
       {^module, binary, _file} = :code.get_object_code(module)
       binary
     end
-  end
-
-  defp replace_fun_arg(args, fun) do
-    Enum.map(args, fn
-      :fun -> fun
-      arg -> arg
-    end)
-  end
-
-  # Building the graph is slow on CI, so it's done outside the tests, which have a timeout.
-  defp start_call_graph(modules) do
-    infos = Map.new(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)})
-    erlang_infos = Enum.reject(infos, fn {module, _info} -> Reflection.alias?(module) end)
-
-    call_graph =
-      CallGraph.start(
-        erlang_info_plt: PLT.start(items: erlang_infos),
-        erlang_js_dir: @erlang_js_dir
-      )
-
-    for {module, info} <- infos, do: CallGraph.build_beam_module(call_graph, module, info, nil)
-
-    call_graph
-  end
-
-  # The copies a build makes when waiting code makes the given calls of the module. Adds the module
-  # and the calls to the graph.
-  defp waiting_copies(call_graph, binary, module, calls, tmp_dir) do
-    beam_path = Path.join(tmp_dir, "#{module}.beam")
-    File.write!(beam_path, binary)
-
-    info = CompiledErlang.info(module, @erlang_js_dir, %{module => to_charlist(beam_path)})
-    PLT.put(call_graph.erlang_info_plt, module, info)
-    CallGraph.build_beam_module(call_graph, module, info, nil)
-
-    waiting_mfa = {WaitingModule, :action, 3}
-
-    for {function, args} <- calls,
-        do: CallGraph.add_edge(call_graph, waiting_mfa, {module, function, length(args)})
-
-    call_graph
-    |> CallGraph.add_non_discoverable_edges()
-    |> CallGraph.list_async_copy_mfas(MapSet.new([waiting_mfa]))
   end
 end

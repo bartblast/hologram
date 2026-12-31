@@ -589,7 +589,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   defp apply_function(context, module, name, args_list) do
     {apply_js(context, module, name, args_list), {"apply", "#{module}, #{name}, #{args_list}"},
-     put_external_call(context, {:erlang, :apply, 3})}
+     Context.put_call(context, {:erlang, :apply, 3})}
   end
 
   # Waiting code waits for the function apply calls. Other code raises when it returns a promise,
@@ -627,12 +627,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       |> JsCode.encode_as_string()
 
     {"Interpreter.raiseServerOnlyCallError(#{module_js}, #{name_js}, [#{args}], #{caller_js})",
-     put_external_call(args_context, mfa)}
+     Context.put_call(args_context, mfa)}
   end
 
   defp client_target(context, {module, name, arity} = mfa) do
     {args, args_context} = external_args(context, mfa)
-    new_context = put_external_call(args_context, mfa)
+    new_context = Context.put_call(args_context, mfa)
 
     call =
       case context.mode do
@@ -666,16 +666,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     class = JsCode.encode_module_ref(module, context.module)
     "#{class}[#{JsCode.encode_as_string("#{name}/#{arity}")}]"
   end
-
-  # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction
-  # or, when the length of the args list isn't known, as an external call.
-  defp put_external_call(context, {:erlang, :apply, 3} = mfa) do
-    context
-    |> Context.put_call(mfa)
-    |> Context.put_call(:callback)
-  end
-
-  defp put_external_call(context, mfa), do: Context.put_call(context, mfa)
 
   defp args(context, arity) do
     {names, new_context} =

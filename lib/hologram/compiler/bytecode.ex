@@ -162,8 +162,7 @@ defmodule Hologram.Compiler.Bytecode do
        `erlang:setelement/3` just returned, as the BEAM does. A match context isn't a term:
        compiled code moves its position in place, as the BEAM does,
     7. record with `Context.put_call/2` each function the statements reach by its JS name or
-       through a module proxy, each fun call and each native record definition they name by its
-       module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
+       through a module proxy and each native record definition they name by its module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option names, in
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls

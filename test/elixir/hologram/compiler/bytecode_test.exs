@@ -1545,7 +1545,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
 
     test "apply with a module or function known at run time only" do
-      apply_calls = [:callback, {:erlang, :apply, 3}]
+      apply_calls = [{:erlang, :apply, 3}]
 
       assert calls("""
              -export([f/2, g/2]).
@@ -1555,7 +1555,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
 
     test "apply with an args list of unknown length" do
-      apply_calls = [:callback, {:erlang, :apply, 3}]
+      apply_calls = [{:erlang, :apply, 3}]
 
       assert calls("""
              -export([f/3, g/3, h/2]).
@@ -1674,7 +1674,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              """) == %{
                {:f, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
                {:g, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
-               {:h, 2} => [:callback, {:erlang, :spawn, 3}, {:m, :w, 1}]
+               {:h, 2} => [{:erlang, :spawn, 3}, {:m, :w, 1}]
              }
     end
 
@@ -1835,7 +1835,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              -export([f/1, g/1]).
              f(F) -> [F(1)].
              g(F) -> F(1).
-             """) == %{{:f, 1} => [:callback], {:g, 1} => [:callback]}
+             """) == %{{:f, 1} => [], {:g, 1} => []}
     end
 
     test "lambda, recorded with its env values in the arity" do
@@ -2140,7 +2140,6 @@ defmodule Hologram.Compiler.BytecodeTest do
              light(X) -> io_lib:format("~s", X).
              """) == %{
                {:by_name, 2} => [
-                 :callback,
                  {:option_by_name, :pretty_print},
                  {:erlang, :apply, 3}
                ],

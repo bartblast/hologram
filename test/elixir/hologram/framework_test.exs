@@ -1146,17 +1146,6 @@ defmodule Hologram.FrameworkTest do
              |> Enum.any?(fn {module, _fun, _arity} -> Reflection.alias?(module) end)
     end
 
-    test "callback call vertex is not a key", %{
-      stdlib_call_graph: graph,
-      erlang_funs_availability: availability
-    } do
-      callback_call_vertex = CallGraph.callback_call_vertex()
-
-      assert Digraph.has_edge?(graph, {:erlang, :apply, 2}, callback_call_vertex)
-      assert Map.has_key?(availability, {:erlang, :apply, 2})
-      refute Map.has_key?(availability, callback_call_vertex)
-    end
-
     test "option vertices are not keys", %{
       stdlib_call_graph: graph,
       erlang_funs_availability: availability

@@ -960,12 +960,11 @@ export default class Interpreter {
     return wrapper;
   }
 
-  // Registers the waiting copy of a compiled Erlang function, whose calls wait for what they call
-  // (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2), and returns its frame-tracking
-  // wrapper. An exported copy is keyed "<fun>@async/<arity>" next to the function, where
-  // waitingFunction() finds it, and isn't exported, so apply/3 and function_exported?/3 see only
-  // the function, as on the server. A local copy (isExported false) is called through the
-  // returned wrapper. Frames name the function itself.
+  // Registers the waiting copy of a compiled Erlang function, whose calls wait for what they call,
+  // and returns its frame-tracking wrapper. An exported copy is keyed "<fun>@async/<arity>" next to
+  // the function, where waitingFunction() finds it, and isn't exported, so apply/3 and
+  // function_exported?/3 see only the function, as on the server. A local copy (isExported false)
+  // is called through the returned wrapper. Frames name the function itself.
   static defineErlangFunctionCopy(
     moduleExName,
     functionName,

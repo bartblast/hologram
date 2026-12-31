@@ -231,11 +231,11 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   test "put_call/2 records each call once, for the current function only", %{context: context} do
     with_calls =
       context
-      |> put_call(:callback)
+      |> put_call({:erlang, :apply, 3})
       |> put_call({:local, {:g, 0}})
-      |> put_call(:callback)
+      |> put_call({:erlang, :apply, 3})
 
-    assert with_calls.calls == MapSet.new([:callback, {:local, {:g, 0}}])
+    assert with_calls.calls == MapSet.new([{:erlang, :apply, 3}, {:local, {:g, 0}}])
     assert for_function(with_calls, @other_function).calls == MapSet.new()
   end
 
