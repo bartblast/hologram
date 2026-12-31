@@ -144,6 +144,20 @@ defmodule HologramFeatureTests.ControlFlow.TryTest do
       |> assert_text(css("#result"), "{:caught_badmap, :not_a_map}")
     end
 
+    feature "raw badmatch reason from a ported function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch badmatch"))
+      |> assert_text(css("#result"), "{:caught_badmatch, :abc}")
+    end
+
+    feature "raw case_clause reason from a ported function", %{session: session} do
+      session
+      |> visit(TryPage)
+      |> click(button("Catch case_clause"))
+      |> assert_text(css("#result"), "{:caught_case_clause, :abc}")
+    end
+
     feature "raw function_clause reason from a ported function", %{session: session} do
       session
       |> visit(TryPage)
