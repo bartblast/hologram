@@ -76,22 +76,10 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
           {"checks if a process runs old code, which the client can't do yet (#2318)",
            [:otp_16436]},
           {"sends the BEAM's system tasks made only for its tests, which the client doesn't have",
-           [:otp_16642]},
-          {"suspends a process, which the client can't do yet (#3197)",
-           [:suspend_process_pausing_proc_timer]}
+           [:otp_16642]}
         ] ++
           from_otp("28.5.0.6", [
             {"starts another node, which the client can't do", [:monitor_time_offset_alias]}
-          ]) ++
-          from_otp(29, [
-            {"suspends a process, which the client can't do yet (#3197)",
-             [
-               :suspend_process_bif_timer_on_suspended,
-               :suspend_process_pausing_bif_timer,
-               :suspend_process_pausing_bif_timer_mass,
-               :suspend_process_pausing_bif_timer_multi_suspend,
-               :suspend_process_pausing_proc_timer_multi_suspend
-             ]}
           ]),
       not_run: [
         {"keeps a process running without a pause, which blocks the page until the client " <>
@@ -110,8 +98,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
          [:spawn_against_old_node]},
         {"waits for the BEAM's system tasks made only for its tests, which the client " <>
            "doesn't have", [:system_task_blast]},
-        {"waits for a process that it can't suspend on the client yet (#3197)",
-         [:system_task_on_suspended]},
         {"spawns processes without a pause for 3 minutes, to use up the BEAM's PIDs, " <>
            "which crashes the tab", [:no_pid_wrap]}
       ],
