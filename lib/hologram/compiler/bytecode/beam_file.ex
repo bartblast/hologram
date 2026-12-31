@@ -111,9 +111,9 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   `module_info(:md5)` and as the new_uniq of the funs it makes.
 
   A module that's preloaded into the VM, like `:erlang`, comes as the running VM has it, which isn't
-  always as its BEAM file has it. The MD5 is the one the VM gives. When the VM's copy was stripped, as
-  it is everywhere but on Windows, the functions and the line instructions have no locations, and the
-  info has no attributes and no compile info.
+  always as its BEAM file has it. The MD5, the attributes and the compile info are the ones the VM
+  gives. When the VM's copy has no line table, as everywhere but on Windows, the functions and the line
+  instructions have no locations.
 
   Raises `ArgumentError` when the binary isn't a BEAM file or beam_disasm reports an error.
   Other damage, like a corrupt Code chunk, can fail with a different error.
@@ -226,15 +226,21 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
   end
 
   # Gives a preloaded module as the running VM has it (see read/1), and any other one as it is. A
-  # preloaded module is always loaded, so module_info/1 loads nothing. The VM has no API that tells
-  # whether a module has a Line chunk, so the empty compile info stands in for it: OTP's make_preload
-  # script, which builds the VM's copies, drops the Line, Attr and CInf chunks together.
+  # preloaded module is always loaded, so module_info/1 loads nothing.
   defp as_in_vm(%BeamFile{module: module} = beam_file) do
     if module in :erlang.pre_loaded() do
       md5 = module.module_info(:md5)
-      preloaded = %{beam_file | md5: md5, info: %{beam_file.info | md5: md5}}
 
-      if module.module_info(:compile) == [], do: strip(preloaded), else: preloaded
+      info = %{
+        beam_file.info
+        | attributes: module.module_info(:attributes),
+          compile: module.module_info(:compile),
+          md5: md5
+      }
+
+      preloaded = %{beam_file | md5: md5, info: info}
+
+      if preloaded_locations?(), do: preloaded, else: strip_locations(preloaded)
     else
       beam_file
     end
@@ -505,6 +511,18 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
 
   defp normalize_line(instruction, _line_table), do: instruction
 
+  # Whether the VM's copies of the preloaded modules have locations. All of them are built the same way,
+  # and no API tells whether a module has a Line chunk, so an error raised in the Erlang code of one of
+  # them shows it. The compile info can't stand in for it: on Windows the copies have none, but keep
+  # their locations.
+  defp preloaded_locations? do
+    :erlang.binary_to_integer("x")
+  rescue
+    ArgumentError ->
+      [{:erlang, :binary_to_integer, _args, info} | _entries] = __STACKTRACE__
+      Keyword.has_key?(info, :line)
+  end
+
   @spec raise_unexpected_record_term(non_neg_integer, integer) :: no_return
   defp raise_unexpected_record_term(tag, value) do
     raise ArgumentError, "unexpected compact term in the Recs chunk: tag #{tag}, value #{value}"
@@ -521,14 +539,14 @@ defmodule Hologram.Compiler.Bytecode.BeamFile do
     decode_records(recs_chunk, atoms, decode_literals(lit_chunk))
   end
 
-  # The form that a BEAM file without the Line, Attr and CInf chunks is read into.
-  defp strip(beam_file) do
+  # The form that a BEAM file without the Line chunk is read into.
+  defp strip_locations(beam_file) do
     functions =
       Enum.map(beam_file.functions, fn function ->
         %{function | location: nil, body: Enum.map(function.body, &strip_line/1)}
       end)
 
-    %{beam_file | functions: functions, info: %{beam_file.info | attributes: [], compile: []}}
+    %{beam_file | functions: functions}
   end
 
   defp strip_line({:line, _location}), do: {:line, []}
