@@ -51,11 +51,14 @@ defmodule HologramFeatureTests.Ets.Page1 do
     """
   end
 
+  # A process of its own owns the table, since the tables an action makes go when it ends.
   def action(:create_named_table, _params, component) do
-    table = :ets.new(:feature_test_table, [:named_table])
-    :ets.insert(table, {:my_key, "my value"})
+    creator = self()
+    spawn(fn -> own_named_table(creator) end)
 
-    put_state(component, :result, table)
+    receive do
+      {:table_created, table} -> put_state(component, :result, table)
+    end
   end
 
   def action(:delete_and_replace_objects, _params, component) do
@@ -527,6 +530,14 @@ defmodule HologramFeatureTests.Ets.Page1 do
   defp maybe_sort(items, :ordered_set), do: items
 
   defp maybe_sort(items, _type), do: Enum.sort(items)
+
+  defp own_named_table(creator) do
+    table = :ets.new(:feature_test_table, [:named_table])
+    :ets.insert(table, {:my_key, "my value"})
+    send(creator, {:table_created, table})
+
+    Process.sleep(:infinity)
+  end
 
   defp read_slots(table, index) do
     case :ets.slot(table, index) do

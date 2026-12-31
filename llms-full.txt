@@ -2136,7 +2136,7 @@ A `$click` binding fires on a plain click, but not on a modified one - the modif
 
 The `$click_outside` event fires when a click lands anywhere outside the bound element and its descendants - the gesture behind dismissible UI like dropdowns, popovers, modals, and menus. A click on the element or inside it does nothing. It is usually rendered only while the element is open, behind a conditional, so it listens for outside clicks just then.
 
-Its action runs before the clicked element's own action, unless it has a delay, it waits for a `debounce` or `throttle` window, or its component is still running an action that awaits a `Task`. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
+Its action runs before the clicked element's own action, unless it has a delay, it waits for a `debounce` or `throttle` window, or its component is still running an action that waits for a `Task` or a message. The params of the clicked element still hold the values from before it. Compute a value that depends on the current state, like a toggled flag, in the action and not in the binding.
 
 Take care with a control that opens a picker inside the part of the page that the `$click_outside` action removes. A file input still opens its file dialog, but its `$change` action never runs. A `<select>` can close before the user picks an option. To avoid both, bind `$click_outside` to an element that contains the opening button and the removed part, so that a click on the control isn't an outside click.
 
@@ -2661,7 +2661,7 @@ Using an `%Action{}` struct:
 put_action(component, %Action{name: :my_action})
 ```
 
-A chained action with no `delay` runs right after the current one, before the browser paints, so two components the chain updates are never shown out of step. The browser paints once the chain has finished, or earlier while one of its actions awaits a task with `Task.await/1`. To update the page between other steps, for example to show progress, give the chained action a `delay`.
+A chained action with no `delay` runs right after the current one, before the browser paints, so two components the chain updates are never shown out of step. The browser paints once the chain has finished, or earlier while one of its actions waits for a task or a message. To update the page between other steps, for example to show progress, give the chained action a `delay`.
 
 #### Triggering Actions
 
@@ -2695,7 +2695,52 @@ If the visitor leaves the page before the delay runs out, the action doesn't run
 
 A component's actions run one at a time, in the order they were dispatched. Each action sees the state the previous one left, so two clicks in quick succession never overwrite each other's updates.
 
-An action that awaits a `Task` (see JavaScript Interop) holds back later actions for the same component until it finishes. Actions for other components keep running. A delayed action takes its place in the order when its delay elapses.
+An action that waits for a `Task` (see JavaScript Interop) or a message (see Processes below) holds back later actions for the same component until it finishes. Actions for other components keep running. A delayed action takes its place in the order when its delay elapses.
+
+#### Processes
+
+Each action runs in an Elixir process of its own, which ends when the action does. An action can wait for a message with `receive`, call `Process.sleep/1`, spawn processes and use a `GenServer`, an `Agent` or a `Supervisor`. The page stays usable while it waits.
+
+What belongs to a process goes when the process ends, so an action leaves these behind:
+
+- Its process dictionary. Actions don't share one with each other. A template or `init/2` can't read what an action put there, and an action can't read what they put. Keep such values in state.
+- Its ETS tables. A later action can't read a table an action created itself.
+- Its mailbox. A reply that comes after the action ended is lost.
+
+The processes an action starts can outlive it:
+
+- When the action ends normally, they keep running, linked to it or not.
+- When the action fails, the ones linked to it end too, unless they trap exits.
+- A `Supervisor`, or a `GenServer` that traps exits, also stops when the action that started it with `start_link` ends normally. Start it from a process that stays alive, or start the `GenServer` with `GenServer.start/3`.
+
+To keep a table or a supervisor after the action, give it an owner that stays alive. Here a spawned process owns the table and then sleeps:
+
+```elixir
+def action(:open_drafts, _params, component) do
+  if :ets.whereis(:drafts) == :undefined do
+    action_pid = self()
+    spawn(fn -> own_drafts(action_pid) end)
+
+    receive do
+      :drafts_ready -> :ok
+    after
+      1_000 -> raise "the drafts table wasn't created"
+    end
+  end
+
+  component
+end
+
+defp own_drafts(action_pid) do
+  :ets.new(:drafts, [:named_table, :public])
+  send(action_pid, :drafts_ready)
+  Process.sleep(:infinity)
+end
+```
+
+The table then lasts until a full page load, also when the user navigates to another page of the app. That's why the action checks for it first. For a supervisor, call `Supervisor.start_link/2` in the spawned process in place of `:ets.new/2`.
+
+Give a `receive` in an action an `after`, as above. If the message never comes, an action without an `after` never ends, and later actions of its component wait behind it.
 
 #### Writing Data
 
@@ -2724,7 +2769,7 @@ Use a command when the action needs the server's answer, like whether a unique n
 
 An action's result belongs to the page it ran on. That covers the state update and anything the action put with `put_action`, `put_command` or `put_page`. None of it ever reaches another page, even one that has a component with the same cid, such as its page or layout component.
 
-If the visitor leaves the page while an action awaits a `Task`, the action keeps running. Its result waits for the page and lands once Back or Forward restores it, so a result with `put_page` takes the visitor to the new page right after they come back. Later actions for the same component wait for the result, as they do on a page the visitor stays on.
+If the visitor leaves the page while an action waits for a `Task` or a message, the action keeps running. Its result waits for the page and lands once Back or Forward restores it, so a result with `put_page` takes the visitor to the new page right after they come back. Later actions for the same component wait for the result, as they do on a page the visitor stays on.
 
 When the page loads fresh instead, like through a link or after a login, Hologram drops the result. A page left during such an action also loads fresh when the visitor comes back to it after a full page load. See the Browser History section of the Navigation documentation for the details.
 
@@ -3040,9 +3085,9 @@ Hologram properly maintains the browser's history stack, ensuring that:
 
 Hologram restores a page only under the URL it was left at, query string included. Your own JavaScript can push history entries for a query string of the page's own, like `?tab=2`. Moving between those entries leaves the page on screen as it is. When the visitor comes back to one of them from another page, Hologram restores the state saved under that entry's URL, or renders the page fresh if there is none.
 
-A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were awaiting a `Task` too. See the Actions and Commands documentation for the details.
+A restored page also runs the actions it was still waiting for when the visitor left, like one with a delay or one from a command's reply. It gets the results of actions that were waiting for a `Task` or a message too. See the Actions and Commands documentation for the details.
 
-An action that awaits a `Task` can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that awaits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
+An action that waits for a `Task` or a message can't finish after a full page load, like a reload or a visit to another site. If the visitor left a page during such an action and comes back to it after a full page load, the page loads fresh, unless the browser itself kept the old page in memory. A page with an action that waits for as long as the page is open, like one that listens for messages in a loop, always loads fresh in that case.
 
 A command's reply can't reach its page after a full page load either. If a page was still waiting for a reply at that point, it loads fresh when the visitor comes back to it, unless the browser itself kept the old page in memory and didn't drop the command's request. This also applies to a command that puts no action, and the page loses its unsaved state.
 
@@ -9580,7 +9625,7 @@ result = JS.get(obj, :value)  # 51
 
 ##### Awaiting Inside Callbacks
 
-`Task.await/1` works inside callbacks, whether you pass them to `Enum` and `Map` functions or to your own, as long as they run in an action, or in any function the action calls, at any depth:
+`Task.await/1` works in an action and in any function it calls, at any depth. That includes callbacks you pass to `Enum` and `Map` functions or to your own, functions stored in state or props, `apply/3` and calls through a module held in a variable:
 
 ```elixir
 def action(:load_users, %{ids: ids}, component) do
@@ -9604,27 +9649,23 @@ users =
   |> Enum.map(&Task.await/1)
 ```
 
-Some code can't wait for a task. A function that awaits one raises an error there, and the error names the function. The code that can't wait is:
+A process your browser code spawned can await a task too. The page and the other processes keep running while it waits.
 
-- Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
-- Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
-- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `DB.transaction`.
-- Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
+Some code can't wait for a task. `Task.await/1` raises a `Hologram.MisuseError` there, which names the place when Hologram knows it. The code that can't wait is:
 
-Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
+- Templates, `init/2` and derived fields. Await the task in an action and put the result in state.
+- Callbacks that JavaScript calls, like one you pass to `JS.call/3`. This isn't supported yet.
+- Callbacks you pass to a function that can't wait, like `DB.transaction/2`. Await the task before you call the function.
 
-The compiler can't see what a function stored in state or props does, so an action that calls one doesn't know it may have to wait. If the stored function awaits a task itself, the call can raise. Have the stored function return the task, and await it in the action or in a function it calls by name:
+The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places.
 
-```elixir
-# The stored function returns the task
-fn -> JS.call(:api, :fetchUser, [id]) end
+##### Task Limits
 
-# The action awaits it
-def action(:load_user, _params, component) do
-  user = Task.await(component.props.load_user.())
-  put_state(component, :user, user)
-end
-```
+In the browser, `Task.await/1` is the only function that waits for a task you get from JavaScript. `Task.await/2`, `Task.yield/2` and `Task.await_many/1` raise an error. To await a list of tasks, use `Enum.map(tasks, &Task.await/1)`.
+
+A task gives its result once. Awaiting it a second time raises an `ArgumentError`, so keep the result if you need it again.
+
+Tasks you start in the browser with `Task.async/1` aren't supported yet, and `Task.await/1` raises an `ArgumentError` for one. To run Elixir code in a process there, use `spawn/1` and get the result back with a message.
 
 #### Dispatching Actions from JavaScript
 
@@ -9877,7 +9918,7 @@ Hologram is configured under the `:hologram` key in your config files, and reads
 
 #### Client Diagnostics
 
-Two settings control how much an error raised on the client tells you. Neither of them changes the error itself: error messages and `rescue` semantics are identical in every environment, on the client and on the server alike. They only decide how much diagnostic detail travels with the error, and who gets to see it.
+Two settings control how much an error raised on the client tells you. Neither of them changes the error itself: error messages and `rescue` semantics are identical in every environment, on the client and on the server alike. The one exception is a browser that can't load the code for error messages, where some messages are shorter (see The Error Bundle in the Bundling documentation). The settings only decide how much diagnostic detail travels with the error, and who gets to see it.
 
 ##### client_stacktraces
 
@@ -9927,7 +9968,7 @@ config :hologram, max_bundle_size: 5_000_000
 
 The maximum size of a generated JavaScript bundle, in bytes. A bundle larger than this fails the build, so an accidental dependency that drags a large module into a page is caught before it ships.
 
-The limit applies to the runtime bundle, the data model bundle and each page bundle.
+The limit applies to the runtime bundle, the error bundle, the data model bundle and each page bundle.
 
 #### Security
 
@@ -10111,6 +10152,8 @@ config :hologram, content_security_policy: [
 
 Check the hosts a third-party service needs in its own docs before limiting a directive. An analytics service often sends to several domains.
 
+When you set `connect_src`, or `default_src` without it, keep `:self` in the list. Otherwise the browser blocks the requests Hologram makes to your server, like commands and navigations. It also blocks the request that loads the code for error messages when an error comes early, so that error can have a shorter message (see The Error Bundle in the Bundling documentation).
+
 Most apps never change `script_src`. Every script Hologram renders carries the nonce, and with `'strict-dynamic'` the scripts those load are trusted too. When you do change it, restate the parts of the default you want to keep, since a directive you give replaces the default: `script_src: [:nonce, :strict_dynamic, :unsafe_inline, "https:", ...]`.
 
 Hologram's own forms submit through `$submit` and never post natively, so `form-action 'self'` doesn't affect them. A native `<form>` that posts to another site needs that site in `form_action`. So does a native form whose route answers with a redirect to another site, since browsers check the redirect too. Stripe Checkout's quickstart and some OAuth login buttons work that way. Hologram doesn't need the form for either. For a checkout, a command creates the session and puts an action with its URL, and the action sends the browser there with `JS.set(:window, :location, url)`. For an OAuth login, a plain link to the route works.
@@ -10186,9 +10229,19 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, up to two hold Unicode data for regexes, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, an error bundle, which loads after the first page renders, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, up to two hold Unicode data for regexes, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
+
+#### The Error Bundle
+
+The code that builds Elixir's error messages is in a file of its own, `runtime-errors-<hash>.js`, about 28 KB gzipped. The browser downloads it in the background after the first page renders, so that page doesn't wait for it.
+
+When an error needs the file before it has arrived, the browser loads it on the spot. The page freezes until the file is there, and the browser may warn in the console that synchronous `XMLHttpRequest` is deprecated. The error then has its full message.
+
+When the file can't be loaded, for example because the user is offline or a deploy replaced it while the tab was open, `rescue` still works, but some messages are shorter. A bad argument then says only "argument error", without telling which argument was wrong. Your own exceptions keep the message their `message/1` builds. Hologram prints a warning in the console when this happens.
+
+A Content Security Policy whose `connect-src` leaves out `'self'` blocks the request an early error makes (see Configuring the Policy in the Security documentation).
 
 #### The Data Model Bundle
 
@@ -10229,7 +10282,7 @@ A module atom counts too. When `init/3` puts `type: User` into the state, a comm
 
 An exception struct the server sent can be raised again with `raise error`, and `Exception.blame/3` runs its `blame/2`. To let client code build a new exception, send the module. When `init/3` puts `error_type: PaymentError` into the state, `raise error_type, code: 42` in an action works, because the browser loads the module's `exception/1` too. A struct alone doesn't bring `exception/1`, so `raise error.__struct__, code: 42` fails unless the server also sent the module or the page's client code names it.
 
-An exception that client code names brings its `exception/1` and `blame/2` with that code. `KeyError` is different, since its `blame/2` would make the runtime bundle larger for every page. `Exception.blame/3` adds the "did you mean" hint to a `KeyError` only after the server sent one to the browser. From then on, it does so on every page the user navigates to, until the next full page load. It never adds hints to an `UndefinedFunctionError`, whose `blame/2` can't run in the browser.
+An exception that client code names brings its `exception/1` and `blame/2` with that code. `KeyError` is different, since its `blame/2` would make the error bundle larger. `Exception.blame/3` adds the "did you mean" hint to a `KeyError` only after the server sent one to the browser. From then on, it does so on every page the user navigates to, until the next full page load. It never adds hints to an `UndefinedFunctionError`, whose `blame/2` can't run in the browser.
 
 A struct that client code builds never passes through the server. A page therefore preloads the chunks of the struct types its own client code names, in its template or in its actions. Every page also preloads the chunks of the few struct types the runtime bundle's own code builds, like `Range` and `MapSet`.
 
@@ -10349,7 +10402,7 @@ A component referenced in broadcast code goes into the shared runtime bundle rat
 
 #### Related
 
-To fail the build when a bundle grows past a size, see `max_bundle_size` in the Configuration documentation. The limit covers the runtime bundle, the data model bundle and the page bundles. It does not cover chunks, since a page loads only the ones it needs.
+To fail the build when a bundle grows past a size, see `max_bundle_size` in the Configuration documentation. The limit covers the runtime bundle, the error bundle, the data model bundle and the page bundles. It does not cover chunks, since a page loads only the ones it needs.
 
 ## Reference
 
@@ -10371,7 +10424,7 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
-A function that waits for a message, like `Process.sleep/1`, counts as done, but it works only in a process your browser code spawned. Anywhere else, like in an action, it raises when it has to wait. An action can still await a JavaScript promise with `Task.await/1`.
+A function that waits for a message, like `Process.sleep/1`, counts as done. It works in an action and in a process your browser code spawned. In code that can't wait, like a template or `init/2`, it raises when it has to wait.
 
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
@@ -10387,7 +10440,7 @@ The goal is to run the whole Elixir standard library in the browser, so the numb
 
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
-ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
+ETS tables work in the browser. A table belongs to the process that created it, so one an action creates itself goes when the action ends. The Actions documentation shows how to keep one longer, in a process that stays alive. Such a table stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
 An `:ordered_set` table has its keys and objects in the same order in the browser as on the server. In a table of any other type the order can differ, so don't rely on the order `:ets.select/2` or `:ets.first/1` gives you.
 

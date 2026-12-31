@@ -170,8 +170,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   @doc """
   Returns what the runtime's own dynamic calls open for every page, and the runtime's indirect
-  calls, from the graph that still holds the runtime's MFAs, the MFAs, the IR PLT the callers' code
-  is read from, and whether the graph was built with pausable execution on. A function's callers are
+  calls, from the graph that still holds the runtime's MFAs, the lists of them, the IR PLT the callers'
+  code is read from, and whether the graph was built with pausable execution on. A function's callers are
   found as in open_functions/4:
 
     * `:indirect_calls` - the indirect calls of the runtime's functions, each once, sorted, which
@@ -182,12 +182,13 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:exposed` - for a dynamic call on a parameter that the runtime's own callers keep closed,
       each `{function, index}` its closed chain went through, with the reflection functions the
       call would open: page code can call those functions too, with arguments of its own.
-    * `:page_callers` - the callers of each exposed function that are not runtime MFAs, taken
-      here because the pages graph has the runtime's MFAs and their edges taken out.
+    * `:page_callers` - the callers of each exposed function that are not the runtime's shared
+      MFAs, taken here because the pages graph has those and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), boolean) ::
+  @spec runtime_dynamic_calls(Digraph.t(), CallGraph.runtime_lists(), PLT.t(), boolean) ::
           CallGraph.runtime_dynamic_calls()
-  def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, pausable_execution?) do
+  def runtime_dynamic_calls(graph, runtime_lists, ir_plt, pausable_execution?) do
+    %{mfas: runtime_mfas, shared_mfas: shared_mfas} = runtime_lists
     runtime = MapSet.new(runtime_mfas)
 
     callees =
@@ -220,12 +221,14 @@ defmodule Hologram.Compiler.DynamicCallGate do
           end
       end)
 
+    shared = MapSet.new(shared_mfas)
+
     page_callers =
       exposed
       |> Map.keys()
       |> Enum.map(fn {function, _index} -> function end)
       |> Enum.uniq()
-      |> Map.new(&{&1, non_runtime_callers(graph, &1, runtime)})
+      |> Map.new(&{&1, unshared_callers(graph, &1, shared)})
 
     %{
       exposed: exposed,
@@ -446,15 +449,6 @@ defmodule Hologram.Compiler.DynamicCallGate do
     end
   end
 
-  defp non_runtime_callers(graph, function, runtime) do
-    for {vertex, _function} <- Digraph.incoming_edges(graph, function),
-        caller = CallGraph.calling_vertex(vertex),
-        not MapSet.member?(runtime, caller) do
-      caller
-    end
-    |> Enum.sort()
-  end
-
   defp put_beam_module(state, module, context) do
     beam_modules =
       Map.put_new_lazy(state.beam_modules, module, fn -> beam_module(module, context) end)
@@ -611,6 +605,15 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp start_state(beam_modules), do: %{beam_modules: beam_modules, visited: MapSet.new()}
 
   defp to_mfa(module, {name, arity}), do: {module, name, arity}
+
+  defp unshared_callers(graph, function, shared) do
+    for {vertex, _function} <- Digraph.incoming_edges(graph, function),
+        caller = CallGraph.calling_vertex(vertex),
+        not MapSet.member?(shared, caller) do
+      caller
+    end
+    |> Enum.sort()
+  end
 
   # The given functions with every function inlined into them, whether directly or through another.
   defp with_inlined(functions, inlined),

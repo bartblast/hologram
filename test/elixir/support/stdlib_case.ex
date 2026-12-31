@@ -72,9 +72,10 @@ defmodule Hologram.Test.StdlibCase do
       shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
       group whose init callback can't run on the client (default: none)
-    * `:own_process` - whether each case runs in a process of its own, so that it can wait for a
-      message. The callbacks stay in the root process, `init_per_testcase` and `end_per_testcase`
-      too, so they don't share the process dictionary, the mailbox or `self()` with the case. Only
+    * `:own_process` - whether each case, its `init_per_testcase` and its `end_per_testcase` run in
+      a process of their own each, so that they can wait for a message. They don't share the process
+      dictionary, the mailbox or `self()`, and the ETS tables `init_per_testcase` creates are gone
+      when the case starts. The callbacks of the suite and its groups stay in the root process. Only
       for Common Test suites, since an ExUnit test shares its process with its setup callbacks. To
       be removed once #2996 makes it the default (default: false)
   """

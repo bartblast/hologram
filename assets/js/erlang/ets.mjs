@@ -1355,6 +1355,9 @@ const Erlang_Ets = {
       return false;
     };
 
+    const hasWildcardTail = (term) =>
+      Type.isImproperList(term) && isWildcard(Type.listToArray(term).at(-1));
+
     // Puts the pairs of parts of two tuples of the same size, or of two list cells, on the stack, the
     // first pair on top. Returns false for any other two terms, which are compared as a whole. The
     // BEAM takes two tails that are the same wildcard as equal, before it looks for wildcards, so
@@ -1578,6 +1581,16 @@ const Erlang_Ets = {
           );
 
       if (least === undefined) {
+        return objects;
+      }
+
+      // The search compares the keys the way the BEAM does, except at a wildcard that is a list tail,
+      // see compareRangeEnd(). With no such tail in either end, it finds the exact range.
+      if (
+        !isLookup &&
+        !holdsTerm(least, hasWildcardTail) &&
+        !holdsTerm(most, hasWildcardTail)
+      ) {
         return objects;
       }
 

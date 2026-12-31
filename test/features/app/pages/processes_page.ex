@@ -6,7 +6,10 @@ defmodule HologramFeatureTests.ProcessesPage do
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
 
-  # The spawned processes leave their results here, and a later action reads them.
+  js_import from: "./javascript_interop/helpers.mjs", as: :helpers
+
+  # The spawned processes leave their results here, and a later action reads them. A process of its own
+  # owns the table, since each action is a process and the tables it makes go when it ends.
   @table :processes_page_results
 
   route "/processes"
@@ -24,18 +27,31 @@ defmodule HologramFeatureTests.ProcessesPage do
   def template do
     ~HOLO"""
     <p>
+      <button $click="await_in_callback"> Await in callback </button>
+      <button $click="await_in_process"> Await in process </button>
+      <button $click={:await_through_apply, args: [1, 2]}> Await through apply </button>
+      <button $click="catch_linked_crash"> Catch linked crash </button>
       <button $click="click_button_in_process"> Click button in process </button>
       <button id="create_todo" $click="create_todo"> Create todo </button>
       <button $click="create_todo_in_process"> Write in process </button>
+      <button $click="crash_linked_process"> Crash linked process </button>
       <button $click="exchange_messages"> Exchange messages </button>
+      <button $click="exit_action"> Exit action </button>
+      <button $click="kill_awaiting_process"> Kill awaiting process </button>
       <button $click="list_tables"> List tables </button>
+      <button $click="monitor_in_action"> Monitor in action </button>
       <button $click="monitor_process"> Monitor process </button>
+      <button $click="puts_in_action"> Puts in action </button>
       <button $click="puts_to_process"> Puts to process </button>
-      <button $click="read_own_dictionary"> Read own dictionary </button>
       <button $click="read_result"> Read result </button>
       <button $click="receive_in_action"> Receive in action </button>
+      <button $click="receive_or_time_out"> Receive or time out </button>
       <button $click="receive_with_timeout"> Receive with timeout </button>
+      <button $click="reject_promise"> Reject promise </button>
+      <button $click="rescue_callback_error"> Rescue callback error </button>
       <button $click="run_after_action"> Run after action </button>
+      <button $click="send_after_delay"> Send after delay </button>
+      <button $click="sleep_in_action"> Pause in action </button>
       <button $click="sleep"> Sleep </button>
       <button $click="use_dictionary"> Use dictionary </button>
     </p>
@@ -44,6 +60,51 @@ defmodule HologramFeatureTests.ProcessesPage do
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     """
+  end
+
+  # Only the second item awaits, so the process pauses halfway through the list.
+  def action(:await_in_callback, _params, component) do
+    callback = fn x -> if x == 2, do: awaited_sum(x, 10), else: x end
+    result = ask_process(fn -> Enum.map([1, 2, 3], callback) end)
+
+    put_state(component, :result, result)
+  end
+
+  # The process that awaits is spawned first, so its message comes second only if the other process
+  # runs while it waits.
+  def action(:await_in_process, _params, component) do
+    owner = self()
+
+    spawn(fn -> send(owner, {:awaited, awaited_sum(1, 2)}) end)
+    spawn(fn -> send(owner, {:computed, Enum.sum([1, 2, 3])}) end)
+
+    message_1 = receive do: (message -> message)
+    message_2 = receive do: (message -> message)
+
+    put_state(component, :result, [message_1, message_2])
+  end
+
+  # The arguments come from the event, as the Elixir compiler makes a plain call out of an apply/3 whose
+  # arguments it knows.
+  def action(:await_through_apply, params, component) do
+    result =
+      ask_process(fn ->
+        sum = apply(__MODULE__, :awaited_sum, params.args)
+
+        {sum, is_integer(sum)}
+      end)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_linked_crash, _params, component) do
+    Process.flag(:trap_exit, true)
+    pid = spawn_link(fn -> raise "my linked crash" end)
+
+    receive do
+      {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
+        put_state(component, :result, {:trapped, message, is_list(stacktrace)})
+    end
   end
 
   def action(:click_button_in_process, _params, component) do
@@ -68,6 +129,14 @@ defmodule HologramFeatureTests.ProcessesPage do
     component
   end
 
+  # An error with a short reason, since the browser cuts the middle out of a long message.
+  def action(:crash_linked_process, _params, component) do
+    spawn_link(fn -> :erlang.error(:my_linked_crash) end)
+    Process.sleep(:infinity)
+
+    put_state(component, :result, :not_reached)
+  end
+
   def action(:exchange_messages, _params, component) do
     run_in_process(fn ->
       doubler = spawn(fn -> double_numbers(0) end)
@@ -81,10 +150,61 @@ defmodule HologramFeatureTests.ProcessesPage do
     component
   end
 
+  def action(:exit_action, _params, _component) do
+    exit(:my_reason)
+  end
+
+  # The action awaits a promise made after the one of the killed process and settled as long after it
+  # was made, so the first one is settled by then.
+  def action(:kill_awaiting_process, _params, component) do
+    owner = self()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        send(owner, :started)
+        send(owner, {:awaited, awaited_sum(1, 2)})
+      end)
+
+    receive do
+      :started -> :ok
+    end
+
+    Process.exit(pid, :kill)
+
+    reason =
+      receive do
+        {:DOWN, ^ref, :process, ^pid, reason} -> reason
+      end
+
+    later_sum = awaited_sum(3, 4)
+
+    late_message =
+      receive do
+        message -> message
+      after
+        0 -> nil
+      end
+
+    put_state(component, :result, {reason, later_sum, late_message, Process.alive?(pid)})
+  end
+
   def action(:list_tables, _params, component) do
     run_in_process(fn -> :ets.i() end)
 
     component
+  end
+
+  # The watched process ends only after the action started to wait for the message.
+  def action(:monitor_in_action, _params, component) do
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.sleep(50)
+        exit(:my_reason)
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} -> put_state(component, :result, {:down, reason})
+    end
   end
 
   # The watched process ends only after the watching one started to wait for the message.
@@ -106,35 +226,39 @@ defmodule HologramFeatureTests.ProcessesPage do
     component
   end
 
-  def action(:puts_to_process, _params, component) do
-    run_in_process(fn ->
-      owner = self()
-      device = spawn(fn -> serve_output(owner) end)
-
-      # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-      result = IO.puts(device, "abc")
-
-      receive do
-        {:output, output} -> {result, output}
-      end
-    end)
-
-    component
+  def action(:puts_in_action, _params, component) do
+    put_state(component, :result, puts_to_own_device())
   end
 
-  def action(:read_own_dictionary, _params, component) do
-    put_state(component, :result, {:own, Process.get(:my_key)})
+  def action(:puts_to_process, _params, component) do
+    run_in_process(fn -> puts_to_own_device() end)
+
+    component
   end
 
   def action(:read_result, _params, component) do
     put_state(component, :result, :ets.lookup(@table, :result))
   end
 
-  # No message ever comes, so the receive has to wait, which an action can't do.
+  # The process runs only once the action waits, so the message isn't there yet when it gets to receive.
   def action(:receive_in_action, _params, component) do
+    owner = self()
+    spawn(fn -> send(owner, {:my_message, 123}) end)
+
     receive do
-      :my_message -> put_state(component, :result, :received)
+      {:my_message, value} -> put_state(component, :result, {:received, value})
     end
+  end
+
+  def action(:receive_or_time_out, _params, component) do
+    result =
+      receive do
+        :my_message -> :received
+      after
+        50 -> :timed_out
+      end
+
+    put_state(component, :result, result)
   end
 
   def action(:receive_with_timeout, _params, component) do
@@ -149,39 +273,100 @@ defmodule HologramFeatureTests.ProcessesPage do
     component
   end
 
+  def action(:reject_promise, _params, component) do
+    {pid, ref} =
+      spawn_monitor(fn ->
+        :helpers
+        |> JS.call(:rejectLater, ["my rejection"])
+        |> Task.await()
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} -> put_state(component, :result, {:down, reason})
+    end
+  end
+
+  def action(:rescue_callback_error, _params, component) do
+    result =
+      ask_process(fn ->
+        try do
+          :helpers
+          |> JS.call(:callLater, [fn -> raise ArgumentError, "my callback error" end])
+          |> Task.await()
+        rescue
+          error in ArgumentError -> {:rescued, error.message}
+        end
+      end)
+
+    put_state(component, :result, result)
+  end
+
   def action(:run_after_action, _params, component) do
     run_in_process(fn -> :ran end)
 
     put_state(component, :result, {:in_action, :ets.lookup(@table, :result)})
   end
 
+  def action(:send_after_delay, _params, component) do
+    started_at = System.monotonic_time(:millisecond)
+    Process.send_after(self(), :my_message, 200)
+
+    receive do
+      :my_message -> put_state(component, :result, {:received, waited?(started_at, 200)})
+    end
+  end
+
   def action(:sleep, _params, component) do
     run_in_process(fn ->
       started_at = System.monotonic_time(:millisecond)
       result = Process.sleep(200)
-      elapsed = System.monotonic_time(:millisecond) - started_at
 
-      # Less than the full time, since the clock and the timer can differ by a rounding.
-      {result, elapsed >= 190}
+      {result, waited?(started_at, 200)}
     end)
 
     component
   end
 
+  def action(:sleep_in_action, _params, component) do
+    started_at = System.monotonic_time(:millisecond)
+    result = Process.sleep(200)
+
+    put_state(component, :result, {result, waited?(started_at, 200)})
+  end
+
   def action(:use_dictionary, _params, component) do
+    owner = self()
     Process.put(:my_key, :from_action)
 
-    run_in_process(fn ->
+    spawn(fn ->
       previous_value = Process.put(:my_key, :from_process)
-
-      {previous_value, Process.get(:my_key)}
+      send(owner, {:in_process, previous_value, Process.get(:my_key)})
     end)
 
-    component
+    receive do
+      {:in_process, previous_value, value} ->
+        put_state(component, :result, {previous_value, value, Process.get(:my_key)})
+    end
+  end
+
+  def awaited_sum(a, b) do
+    :helpers
+    |> JS.call(:promiseSum, [a, b])
+    |> Task.await()
   end
 
   defp ask(pid, request) do
     send(pid, {request, self()})
+
+    receive do
+      {:reply, ^pid, reply} -> reply
+    end
+  end
+
+  # Runs the fun in a process of its own and waits for its result.
+  defp ask_process(fun) do
+    owner = self()
+    pid = spawn(fn -> send(owner, {:reply, self(), fun.()}) end)
 
     receive do
       {:reply, ^pid, reply} -> reply
@@ -205,9 +390,32 @@ defmodule HologramFeatureTests.ProcessesPage do
     end
   end
 
-  # The action owns the table, so it outlives the process.
-  defp run_in_process(fun) do
+  defp own_table(creator) do
     :ets.new(@table, [:named_table, :public])
+    send(creator, :table_created)
+
+    Process.sleep(:infinity)
+  end
+
+  defp puts_to_own_device do
+    owner = self()
+    device = spawn(fn -> serve_output(owner) end)
+
+    # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
+    result = IO.puts(device, "abc")
+
+    receive do
+      {:output, output} -> {result, output}
+    end
+  end
+
+  defp run_in_process(fun) do
+    creator = self()
+    spawn(fn -> own_table(creator) end)
+
+    receive do
+      :table_created -> :ok
+    end
 
     spawn(fn -> :ets.insert(@table, {:result, fun.()}) end)
   end
@@ -219,5 +427,10 @@ defmodule HologramFeatureTests.ProcessesPage do
         send(from, {:io_reply, ref, :ok})
         send(owner, {:output, IO.chardata_to_string(chars)})
     end
+  end
+
+  # Less than the full time is enough, since the clock and the timer can differ by a rounding.
+  defp waited?(started_at, time) do
+    System.monotonic_time(:millisecond) - started_at >= time - 10
   end
 end

@@ -22,20 +22,19 @@ Benchee.run(
     call_graph = Compiler.build_bundle_call_graph!(ir_plt, Reflection.list_pages())
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
-    # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
-    async_mfas = CallGraph.list_async_mfas(call_graph)
-
     mfa_sets = %{
-      async_mfas: async_mfas,
-      copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
+      async_mfas: MapSet.new(),
+      copy_mfas: MapSet.new(),
       pausable_mfas: MapSet.new(),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
     CallGraph.remove_manually_ported_mfas(call_graph)
 
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
-    call_graph_for_pages = CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
+    runtime_analysis = CallGraph.runtime_analysis(call_graph)
+
+    call_graph_for_pages =
+      CallGraph.remove_runtime_mfas!(call_graph, runtime_analysis.shared_mfas)
 
     mfas_by_page =
       Reflection.list_pages()
@@ -43,7 +42,7 @@ Benchee.run(
       |> Enum.map(fn {page_module, reach} -> {page_module, reach.mfas} end)
 
     runtime_js_binding_modules =
-      runtime_mfas
+      runtime_analysis.eager_mfas
       |> Compiler.list_js_import_modules(ir_plt, module_info_plt)
       |> MapSet.new()
 

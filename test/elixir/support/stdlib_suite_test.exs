@@ -322,6 +322,40 @@ defmodule Hologram.Test.StdlibSuiteTest do
              ]
     end
 
+    test "compiles a helper that isn't beside the suite from the emulator's tests", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      stdlib_dir = Path.join(tmp_dir, "lib/stdlib/test")
+      emulator_dir = Path.join(tmp_dir, "erts/emulator/test")
+
+      # The suite's own dir wins, also for a helper that one from the other dir calls.
+      sources = [
+        {stdlib_dir, :fixture_SUITE, "fixture_direct:run()"},
+        {stdlib_dir, :fixture_indirect, "beside_suite"},
+        {emulator_dir, :fixture_direct, "fixture_indirect:run()"},
+        {emulator_dir, :fixture_indirect, "in_emulator"}
+      ]
+
+      for {dir, module, body} <- sources do
+        File.mkdir_p!(dir)
+
+        dir
+        |> Path.join("#{module}.erl")
+        |> File.write!(
+          "-module(#{module}).\n-export([all/0, run/0]).\nall() -> [].\nrun() -> #{body}.\n"
+        )
+      end
+
+      %{modules: [suite_module], helpers: helpers} =
+        stdlib_dir
+        |> Path.join("fixture_SUITE.erl")
+        |> compile_otp!(beam_dir)
+
+      assert helpers == [:fixture_direct, :fixture_indirect]
+      assert suite_module.run() == :beside_suite
+    end
+
     test "raises with the compile errors", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "broken_SUITE.erl")
       File.write!(path, "-module(broken_SUITE).\n-export([all/0]).\nall() -> Missing.\n")

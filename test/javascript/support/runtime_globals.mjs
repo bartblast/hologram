@@ -6,6 +6,7 @@
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
+import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
 import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
@@ -19,6 +20,7 @@ import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Beam_Lib from "../../../assets/js/erlang/beam_lib.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
+import Erlang_Compile from "../../../assets/js/erlang/compile.mjs";
 import Erlang_Crypto from "../../../assets/js/erlang/crypto.mjs";
 import Erlang_Elixir from "../../../assets/js/erlang/elixir.mjs";
 import Erlang_Elixir_Erl_Pass from "../../../assets/js/erlang/elixir_erl_pass.mjs";
@@ -48,6 +50,7 @@ import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Unicode_Util from "../../../assets/js/erlang/unicode_util.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -562,6 +565,9 @@ export function defineRuntimeGlobals() {
   // The script with the Unicode data comes with the compiler's.
   ERTS.regexUnicode = REGEX_UNICODE;
 
+  // The error bundle does this in a browser.
+  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
   defineGlobalModule(
@@ -572,6 +578,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Beam_Lib", Erlang_Beam_Lib);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
+  defineGlobalModule("Erlang_Compile", Erlang_Compile);
   defineGlobalModule("Erlang_Crypto", Erlang_Crypto);
   defineGlobalModule("Erlang_Elixir", Erlang_Elixir);
   defineGlobalModule("Erlang_Elixir_Erl_Pass", Erlang_Elixir_Erl_Pass);

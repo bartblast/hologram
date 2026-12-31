@@ -8469,6 +8469,60 @@ describe("Renderer", () => {
       );
     });
 
+    it("with unregistered var used, when the KeyError can't be normalized", () => {
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.Template.Renderer.Module124",
+      );
+
+      const node = Type.tuple([
+        Type.atom("component"),
+        module,
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const state = Type.map([[Type.atom("b"), Type.integer(222)]]);
+      const entry = componentRegistryEntryFixture({module, state});
+
+      ComponentRegistry.putEntry(cid, entry);
+
+      const normalizeError = sinon
+        .stub(Interpreter, "normalizeError")
+        .throws(new TypeError("my fault"));
+
+      // Raises as a compiled template does, with the map in the reason.
+      const dotOperator = sinon
+        .stub(Interpreter, "dotOperator")
+        .callsFake((map, key) =>
+          Erlang["error/1"](Type.tuple([Type.atom("badkey"), key, map])),
+        );
+
+      let caught;
+
+      try {
+        Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+      } catch (error) {
+        caught = error;
+      } finally {
+        dotOperator.restore();
+        normalizeError.restore();
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(caught.type, "Hologram.MisuseError");
+
+      assert.include(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        caught.text,
+        'undefined var @c in the template of "Hologram.Test.Fixtures.Template.Renderer.Module124"',
+      );
+    });
+
     it("with unregistered var used, the error carries the stacktrace of the KeyError it replaces", () => {
       const module = Type.alias(
         "Hologram.Test.Fixtures.Template.Renderer.Module124",
@@ -8532,6 +8586,57 @@ describe("Renderer", () => {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(misuseError.type, "Hologram.MisuseError");
       assert.deepStrictEqual(misuseError.stacktrace, keyError.stacktrace);
+    });
+
+    it("with unregistered var used, the error carries the trace depth of the KeyError it replaces", () => {
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.Template.Renderer.Module124",
+      );
+
+      const node = Type.tuple([
+        Type.atom("component"),
+        module,
+        Type.list([
+          Type.tuple([
+            Type.bitstring("cid"),
+            Type.keywordList([[Type.atom("text"), cid]]),
+          ]),
+        ]),
+        Type.list(),
+      ]);
+
+      const state = Type.map([[Type.atom("b"), Type.integer(222)]]);
+      const entry = componentRegistryEntryFixture({module, state});
+
+      ComponentRegistry.putEntry(cid, entry);
+
+      const callAnonymousFunction = Interpreter.callAnonymousFunction;
+
+      // The KeyError is raised with a depth other than the one the error that replaces it starts with.
+      const stub = sinon
+        .stub(Interpreter, "callAnonymousFunction")
+        .callsFake((...args) => {
+          try {
+            return callAnonymousFunction(...args);
+          } catch (error) {
+            error.maxTraceDepth = 3;
+            throw error;
+          }
+        });
+
+      let misuseError;
+
+      try {
+        Renderer.renderDom(node, context, slots, defaultTarget, parentTagName);
+      } catch (error) {
+        misuseError = error;
+      } finally {
+        stub.restore();
+      }
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(misuseError.type, "Hologram.MisuseError");
+      assert.equal(misuseError.maxTraceDepth, 3);
     });
   });
 

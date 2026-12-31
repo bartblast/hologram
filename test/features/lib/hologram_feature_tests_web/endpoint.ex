@@ -18,6 +18,9 @@ defmodule HologramFeatureTestsWeb.Endpoint do
   plug HologramFeatureTestsWeb.Plugs.SlowPageBundle
   plug HologramFeatureTestsWeb.Plugs.SlowRuntime
 
+  # Before Hologram.Router, which is what serves the error bundle this hides.
+  plug HologramFeatureTestsWeb.Plugs.MissingErrorBundle
+
   plug HologramFeatureTestsWeb.Plugs.SlowHeadScript
 
   plug HologramFeatureTestsWeb.Plugs.ForeignNodes

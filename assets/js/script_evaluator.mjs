@@ -21,16 +21,34 @@ export default class ScriptEvaluator {
   // Returns the function whose body is the given code, taking context, Type and Interpreter as its
   // parameters.
   //
-  // A classic inline script runs synchronously the moment it is inserted, so the function is there
-  // on the next line. A script that fails to parse runs nothing and reports its error on the window
-  // instead of throwing here, so the error is caught there and thrown to the caller. The listener
-  // runs in the capture phase and stops the event, so the runtime's own uncaught error handler
-  // never sees an error the caller is about to receive.
-  //
   // A script the document's Content Security Policy refuses runs nothing and raises no error
   // event, the browser only reports the violation in the console, so a missing function with no
   // error is that refusal.
   static compile(code) {
+    $.run(
+      `window.${$.SLOT} = function (context, Type, Interpreter) {\n${code}\n};`,
+    );
+
+    const fun = window[$.SLOT];
+    delete window[$.SLOT];
+
+    if (fun === undefined) {
+      throw new HologramRuntimeError(
+        "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
+      );
+    }
+
+    return fun;
+  }
+
+  // Runs the given code as a classic inline script, which runs synchronously the moment it is
+  // inserted, so what it defines is there once this returns.
+  //
+  // A script that fails to parse runs nothing and reports its error on the window instead of
+  // throwing here, so the error is caught there and thrown to the caller. The listener runs in the
+  // capture phase and stops the event, so the runtime's own uncaught error handler never sees an
+  // error the caller is about to receive.
+  static run(code) {
     const script = document.createElement("script");
 
     if (App.cspNonce !== null) {
@@ -39,14 +57,12 @@ export default class ScriptEvaluator {
 
     // Placed as text rather than as markup, so no HTML parsing happens and code holding "</script>"
     // cannot end the element.
-    script.textContent = TrustedTypes.script(
-      `window.${$.SLOT} = function (context, Type, Interpreter) {\n${code}\n};`,
-    );
+    script.textContent = TrustedTypes.script(code);
 
-    let parseError = null;
+    let scriptError = null;
 
     const onError = (event) => {
-      parseError = event.error;
+      scriptError = event.error;
       event.preventDefault();
       event.stopImmediatePropagation();
     };
@@ -57,20 +73,9 @@ export default class ScriptEvaluator {
 
     script.remove();
 
-    const fun = window[$.SLOT];
-    delete window[$.SLOT];
-
-    if (parseError !== null) {
-      throw parseError;
+    if (scriptError !== null) {
+      throw scriptError;
     }
-
-    if (fun === undefined) {
-      throw new HologramRuntimeError(
-        "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
-      );
-    }
-
-    return fun;
   }
 }
 

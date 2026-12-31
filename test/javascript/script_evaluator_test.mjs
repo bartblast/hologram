@@ -20,33 +20,33 @@ defineRuntimeGlobals();
 // The real compile runs the code in a script element, which needs a document that runs scripts.
 // Its results come from jsdom's own realm, so the cases here compare primitives only.
 describe("ScriptEvaluator", () => {
+  let originalDocument, originalNonce, originalWindow, scriptWindow;
+
+  beforeEach(() => {
+    originalDocument = globalThis.document;
+    originalNonce = App.cspNonce;
+    originalWindow = globalThis.window;
+
+    scriptWindow = new JSDOM("", {
+      url: "http://localhost",
+      runScripts: "dangerously",
+    }).window;
+
+    globalThis.document = scriptWindow.document;
+    globalThis.window = scriptWindow;
+
+    ScriptEvaluator.compile = compileInScriptElement;
+  });
+
+  afterEach(() => {
+    ScriptEvaluator.compile = compileInTestRealm;
+
+    App.cspNonce = originalNonce;
+    globalThis.document = originalDocument;
+    globalThis.window = originalWindow;
+  });
+
   describe("compile()", () => {
-    let originalDocument, originalNonce, originalWindow, scriptWindow;
-
-    beforeEach(() => {
-      originalDocument = globalThis.document;
-      originalNonce = App.cspNonce;
-      originalWindow = globalThis.window;
-
-      scriptWindow = new JSDOM("", {
-        url: "http://localhost",
-        runScripts: "dangerously",
-      }).window;
-
-      globalThis.document = scriptWindow.document;
-      globalThis.window = scriptWindow;
-
-      ScriptEvaluator.compile = compileInScriptElement;
-    });
-
-    afterEach(() => {
-      ScriptEvaluator.compile = compileInTestRealm;
-
-      App.cspNonce = originalNonce;
-      globalThis.document = originalDocument;
-      globalThis.window = originalWindow;
-    });
-
     it("returns a function running the code with its parameters in scope", () => {
       const fun = ScriptEvaluator.compile(
         "return context + Type + Interpreter;",
@@ -207,6 +207,22 @@ describe("ScriptEvaluator", () => {
         () => ScriptEvaluator.compile("return 1;"),
         HologramRuntimeError,
         "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
+      );
+    });
+  });
+
+  describe("run()", () => {
+    it("runs the code before it returns, and leaves no script element behind", () => {
+      ScriptEvaluator.run("window.myResult = 21 + 21;");
+
+      assert.equal(scriptWindow.myResult, 42);
+      assert.equal(scriptWindow.document.querySelectorAll("script").length, 0);
+    });
+
+    it("throws an error the code raises to the caller", () => {
+      assert.throws(
+        () => ScriptEvaluator.run('throw new Error("raised in code");'),
+        "raised in code",
       );
     });
   });
