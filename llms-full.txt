@@ -10560,7 +10560,7 @@ def action(:load_notes, _params, component) do
 end
 ```
 
-The functions that work are `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1`, `File.cwd/0`, `File.cd/1`, `File.cd!/2`, and the `!` versions of those that have one. `Path.wildcard/2` works only with the `match_dot: true` option for now. `File.read/1` loads the whole file into memory.
+The functions that work are `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1`, `File.cwd/0`, `File.cd/1`, `File.cd!/2`, `Path.wildcard/2`, and the `!` versions of those that have one. `File.read/1` loads the whole file into memory.
 
 The browser reads files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads a file. Read it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
 

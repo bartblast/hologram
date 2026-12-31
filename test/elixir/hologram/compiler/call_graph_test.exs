@@ -1674,6 +1674,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      functions = Path.Wildcard.__info__(:functions)
+      assert functions != []
+
+      for {function, arity} <- functions do
+        assert has_edge?(call_graph, {Path, :wildcard, 2}, {Path.Wildcard, function, arity})
+      end
+    end
+
     test "adds the edges of the functions that evaluate Elixir code", %{
       empty_call_graph: call_graph
     } do
@@ -5736,6 +5748,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     assert is_list(result)
     assert {{Date, :new, 4}, {Calendar.ISO, :valid_date?, 3}} in result
+    assert {{Path, :wildcard, 2}, {Path.Wildcard, :list_dir, 1}} in result
   end
 
   test "edges/1", %{empty_call_graph: call_graph} do

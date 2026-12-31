@@ -265,6 +265,8 @@ defmodule Hologram.Compiler.CallGraph do
   # version. Kernel's macros, and the code they return, need the listed functions.
   # elixir_expand:expand_remote/8 calls the function of elixir_rewrite named like the
   # context the code is in.
+  # Path.wildcard/2 gives Path.Wildcard to :filelib.wildcard/2 as a value, and the functions of :filelib
+  # call it. The edges start at Path.wildcard/2, so other callers of :filelib don't get them.
   @dynamic_dispatch_edges [
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
@@ -324,6 +326,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{NaiveDateTime, :to_gregorian_seconds, 1}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{NaiveDateTime, :to_iso_days, 1}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{NaiveDateTime, :to_string, 1}, {Calendar.ISO, :naive_datetime_to_string, 7}},
+    {{Path, :wildcard, 2}, {Path.Wildcard, :list_dir, 1}},
+    {{Path, :wildcard, 2}, {Path.Wildcard, :read_file_info, 1}},
+    {{Path, :wildcard, 2}, {Path.Wildcard, :read_link_info, 1}},
     {{String.Chars.Date, :to_string, 1}, {Calendar.ISO, :date_to_string, 3}},
     {{String.Chars.DateTime, :to_string, 1}, {Calendar.ISO, :datetime_to_string, 11}},
     {{String.Chars.NaiveDateTime, :to_string, 1}, {Calendar.ISO, :naive_datetime_to_string, 7}},
@@ -2018,7 +2023,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the edges for the calls of standard library functions on a module they read from data, like
-  a struct's calendar, or are given, which no static analysis can discover.
+  a struct's calendar, or are given, which no static analysis can discover. An edge can also start at
+  the function that gives the module, like `Path.wildcard/2`.
   """
   @spec dynamic_dispatch_edges :: [{mfa, mfa}]
   def dynamic_dispatch_edges, do: @dynamic_dispatch_edges

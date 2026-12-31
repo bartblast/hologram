@@ -7,6 +7,7 @@ defmodule HologramFeatureTests.FilesTest do
   alias HologramFeatureTests.Files.Page1
   alias HologramFeatureTests.Files.Page2
   alias HologramFeatureTests.Files.TemplatePage
+  alias HologramFeatureTests.Files.WildcardPage
   alias Wallaby.Browser
   alias Wallaby.HTTPClient
 
@@ -187,6 +188,20 @@ defmodule HologramFeatureTests.FilesTest do
       |> assert_result({false, false, false})
     end
 
+    feature "finding files by a pattern", %{session: session} do
+      session
+      |> visit(WildcardPage)
+      |> put_files(%{"a.txt" => "aaa", "b.md" => "bbb", "docs/c.txt" => "ccc"})
+      |> click_with_path("Find visible", "*.txt")
+      |> assert_result(["a.txt"])
+      |> click_with_path("Find visible", "**/*.{md,txt}")
+      |> assert_result(["a.txt", "b.md", "docs/c.txt"])
+      |> click_with_path("Find visible", "/$hologram/files/*/c.txt")
+      |> assert_result(["/$hologram/files/docs/c.txt"])
+      |> click_with_path("Find visible", "*.png")
+      |> assert_result([])
+    end
+
     feature "changing the working directory", %{session: session} do
       session
       |> visit(Page2)
@@ -294,6 +309,45 @@ defmodule HologramFeatureTests.FilesTest do
         {"nested", :folder},
         {"nested/empty", :folder},
         {"nested/song.txt", "song"}
+      ])
+    end
+
+    feature "finding files by a pattern", %{session: session, tmp_dir: tmp_dir} do
+      folder_path = Path.join(tmp_dir, "album")
+
+      write_file(folder_path, ".hidden.txt", "hidden")
+      write_file(folder_path, "cover.txt", "cover")
+      write_file(folder_path, "nested/.draft.txt", "draft")
+      write_file(folder_path, "nested/song.txt", "song")
+      write_file(folder_path, "nested/photo.png", "photo")
+
+      session =
+        session
+        |> visit(WildcardPage)
+        |> drop([folder_path])
+
+      # The page's only file calls are the ones of Path.wildcard/2.
+      assert loads_file_system?(session)
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Find visible", dropped_path <> "/*")
+      |> assert_result([dropped_path <> "/cover.txt", dropped_path <> "/nested"])
+      |> click_with_path("Find all", dropped_path <> "/*")
+      |> assert_result([
+        dropped_path <> "/.hidden.txt",
+        dropped_path <> "/cover.txt",
+        dropped_path <> "/nested"
+      ])
+      |> click_with_path("Find visible", dropped_path <> "/**/*.txt")
+      |> assert_result([dropped_path <> "/cover.txt", dropped_path <> "/nested/song.txt"])
+      |> click_with_path("Find all", dropped_path <> "/**/*.txt")
+      |> assert_result([
+        dropped_path <> "/.hidden.txt",
+        dropped_path <> "/cover.txt",
+        dropped_path <> "/nested/.draft.txt",
+        dropped_path <> "/nested/song.txt"
       ])
     end
 
