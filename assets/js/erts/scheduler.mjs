@@ -228,11 +228,16 @@ import WaitingCall from "./waiting_call.mjs";
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
-// looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
-// the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
-// messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
-// that resets the cursor too), so the next receive starts at the first message.
-// takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
+// looks only at the new messages, a priority one included, although that one goes in before the
+// ordinary ones (see erts/mailbox.mjs). Every receive ends with removeMessage() or resetReceive() (or
+// an error that resets the cursor too), so the next receive starts at the first message. Only an error
+// raised by the fun of prim_eval:'receive'/2 leaves the cursor where it was.
+// takeMessage() is a whole receive with timeout 0 in one call, for demonitor's flush option.
+//
+// A receive that matches a reference the process has just made doesn't look at the messages older than
+// the reference. reserveMarker() marks the end of the mailbox before the reference is made,
+// bindMarker() ties the marker to the reference, useMarker() moves the cursor to the marker before the
+// receive starts, and clearMarker() drops the marker after it.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
 // of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
@@ -400,19 +405,7 @@ function deliver(process, message, isPriority = false) {
     return;
   }
 
-  if (isPriority) {
-    const offset = process.priorityCount;
-    process.mailbox.splice(process.mailboxHead + offset, 0, message);
-    ++process.priorityCount;
-
-    // A receive that is past the message's place has to look at it too. Match and guard code can't
-    // send, so a compiled receive is never in the middle of looking at a message here. The one of
-    // prim_eval:'receive'/2 can be, since it calls a fun to match. It then skips the priority message,
-    // or removes it in place of the one that matched, and the BEAM does the same.
-    process.receiveIndex = Math.min(process.receiveIndex, offset);
-  } else {
-    process.mailbox.push(message);
-  }
+  process.mailbox.add(message, isPriority);
 
   if (process.waitingForMessage) {
     Scheduler.resume(process);
@@ -1162,41 +1155,6 @@ function raiseCantPause(action) {
   Interpreter.raiseCantWaitHereError(action);
 }
 
-// Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
-// taken out of the array once they are more than half of it.
-function removeFirstMessage(process) {
-  const mailbox = process.mailbox;
-  mailbox[process.mailboxHead] = undefined;
-  ++process.mailboxHead;
-
-  // The priority messages are the first ones.
-  if (process.priorityCount > 0) {
-    --process.priorityCount;
-  }
-
-  if (process.mailboxHead === mailbox.length) {
-    mailbox.length = 0;
-    process.mailboxHead = 0;
-  } else if (process.mailboxHead * 2 > mailbox.length) {
-    mailbox.splice(0, process.mailboxHead);
-    process.mailboxHead = 0;
-  }
-}
-
-// Drops the live message at the offset from the first one of the process's mailbox.
-function removeMessageAt(process, offset) {
-  if (offset === 0) {
-    removeFirstMessage(process);
-    return;
-  }
-
-  process.mailbox.splice(process.mailboxHead + offset, 1);
-
-  if (offset < process.priorityCount) {
-    --process.priorityCount;
-  }
-}
-
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
 // that value. An error goes to the nearest continuation that catches it above base, a length of the
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
@@ -1633,6 +1591,11 @@ export default class Scheduler {
     return Scheduler.awaitPromise(promise, stack.pop());
   }
 
+  // For receive: binds a marker that reserveMarker() gave to the reference (recv_marker_bind).
+  static bindMarker(marker, ref) {
+    Scheduler.current().mailbox.bindMarker(marker, ref);
+  }
+
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
   // a fun followed by its env values) in the current process. Runs it to its end, and returns its
   // result or throws its error.
@@ -1756,6 +1719,12 @@ export default class Scheduler {
     return timeLeft;
   }
 
+  // For receive: drops the current process's marker of the reference, if it has one
+  // (recv_marker_clear).
+  static clearMarker(ref) {
+    Scheduler.current().mailbox.clearMarker(ref);
+  }
+
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
@@ -1861,8 +1830,9 @@ export default class Scheduler {
 
     const next = () => Scheduler.apply(module, name, argsList);
 
-    // Every receive ends with the cursor at the first message, so this finds any message there is.
-    return Scheduler.peekMessage() === undefined
+    // Any message counts, also one before the receive cursor, which can be past the first message (see
+    // the header).
+    return Scheduler.current().mailbox.length === 0
       ? Scheduler.waitForMessage(next)
       : next();
   }
@@ -2016,7 +1986,7 @@ export default class Scheduler {
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
   static nextMessage() {
-    ++Scheduler.current().receiveIndex;
+    Scheduler.current().mailbox.next();
   }
 
   // The entry block of elixir_erl_pass:no_parens_remote/2, which is what the dot operator without
@@ -2045,8 +2015,7 @@ export default class Scheduler {
   // For receive: the message at the current process's receive cursor, or undefined when the cursor
   // is past the last message (loop_rec).
   static peekMessage() {
-    const process = Scheduler.current();
-    return process.mailbox[process.mailboxHead + process.receiveIndex];
+    return Scheduler.current().mailbox.peek();
   }
 
   // Made public to make tests easier
@@ -2089,14 +2058,12 @@ export default class Scheduler {
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
-  // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
-  // Ends the receive, so its timeout is dropped.
+  // moves the cursor back to the first message (remove_message). Takes nothing out when the cursor is
+  // past the last message. Ends the receive, so its timeout is dropped.
   static removeMessage() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-
-    removeMessageAt(process, process.receiveIndex);
-    process.receiveIndex = 0;
+    process.mailbox.remove();
   }
 
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
@@ -2123,6 +2090,12 @@ export default class Scheduler {
       entry ??
       finishPlainCall(Elixir_String["replace/3"](subject, pattern, replacement))
     );
+  }
+
+  // For receive: marks the end of the current process's mailbox, before a reference is made. Returns the
+  // marker, or null when the mailbox is empty (recv_marker_reserve).
+  static reserveMarker() {
+    return Scheduler.current().mailbox.reserveMarker();
   }
 
   static reset() {
@@ -2176,7 +2149,7 @@ export default class Scheduler {
   static resetReceive() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-    process.receiveIndex = 0;
+    process.mailbox.reset();
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
@@ -2356,28 +2329,19 @@ export default class Scheduler {
     }
   }
 
-  // Takes the first message for which matches() is true out of the live process's mailbox, without a
-  // receive. Returns whether there was one. A receive cursor past the message moves back with it.
-  static takeMessage(process, matches) {
-    const mailbox = process.mailbox;
+  // Takes the first message for which matches() is true out of the live process's mailbox, like a
+  // receive on the reference with timeout 0. Returns whether there was one. It starts at the marker of
+  // the reference, or at the receive cursor when there's no marker, and moves the cursor back to the
+  // first message in both cases. A message taken out also ends the timeout of the receive whose fun
+  // made the call (see prim_eval:'receive'/2), so its time counts from its next wait, as on the BEAM.
+  static takeMessage(process, matches, ref) {
+    const isTaken = process.mailbox.take(matches, ref);
 
-    for (let index = process.mailboxHead; index < mailbox.length; ++index) {
-      if (!matches(mailbox[index])) {
-        continue;
-      }
-
-      const offset = index - process.mailboxHead;
-
-      removeMessageAt(process, offset);
-
-      if (offset < process.receiveIndex) {
-        --process.receiveIndex;
-      }
-
-      return true;
+    if (isTaken) {
+      dropReceiveTimer(process);
     }
 
-    return false;
+    return isTaken;
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
@@ -2429,11 +2393,16 @@ export default class Scheduler {
     return true;
   }
 
+  // For receive: moves the current process's receive cursor to the marker of the reference, so that the
+  // receive looks only at the messages newer than that. Does nothing without a marker (recv_marker_use).
+  static useMarker(ref) {
+    Scheduler.current().mailbox.useMarker(ref);
+  }
+
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on, unless a priority one moves
-  // the cursor back (see the header). Raises in the root process and in a call from JS, which can't
-  // wait, and ends the receive then.
+  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
+  // and in a call from JS, which can't wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout

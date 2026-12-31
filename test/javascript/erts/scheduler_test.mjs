@@ -110,11 +110,6 @@ function clientPid(id, serial = 0) {
   ]);
 }
 
-// The messages in the process's mailbox that haven't been removed, oldest first.
-function liveMessages(process) {
-  return process.mailbox.slice(process.mailboxHead);
-}
-
 // Returns a function that can pause, with the given entry block, as start() takes it.
 function pausable(entry) {
   return {entry};
@@ -481,7 +476,7 @@ describe("Scheduler", () => {
 
       assert.strictEqual(root.pid, ERTS.INIT_PID);
       assert.strictEqual(root.id, 0);
-      assert.deepStrictEqual(root.mailbox, []);
+      assert.deepStrictEqual(root.mailbox.toArray(), []);
       assert.deepStrictEqual(root.stack, []);
       assert.isNull(root.next);
       assert.isNull(root.frames);
@@ -1413,10 +1408,14 @@ describe("Scheduler", () => {
 
         const message = exitMessage(ending, reason);
 
-        assert.deepStrictEqual(withOption.mailbox, [message, ordinary]);
-        assert.strictEqual(withOption.priorityCount, 1);
-        assert.deepStrictEqual(withoutOption.mailbox, [ordinary, message]);
-        assert.strictEqual(withoutOption.priorityCount, 0);
+        assert.deepStrictEqual(withOption.mailbox.toArray(), [
+          message,
+          ordinary,
+        ]);
+        assert.deepStrictEqual(withoutOption.mailbox.toArray(), [
+          ordinary,
+          message,
+        ]);
       });
 
       it("put the EXIT message ahead when an exit signal goes through a chain of links", () => {
@@ -1430,7 +1429,7 @@ describe("Scheduler", () => {
 
         exit(first, reason);
 
-        assert.deepStrictEqual(last.mailbox, [
+        assert.deepStrictEqual(last.mailbox.toArray(), [
           exitMessage(second, reason),
           ordinary,
         ]);
@@ -1444,7 +1443,7 @@ describe("Scheduler", () => {
         Scheduler.send(process.pid, ordinary);
         exit(process, reason);
 
-        assert.deepStrictEqual(process.mailbox, [
+        assert.deepStrictEqual(process.mailbox.toArray(), [
           ordinary,
           exitMessage(current, reason),
         ]);
@@ -1470,7 +1469,7 @@ describe("Scheduler", () => {
         assert.isNull(process.links);
         assert.strictEqual(linked.status, "waiting");
         assert.strictEqual(linked.links.size, 0);
-        assert.deepStrictEqual(liveMessages(linked), []);
+        assert.deepStrictEqual(linked.mailbox.toArray(), []);
       });
 
       it("a normal end sends a message to a linked process that traps exits", () => {
@@ -1478,7 +1477,7 @@ describe("Scheduler", () => {
 
         const process = runLinked(identity, linked);
 
-        assert.deepStrictEqual(liveMessages(linked), [
+        assert.deepStrictEqual(linked.mailbox.toArray(), [
           exitMessage(process, normal),
         ]);
         assert.strictEqual(linked.links.size, 0);
@@ -1500,7 +1499,7 @@ describe("Scheduler", () => {
         const process = runLinked(exiter(reason), linked);
 
         assert.strictEqual(linked.status, "waiting");
-        assert.deepStrictEqual(liveMessages(linked), [
+        assert.deepStrictEqual(linked.mailbox.toArray(), [
           exitMessage(process, reason),
         ]);
       });
@@ -1527,7 +1526,7 @@ describe("Scheduler", () => {
 
         const process = runLinked(exiter(kill), linked);
 
-        assert.deepStrictEqual(liveMessages(linked), [
+        assert.deepStrictEqual(linked.mailbox.toArray(), [
           exitMessage(process, kill),
         ]);
       });
@@ -1548,7 +1547,7 @@ describe("Scheduler", () => {
         assertExited(process1, reason);
         assertExited(process2, reason);
 
-        assert.deepStrictEqual(liveMessages(process3), [
+        assert.deepStrictEqual(process3.mailbox.toArray(), [
           exitMessage(process2, reason),
         ]);
         assert.deepStrictEqual(linkKeys(process3), [
@@ -1605,7 +1604,7 @@ describe("Scheduler", () => {
         exit(process, normal);
 
         assert.strictEqual(process.status, "waiting");
-        assert.deepStrictEqual(liveMessages(process), []);
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
       });
 
       it("are a message for a process that traps exits, whatever the reason", () => {
@@ -1616,7 +1615,7 @@ describe("Scheduler", () => {
 
         const root = Scheduler.current();
 
-        assert.deepStrictEqual(liveMessages(process), [
+        assert.deepStrictEqual(process.mailbox.toArray(), [
           exitMessage(root, reason),
           exitMessage(root, normal),
         ]);
@@ -1663,7 +1662,7 @@ describe("Scheduler", () => {
 
         assertExited(process2, killed);
 
-        assert.deepStrictEqual(liveMessages(process3), [
+        assert.deepStrictEqual(process3.mailbox.toArray(), [
           exitMessage(process1, killed),
         ]);
       });
@@ -1800,7 +1799,7 @@ describe("Scheduler", () => {
           self.trapExit = true;
           exit(self, reason);
           exit(self, normal);
-          messages = liveMessages(self);
+          messages = self.mailbox.toArray();
         });
 
         assertReturned(process);
@@ -1881,7 +1880,7 @@ describe("Scheduler", () => {
 
         assertExited(linked, reason);
 
-        assert.deepStrictEqual(liveMessages(trapping), [
+        assert.deepStrictEqual(trapping.mailbox.toArray(), [
           exitMessage(process, reason),
         ]);
       });
@@ -1930,7 +1929,7 @@ describe("Scheduler", () => {
         assert.strictEqual(Scheduler.lookup(ERTS.INIT_PID), root);
         assert.strictEqual(root.status, "running");
         assert.isNull(root.exitReason);
-        assert.isArray(root.mailbox);
+        assert.isNotNull(root.mailbox);
       }
 
       it("through a link are logged and dropped, and the link is gone", () => {
@@ -1996,7 +1995,7 @@ describe("Scheduler", () => {
         const process2 = runInProcess(() => exit(root, kill));
         assertIgnoredExitLogged(process2, ":killed");
 
-        assert.deepStrictEqual(liveMessages(root), []);
+        assert.deepStrictEqual(root.mailbox.toArray(), []);
         assertRootLives();
       });
 
@@ -2021,7 +2020,7 @@ describe("Scheduler", () => {
         Scheduler.link(root, process);
         Scheduler.run();
 
-        assert.deepStrictEqual(liveMessages(root), [
+        assert.deepStrictEqual(root.mailbox.toArray(), [
           exitMessage(process, reason),
         ]);
         sinon.assert.notCalled(consoleErrorStub);
@@ -2044,7 +2043,7 @@ describe("Scheduler", () => {
         sinon.assert.notCalled(consoleErrorStub);
         assertRootLives();
         assert.strictEqual(root.links.size, 1);
-        assert.deepStrictEqual(liveMessages(root), [reason]);
+        assert.deepStrictEqual(root.mailbox.toArray(), [reason]);
         assert.strictEqual(linked.status, "waiting");
       });
 
@@ -2054,7 +2053,7 @@ describe("Scheduler", () => {
         const error = processExitOf(() => exit(root, kill));
 
         assert.deepStrictEqual(error.reason, killed);
-        assert.deepStrictEqual(liveMessages(root), []);
+        assert.deepStrictEqual(root.mailbox.toArray(), []);
       });
 
       it("from its own call are messages when it traps exits", () => {
@@ -2062,7 +2061,9 @@ describe("Scheduler", () => {
 
         exit(root, reason);
 
-        assert.deepStrictEqual(liveMessages(root), [exitMessage(root, reason)]);
+        assert.deepStrictEqual(root.mailbox.toArray(), [
+          exitMessage(root, reason),
+        ]);
       });
 
       it("that come back from its own call through a chain stop that call", () => {
@@ -2214,7 +2215,7 @@ describe("Scheduler", () => {
 
           Scheduler.run();
 
-          assert.deepStrictEqual(liveMessages(owner), [
+          assert.deepStrictEqual(owner.mailbox.toArray(), [
             downMessage(ref, target, expectedReason),
           ]);
 
@@ -2231,7 +2232,7 @@ describe("Scheduler", () => {
         exit(target, kill);
 
         assertExited(target, killed);
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           downMessage(ref, target, killed),
         ]);
       });
@@ -2246,7 +2247,7 @@ describe("Scheduler", () => {
         });
 
         assertExited(process, reason);
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           downMessage(ref, process, reason),
         ]);
       });
@@ -2280,13 +2281,13 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           exitMessage(target, reason),
           downMessage(ref1, target, reason),
           downMessage(ref3, target, reason),
         ]);
 
-        assert.deepStrictEqual(liveMessages(other), [
+        assert.deepStrictEqual(other.mailbox.toArray(), [
           downMessage(ref2, target, reason),
         ]);
       });
@@ -2320,7 +2321,7 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(other), [
+        assert.deepStrictEqual(other.mailbox.toArray(), [
           downMessage(ref, target, reason),
         ]);
       });
@@ -2332,7 +2333,7 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(root), [
+        assert.deepStrictEqual(root.mailbox.toArray(), [
           downMessage(ref, target, reason),
         ]);
 
@@ -2351,7 +2352,7 @@ describe("Scheduler", () => {
 
         assertExited(process2, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           downMessage(ref1, process1, reason),
           downMessage(ref2, process2, reason),
         ]);
@@ -2381,7 +2382,7 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), []);
+        assert.deepStrictEqual(owner.mailbox.toArray(), []);
       });
 
       it("demonitor() takes away a monitor with no target", () => {
@@ -2430,7 +2431,7 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           Type.tuple([tag, ref, Type.atom("process"), target.pid, reason]),
         ]);
       });
@@ -2446,14 +2447,12 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           downMessage(ref2, target, reason),
           downMessage(ref3, target, reason),
           ordinary,
           downMessage(ref1, target, reason),
         ]);
-
-        assert.strictEqual(owner.priorityCount, 2);
       });
 
       it("the EXIT comes before the DOWN when both have the priority option", () => {
@@ -2467,7 +2466,7 @@ describe("Scheduler", () => {
 
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           Type.tuple([Type.atom("EXIT"), target.pid, reason]),
           downMessage(ref, target, reason),
           ordinary,
@@ -2535,7 +2534,7 @@ describe("Scheduler", () => {
 
           Scheduler.sendToAlias(ref, message);
 
-          assert.deepStrictEqual(liveMessages(owner), [message]);
+          assert.deepStrictEqual(owner.mailbox.toArray(), [message]);
           assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
           assert.strictEqual(owner.monitors.size, isKept ? 1 : 0);
           assert.strictEqual(target.monitoredBy.size, isKept ? 1 : 0);
@@ -2550,7 +2549,7 @@ describe("Scheduler", () => {
         assert.isTrue(Scheduler.unalias(owner, ref));
         exit(target, reason);
 
-        assert.deepStrictEqual(liveMessages(owner), [
+        assert.deepStrictEqual(owner.mailbox.toArray(), [
           downMessage(ref, target, reason),
         ]);
       });
@@ -2637,7 +2636,7 @@ describe("Scheduler", () => {
       }
 
       assert.strictEqual(NodeTable.sequence, sequenceBefore);
-      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
       assert.isNotNull(Scheduler.lookupAlias(ref));
     });
 
@@ -2648,7 +2647,7 @@ describe("Scheduler", () => {
       Scheduler.sendToAlias(ref, message1);
       Scheduler.sendToAlias(ref, message2);
 
-      assert.deepStrictEqual(liveMessages(process), [message1, message2]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message1, message2]);
       assert.isNotNull(Scheduler.lookupAlias(ref));
     });
 
@@ -2660,7 +2659,7 @@ describe("Scheduler", () => {
       Scheduler.sendToAlias(ref, message1);
       Scheduler.sendToAlias(ref, message2);
 
-      assert.deepStrictEqual(liveMessages(process), [message1]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message1]);
       assert.isNull(Scheduler.lookupAlias(ref));
 
       assert.deepStrictEqual(
@@ -2686,7 +2685,7 @@ describe("Scheduler", () => {
     it("sendToAlias() drops a message to a reference of no alias", () => {
       Scheduler.sendToAlias(ERTS.uniqueReference(), message1);
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("unalias() takes the alias away, once", () => {
@@ -2700,7 +2699,7 @@ describe("Scheduler", () => {
 
       assert.isNull(Scheduler.lookupAlias(ref));
       assert.strictEqual(process.aliases.size, 0);
-      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
     });
 
     it("unalias() leaves an alias of another process", () => {
@@ -2836,8 +2835,8 @@ describe("Scheduler", () => {
 
       assert.isTrue(Scheduler.sendToName(name, message));
 
-      assert.deepStrictEqual(liveMessages(process), [message]);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("sendToName() wakes a process that waits for a message", () => {
@@ -2865,8 +2864,8 @@ describe("Scheduler", () => {
 
       assert.isFalse(Scheduler.sendToName(otherName, message));
 
-      assert.deepStrictEqual(liveMessages(process), []);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     for (const [status, entry] of [
@@ -2902,11 +2901,11 @@ describe("Scheduler", () => {
       Scheduler.monitor(owner, process, ref, type, process.pid);
 
       let isNameFree = null;
-      const push = owner.mailbox.push;
+      const add = owner.mailbox.add;
 
-      owner.mailbox.push = (...messages) => {
+      owner.mailbox.add = (...args) => {
         isNameFree = Scheduler.lookupName(name) === null;
-        return push.apply(owner.mailbox, messages);
+        return add.apply(owner.mailbox, args);
       };
 
       Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("boom"), "exit");
@@ -3112,7 +3111,7 @@ describe("Scheduler", () => {
       assert.isNotNull(device);
       assert.strictEqual(Scheduler.lookupName(name), device);
       assert.isNull(device.exitReason);
-      assert.deepStrictEqual(device.mailbox, []);
+      assert.deepStrictEqual(device.mailbox.toArray(), []);
 
       Scheduler.send(pid, ioRequest(ERTS.INIT_PID, putChars("alive")));
       assert.deepStrictEqual(printed.pop(), [Type.atomToString(name), "alive"]);
@@ -3149,7 +3148,7 @@ describe("Scheduler", () => {
           Scheduler.send(getPid(), ioRequest(ERTS.INIT_PID, putChars("abc")));
 
           assert.deepStrictEqual(printed, [[title, "abc"]]);
-          assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+          assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
             ioReply(ok),
           ]);
         });
@@ -3162,7 +3161,7 @@ describe("Scheduler", () => {
 
           assert.isTrue(isSent);
           assert.deepStrictEqual(printed, [[title, "abc"]]);
-          assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+          assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
             ioReply(ok),
           ]);
         });
@@ -3175,7 +3174,7 @@ describe("Scheduler", () => {
               getPid(),
               ioRequest(state.process.pid, putChars("abc")),
             );
-            messages = liveMessages(state.process);
+            messages = state.process.mailbox.toArray();
 
             return state.stack.pop();
           }, []);
@@ -3240,7 +3239,7 @@ describe("Scheduler", () => {
             "exit",
           );
 
-          assert.deepStrictEqual(liveMessages(owner), []);
+          assert.deepStrictEqual(owner.mailbox.toArray(), []);
           assert.strictEqual(device.monitoredBy.size, 1);
 
           Scheduler.exitSignal(ERTS.INIT_PID, owner, Type.atom("kill"), "exit");
@@ -3266,7 +3265,7 @@ describe("Scheduler", () => {
 
       assert.strictEqual(process.status, "done");
       assert.deepStrictEqual(process.result, ioReply(ok));
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("drop the reply to a process that ended or is a device", () => {
@@ -3286,7 +3285,7 @@ describe("Scheduler", () => {
         ["user", "abc"],
       ]);
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("drop other messages", () => {
@@ -3304,10 +3303,10 @@ describe("Scheduler", () => {
       }
 
       assert.deepStrictEqual(printed, []);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
 
       assert.deepStrictEqual(
-        Scheduler.lookup(StandardDevices.userPid).mailbox,
+        Scheduler.lookup(StandardDevices.userPid).mailbox.toArray(),
         [],
       );
     });
@@ -3333,7 +3332,7 @@ describe("Scheduler", () => {
           ["user", "abc"],
         ]);
 
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
           ioReply(ok),
           ioReply(ok),
         ]);
@@ -3356,7 +3355,7 @@ describe("Scheduler", () => {
           ["user", "xyz"],
         ]);
 
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
           ioReply(ok),
         ]);
       });
@@ -3389,7 +3388,7 @@ describe("Scheduler", () => {
           senders.map(() => ["user", "abc"]),
         );
 
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
       });
 
       it("can't ask user for input", () => {
@@ -3402,7 +3401,7 @@ describe("Scheduler", () => {
         Scheduler.send(StandardDevices.userPid, ioRequest(myName, request));
 
         assert.deepStrictEqual(printed, []);
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
           ioReply(Type.tuple([Type.atom("error"), Type.atom("request")])),
         ]);
       });
@@ -3420,7 +3419,7 @@ describe("Scheduler", () => {
         }
 
         assert.deepStrictEqual(printed, []);
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
       });
     });
 
@@ -3481,7 +3480,9 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "done");
       assert.deepStrictEqual(process.result, ioReply(ok));
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [ioReply(ok)]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
+        ioReply(ok),
+      ]);
     });
 
     it("answer a message timer's message", () => {
@@ -3501,7 +3502,7 @@ describe("Scheduler", () => {
 
         assert.deepStrictEqual(printed, [["user", "abc"]]);
 
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
           ioReply(ok),
         ]);
       } finally {
@@ -3619,7 +3620,7 @@ describe("Scheduler", () => {
 
         assert.isTrue(Scheduler.sendToName(name, message));
 
-        assert.deepStrictEqual(liveMessages(Scheduler.lookupName(name)), [
+        assert.deepStrictEqual(Scheduler.lookupName(name).mailbox.toArray(), [
           message,
         ]);
       });
@@ -4746,7 +4747,7 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(depths, []);
 
       Scheduler.send(process.pid, a);
-      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
 
       Scheduler.run();
 
@@ -4759,7 +4760,7 @@ describe("Scheduler", () => {
       let messages;
 
       Interpreter.definePausableFunction("hibernate_test", "woken", 0, () => {
-        messages = liveMessages(Scheduler.current());
+        messages = Scheduler.current().mailbox.toArray();
         return state.stack.pop();
       });
 
@@ -4777,6 +4778,21 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "done");
       assert.deepStrictEqual(messages, [a, b]);
       sinon.assert.notCalled(pauseSpy);
+    });
+
+    it("runs the function at once when the receive cursor is past all the messages", () => {
+      const hibernator = buildHibernator([module, fun, Type.list([a, b])]);
+
+      const process = Scheduler.spawn((stack) => {
+        Scheduler.nextMessage();
+        return hibernator(stack);
+      }, []);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, [a, b]);
     });
 
     it("fails the process when the function raises", () => {
@@ -4893,7 +4909,7 @@ describe("Scheduler", () => {
           messages.forEach((message) => Scheduler.send(root.pid, message));
 
           assertRefused(hibernateFromJs());
-          assert.deepStrictEqual(liveMessages(root), messages);
+          assert.deepStrictEqual(root.mailbox.toArray(), messages);
         });
 
         it(`throws like the port in a function JS code calls from a spawned process, ${description}`, () => {
@@ -5057,7 +5073,7 @@ describe("Scheduler", () => {
       Scheduler.send(process.pid, b);
       Scheduler.send(process.pid, c);
 
-      assert.deepStrictEqual(liveMessages(process), [a, b, c]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a, b, c]);
     });
 
     it("sends the message itself, not a copy", () => {
@@ -5098,7 +5114,6 @@ describe("Scheduler", () => {
 
       Scheduler.resetReceive();
 
-      assert.strictEqual(Scheduler.current().receiveIndex, 0);
       assert.strictEqual(Scheduler.peekMessage(), a);
     });
 
@@ -5108,7 +5123,7 @@ describe("Scheduler", () => {
 
       Scheduler.removeMessage();
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [b]);
       assert.strictEqual(Scheduler.peekMessage(), b);
     });
 
@@ -5120,8 +5135,7 @@ describe("Scheduler", () => {
 
       Scheduler.removeMessage();
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, c]);
-      assert.strictEqual(Scheduler.current().receiveIndex, 0);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a, c]);
       assert.strictEqual(Scheduler.peekMessage(), a);
     });
 
@@ -5133,17 +5147,17 @@ describe("Scheduler", () => {
       assert.isTrue(
         Scheduler.takeMessage(Scheduler.current(), (message) => message === b),
       );
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a, b]);
     });
 
-    it("takeMessage() takes out the first live message", () => {
+    it("takeMessage() takes out the first message", () => {
       Scheduler.send(ERTS.INIT_PID, a);
       Scheduler.send(ERTS.INIT_PID, b);
 
       assert.isTrue(
         Scheduler.takeMessage(Scheduler.current(), (message) => message === a),
       );
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [b]);
       assert.strictEqual(Scheduler.peekMessage(), b);
     });
 
@@ -5153,24 +5167,110 @@ describe("Scheduler", () => {
       assert.isFalse(
         Scheduler.takeMessage(Scheduler.current(), (message) => message === b),
       );
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
     });
 
-    it("takeMessage() moves a receive cursor that is past the message back with it", () => {
+    it("takeMessage() starts at the cursor without a marker, and moves it back to the first message", () => {
       Scheduler.send(ERTS.INIT_PID, a);
       Scheduler.send(ERTS.INIT_PID, b);
       Scheduler.send(ERTS.INIT_PID, c);
-      Scheduler.send(ERTS.INIT_PID, d);
-      Scheduler.nextMessage();
-      Scheduler.nextMessage();
 
-      Scheduler.takeMessage(Scheduler.current(), (message) => message === b);
+      for (const [message, isTaken, rest] of [
+        [a, false, [a, b, c]],
+        [c, true, [a, b]],
+      ]) {
+        Scheduler.nextMessage();
 
-      assert.strictEqual(Scheduler.peekMessage(), c);
+        const result = Scheduler.takeMessage(
+          Scheduler.current(),
+          (candidate) => candidate === message,
+          ERTS.uniqueReference(),
+        );
 
-      Scheduler.takeMessage(Scheduler.current(), (message) => message === d);
+        assert.strictEqual(result, isTaken);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), rest);
+        assert.strictEqual(Scheduler.peekMessage(), a);
+      }
+    });
 
-      assert.strictEqual(Scheduler.peekMessage(), c);
+    describe("markers", () => {
+      it("useMarker() moves the cursor to the first message after the marker of the reference", () => {
+        const ref = ERTS.uniqueReference();
+        Scheduler.send(ERTS.INIT_PID, a);
+
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+        Scheduler.send(ERTS.INIT_PID, b);
+        Scheduler.useMarker(ref);
+
+        assert.strictEqual(Scheduler.peekMessage(), b);
+      });
+
+      it("takeMessage() looks only at the messages after the marker of the reference", () => {
+        const ref = ERTS.uniqueReference();
+        const seen = [];
+        Scheduler.send(ERTS.INIT_PID, a);
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+        Scheduler.send(ERTS.INIT_PID, b);
+        Scheduler.send(ERTS.INIT_PID, c);
+
+        const matches = (message) => {
+          seen.push(message);
+          return message === c;
+        };
+
+        assert.isTrue(Scheduler.takeMessage(Scheduler.current(), matches, ref));
+        assert.deepStrictEqual(seen, [b, c]);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a, b]);
+        assert.strictEqual(Scheduler.peekMessage(), a);
+      });
+
+      it("reserveMarker() gives null for an empty mailbox, which bindMarker() takes", () => {
+        const marker = Scheduler.reserveMarker();
+
+        assert.isNull(marker);
+        assert.doesNotThrow(() =>
+          Scheduler.bindMarker(marker, ERTS.uniqueReference()),
+        );
+      });
+
+      it("clearMarker() drops the marker of the reference", () => {
+        const ref = ERTS.uniqueReference();
+        Scheduler.send(ERTS.INIT_PID, a);
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+
+        Scheduler.clearMarker(ref);
+        Scheduler.useMarker(ref);
+
+        assert.strictEqual(Scheduler.peekMessage(), a);
+      });
+
+      it("are the ones of the running process", () => {
+        const ref = ERTS.uniqueReference();
+        const seen = [];
+
+        const process = Scheduler.spawn((stack) => {
+          Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+          Scheduler.useMarker(ref);
+          seen.push(Scheduler.peekMessage());
+          Scheduler.clearMarker(ref);
+          Scheduler.resetReceive();
+          Scheduler.useMarker(ref);
+          seen.push(Scheduler.peekMessage());
+
+          return stack.pop();
+        }, []);
+
+        Scheduler.send(ERTS.INIT_PID, a);
+        Scheduler.bindMarker(Scheduler.reserveMarker(), ref);
+        Scheduler.send(process.pid, b);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [undefined, b]);
+
+        // The marker of the root process is still there.
+        Scheduler.useMarker(ref);
+        assert.isUndefined(Scheduler.peekMessage());
+      });
     });
 
     it("receives a message sent after the mailbox was emptied", () => {
@@ -5180,10 +5280,10 @@ describe("Scheduler", () => {
       Scheduler.send(ERTS.INIT_PID, b);
 
       assert.strictEqual(Scheduler.peekMessage(), b);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [b]);
     });
 
-    it("keeps the mailbox in order past the compaction of removed first messages", () => {
+    it("keeps the mailbox in order while messages are sent and removed", () => {
       const root = Scheduler.current();
 
       for (let i = 0; i < 10; ++i) {
@@ -5196,24 +5296,22 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(Scheduler.peekMessage(), Type.integer(i));
 
         Scheduler.removeMessage();
-
-        assert.isAtMost(root.mailbox.length, 22);
       }
 
       assert.deepStrictEqual(
-        liveMessages(root),
+        root.mailbox.toArray(),
         Array.from({length: 10}, (_, i) => Type.integer(i + 100)),
       );
     });
 
     it("receives selectively, leaving the other messages in order and the cursor at the first one", () => {
       let rest = null;
-      let receiveIndex = null;
+      let first = null;
 
       function inspector() {
         const process = Scheduler.current();
-        rest = liveMessages(process);
-        receiveIndex = process.receiveIndex;
+        rest = process.mailbox.toArray();
+        first = Scheduler.peekMessage();
         return state.stack.pop();
       }
 
@@ -5234,7 +5332,7 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result, c);
       assert.deepStrictEqual(rest, [a, b, d]);
-      assert.strictEqual(receiveIndex, 0);
+      assert.strictEqual(first, a);
     });
 
     it("waits for a matching message while other processes run, and looks only at the new message when woken", () => {
@@ -5299,7 +5397,7 @@ describe("Scheduler", () => {
       Scheduler.send(process.pid, a);
 
       assert.strictEqual(process.status, "runnable");
-      assert.deepStrictEqual(process.mailbox.slice(process.mailboxHead), [a]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
     });
 
     it("resumes a waiting process once for two messages sent before it runs", () => {
@@ -5343,14 +5441,14 @@ describe("Scheduler", () => {
 
       Scheduler.send(Type.pid("my_node@my_host", [3, 0, 0]), a);
 
-      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
     });
 
     it("collects the messages sent to the root process in its mailbox", () => {
       Scheduler.send(ERTS.INIT_PID, a);
       Scheduler.send(clientPid(0), b);
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a, b]);
     });
 
     describe("priority messages", () => {
@@ -5375,9 +5473,20 @@ describe("Scheduler", () => {
         return process;
       }
 
+      // Checks the messages in the mailbox, and that the first priorityCount of them are priority ones,
+      // by where another priority message goes.
       function assertMailbox(process, messages, priorityCount) {
-        assert.deepStrictEqual(liveMessages(process), messages);
-        assert.strictEqual(process.priorityCount, priorityCount);
+        assert.deepStrictEqual(process.mailbox.toArray(), messages);
+
+        const probe = Type.atom("probe");
+        sendPriority(process, probe);
+
+        assert.strictEqual(
+          process.mailbox.toArray().indexOf(probe),
+          priorityCount,
+        );
+
+        Scheduler.takeMessage(process, (message) => message === probe);
       }
 
       it("go ahead of the ordinary ones, in send order", () => {
@@ -5429,7 +5538,7 @@ describe("Scheduler", () => {
         assertMailbox(process, [exitMessage(c), a, exitMessage(b)], 1);
       });
 
-      it("removeMessage() lowers the count only for a priority message", () => {
+      it("removeMessage() keeps the place of the next priority message", () => {
         for (const [index, rest, count] of [
           [0, [p2, p3, a, b], 2],
           [1, [p1, p3, a, b], 2],
@@ -5446,12 +5555,12 @@ describe("Scheduler", () => {
 
           Scheduler.removeMessage();
 
+          assert.strictEqual(Scheduler.peekMessage(), rest[0]);
           assertMailbox(process, rest, count);
-          assert.strictEqual(process.receiveIndex, 0);
         }
       });
 
-      it("takeMessage() lowers the count only for a priority message", () => {
+      it("takeMessage() keeps the place of the next priority message", () => {
         for (const [taken, rest, count] of [
           [p1, [p2, p3, a, b], 2],
           [p3, [p1, p2, a, b], 2],
@@ -5466,38 +5575,30 @@ describe("Scheduler", () => {
         }
       });
 
-      it("takeMessage() keeps the cursor at its message", () => {
-        for (const taken of [p1, p2, a]) {
-          Scheduler.reset();
-          const process = filledRoot();
+      it("takeMessage() moves the cursor back to the first priority message", () => {
+        const process = filledRoot();
 
-          for (let i = 0; i < 4; ++i) {
-            Scheduler.nextMessage();
-          }
-
-          Scheduler.takeMessage(process, (message) => message === taken);
-
-          assert.strictEqual(process.receiveIndex, 3);
-          assert.strictEqual(Scheduler.peekMessage(), b);
+        for (let i = 0; i < 4; ++i) {
+          Scheduler.nextMessage();
         }
+
+        Scheduler.takeMessage(process, (message) => message === b);
+
+        assert.strictEqual(Scheduler.peekMessage(), p1);
       });
 
-      it("keep their place when the mailbox drops the removed messages", () => {
+      it("keep their place while messages are removed", () => {
         const process = filledRoot();
 
         Scheduler.removeMessage();
         Scheduler.removeMessage();
 
-        // The removed messages are still in the array.
-        assert.strictEqual(process.mailboxHead, 2);
         sendPriority(process, p1);
         assertMailbox(process, [p3, p1, a, b], 2);
 
         Scheduler.removeMessage();
         Scheduler.removeMessage();
 
-        // Now they aren't.
-        assert.strictEqual(process.mailboxHead, 0);
         assertMailbox(process, [a, b], 0);
 
         sendPriority(process, p2);
@@ -5513,12 +5614,12 @@ describe("Scheduler", () => {
         assertMailbox(process, [p3, a], 1);
       });
 
-      it("move the cursor back only when it's past their place", () => {
+      it("are what the receive sees next when it's past the other priority ones, and then it goes on where it was", () => {
         for (const [index, expected] of [
-          [2, 2],
-          [3, 3],
-          [4, 3],
-          [5, 3],
+          [2, [p3, c, a, b, undefined]],
+          [3, [c, a, b, undefined]],
+          [4, [c, b, undefined]],
+          [5, [c, undefined]],
         ]) {
           Scheduler.reset();
           const process = filledRoot();
@@ -5529,7 +5630,11 @@ describe("Scheduler", () => {
 
           sendPriority(process, c);
 
-          assert.strictEqual(process.receiveIndex, expected);
+          for (const message of expected) {
+            assert.strictEqual(Scheduler.peekMessage(), message);
+            Scheduler.nextMessage();
+          }
+
           assertMailbox(process, [p1, p2, p3, c, a, b], 4);
         }
       });
@@ -5545,18 +5650,18 @@ describe("Scheduler", () => {
         Scheduler.send(process.pid, a);
         Scheduler.send(process.pid, b);
         Scheduler.run();
-        assert.strictEqual(process.receiveIndex, 2);
+        assert.isUndefined(process.mailbox.peek());
 
         sendPriority(process, p1);
         Scheduler.run();
 
-        assert.deepStrictEqual(seen, [a, b, p1, a, b]);
+        assert.deepStrictEqual(seen, [a, b, p1]);
         assert.isTrue(process.waitingForMessage);
 
         sendPriority(process, p2);
         Scheduler.run();
 
-        assert.deepStrictEqual(seen, [a, b, p1, a, b, p2]);
+        assert.deepStrictEqual(seen, [a, b, p1, p2]);
         assertMailbox(process, [p1, a, b], 1);
       });
     });
@@ -5805,7 +5910,7 @@ describe("Scheduler", () => {
       let messages = null;
 
       function inspector() {
-        messages = liveMessages(Scheduler.current());
+        messages = Scheduler.current().mailbox.toArray();
         return state.stack.pop();
       }
 
@@ -5884,6 +5989,39 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "waiting");
       assert.isNull(process.receiveTimer);
       assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("takeMessage() in the middle of a receive drops its timer only when it takes a message", () => {
+      for (const taken of [a, b]) {
+        // Takes the message after the first wait, then waits again.
+        const process = Scheduler.spawn(() => {
+          const loop = () => Scheduler.waitForMessage(loop, 100, timeoutBlock);
+
+          return Scheduler.waitForMessage(
+            () => {
+              Scheduler.takeMessage(process, (message) => message === taken);
+              return loop;
+            },
+            100,
+            timeoutBlock,
+          );
+        }, []);
+
+        Scheduler.run();
+        clock.tick(60);
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+        clock.tick(60);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, taken === a ? "waiting" : "done");
+
+        clock.tick(41);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, timedOut);
+      }
     });
 
     it("drops the timer of a process that ends in the middle of a receive", () => {
@@ -5975,24 +6113,24 @@ describe("Scheduler", () => {
       Scheduler.startTimer(ref, process.pid, a, 150);
 
       clock.tick(99);
-      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
 
       clock.tick(2);
-      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
 
       clock.tick(1_000);
-      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
     });
 
     it("sends the message for a deadline in the past, but not before startTimer() returns", () => {
       clock.tick(100);
       Scheduler.startTimer(ref, ERTS.INIT_PID, a, 50);
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
       assert.strictEqual(Scheduler.readTimer(ref), 0);
 
       clock.tick(1);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
     });
 
     it("wakes a process that waits for a message", async () => {
@@ -6011,7 +6149,7 @@ describe("Scheduler", () => {
       Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100);
       clock.tick(101);
 
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
     });
 
     it("sets no timer for a process that ended", () => {
@@ -6043,8 +6181,8 @@ describe("Scheduler", () => {
       Scheduler.startTimer(ref, name, a, 100);
       clock.tick(101);
 
-      assert.deepStrictEqual(liveMessages(process), []);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
       assert.isNull(Scheduler.readTimer(ref));
     });
 
@@ -6056,10 +6194,10 @@ describe("Scheduler", () => {
       Scheduler.startTimer(ref, name, a, 100);
 
       clock.tick(99);
-      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
 
       clock.tick(2);
-      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
       assert.isNull(Scheduler.readTimer(ref));
     });
 
@@ -6072,7 +6210,7 @@ describe("Scheduler", () => {
       Scheduler.register(name, process);
 
       clock.tick(51);
-      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
     });
 
     it("sends nothing to a name unregistered before the timer expires", () => {
@@ -6084,7 +6222,7 @@ describe("Scheduler", () => {
       Scheduler.unregister(name);
 
       clock.tick(101);
-      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
       assert.isNull(Scheduler.readTimer(ref));
     });
 
@@ -6102,7 +6240,7 @@ describe("Scheduler", () => {
       Scheduler.register(name, nextProcess);
 
       clock.tick(101);
-      assert.deepStrictEqual(liveMessages(nextProcess), [a]);
+      assert.deepStrictEqual(nextProcess.mailbox.toArray(), [a]);
     });
 
     it("readTimer() gives the milliseconds left and keeps the timer running", () => {
@@ -6113,7 +6251,7 @@ describe("Scheduler", () => {
       assert.strictEqual(Scheduler.readTimer(copyRef(ref)), 70);
 
       clock.tick(71);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
     });
 
     it("cancelTimer() gives the milliseconds left and stops the timer", () => {
@@ -6127,7 +6265,7 @@ describe("Scheduler", () => {
       assert.isNull(Scheduler.readTimer(ref));
 
       clock.tick(1_000);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("cancelTimer() gives 0 and stops the timer when its deadline has passed but it hasn't expired yet", () => {
@@ -6137,7 +6275,7 @@ describe("Scheduler", () => {
       assert.strictEqual(Scheduler.cancelTimer(ref), 0);
 
       clock.tick(1_000);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("gives null for a reference that has never had a timer", () => {
@@ -6166,7 +6304,7 @@ describe("Scheduler", () => {
       assert.strictEqual(Scheduler.readTimer(otherRef), 100);
 
       clock.tick(101);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [b]);
     });
 
     it("drops the timers to a process that ends, and keeps the ones to other processes", () => {
@@ -6231,7 +6369,7 @@ describe("Scheduler", () => {
       Scheduler.run();
 
       clock.tick(101);
-      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
     });
 
     it("reset() drops all timers", () => {
@@ -8048,7 +8186,7 @@ describe("Scheduler", () => {
         [[heirProcess.pid, new Set([table])]],
       );
 
-      assert.deepStrictEqual(liveMessages(heirProcess), [
+      assert.deepStrictEqual(heirProcess.mailbox.toArray(), [
         transferMessage(table.id, process.pid),
       ]);
 
@@ -8064,7 +8202,7 @@ describe("Scheduler", () => {
 
       end(process);
 
-      assert.deepStrictEqual(liveMessages(heirProcess), []);
+      assert.deepStrictEqual(heirProcess.mailbox.toArray(), []);
       assert.strictEqual(findInProcess(heirProcess, table.id, "write"), table);
     });
 
@@ -8094,7 +8232,7 @@ describe("Scheduler", () => {
       Scheduler.run();
 
       assert.strictEqual(EtsTables.find(table.id, "write"), table);
-      assert.lengthOf(liveMessages(Scheduler.current()), 1);
+      assert.lengthOf(Scheduler.current().mailbox.toArray(), 1);
     });
 
     it("the heir has access to the table when the stored PID is a copy", () => {
@@ -8143,7 +8281,7 @@ describe("Scheduler", () => {
       EtsTables.rename(table, newName);
       end(process);
 
-      assert.deepStrictEqual(liveMessages(heirProcess), [
+      assert.deepStrictEqual(heirProcess.mailbox.toArray(), [
         transferMessage(newName, process.pid),
       ]);
     });
@@ -8346,7 +8484,7 @@ describe("Scheduler", () => {
 
         assert.strictEqual(table.owner, heirProcess.pid);
 
-        assert.deepStrictEqual(liveMessages(heirProcess), [
+        assert.deepStrictEqual(heirProcess.mailbox.toArray(), [
           transferMessage(table.id, process.pid),
           Type.tuple([Type.atom("EXIT"), process.pid, reason]),
           Type.tuple([
@@ -8825,7 +8963,7 @@ describe("Scheduler", () => {
         );
 
         assert.strictEqual(result, message);
-        assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
       });
 
       it("runs a process spawned during the call on a microtask after it", async () => {

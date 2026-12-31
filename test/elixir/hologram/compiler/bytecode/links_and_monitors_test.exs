@@ -2,7 +2,21 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Reflection
+
   @moduletag :tmp_dir
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
+  # An Erlang expression that receives with a fun, which skips a message that is a, and at the next one
+  # flushes the DOWN of Ref and raises.
+  @flush_and_raise """
+  catch prim_eval:'receive'(fun
+    (a) -> nomatch;
+    (_) -> demonitor(Ref, [flush]), throw(stopped)
+  end, 0)\
+  """
 
   # Erlang functions the sources below share. A process made by waiting() waits for go before it
   # does anything, so the caller can link to it first. dead_pid() gives the PID of a process that
@@ -34,6 +48,11 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     #{functions}
     #{@helpers}
     """
+  end
+
+  defp object_code(module) do
+    {^module, binary, _file} = :code.get_object_code(module)
+    binary
   end
 
   # For calls that wait, which only pausable code can do. The opts go to run_js/4.
@@ -1066,6 +1085,111 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
                [{:ok, {true, [:a, :y]}}, {:ok, {true, true, []}}]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "flush leaves the messages older than the monitor", %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_flush_older, "f/1", """
+        f(Opts) ->
+          self() ! old1,
+          self() ! {old2, make_ref(), 1, 2, 3},
+          Pid = waiting(fun() -> exit(boom) end),
+          Ref = monitor(process, Pid),
+          OtherRef = monitor(process, Pid),
+          self() ! new,
+          Pid ! go,
+          receive {'DOWN', OtherRef, process, Pid, boom} -> ok end,
+          Result = flush(Ref, Opts),
+          {Result, messages()}.
+        flush(Ref, literal) -> demonitor(Ref, [flush]);
+        flush(Ref, Opts) -> demonitor(Ref, Opts).
+        messages() ->
+          receive
+            M when is_tuple(M) -> [element(1, M) | messages()];
+            M -> [M | messages()]
+          after 0 -> []
+          end.
+        """)
+
+      calls = Enum.map([:literal, [:flush], [:flush, :info]], &{:f, [&1]})
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [
+               {:ok, {true, [:old1, :old2, :new]}},
+               {:ok, {true, [:old1, :old2, :new]}},
+               {:ok, {false, [:old1, :old2, :new]}}
+             ]
+    end
+
+    # On the BEAM the flush is a receive, so it starts where the receive that called the fun has got to,
+    # and it ends with that receive back at the first message.
+    test "flush in the fun of prim_eval:receive/2", %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_flush_in_fun, "taken/0, not_found/0, skipped/0", """
+        taken() ->
+          Ref = make_ref(),
+          self() ! a,
+          self() ! down(Ref),
+          #{@flush_and_raise},
+          {receive M -> M after 0 -> none end, messages()}.
+        not_found() ->
+          Ref = make_ref(),
+          self() ! a,
+          self() ! down(make_ref()),
+          self() ! b,
+          #{@flush_and_raise},
+          {receive M -> M after 0 -> none end, length(messages())}.
+        skipped() ->
+          Ref = make_ref(),
+          self() ! down(Ref),
+          self() ! a,
+          Result = prim_eval:'receive'(fun
+            (a) -> demonitor(Ref, [flush]), got_a;
+            (_) -> nomatch
+          end, 0),
+          {Result, messages()}.
+        down(Ref) -> {'DOWN', Ref, process, self(), boom}.
+        messages() -> receive M -> [M | messages()] after 0 -> [] end.
+        """)
+
+      calls = [{:taken, []}, {:not_found, []}, {:skipped, []}]
+      opts = [other_modules: [object_code(:prim_eval)]]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               [{:ok, {:a, []}}, {:ok, {:a, 2}}, {:ok, {:got_a, [:a]}}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, opts)
+    end
+
+    test "a process that hibernates after a flush in the fun of prim_eval:receive/2 wakes at once",
+         %{tmp_dir: tmp_dir} do
+      source =
+        source(:monitors_test_demonitor_flush_hibernate, "f/1, woken/1", """
+        f(Arity) ->
+          Parent = self(),
+          spawn(fun() ->
+            Ref = make_ref(),
+            self() ! a,
+            self() ! {'DOWN', Ref, process, self(), boom},
+            #{@flush_and_raise},
+            case Arity of
+              0 -> erlang:hibernate(), woken(Parent);
+              3 -> erlang:hibernate(monitors_test_demonitor_flush_hibernate, woken, [Parent])
+            end
+          end),
+          receive {woken, M} -> M end.
+        woken(Parent) ->
+          Parent ! {woken, receive M -> M after 0 -> none end}.
+        """)
+
+      ported =
+        for {name, arity} <- CompiledErlang.hand_ported_functions(:erlang, @erlang_js_dir) do
+          {:erlang, name, arity}
+        end
+
+      opts = [other_modules: [object_code(:erlang), object_code(:prim_eval)], ported: ported]
+
+      assert assert_waits_like_beam(source, [{:f, [0]}, {:f, [3]}], tmp_dir, opts) ==
+               [{:ok, :a}, {:ok, :a}]
     end
 
     test "of a reference of another process, of no monitor and of the time offset", %{

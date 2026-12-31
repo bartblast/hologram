@@ -8197,6 +8197,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/mailbox.mjs"))
     end
 
     test "bundles the scheduler into the runtime", %{opts: opts} do
