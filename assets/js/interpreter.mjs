@@ -137,7 +137,7 @@ export default class Interpreter {
           /^\d+$/.test(functionArityStr.slice(separatorIndex + 1))
         ) {
           return Interpreter.#missingFunction(
-            moduleProxy,
+            moduleProxy.__exModule__,
             functionArityStr.slice(0, separatorIndex).replace(/@async$/, ""),
             Number(functionArityStr.slice(separatorIndex + 1)),
           );
@@ -334,6 +334,7 @@ export default class Interpreter {
     return Interpreter.#addUndefinedFunctionHint(
       reason,
       Type.tupleGet(result, 0),
+      stacktrace,
     );
   }
 
@@ -538,7 +539,8 @@ export default class Interpreter {
   // Calls the function a capture that canCallFun() accepted names, or its waiting version when
   // waiting is true. A capture pushes no frame of its own: the function's wrapper pushes the
   // frame, as on the BEAM, where such a capture is the named function. A function the client
-  // doesn't have, like a server-only one, raises here, once the capture is called.
+  // doesn't have, like a server-only one, raises here, once the capture is called, unless a handler
+  // answers for it (see undefinedFunctionCall()).
   static #callCapturedFunction(fun, argsArray, waiting = false) {
     const module = fun.capturedModule.startsWith(":")
       ? Type.atom(fun.capturedModule.slice(1))
@@ -559,10 +561,15 @@ export default class Interpreter {
 
   // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
   // is true and the fun has one. The lambda pushes its own frame. One still pending has no code on
-  // the page, which the BEAM finds out only once the fun is called.
+  // the page, which the BEAM finds out only once the fun is called. The process's error handler can
+  // answer for it (see undefinedLambdaCall()).
   static #callCompiledFun(fun, argsArray, waiting = false) {
     if (fun.lambda === Interpreter.PENDING_LAMBDA) {
-      Interpreter.#raiseUndefinedFunError(fun, argsArray);
+      const [handler, handlerArgs] =
+        Interpreter.undefinedLambdaCall(fun, argsArray) ??
+        Interpreter.#raiseUndefinedFunError(fun, argsArray);
+
+      return handler(...handlerArgs);
     }
 
     const lambda = waiting ? (fun.asyncLambda ?? fun.lambda) : fun.lambda;
@@ -609,7 +616,8 @@ export default class Interpreter {
   // it doesn't, raiseFunCallError() raises its error. A pending lambda whose code is there by now is
   // set on the fun (see resolveCompiledFun()). When the page holds only other versions of the fun's
   // module, or the fun's own lambda takes another number of args, the call fails here, as on the
-  // BEAM. When it holds no code for the fun at all, the call is let through and raises undef. That
+  // BEAM. When it holds no code for the fun at all, the call is let through and raises undef, unless
+  // the process's error handler answers for it (see undefinedLambdaCall()). That
   // includes a fun of a registered version whose own lambda isn't there, which raises badfun on
   // the BEAM: a bundle can hold some lambdas of a module version and not others, so the fun's code
   // may just not be in this bundle. One build can give a module more than one version, the
@@ -810,6 +818,27 @@ export default class Interpreter {
     }
 
     return Type.nativeRecord(definition, recordValues);
+  }
+
+  // The undefinedFunctionCall() of a process without an error handler of its own: the module's
+  // $handle_undefined_function/2, unless the module exports the function, here or only on the server,
+  // or the handler isn't here. A private function counts as missing, as on the BEAM. It asks for own
+  // keys, since a missing one would go on to the module proxy's prototype, which gives a function for
+  // any "name/arity".
+  static defaultUndefinedFunctionCall(module, functionName, args) {
+    const moduleProxy = Interpreter.moduleProxy(module);
+    const functionArityStr = `${functionName}/${args.length}`;
+
+    return moduleProxy !== undefined &&
+      Object.hasOwn(moduleProxy, "__serverExports__") &&
+      !moduleProxy.__serverExports__.has(functionArityStr) &&
+      !moduleProxy.__exports__.has(functionArityStr) &&
+      Object.hasOwn(moduleProxy, UNDEFINED_FUNCTION_HANDLER)
+      ? [
+          moduleProxy[UNDEFINED_FUNCTION_HANDLER],
+          [Type.atom(functionName), Type.list(args)],
+        ]
+      : null;
   }
 
   // Registers the async version of a ported Erlang function that calls
@@ -1213,8 +1242,8 @@ export default class Interpreter {
   // Registers all the functions a module with a $handle_undefined_function/2 exports on the server, as
   // a JS array of "name/arity" strings. A bundle holds only the functions it reaches, so it's what
   // tells a function the module doesn't have, which the handler answers for, from one that just isn't
-  // here (see undefinedFunctionHandler()). The module is atom text. The runtime's and a page's script
-  // can both register the same module.
+  // here (see defaultUndefinedFunctionCall()). The module is atom text. The runtime's and a page's
+  // script can both register the same module.
   static defineUndefinedFunctionHandler(moduleAtomText, exports) {
     const moduleJsName = Interpreter.moduleJsName(moduleAtomText);
 
@@ -1456,6 +1485,15 @@ export default class Interpreter {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }
 
+  // Whether the module of the proxy doesn't export the function with the "name/arity" on the client. A
+  // proxy without a list of exports counts as exporting everything.
+  static isUnexported(moduleProxy, functionArityStr) {
+    return (
+      moduleProxy.__exports__ !== undefined &&
+      !moduleProxy.__exports__.has(functionArityStr)
+    );
+  }
+
   // Based on: Keyword.delete_key/2
   // Returns the keywords without the pairs with the key. The caller is the one that
   // raiseFunctionClauseError() takes.
@@ -1620,7 +1658,8 @@ export default class Interpreter {
   }
 
   // Returns the proxy a call to a module the client doesn't have reads its functions from, so the
-  // call raises undef with its args, as on the BEAM. The proxy never becomes the module's global,
+  // call raises undef with its args, as on the BEAM, or runs the process's error handler (see
+  // undefinedFunctionCall()). The proxy never becomes the module's global,
   // so the module stays absent to moduleProxy() and everything that asks it, which gives the
   // "module is not available" message, and a script that defines the module later still gets a
   // real proxy from maybeInitModuleProxy().
@@ -1692,30 +1731,26 @@ export default class Interpreter {
     waiting = false,
   ) {
     const moduleProxy = Interpreter.moduleProxy(module);
-
-    if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
-    }
-
     const arity = args.length;
     const functionArityStr = `${functionNameStr}/${arity}`;
 
     // A context with no module, like a function capture's, is no module's own code, so no private
     // function is local to it.
     if (
-      moduleProxy.__exports__ &&
-      !moduleProxy.__exports__.has(functionArityStr) &&
-      (context.module === null || !Interpreter.isEqual(module, context.module))
+      moduleProxy === undefined ||
+      (Interpreter.isUnexported(moduleProxy, functionArityStr) &&
+        (context.module === null ||
+          !Interpreter.isEqual(module, context.module)))
     ) {
       if (
-        Interpreter.undefinedFunctionHandler(moduleProxy, functionArityStr) ===
+        Interpreter.undefinedFunctionCall(module, functionNameStr, args) ===
         null
       ) {
-        Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
+        Interpreter.#raiseUnansweredCallError(module, functionNameStr, args);
       }
 
       // The module proxy can hold a private function, so the function isn't read from it.
-      return Interpreter.#missingFunction(moduleProxy, functionNameStr, arity);
+      return Interpreter.#missingFunction(module, functionNameStr, arity);
     }
 
     return waiting
@@ -1752,7 +1787,7 @@ export default class Interpreter {
       stacktrace,
     );
 
-    return Interpreter.#addUndefinedFunctionHint(reason, struct);
+    return Interpreter.#addUndefinedFunctionHint(reason, struct, stacktrace);
   }
 
   static raiseArgumentError(message) {
@@ -2142,8 +2177,9 @@ export default class Interpreter {
   // client has does, while one it doesn't have gives "is not available" (see
   // :erlang.function_exported/3). erlang:get_module_info/1,2 raise it for the module_info/0,1 of a
   // module whose info isn't in a loaded bundle. The hint a missing reflection, struct or module_info
-  // function gets is added when the struct is derived (see #addUndefinedFunctionHint()).
-  static raiseUndefinedFunctionError(module, functionName, args) {
+  // function gets is added when the struct is derived (see #addUndefinedFunctionHint()). The one given
+  // here, a JS string, takes its place.
+  static raiseUndefinedFunctionError(module, functionName, args, hint = null) {
     const error = HologramBoxedError.underived(Type.atom("undef"));
 
     const raisingFrame = {
@@ -2154,6 +2190,7 @@ export default class Interpreter {
       file: null,
       line: null,
       errorInfo: null,
+      hint,
     };
 
     error.stacktrace = [raisingFrame, ...error.stacktrace];
@@ -2400,18 +2437,36 @@ export default class Interpreter {
     return context;
   }
 
-  // Returns the module's $handle_undefined_function/2 when it answers for a call of the function with
-  // the "name/arity" from outside the module's own code, or null when it doesn't: the module exports
-  // the function, here or only on the server, or the handler isn't here. A private function counts as
-  // missing, as on the BEAM. It asks for own keys, since a missing one would go on to the module
-  // proxy's prototype, which gives a function for any "name/arity".
-  static undefinedFunctionHandler(moduleProxy, functionArityStr) {
-    return Object.hasOwn(moduleProxy, "__serverExports__") &&
-      !moduleProxy.__serverExports__.has(functionArityStr) &&
-      !moduleProxy.__exports__.has(functionArityStr) &&
-      Object.hasOwn(moduleProxy, UNDEFINED_FUNCTION_HANDLER)
-      ? moduleProxy[UNDEFINED_FUNCTION_HANDLER]
-      : null;
+  // Returns what answers for a call of a function that the client can't give, as [function, args] with
+  // JS arrays of terms, or null when the call raises undef. The module can be one the client doesn't
+  // have. When the current process has an error handler of its own, that's the handler's
+  // undefined_function/3, also for a function that exists on the server but isn't on the page. As on
+  // the BEAM, nothing else is asked then, even when the handler has no such function.
+  static undefinedFunctionCall(module, functionName, args) {
+    const errorHandler = Interpreter.#errorHandler();
+
+    return errorHandler === null
+      ? Interpreter.defaultUndefinedFunctionCall(module, functionName, args)
+      : Interpreter.#errorHandlerCall(errorHandler, "undefined_function/3", [
+          module,
+          Type.atom(functionName),
+          Type.list(args),
+        ]);
+  }
+
+  // The undefinedFunctionCall() of a call of a compiled fun that canCallFun() accepted, but whose code
+  // the page doesn't hold. Only an error handler of the process's own answers for it, with its
+  // undefined_lambda/3.
+  static undefinedLambdaCall(fun, args) {
+    const errorHandler = Interpreter.#errorHandler();
+
+    return errorHandler === null
+      ? null
+      : Interpreter.#errorHandlerCall(errorHandler, "undefined_lambda/3", [
+          fun.context.module,
+          fun,
+          Type.list(args),
+        ]);
   }
 
   // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
@@ -2953,11 +3008,12 @@ export default class Interpreter {
     ]);
   }
 
-  // Adds the hint a missing function gets (see #undefinedFunctionHint()) to the
-  // UndefinedFunctionError a raw undef reason normalizes or blames to, as an
-  // eager message following the text the struct's message/1 callback derives.
+  // Adds the hint a missing function gets to the UndefinedFunctionError a raw undef
+  // reason normalizes or blames to, as an eager message following the text the
+  // struct's message/1 callback derives. It's the one the raise gave the frame on top
+  // of the boxed stacktrace, or else the function's own (see #undefinedFunctionHint()).
   // Any other struct is given back as it is.
-  static #addUndefinedFunctionHint(reason, struct) {
+  static #addUndefinedFunctionHint(reason, struct, stacktrace) {
     if (
       !Type.isAtom(reason) ||
       Type.atomToString(reason) !== "undef" ||
@@ -2971,19 +3027,22 @@ export default class Interpreter {
     const arity = Type.mapGet(struct, Type.atom("arity"));
     const message = Type.mapGet(struct, Type.atom("message"));
 
-    if (
-      (message !== undefined && !Type.isNil(message)) ||
-      !Type.isAtom(functionName) ||
-      !Type.isInteger(arity)
-    ) {
+    if (message !== undefined && !Type.isNil(message)) {
       return struct;
     }
 
-    const hint = Interpreter.#undefinedFunctionHint(
-      Type.atomToString(functionName),
-      Type.integerToNumber(arity),
-      Type.isAtom(module) && Interpreter.moduleProxy(module) !== undefined,
-    );
+    let hint = Type.isNonemptyList(stacktrace)
+      ? CallStack.hintOf(Type.listToArray(stacktrace)[0])
+      : null;
+
+    // A fun without code has no function name and no arity.
+    if (hint === null && Type.isAtom(functionName) && Type.isInteger(arity)) {
+      hint = Interpreter.#undefinedFunctionHint(
+        Type.atomToString(functionName),
+        Type.integerToNumber(arity),
+        Type.isAtom(module) && Interpreter.moduleProxy(module) !== undefined,
+      );
+    }
 
     if (hint === null) {
       return struct;
@@ -3629,6 +3688,44 @@ export default class Interpreter {
       .map((typeOrder) => groups.get(typeOrder));
   }
 
+  // The error handler module that the current process set with the error_handler flag, or null when it
+  // has the default one. A build without the scheduler has no flags.
+  static #errorHandler() {
+    const errorHandler =
+      ERTS.scheduler?.current().flags?.get("error_handler") ?? null;
+
+    return errorHandler === null ||
+      Type.atomToString(errorHandler) === "error_handler"
+      ? null
+      : errorHandler;
+  }
+
+  // The call of the error handler's function with the "name/arity", as undefinedFunctionCall() returns
+  // it, or null when the handler doesn't have the function or isn't on the page.
+  static #errorHandlerCall(errorHandler, functionArityStr, args) {
+    const moduleProxy = Interpreter.moduleProxy(errorHandler);
+
+    return moduleProxy !== undefined &&
+      Object.hasOwn(moduleProxy, functionArityStr)
+      ? [moduleProxy[functionArityStr], args]
+      : null;
+  }
+
+  // The hint of an undef raised because the current process's error handler doesn't have the function
+  // with the "name/arity" that would answer for the call, or null when the process has the default
+  // handler. The page can't tell a function the handler doesn't define from one that isn't bundled.
+  static #errorHandlerHint(functionArityStr) {
+    const errorHandler = Interpreter.#errorHandler();
+
+    if (errorHandler === null) {
+      return null;
+    }
+
+    const module = Inspector.inspectAtom(errorHandler);
+
+    return `The process's error handler, ${module}, has no ${functionArityStr} on the page. It is bundled only when client code names the module in the call that sets it, such as Process.flag(:error_handler, ${module}).`;
+  }
+
   // Whether a pending compiled fun has no lambda to run while lambdas of its module are registered:
   // none of the fun's module version (one build can give a module more than one, see
   // defineCompiledLambda()), or the fun's own one taking another number of args.
@@ -4016,42 +4113,30 @@ export default class Interpreter {
     return right;
   }
 
-  // Returns the function that answers for a function the module proxy can't give: it calls the
-  // module's $handle_undefined_function/2 when that applies (see undefinedFunctionHandler()), and
-  // raises undef otherwise. Both are decided when it's called, not when it's made, so the args are
-  // evaluated before that, as on the BEAM. The function itself leaves no stack trace frame when the
-  // handler runs. Pausable code enters it through its entry block, with the args in the registers (see
-  // definePausableFunction()), which enters the handler the same way, so the handler can pause.
-  static #missingFunction(moduleProxy, functionName, arity) {
-    const module = moduleProxy.__exModule__;
+  // Returns the function that answers for a function the client can't give: it makes the call that
+  // undefinedFunctionCall() gives, and raises undef when there is none. Both are decided when it's
+  // called, not when it's made, so the args are evaluated before that, as on the BEAM. The function
+  // itself leaves no stack trace frame when a handler runs. Pausable code enters it through its entry
+  // block, with the args in the registers (see definePausableFunction()), which enters the handler the
+  // same way, so the handler can pause.
+  static #missingFunction(module, functionName, arity) {
+    const callFor = (args) =>
+      Interpreter.undefinedFunctionCall(module, functionName, args) ??
+      Interpreter.#raiseUnansweredCallError(module, functionName, args);
 
-    const handlerFor = (args) => {
-      const handler = Interpreter.undefinedFunctionHandler(
-        moduleProxy,
-        `${functionName}/${arity}`,
-      );
+    const fun = (...args) => {
+      const [handler, handlerArgs] = callFor(args);
 
-      if (handler === null) {
-        Interpreter.raiseUndefinedFunctionError(module, functionName, args);
-      }
-
-      return handler;
+      return handler(...handlerArgs);
     };
-
-    const fun = (...args) =>
-      handlerFor(args)(Type.atom(functionName), Type.list(args));
 
     fun.entry = () => {
       const scheduler = Interpreter.scheduler();
-      const args = scheduler.state.x.slice(0, arity);
 
-      // Raises when the handler doesn't apply.
-      handlerFor(args);
-
-      return scheduler.apply(
-        module,
-        Type.atom("$handle_undefined_function"),
-        Type.list([Type.atom(functionName), Type.list(args)]),
+      return scheduler.enterFunction(
+        ...callFor(scheduler.state.x.slice(0, arity)),
+        () =>
+          `${Interpreter.inspect(module)}.${Interpreter.inspectAtomAs("remote_call", functionName)}/${arity}`,
       );
     };
 
@@ -4155,6 +4240,16 @@ export default class Interpreter {
     );
   }
 
+  // Raises undef for a call that undefinedFunctionCall() gave null for.
+  static #raiseUnansweredCallError(module, functionName, args) {
+    Interpreter.raiseUndefinedFunctionError(
+      module,
+      functionName,
+      args,
+      Interpreter.#errorHandlerHint("undefined_function/3"),
+    );
+  }
+
   // Raises undef for a call of a compiled fun with the args (a JS array of terms) whose code the
   // page doesn't hold. As on the BEAM, the fun itself stands in the raising entry in place of a
   // module and a function, in front of the caller's frame, and a caller that tail-called it stays
@@ -4170,6 +4265,7 @@ export default class Interpreter {
       file: null,
       line: null,
       errorInfo: null,
+      hint: Interpreter.#errorHandlerHint("undefined_lambda/3"),
     };
 
     error.stacktrace = [raisingFrame, ...error.stacktrace];

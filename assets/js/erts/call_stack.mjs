@@ -21,6 +21,9 @@ import Type from "../type.mjs";
 // BEAM does by their addresses. It never shows in a trace. A frame can lack it, which stands for 0.
 // The raising frame of a call of a fun without code also has a fun, which stands in place of the
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
+// The raising frame of a missing function can have a hint, a JS string that the error's message adds.
+// It stays out of the boxed entry, which code sees, but hintOf() gives it for the entry, so it also
+// follows an entry that :erlang.raise/3 raises again.
 //
 // Each process has its own stack. The functions here work on the current one, which the scheduler
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
@@ -32,6 +35,9 @@ export default class CallStack {
   static backtraceDepth = CallStack.DEFAULT_BACKTRACE_DEPTH;
 
   static #frames = [];
+
+  // The hints of the boxed stacktrace entries whose frames have one, by entry.
+  static #hints = new WeakMap();
 
   // Converts a frame to the boxed Erlang stacktrace entry tuple
   // {module, function, arity_or_args, location}. The location is a keyword list with :file,
@@ -80,16 +86,20 @@ export default class CallStack {
       location.push(Type.tuple([Type.atom("error_info"), frame.errorInfo]));
     }
 
-    if (frame.fun) {
-      return Type.tuple([frame.fun, arityOrArgsTerm, Type.list(location)]);
+    const entry = frame.fun
+      ? Type.tuple([frame.fun, arityOrArgsTerm, Type.list(location)])
+      : Type.tuple([
+          moduleTerm,
+          functionTerm,
+          arityOrArgsTerm,
+          Type.list(location),
+        ]);
+
+    if (frame.hint) {
+      $.#hints.set(entry, frame.hint);
     }
 
-    return Type.tuple([
-      moduleTerm,
-      functionTerm,
-      arityOrArgsTerm,
-      Type.list(location),
-    ]);
+    return entry;
   }
 
   // Boxes frames, given innermost first, to the stacktrace the BEAM gives code: at most maxDepth
@@ -124,6 +134,12 @@ export default class CallStack {
     if (frame !== undefined && $.#isErlangFrame(frame, functionName)) {
       frame.hidden = true;
     }
+  }
+
+  // Returns the hint of the frame that the boxed stacktrace entry was made from, or null when it had
+  // none.
+  static hintOf(entry) {
+    return $.#hints.get(entry) ?? null;
   }
 
   // Returns the most entries the stacktrace of an error raised now has. As on the BEAM, it keeps its

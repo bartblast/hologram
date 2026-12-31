@@ -3323,7 +3323,7 @@ const Erlang = {
   // Starts a process that applies module:fun to args, and returns the process. options is what
   // _spawn_options/2 returns for valid options, and ref becomes the reference of the monitor, if they
   // ask for one. The link and the monitor are made before the new process runs. The other options
-  // become flags of the new process, which inherits none from its parent, and like the flags they
+  // become flags of the new process, which inherits none from its parent, and like those flags they
   // change nothing else (see process_flag/2).
   // Start _start_with_options/5
   "_start_with_options/5": (module, fun, args, options, ref) => {
@@ -9104,9 +9104,9 @@ const Erlang = {
   // End pre_loaded/0
   // Deps: []
 
-  // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one
-  // scheduler, never connects to other nodes, and runs processes in the order they became runnable,
-  // whatever their priority.
+  // The flags other than trap_exit and error_handler (see Interpreter.undefinedFunctionCall()) are only
+  // stored: the client has no heaps, no tracing and one scheduler, never connects to other nodes, and
+  // runs processes in the order they became runnable, whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
     const process = Interpreter.scheduler().current();

@@ -883,6 +883,13 @@ function callPlainLambda(fun, args) {
 
 // The funEntry() of a fun that Interpreter.canCallFun() accepted with the args.
 function callableFunEntry(fun, args) {
+  // The page doesn't hold the fun's code, but the process's error handler can answer for it.
+  if (fun.lambda === Interpreter.PENDING_LAMBDA) {
+    const call = Interpreter.undefinedLambdaCall(fun, args);
+
+    return call === null ? null : loadEntry(...call);
+  }
+
   if (fun.lambda !== null) {
     return loadEntry(fun.lambda, args, fun.env);
   }
@@ -1095,11 +1102,12 @@ function schedulerEntry(moduleText, key) {
 
 // The entry block for a call of the module's function with the name (a JS string) and the args, with
 // the args loaded into x[0..], or null when the function can't pause or the module's proxy doesn't
-// have it. When the module's $handle_undefined_function/2 answers for the function, it's the entry
-// block for the call of the handler. The proxy gives a stub with an entry of its own for a function it
-// doesn't have, so it's asked first. erlang:apply/2,3 are plain functions that call their target, so
-// the entry is the target's. The ports the scheduler has an entry block for (see 10 and 11 in the
-// header) have no entry of their own, so the entry is the scheduler's.
+// have it. When the process's error handler or the module's $handle_undefined_function/2 answers for
+// the function (see Interpreter.undefinedFunctionCall()), it's the entry block for the call of the
+// handler. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
+// asked first. erlang:apply/2,3 are plain functions that call their target, so the entry is the
+// target's. The ports the scheduler has an entry block for (see 10 and 11 in the header) have no entry
+// of their own, so the entry is the scheduler's.
 function namedFunctionEntry(module, name, args) {
   if (name === "apply" && Type.atomToString(module) === "erlang") {
     switch (args.length) {
@@ -1114,17 +1122,15 @@ function namedFunctionEntry(module, name, args) {
   const moduleProxy = Interpreter.moduleProxy(module);
   const key = `${name}/${args.length}`;
 
-  if (moduleProxy === undefined) {
-    return null;
+  if (moduleProxy === undefined || Interpreter.isUnexported(moduleProxy, key)) {
+    const call = Interpreter.undefinedFunctionCall(module, name, args);
+
+    if (call !== null) {
+      return loadEntry(...call);
+    }
   }
 
-  const handler = Interpreter.undefinedFunctionHandler(moduleProxy, key);
-
-  if (handler !== null) {
-    return loadEntry(handler, [Type.atom(name), Type.list(args)]);
-  }
-
-  if (!(key in moduleProxy)) {
+  if (moduleProxy === undefined || !(key in moduleProxy)) {
     return null;
   }
 
@@ -1486,8 +1492,9 @@ export default class Scheduler {
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
   // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist,
-  // gets too many args or the terms are invalid. For a port the scheduler has an entry block for (see
-  // 10 and 11 in the header), that's the entry. Never raises.
+  // gets too many args or the terms are invalid. For a function that doesn't exist but that a handler
+  // answers for, it's the handler's entry (see namedFunctionEntry()). For a port the scheduler has an
+  // entry block for (see 10 and 11 in the header), that's the entry. Never raises.
   static applyEntry(module, name, argsList) {
     if (
       !Type.isAtom(module) ||
@@ -1799,6 +1806,32 @@ export default class Scheduler {
       stack.pop();
       CallStack.pop();
     }
+  }
+
+  // For blocks: ends the block with a call of the JS function with the args (a JS array of terms).
+  // Returns the function's entry block, with the args loaded into x[0..], or makes the plain call when
+  // it can't pause, and returns the continuation on the stack. A function that awaits a task returns a
+  // promise, which raises instead. nameFor gives the text that names the called function in that error.
+  static enterFunction(fun, args, nameFor) {
+    const entry = loadEntry(fun, args);
+
+    if (entry !== null) {
+      return entry;
+    }
+
+    const mark = ActionLock.mark();
+    const result = fun(...args);
+
+    if (result instanceof Promise) {
+      Interpreter.raiseCantWaitError(
+        result,
+        nameFor(),
+        "it was called from code that can't wait for it",
+        mark,
+      );
+    }
+
+    return finishPlainCall(result);
   }
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a

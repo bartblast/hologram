@@ -8267,6 +8267,273 @@ describe("Scheduler", () => {
         });
       });
 
+      describe("in a process with an error handler of its own", () => {
+        const handlerEntry = () => null;
+        const missing = Type.atom("missing");
+
+        function defineErrorHandler(functionName, code = handlerEntry) {
+          Interpreter.definePausableFunction(
+            "aaa_handler",
+            functionName,
+            3,
+            code,
+          );
+        }
+
+        function setErrorHandler() {
+          Scheduler.current().flags = new Map([
+            ["error_handler", Type.atom("aaa_handler")],
+          ]);
+        }
+
+        function buildPendingFun(funModule = "aaa_no_code") {
+          return buildCompiledFun(
+            1,
+            [b],
+            Interpreter.PENDING_LAMBDA,
+            Type.atom(funModule),
+          );
+        }
+
+        // Runs the block in a process of its own, with the error handler set.
+        function startWithErrorHandler(block) {
+          return Scheduler.start(
+            {
+              entry: () => {
+                setErrorHandler();
+                return block();
+              },
+            },
+            [],
+          );
+        }
+
+        beforeEach(() => {
+          ERTS.scheduler = Scheduler;
+        });
+
+        afterEach(() => {
+          delete globalThis.Erlang_Aaa_Handler;
+          Scheduler.reset();
+          ERTS.scheduler = null;
+        });
+
+        it("gives the entry of undefined_function/3 for a missing function", () => {
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(module, missing, args),
+            [module, missing, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 for a missing module", () => {
+          const missingModule = Type.atom("missing_module");
+
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(missingModule, pausable, args),
+            [missingModule, pausable, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 for a private function on the module proxy", () => {
+          const priv = Type.atom("priv");
+
+          Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 2);
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(module, priv, args),
+            [module, priv, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 for a capture of a missing function", () => {
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.funEntry(buildCapture("missing"), [a, b]),
+            [module, missing, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 rather than of the module's own handler", () => {
+          Interpreter.definePausableFunction(
+            "aaa_bbb",
+            "$handle_undefined_function",
+            2,
+            entry,
+          );
+
+          Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+            "$handle_undefined_function/2",
+          ]);
+
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(module, missing, args),
+            [module, missing, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of an exported function", () => {
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(Scheduler.applyEntry(module, pausable, args), [
+            a,
+            b,
+            "x2",
+          ]);
+        });
+
+        it("gives the entry of undefined_lambda/3 for a fun whose code isn't on the page", () => {
+          const fun = buildPendingFun();
+
+          defineErrorHandler("undefined_lambda");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.funEntry(fun, [a]),
+            [Type.atom("aaa_no_code"), fun, Type.list([a])],
+            handlerEntry,
+          );
+        });
+
+        it("gives null when the error handler doesn't have the function or isn't on the page", () => {
+          setErrorHandler();
+
+          assertNoEntry(Scheduler.applyEntry(module, missing, args));
+          assertNoEntry(Scheduler.funEntry(buildPendingFun(), [a]));
+
+          defineErrorHandler("other");
+
+          assertNoEntry(Scheduler.applyEntry(module, missing, args));
+          assertNoEntry(Scheduler.funEntry(buildPendingFun(), [a]));
+        });
+
+        it("raises undef for a private function on the module proxy when the error handler can't answer", () => {
+          Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 2);
+
+          assertBoxedError(
+            () =>
+              startWithErrorHandler(() =>
+                Scheduler.apply(module, Type.atom("priv"), args),
+              ),
+            "UndefinedFunctionError",
+            /^function :aaa_bbb\.priv\/2 is undefined or private\. The process's error handler, :aaa_handler, has no undefined_function\/3 on the page\./,
+          );
+        });
+
+        it("runs an error handler that can't pause", () => {
+          for (const functionName of [
+            "undefined_function",
+            "undefined_lambda",
+          ]) {
+            Interpreter.defineErlangFunction(
+              "aaa_handler",
+              functionName,
+              3,
+              (...handlerArgs) => Type.tuple(handlerArgs),
+            );
+          }
+
+          const fun = buildPendingFun();
+
+          assert.deepStrictEqual(
+            startWithErrorHandler(() => Scheduler.apply(module, missing, args)),
+            Type.tuple([module, missing, args]),
+          );
+
+          assert.deepStrictEqual(
+            startWithErrorHandler(() => Scheduler.callFun(fun, [a])),
+            Type.tuple([Type.atom("aaa_no_code"), fun, Type.list([a])]),
+          );
+        });
+
+        for (const [name, functionName, call] of [
+          [
+            "undefined_function/3 through apply()",
+            "undefined_function",
+            () => Scheduler.apply(module, missing, args),
+          ],
+          [
+            "undefined_function/3 through the entry block of a missing module's function",
+            "undefined_function",
+            () => {
+              x[0] = a;
+
+              return Interpreter.missingModule("missing_module")[
+                "my_fun/1"
+              ].entry();
+            },
+          ],
+          [
+            "undefined_lambda/3 through callFun()",
+            "undefined_lambda",
+            () => Scheduler.callFun(buildPendingFun(), [a]),
+          ],
+          [
+            "undefined_lambda/3 through callFunLast()",
+            "undefined_lambda",
+            () => Scheduler.callFunLast(buildPendingFun(), [a]),
+          ],
+        ]) {
+          it(`lets the error handler receive a message in ${name}`, async () => {
+            let process = null;
+            const receive = receiver(() => true);
+
+            defineErrorHandler(functionName, () => {
+              process = Scheduler.current();
+              return receive;
+            });
+
+            const result = startWithErrorHandler(call);
+
+            assert.instanceOf(result, Promise);
+
+            Scheduler.send(process.pid, c);
+
+            assert.deepStrictEqual(await result, c);
+          });
+        }
+
+        it("isn't used by a process that the process spawns", () => {
+          let spawnedEntry;
+          let ownEntry;
+
+          defineErrorHandler("undefined_function");
+
+          startWithErrorHandler(() => {
+            Scheduler.spawn(() => {
+              spawnedEntry = Scheduler.applyEntry(module, missing, args);
+              return state.stack.pop();
+            }, []);
+
+            ownEntry = Scheduler.applyEntry(module, missing, args);
+            return state.stack.pop();
+          });
+
+          Scheduler.run();
+
+          assert.strictEqual(ownEntry, handlerEntry);
+          assert.isNull(spawnedEntry);
+        });
+      });
+
       it("gives null for a module or a function that isn't an atom", () => {
         const integer = Type.integer(1);
 
@@ -8280,6 +8547,61 @@ describe("Scheduler", () => {
         assertNoEntry(Scheduler.applyEntry(module, pausable, a));
         assertNoEntry(Scheduler.applyEntry(module, pausable, improperList));
       });
+    });
+  });
+
+  describe("enterFunction()", () => {
+    const a = Type.integer(1);
+    const b = Type.integer(2);
+    const continuation = () => null;
+    const x = state.x;
+
+    beforeEach(() => {
+      x.length = 0;
+      state.stack = ["saved", continuation];
+    });
+
+    afterEach(() => {
+      state.stack = null;
+      x.length = 0;
+    });
+
+    it("gives the entry block of a function that can pause, with the args loaded", () => {
+      const fun = () => assert.fail("the plain function was called");
+      fun.entry = () => null;
+
+      assert.strictEqual(Scheduler.enterFunction(fun, [a, b]), fun.entry);
+      assert.deepStrictEqual(x, [a, b]);
+      assert.deepStrictEqual(state.stack, ["saved", continuation]);
+    });
+
+    it("calls a function that can't pause and gives the continuation", () => {
+      const fun = (...args) => Type.tuple(args);
+
+      assert.strictEqual(Scheduler.enterFunction(fun, [a, b]), continuation);
+      assert.deepStrictEqual(x, [Type.tuple([a, b])]);
+      assert.deepStrictEqual(state.stack, ["saved"]);
+    });
+
+    it("raises for a function that awaits a task, and the action keeps the lock", () => {
+      ActionLock.acquire();
+
+      try {
+        const fun = () => ActionLock.suspend(new Promise(() => {}));
+
+        assertBoxedError(
+          () => Scheduler.enterFunction(fun, [], () => ":aaa_bbb.my_fun/0"),
+          "Hologram.MisuseError",
+          buildCantWaitErrorMsg(
+            ":aaa_bbb.my_fun/0",
+            "it was called from code that can't wait for it",
+          ),
+        );
+
+        assert.isTrue(ActionLock.isHeld());
+      } finally {
+        ActionLock.reset();
+      }
     });
   });
 

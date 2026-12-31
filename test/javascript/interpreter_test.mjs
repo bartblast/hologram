@@ -7009,6 +7009,483 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("error handler of the current process", () => {
+    const module = Type.atom("aaa_bbb");
+    const missingModule = Type.atom("aaa_missing");
+    const a = Type.integer(1);
+    const b = Type.integer(2);
+
+    const x = Scheduler.state.x;
+
+    const answer = (tag, args) => Type.tuple([Type.atom(tag), ...args]);
+
+    const handled = (calledModule, functionName, args) =>
+      answer("undefined_function", [
+        calledModule,
+        Type.atom(functionName),
+        Type.list(args),
+      ]);
+
+    const defineErrorHandler = () => {
+      for (const functionName of ["undefined_function", "undefined_lambda"]) {
+        Interpreter.defineErlangFunction(
+          "aaa_handler",
+          functionName,
+          3,
+          (...args) => answer(functionName, args),
+        );
+      }
+    };
+
+    const hintFor = (functionArityStr) =>
+      `The process's error handler, :aaa_handler, has no ${functionArityStr} on the page. It is bundled only when client code names the module in the call that sets it, such as Process.flag(:error_handler, :aaa_handler).`;
+
+    // The module's own handler for the functions it doesn't export.
+    const defineModuleHandler = () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "$handle_undefined_function",
+        2,
+        (...args) => answer("module_handler", args),
+      );
+
+      Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+        "$handle_undefined_function/2",
+        "my_fun/1",
+        "not_bundled/1",
+      ]);
+    };
+
+    const setErrorHandler = (name) =>
+      Erlang["process_flag/2"](Type.atom("error_handler"), Type.atom(name));
+
+    const buildPendingFun = (funModule = "aaa_no_code") =>
+      Type.compiledFunction(
+        Type.atom(funModule),
+        null,
+        1,
+        0,
+        123,
+        [b],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+    const caught = (call) => {
+      try {
+        call();
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    const assertUndefined = (call, calledModule, functionName, arity) =>
+      assertBoxedError(
+        call,
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(calledModule, functionName, arity),
+      );
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (arg) => arg);
+
+      // The stub is on the module proxy, also for a private function.
+      Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 1);
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Handler;
+      ERTS.scheduler = null;
+      Scheduler.state.stack = null;
+      Scheduler.reset();
+    });
+
+    // Each case calls the module's function by its name with the args, from outside the module.
+    for (const [name, call] of [
+      [
+        "a function read from the module proxy",
+        (calledModule, functionName, args) =>
+          (Interpreter.moduleProxy(calledModule) ??
+            Interpreter.missingModule(Type.atomToString(calledModule)))[
+            `${functionName}/${args.length}`
+          ](...args),
+      ],
+      [
+        "callNamedFunction()",
+        (calledModule, functionName, args) =>
+          Interpreter.callNamedFunction(
+            calledModule,
+            Type.atom(functionName),
+            Type.list(args),
+            Interpreter.buildContext(),
+          ),
+      ],
+      [
+        "asyncCallNamedFunction()",
+        (calledModule, functionName, args) =>
+          Interpreter.asyncCallNamedFunction(
+            calledModule,
+            Type.atom(functionName),
+            Type.list(args),
+            Interpreter.buildContext(),
+          ),
+      ],
+      [
+        "namedFunction()",
+        (calledModule, functionName, args) =>
+          Interpreter.namedFunction(
+            calledModule,
+            functionName,
+            args,
+            Interpreter.buildContext(),
+          )(...args),
+      ],
+      [
+        "applySync()",
+        (calledModule, functionName, args) =>
+          Interpreter.applySync(
+            calledModule,
+            Type.atom(functionName),
+            Type.list(args),
+          ),
+      ],
+      [
+        "a call of a capture",
+        (calledModule, functionName, args) =>
+          Interpreter.callAnonymousFunction(
+            Interpreter.buildFunctionCapture(
+              calledModule,
+              Type.atom(functionName),
+              args.length,
+            ),
+            args,
+          ),
+      ],
+    ]) {
+      describe(name, () => {
+        it("runs undefined_function/3 for a missing function", () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(module, "missing", [a, b]),
+            handled(module, "missing", [a, b]),
+          );
+
+          assert.deepStrictEqual(
+            call(module, "missing", []),
+            handled(module, "missing", []),
+          );
+        });
+
+        it("runs undefined_function/3 for a missing module", () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(missingModule, "my_fun", [a]),
+            handled(missingModule, "my_fun", [a]),
+          );
+        });
+
+        it("runs undefined_function/3 rather than the module's own handler", () => {
+          defineErrorHandler();
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(module, "missing", [a]),
+            handled(module, "missing", [a]),
+          );
+        });
+
+        it("runs undefined_function/3 for a function that isn't on the page", () => {
+          defineErrorHandler();
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(module, "not_bundled", [a]),
+            handled(module, "not_bundled", [a]),
+          );
+        });
+
+        it("calls an exported function", () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(call(module, "my_fun", [a]), a);
+        });
+
+        it("raises undef, with a hint, when the error handler has no undefined_function/3", () => {
+          Interpreter.defineErlangFunction("aaa_handler", "other", 0, () => a);
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+
+          assertBoxedError(
+            () => call(module, "missing", [a]),
+            "UndefinedFunctionError",
+            `${buildUndefinedFunctionErrorMsg(module, "missing", 1)}. ${hintFor("undefined_function/3")}`,
+          );
+        });
+
+        it("raises undef for the original call, with a hint, when the error handler isn't on the page", () => {
+          setErrorHandler("aaa_handler");
+
+          const error = caught(() => call(missingModule, "my_fun", [a]));
+
+          assert.include(
+            boxedErrorMessage(error),
+            hintFor("undefined_function/3"),
+          );
+
+          assert.deepStrictEqual(
+            Type.listToArray(Interpreter.boxStacktrace(error))[0],
+            Type.tuple([
+              missingModule,
+              Type.atom("my_fun"),
+              Type.list([a]),
+              Type.list(),
+            ]),
+          );
+        });
+
+        it("asks the module's own handler again once the flag is set back", () => {
+          defineErrorHandler();
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+          setErrorHandler("error_handler");
+
+          assert.deepStrictEqual(
+            call(module, "missing", [a]),
+            answer("module_handler", [Type.atom("missing"), Type.list([a])]),
+          );
+
+          assertBoxedError(
+            () => call(missingModule, "my_fun", [a]),
+            "UndefinedFunctionError",
+            "function :aaa_missing.my_fun/1 is undefined (module :aaa_missing is not available)",
+          );
+        });
+      });
+    }
+
+    it("runs undefined_function/3 for a private function called by name", () => {
+      defineErrorHandler();
+      setErrorHandler("aaa_handler");
+
+      assert.deepStrictEqual(
+        Interpreter.applySync(module, Type.atom("priv"), Type.list([a])),
+        handled(module, "priv", [a]),
+      );
+    });
+
+    it("keeps the error of a function that isn't ported yet, called directly", () => {
+      defineErrorHandler();
+      setErrorHandler("aaa_handler");
+
+      const error = caught(() => globalThis.Erlang_Aaa_Bbb["priv/1"](a));
+
+      assert.instanceOf(error, HologramInterpreterError);
+      assert.include(error.message, "is not yet ported");
+    });
+
+    it("keeps the hint when the flag is set back and the error is raised again before it's read", () => {
+      const previous = HologramBoxedError.deferring;
+
+      setErrorHandler("aaa_handler");
+      HologramBoxedError.deferring = true;
+
+      try {
+        // Without args, as all empty lists are the same term.
+        const error = caught(() => globalThis.Erlang_Aaa_Bbb["missing/0"]());
+
+        setErrorHandler("error_handler");
+
+        const raisedAgain = caught(() =>
+          Erlang["raise/3"](
+            Type.atom("error"),
+            Type.atom("undef"),
+            Interpreter.boxStacktrace(error),
+          ),
+        );
+
+        for (const raised of [error, raisedAgain]) {
+          assert.include(
+            boxedErrorMessage(raised),
+            hintFor("undefined_function/3"),
+          );
+        }
+      } finally {
+        HologramBoxedError.deferring = previous;
+      }
+    });
+
+    it("gives no hint for an undef that wasn't raised by a call", () => {
+      setErrorHandler("aaa_handler");
+
+      const error = caught(() => Erlang["error/1"](Type.atom("undef")));
+
+      assert.notInclude(boxedErrorMessage(error), "error handler");
+    });
+
+    it("isn't asked in a build without the scheduler", () => {
+      defineErrorHandler();
+      setErrorHandler("aaa_handler");
+      ERTS.scheduler = null;
+
+      assertUndefined(
+        () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
+        module,
+        "missing",
+        1,
+      );
+    });
+
+    it("leaves only the error handler's frame in the stack trace", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_handler",
+        "undefined_function",
+        3,
+        () => {
+          throw new HologramBoxedError(Type.atom("my_reason"));
+        },
+      );
+
+      setErrorHandler("aaa_handler");
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        const error = caught(() => globalThis.Erlang_Aaa_Bbb["missing/1"](a));
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["undefined_function"],
+        );
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+    });
+
+    it("is entered through the entry block of a missing function", () => {
+      const entry = () => null;
+
+      Interpreter.definePausableFunction(
+        "aaa_handler",
+        "undefined_function",
+        3,
+        entry,
+      );
+
+      setErrorHandler("aaa_handler");
+
+      for (const proxy of [
+        globalThis.Erlang_Aaa_Bbb,
+        Interpreter.missingModule("aaa_missing"),
+      ]) {
+        // The last register is one the caller used for something else.
+        x.splice(0, x.length, a, b, Type.integer(3), Type.integer(4));
+
+        assert.strictEqual(proxy["missing/2"].entry(), entry);
+
+        assert.deepStrictEqual(x, [
+          proxy.__exModule__,
+          Type.atom("missing"),
+          Type.list([a, b]),
+          Type.integer(4),
+        ]);
+      }
+    });
+
+    describe("fun whose code isn't on the page", () => {
+      for (const [name, call] of [
+        ["callAnonymousFunction()", Interpreter.callAnonymousFunction],
+        [
+          "asyncCallAnonymousFunction()",
+          Interpreter.asyncCallAnonymousFunction,
+        ],
+        ["callFun()", Interpreter.callFun],
+        ["callFunLast()", Interpreter.callFunLast],
+      ]) {
+        it(`${name} runs undefined_lambda/3`, () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          const fun = buildPendingFun();
+
+          assert.deepStrictEqual(
+            call(fun, [a]),
+            answer("undefined_lambda", [
+              Type.atom("aaa_no_code"),
+              fun,
+              Type.list([a]),
+            ]),
+          );
+        });
+      }
+
+      it("raises undef with the fun on top when the error handler has no undefined_lambda/3", () => {
+        Interpreter.defineErlangFunction("aaa_handler", "other", 0, () => a);
+        setErrorHandler("aaa_handler");
+
+        const fun = buildPendingFun();
+        const error = caught(() => Interpreter.callFun(fun, [a]));
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+        assert.deepStrictEqual(
+          Type.listToArray(Interpreter.boxStacktrace(error))[0],
+          Type.tuple([fun, Type.list([a]), Type.list()]),
+        );
+
+        assert.include(boxedErrorMessage(error), hintFor("undefined_lambda/3"));
+      });
+
+      it("raises undef with a hint when the error handler isn't on the page", () => {
+        setErrorHandler("aaa_handler");
+
+        const error = caught(() => Interpreter.callFun(buildPendingFun(), [a]));
+
+        assert.include(boxedErrorMessage(error), hintFor("undefined_lambda/3"));
+      });
+
+      it("still raises badarity and badfun", () => {
+        defineErrorHandler();
+        setErrorHandler("aaa_handler");
+
+        // Another version of the fun's module.
+        Interpreter.defineCompiledLambda(
+          "aaa_other_version",
+          "-my_fun/0-fun-0-",
+          2,
+          0,
+          456,
+          () => a,
+        );
+
+        const badArity = caught(() =>
+          Interpreter.callFun(buildPendingFun(), []),
+        );
+
+        const badFun = caught(() =>
+          Interpreter.callFun(buildPendingFun("aaa_other_version"), [a]),
+        );
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(badArity.type, "BadArityError");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(badFun.type, "BadFunctionError");
+      });
+    });
+  });
+
   describe("dotOperator()", () => {
     it("handles remote function call", () => {
       // setup
@@ -13672,6 +14149,19 @@ describe("Interpreter", () => {
 
         assert.isFalse(isStrictlyEqual(term1, term2));
       });
+    });
+  });
+
+  describe("isUnexported()", () => {
+    it("tells whether the proxy's list of exports lacks the function", () => {
+      const moduleProxy = {__exports__: new Set(["my_fun/1"])};
+
+      assert.isFalse(Interpreter.isUnexported(moduleProxy, "my_fun/1"));
+      assert.isTrue(Interpreter.isUnexported(moduleProxy, "my_fun/2"));
+    });
+
+    it("is false for a proxy without a list of exports", () => {
+      assert.isFalse(Interpreter.isUnexported({}, "my_fun/1"));
     });
   });
 
