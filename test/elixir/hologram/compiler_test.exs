@@ -18110,6 +18110,18 @@ defmodule Hologram.CompilerTest do
              )
     end
 
+    test "doesn't count a bundle that can't be deleted" do
+      static_dir = Path.join([@tmp_dir, "tests", "compiler", "remove_data_model_bundles_2"])
+      clean_dir(static_dir)
+
+      # File.rm/1 deletes no directory.
+      undeletable_path = Path.join(static_dir, "data-model-AAAAAAAA.js")
+      File.mkdir!(undeletable_path)
+
+      assert remove_data_model_bundles(static_dir) == false
+      assert File.dir?(undeletable_path)
+    end
+
     test "finds the bundles in a static dir whose path holds glob characters" do
       static_dir = Path.join([@tmp_dir, "tests", "compiler", "remove_data_model_bundles_2[x]{y}"])
       clean_dir(static_dir)

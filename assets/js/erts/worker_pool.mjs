@@ -44,7 +44,7 @@ export default class WorkerPool {
   // Made public to make tests easier
   static nextId = 0;
 
-  // The digests of the scripts that a live reload rebuilt, see releaseScripts().
+  // The digests of the scripts that a live reload rebuilt or deleted, see releaseScripts().
   //
   // Made public to make tests easier
   static releasedDigests = new Set();
@@ -106,11 +106,9 @@ export default class WorkerPool {
     return $.workers.size > 0 || $.failures.length === 0;
   }
 
-  // Takes the digests of the scripts that a live reload rebuilt. Their files are deleted, so a worker
-  // started later can't load them, and doesn't have to: the page they belong to is loaded from the
-  // server when it's visited again, and that ends the workers.
-  //
-  // The scripts of deleted pages aren't released yet, because live reload names only the pages it built.
+  // Takes the digests of the scripts that a live reload rebuilt or deleted. Their files are gone or
+  // about to go, so a worker started later can't load them, and doesn't have to: the page they belong
+  // to is loaded from the server when it's visited again, and that ends the workers.
   static releaseScripts(digests) {
     const released = [...digests];
 
