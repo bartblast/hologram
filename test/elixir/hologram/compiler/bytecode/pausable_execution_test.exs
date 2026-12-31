@@ -23,6 +23,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Framework
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module10
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module61
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module62
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
@@ -91,6 +92,21 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       ],
       extra_opts
     )
+  end
+
+  # The compiled String.Chars, with the implementations that the tests of the hand ports and the crash
+  # reports use.
+  # Module10's one waits for a message, and then gives the text or raises.
+  defp string_chars_modules do
+    [
+      String.Chars,
+      String.Chars.Atom,
+      String.Chars.BitString,
+      String.Chars.Integer,
+      String.Chars.List,
+      Module10,
+      String.Chars.impl_for!(%Module10{})
+    ]
   end
 
   describe "families/0" do
@@ -682,7 +698,8 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # leader too, since IO.inspect/1,2 print to that one.
     @devices_source """
     -module(pausable_execution_test_devices).
-    -export([after_error/2, between/1, forms/3, frames/2, given/2, trace/2, twice/1]).
+    -export([after_error/2, between/1, forms/3, frames/2, given/2, labelled/2, labelled_browser/1,
+             labelled_frames/2, labelled_trace/2, trace/2, twice/1]).
 
     forms(Arity, Form, X) ->
       D = device(ok),
@@ -713,9 +730,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     given(name, Opts) ->
       D = device(ok),
       register(pausable_execution_test_device, D),
-      R = given(pausable_execution_test_device, D, Opts),
+      R = 'Elixir.IO':inspect(pausable_execution_test_device, {a, 1}, Opts),
       unregister(pausable_execution_test_device),
-      R;
+      {R, requests(D)};
     given(group_leader, Opts) -> D = device(ok), group_leader(D, self()), given(stdio, D, Opts).
 
     given(Given, D, Opts) -> R = 'Elixir.IO':inspect(Given, {a, 1}, Opts), {R, requests(D)}.
@@ -739,6 +756,30 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       Good = device(ok),
       R = 'Elixir.IO':inspect(Good, X, []),
       {Caught, R, requests(Good)}.
+
+    labelled(Arity, Opts) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = try labelled_inspect(Arity, D, Opts) catch C:E -> {C, E, Arity} end,
+      {R, requests(D)}.
+
+    labelled_browser(Opts) ->
+      R = 'Elixir.IO':inspect(user, x, Opts),
+      {R, pausable_execution_test_js:logged()}.
+
+    labelled_frames(Arity, Opts) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = labelled_inspect(Arity, D, Opts),
+      {R, bytecode_runner_js:frames()}.
+
+    labelled_trace(Arity, Opts) ->
+      try labelled_inspect(Arity, self(), Opts)
+      catch error:E:St -> {E, lists:sublist([{M, F, A} || {M, F, A, _} <- St], 4)}
+      end.
+
+    labelled_inspect(2, _, Opts) -> R = 'Elixir.IO':inspect({a, 1}, Opts), {R, Opts};
+    labelled_inspect(3, D, Opts) -> R = 'Elixir.IO':inspect(D, {a, 1}, Opts), {R, Opts}.
 
     trace(Form, Kind) ->
       D = device(Kind),
@@ -784,7 +825,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # With pausable execution on, as only then io:execute_request/3 is compiled, and waits.
     defp devices_opts(extra_opts) do
       enable_pausable_execution()
-      hand_port_opts([:erlang, :io, :lists, :unicode], [], extra_opts)
+      hand_port_opts([:erlang, :io, :lists, :unicode], string_chars_modules(), extra_opts)
     end
 
     defp assert_prints_like_beam(calls, tmp_dir) do
@@ -794,6 +835,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       for stacktraces? <- [false, true] do
         assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: stacktraces?)) == expected
       end
+
+      # The calls catch the errors they're about.
+      for result <- expected, do: assert({:ok, _value} = result)
 
       expected
     end
@@ -846,6 +890,75 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       end
     end
 
+    test "a label whose String.Chars code waits, or raises after a wait", %{tmp_dir: tmp_dir} do
+      # The text of the label comes before the term is inspected, so its error does too.
+      calls =
+        for arity <- 2..3,
+            opts <- [
+              [label: %Module10{kind: :waits}],
+              [label: %Module10{kind: :raises}],
+              [label: %Module10{kind: :raises}, width: :abc]
+            ],
+            do: {:labelled, [arity, opts]}
+
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      assert Enum.take(expected, 3) == [
+               {:ok,
+                {{{:a, 1}, [label: %Module10{kind: :waits}]},
+                 [{:put_chars, :unicode, "my text: {:a, 1}\n"}]}},
+               {:ok, {{:error, :my_error, 2}, []}},
+               {:ok, {{:error, :my_error, 2}, []}}
+             ]
+    end
+
+    # Only on the client, since on the BEAM it would print to the test VM's own output.
+    test "a label whose String.Chars code waits, for a browser's device", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      calls = [labelled_browser: [[label: %Module10{kind: :waits}]]]
+
+      # Keeps what the port prints, and still prints it.
+      logged_js = """
+      const logged = [];
+      const log = console.log;
+
+      console.log = (...args) => {
+        logged.push(args.join(" "));
+        log(...args);
+      };
+
+      Interpreter.defineErlangFunction("pausable_execution_test_js", "logged", 0, () =>
+        Type.list(logged.map((text) => Type.bitstring(text))),
+      );
+      """
+
+      for stacktraces? <- [false, true] do
+        opts =
+          devices_opts(
+            setup_js: ported_functions_js() <> logged_js,
+            stacktraces: stacktraces?
+          )
+
+        assert run_js(binary, calls, tmp_dir, opts) == [{:ok, {:x, ["my text: :x"]}}]
+      end
+    end
+
+    test "the stacktrace of an error in the String.Chars code of a label", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      calls = for arity <- 2..3, do: {:labelled_trace, [arity, [label: %Module10{kind: :raises}]]}
+      expected = run_beam(binary, calls)
+
+      assert {:ok,
+              {:my_error,
+               [
+                 {_impl, :text, 1},
+                 {IO, :inspect, 3},
+                 {@devices_module, :labelled_inspect, 3} | _callers
+               ]}} = hd(expected)
+
+      assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: true)) == expected
+    end
+
     test "the stacktrace of an error", %{tmp_dir: tmp_dir} do
       binary = compile_erlang(@devices_source)
 
@@ -872,7 +985,10 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # wait's frame names its module "IO", so :IO selects it.
     test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
       binary = compile_erlang(@devices_source)
-      calls = for arity <- 1..3, form <- [:direct, :tail], do: {:frames, [arity, form]}
+
+      calls =
+        for(arity <- 1..3, form <- [:direct, :tail], do: {:frames, [arity, form]}) ++
+          for arity <- 2..3, do: {:labelled_frames, [arity, [label: %Module10{kind: :waits}]]}
 
       [caller_results, wait_results] =
         for module <- [@devices_module, :IO] do
@@ -880,8 +996,8 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
           run_js(binary, calls, tmp_dir, devices_opts(setup_js: setup_js, stacktraces: true))
         end
 
-      for result <- caller_results do
-        assert {:ok, {_result, [frames: _line]}} = result
+      for {{function, _args}, result} <- Enum.zip(calls, caller_results) do
+        assert {:ok, {_result, [{^function, _line}]}} = result
       end
 
       for result <- wait_results do
@@ -916,7 +1032,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # The process that has the name standard_error keeps the requests it gets.
     @warnings_source """
     -module(pausable_execution_test_warnings).
-    -export([forms/3, frames/3, message/2]).
+    -export([forms/3, frames/3, message/2, term/3, term_frames/3]).
 
     forms(Arity, Form, K) -> printed(fun() -> R = warn(Arity, Form, K), {R} end).
 
@@ -934,6 +1050,25 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     message_fun(raises) -> fun() -> wait(), error(my_error) end;
     message_fun(not_a_function) -> id(abc);
     message_fun(wrong_arity) -> fun(X) -> X end.
+
+    term(Kind, Message, K) ->
+      printed(fun() ->
+        try warn_term(Kind, Message, K) of R -> {R, K}
+        catch C:E -> {C, E, K}
+        end
+      end).
+
+    term_frames(Kind, Message, K) ->
+      printed(fun() -> R = warn_term(Kind, Message, K), {R, bytecode_runner_js:frames()} end).
+
+    warn_term(current, Message, _) -> R = 'Elixir.IO':warn(Message), {R};
+    warn_term(empty, Message, _) -> R = 'Elixir.IO':warn(Message, []), {R};
+    warn_term(location, Message, _) ->
+      R = 'Elixir.IO':warn(Message, [{file, <<"lib/my_module.ex">>}, {line, 7}]),
+      {R};
+    warn_term(once, Message, K) ->
+      R = 'Elixir.IO':warn_once(K, fun() -> wait(), Message end, 2),
+      {R}.
 
     wait() -> self() ! go, erlang:yield(), receive go -> ok end.
 
@@ -962,7 +1097,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
     defp warnings_opts(extra_opts) do
       enable_pausable_execution()
-      hand_port_opts([:erlang, :io, :lists, :unicode], [], extra_opts)
+      hand_port_opts([:erlang, :io, :lists, :unicode], string_chars_modules(), extra_opts)
     end
 
     # The key stays in the VM's table, so each call needs one of its own.
@@ -1052,12 +1187,47 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       end
     end
 
+    test "a message whose String.Chars code waits, or raises after a wait", %{tmp_dir: tmp_dir} do
+      calls =
+        for message_kind <- [:waits, :raises], kind <- [:current, :empty, :location, :once] do
+          {:term, [kind, %Module10{kind: message_kind}, warning_key()]}
+        end
+
+      {printed, raised} =
+        calls
+        |> assert_warns_like_beam(tmp_dir)
+        |> Enum.split(4)
+
+      assert [
+               {{{:ok}, _key1},
+                [
+                  {"warning: my text",
+                   [":pausable_execution_test_warnings.warn_term/3" | _callers1]}
+                ]},
+               {{{:ok}, _key2}, [{"warning: my text", []}]},
+               {{{:ok}, _key3}, [{"warning: my text\n└─ lib/my_module.ex:7: " <> _location, []}]},
+               {{{:ok}, _key4},
+                [
+                  {"warning: my text",
+                   [":pausable_execution_test_warnings.warn_term/3" | _callers4]}
+                ]}
+             ] = printed
+
+      for result <- raised, do: assert({{:error, :my_error, _key}, []} = result)
+    end
+
     # Like the test of IO.inspect/1,2,3 above.
     test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
       binary = compile_erlang(@warnings_source)
 
       calls =
-        for arity <- 1..3, form <- [:direct, :tail], do: {:frames, [arity, form, warning_key()]}
+        for(
+          arity <- 1..3,
+          form <- [:direct, :tail],
+          do: {:frames, [arity, form, warning_key()]}
+        ) ++
+          for kind <- [:current, :empty, :location, :once],
+              do: {:term_frames, [kind, %Module10{kind: :waits}, warning_key()]}
 
       [caller_results, wait_results] =
         for module <- [@warnings_module, :IO] do

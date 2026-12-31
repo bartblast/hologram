@@ -95,12 +95,13 @@ import WaitingCall from "./waiting_call.mjs";
 //    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
 //    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
 //    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3, IO.warn/1,2
-//    and IO.warn_once/3 can wait for an output device of the app's own, and the last one for its
-//    message function too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2
-//    and warnOnce, run the port itself, with one more argument that tells it whether it can wait. The
-//    port then returns its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait
-//    for, which the block makes as a block. All of these are used like the ones in 10, but on the
-//    BEAM they aren't implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+//    and IO.warn_once/3 can wait for an output device of the app's own and for the app's String.Chars
+//    code, which makes the text of a label or a message, and the last one for its message function
+//    too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2 and warnOnce, run
+//    the port itself, with one more argument that tells it whether it can wait. The port then returns
+//    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
+//    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
+//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -1453,7 +1454,8 @@ function unwind(process, error, base) {
 }
 
 export default class Scheduler {
-  // The entry blocks of IO.inspect/1,2,3, which can wait for an output device of the app's own.
+  // The entry blocks of IO.inspect/1,2,3, which can wait for an output device of the app's own, and
+  // for the String.Chars code of a label.
   static inspect1 = waitingPortEntry("inspect/1", 1, INSPECT_FRAME);
   static inspect2 = waitingPortEntry("inspect/2", 2, INSPECT_FRAME);
   static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
@@ -1461,7 +1463,8 @@ export default class Scheduler {
   static state = state;
 
   // The entry blocks of IO.warn/1,2 and IO.warn_once/3, which can wait for an output device of the
-  // app's own. The last one can wait for its message function too.
+  // app's own, and for the String.Chars code of the message. The last one can wait for its message
+  // function too.
   static warn1 = waitingPortEntry("warn/1", 1, WARN_FRAME);
   static warn2 = waitingPortEntry("warn/2", 2, WARN_FRAME);
   static warnOnce = waitingPortEntry("warn_once/3", 3, WARN_ONCE_FRAME);

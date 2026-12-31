@@ -10,8 +10,9 @@ import WaitingCall from "../erts/waiting_call.mjs";
 
 // Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page.
 // The scheduler's entry blocks of these functions give them one more argument, canWait. When it's true,
-// they return a WaitingCall (erts/waiting_call.mjs) in place of the result for an output device that
-// they have to wait for, or for the message function of warn_once/3. Without it they make a plain call.
+// they return a WaitingCall (erts/waiting_call.mjs) in place of the result for what they may have to
+// wait for: an output device of the app's own, the String.Chars code that turns the label or the
+// message into text, and the message function of warn_once/3. Without it they make a plain call.
 const Elixir_IO = {
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
   "inspect/1": (term, canWait) => {
@@ -82,12 +83,14 @@ const Elixir_IO = {
     }
 
     if (Type.isEmptyList(stacktraceInfo) || isListStartingWithTuple(4)) {
-      return emitWarning(
-        Type.integer(0),
-        Type.nil(),
-        toChardata(message),
-        stacktraceInfo,
-        canWait,
+      return withChardata(message, canWait, (chardata) =>
+        emitWarning(
+          Type.integer(0),
+          Type.nil(),
+          chardata,
+          stacktraceInfo,
+          canWait,
+        ),
       );
     }
 
@@ -278,21 +281,25 @@ function inspect(device, term, opts, canWait) {
     Interpreter.accessKeywordListElement(opts, Type.atom("label")) ??
     Type.nil();
 
-  const labelChardata = Type.isFalsy(label)
-    ? Type.list()
-    : Type.list([toChardata(label), Type.bitstring(": ")]);
+  const print = (labelChardata) => {
+    const text = Type.bitstring(Inspector.inspect(term, opts, true));
 
-  const text = Type.bitstring(Inspector.inspect(term, opts, true));
+    // Nested the way IO.puts/2 gives it to :io.put_chars/2, since an error carries it.
+    const line = Type.list([labelChardata, text]);
 
-  // Nested the way IO.puts/2 gives it to :io.put_chars/2, since an error carries it.
-  const line = Type.list([labelChardata, text]);
+    return putChars(
+      mapDevice(device),
+      Type.list([line, Type.integer(10)]),
+      canWait,
+      () => term,
+    );
+  };
 
-  return putChars(
-    mapDevice(device),
-    Type.list([line, Type.integer(10)]),
-    canWait,
-    () => term,
-  );
+  return Type.isFalsy(label)
+    ? print(Type.list())
+    : withChardata(label, canWait, (chardata) =>
+        print(Type.list([chardata, Type.bitstring(": ")])),
+      );
 }
 
 function isEnv(term) {
@@ -529,24 +536,41 @@ function stacktraceToEntries(stacktrace) {
   return entries;
 }
 
-// Based on: IO.to_chardata/1
-function toChardata(term) {
-  return Type.isList(term) ? term : Elixir_String_Chars["to_string/1"](term);
-}
-
 // Warns with the place that value() gives for :module, :function and :file.
 function warnAtLocation(message, position, line, value, canWait) {
   const file = value("file");
-  const chardata = toChardata(message);
 
-  const stacktrace = locationToStacktrace(
-    value("module"),
-    value("function"),
-    file,
-    line,
-  );
+  return withChardata(message, canWait, (chardata) => {
+    const stacktrace = locationToStacktrace(
+      value("module"),
+      value("function"),
+      file,
+      line,
+    );
 
-  return emitWarning(position, file, chardata, stacktrace, canWait);
+    return emitWarning(position, file, chardata, stacktrace, canWait);
+  });
+}
+
+// Based on: IO.to_chardata/1
+// Returns what finish() gives for the chardata of the term. With canWait, it returns a WaitingCall for
+// a term that isn't chardata yet, since the app's own String.Chars code can wait.
+function withChardata(term, canWait, finish) {
+  if (Type.isBinary(term) || Type.isList(term)) {
+    return finish(term);
+  }
+
+  return canWait
+    ? new WaitingCall(
+        (scheduler) =>
+          scheduler.apply(
+            Type.alias("String.Chars"),
+            Type.atom("to_string"),
+            Type.list([term]),
+          ),
+        finish,
+      )
+    : finish(Elixir_String_Chars["to_string/1"](term));
 }
 
 export default Elixir_IO;

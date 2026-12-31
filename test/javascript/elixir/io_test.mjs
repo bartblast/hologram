@@ -65,6 +65,23 @@ describe("Elixir_IO", () => {
     );
   };
 
+  // Checks that the WaitingCall calls String.Chars.to_string/1 with the term.
+  const assertToStringCall = (waitingCall, term) => {
+    assert.instanceOf(waitingCall, WaitingCall);
+
+    const entered = {};
+    const scheduler = {apply: sinon.stub().returns(entered)};
+
+    assert.strictEqual(waitingCall.enter(scheduler), entered);
+
+    sinon.assert.calledOnceWithExactly(
+      scheduler.apply,
+      Type.alias("String.Chars"),
+      Type.atom("to_string"),
+      Type.list([term]),
+    );
+  };
+
   const diagnosticsKey = Type.atom("elixir_code_diagnostics");
 
   // Does what the compiled Code.with_diagnostics/2, which unit tests don't load, does around the
@@ -489,6 +506,39 @@ describe("Elixir_IO", () => {
     });
 
     // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns a WaitingCall for a label that isn't chardata when it can wait", () => {
+      const term = Type.integer(1);
+      const label = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyStruct")],
+      ]);
+      const opts = Type.keywordList([[Type.atom("label"), label]]);
+      const waitingCall = inspect(Type.atom("stdio"), term, opts, true);
+
+      assertToStringCall(waitingCall, label);
+      sinon.assert.notCalled(consoleLogStub);
+
+      assert.strictEqual(waitingCall.finish(Type.bitstring("my label")), term);
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "my label: 1");
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns the term for a label that is chardata when it can wait", () => {
+      const term = Type.integer(1);
+
+      for (const label of [
+        Type.bitstring("my label"),
+        Type.charlist("my label"),
+      ]) {
+        const opts = Type.keywordList([[Type.atom("label"), label]]);
+
+        assert.strictEqual(inspect(Type.atom("stdio"), term, opts, true), term);
+      }
+
+      sinon.assert.calledTwice(consoleLogStub);
+      sinon.assert.alwaysCalledWithExactly(consoleLogStub, "my label: 1");
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
     it("returns the term for one of the browser's own devices when it can wait", () => {
       const term = Type.integer(1);
 
@@ -838,6 +888,70 @@ describe("Elixir_IO", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
       );
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns a WaitingCall for a message that isn't chardata when it can wait", () => {
+      const message = Type.map([
+        [Type.atom("__struct__"), Type.alias("MyStruct")],
+      ]);
+
+      const location = Type.keywordList([
+        [Type.atom("file"), Type.bitstring("lib/my_module.ex")],
+        [Type.atom("line"), Type.integer(7)],
+      ]);
+
+      for (const stacktraceInfo of [Type.list(), location]) {
+        const waitingCall = warn(message, stacktraceInfo, true);
+
+        assertToStringCall(waitingCall, message);
+        sinon.assert.notCalled(consoleWarnStub);
+
+        assert.deepStrictEqual(
+          waitingCall.finish(Type.bitstring("my warning")),
+          Type.atom("ok"),
+        );
+
+        sinon.assert.calledOnceWithMatch(consoleWarnStub, /^my warning/);
+        consoleWarnStub.resetHistory();
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("makes the text of the message before the stacktrace of the location when it can wait", () => {
+      const invalidFunction = Type.atom("abc");
+
+      const location = Type.keywordList([
+        [Type.atom("file"), Type.bitstring("lib/my_module.ex")],
+        [Type.atom("module"), Type.alias("MyModule")],
+        [Type.atom("function"), invalidFunction],
+      ]);
+
+      const waitingCall = warn(Type.atom("my_warning"), location, true);
+
+      assertToStringCall(waitingCall, Type.atom("my_warning"));
+
+      assertBoxedError(
+        () => waitingCall.finish(Type.bitstring("my_warning")),
+        "MatchError",
+        "no match of right hand side value:\n\n    :abc\n",
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns :ok for a message that is chardata when it can wait", () => {
+      for (const message of [
+        Type.bitstring("my warning"),
+        Type.charlist("my warning"),
+      ]) {
+        assert.deepStrictEqual(
+          warn(message, Type.list(), true),
+          Type.atom("ok"),
+        );
+      }
+
+      sinon.assert.calledTwice(consoleWarnStub);
+      sinon.assert.alwaysCalledWithExactly(consoleWarnStub, "my warning");
     });
 
     describe("with a location or a stacktrace", () => {
