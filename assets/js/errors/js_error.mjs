@@ -14,7 +14,10 @@ const UNPRINTABLE_VALUE = "unprintable JavaScript value";
 // JS. Compiled code catches only boxed errors, so that it can't hide a bug of the runtime.
 export default class JsError {
   // The boxed errors whose original value went on to the app's JS in their place, by that value. The
-  // entry goes away once the value comes back, to Elixir code or to the browser.
+  // entry goes away once the value comes back, to Elixir code or to the browser. When JS catches the
+  // value and drops it, the entry stays, so a later throw of the same object gets the old boxed error,
+  // once. Nothing tells that throw apart from the same failure coming back late. When the value
+  // comes back more than once, like from a promise that two tasks hold, only the first one gets it.
   static #passedErrors = new WeakMap();
 
   // The thrown objects that come from the runtime, though their class doesn't tell.

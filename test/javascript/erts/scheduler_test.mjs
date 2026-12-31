@@ -22,6 +22,7 @@ import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import JsError from "../../../assets/js/errors/js_error.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
@@ -150,6 +151,27 @@ function assertCantWait(fun, action) {
     "Hologram.MisuseError",
     buildCantWaitHereErrorMsg(action),
   );
+}
+
+// Checks that the error is a Hologram.JSError with the name (null for none), and the message when it's
+// given.
+function assertJsError(error, name, message) {
+  assert.isTrue(HologramBoxedError.isError(error));
+
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const struct = error.value;
+  const field = (key) => Type.mapGet(struct, Type.atom(key));
+
+  assert.isTrue(Type.isStruct(struct, "Hologram.JSError"));
+
+  assert.deepStrictEqual(
+    field("name"),
+    name === null ? Type.nil() : Type.bitstring(name),
+  );
+
+  if (message !== undefined) {
+    assert.deepStrictEqual(field("message"), Type.bitstring(message));
+  }
 }
 
 // Calls the function, which has to throw, and returns the error.
@@ -822,6 +844,24 @@ describe("Scheduler", () => {
         );
       });
 
+      it("is the Hologram.JSError struct and the stacktrace for an error of the app's JS", () => {
+        const error = JsError.wrap(new TypeError("my error"));
+
+        const process = failWith(
+          () => {
+            error.stacktrace = CallStack.snapshot();
+            return error;
+          },
+          {framed: true},
+        );
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          Type.tuple([error.value, boxedStacktrace]),
+        );
+      });
+
       it("is js_error with the message for a JS error", () => {
         const process = failWith(() => new TypeError("my error"), {
           framed: true,
@@ -992,6 +1032,27 @@ describe("Scheduler", () => {
     });
 
     describe("crash report", () => {
+      it("gives the report of a Hologram.JSError, and the JS error it was made from", () => {
+        const original = new TypeError("bad %s width");
+        failWith(() => JsError.wrap(original), {framed: true});
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          `Process #PID<0.3.0> raised an exception\n** (Hologram.JSError) bad %s width\n${stacktraceText}`,
+          original,
+        );
+      });
+
+      it("gives the report alone for a Hologram.JSError made from a value that isn't an object", () => {
+        failWith(() => JsError.wrap("my value"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.3.0> raised an exception\n** (Hologram.JSError) my value",
+        );
+      });
+
       it("gives the banner and the stacktrace of an error", () => {
         failWith(boxedError(Type.errorStruct("MyError", "my message")), {
           framed: true,
@@ -4158,17 +4219,119 @@ describe("Scheduler", () => {
       sinon.assert.calledOnce(consoleErrorStub);
     });
 
-    it("fails the process with a JS error, past the continuations that catch errors, and logs the crash", async () => {
-      const jsError = new Error("my error");
+    it("throws a JS error as a Hologram.JSError to the continuation that catches errors", async () => {
+      const jsError = new TypeError("my error");
       const process = spawnWaiting(
         buildCaller(awaiter(Promise.reject(jsError)), buildCatcher()),
       );
 
       await nextMacrotask();
 
+      assert.strictEqual(process.status, "done");
+      assertJsError(process.result.caught, "TypeError", "my error");
+      assert.strictEqual(process.result.caught.originalError, jsError);
+      sinon.assert.notCalled(consoleErrorStub);
+    });
+
+    it("doesn't build the report of a rejection that is caught", async () => {
+      const process = spawnWaiting(
+        buildCaller(
+          awaiter(Promise.reject(new Error("my error"))),
+          buildCatcher(),
+        ),
+      );
+
+      await nextMacrotask();
+
+      assert.isFalse(Object.hasOwn(process.result.caught, "message"));
+    });
+
+    it("gives a rejection the stacktrace of the wait", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        const entry = Scheduler.tracedEntry(
+          buildFrame("waiting"),
+          awaiter(Promise.reject(new Error("my error"))),
+        );
+
+        const process = spawnWaiting(buildCaller(entry, buildCatcher()));
+        await nextMacrotask();
+
+        assert.deepStrictEqual(
+          process.result.caught.stacktrace.map((frame) => frame.function),
+          ["waiting"],
+        );
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+      }
+    });
+
+    it("throws a Hologram.JSError for a promise rejected with undefined", async () => {
+      const process = spawnWaiting(
+        buildCaller(awaiter(Promise.reject(undefined)), buildCatcher()),
+      );
+
+      await nextMacrotask();
+
+      assertJsError(process.result.caught, null, "undefined");
+    });
+
+    it("throws the boxed error whose original left a callback when the promise is rejected with it", async () => {
+      const jsError = new TypeError("my error");
+      const passedError = JsError.wrap(jsError);
+
+      const process = spawnWaiting(
+        buildCaller(
+          awaiter(Promise.reject(JsError.unwrap(passedError))),
+          buildCatcher(),
+        ),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.result.caught, passedError);
+    });
+
+    it("fails the process with a JS error nothing catches, and logs the crash with it", async () => {
+      const jsError = new TypeError("my error");
+      const process = spawnWaiting(awaiter(Promise.reject(jsError)));
+
+      await nextMacrotask();
+
       assert.strictEqual(process.status, "failed");
-      assert.strictEqual(process.error, jsError);
+      assertJsError(process.error, "TypeError", "my error");
+
+      assert.deepStrictEqual(
+        process.exitReason,
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        Type.tuple([process.error.value, Type.list()]),
+      );
+
       sinon.assert.calledOnce(consoleErrorStub);
+      assert.strictEqual(consoleErrorStub.firstCall.args[2], jsError);
+    });
+
+    it("fails the process with an error of the runtime, past the continuations that catch errors, and logs the crash", async () => {
+      const markedError = new TypeError("my error");
+      JsError.markRuntimeError(markedError);
+
+      for (const runtimeError of [
+        new HologramInterpreterError("my error"),
+        markedError,
+      ]) {
+        consoleErrorStub.resetHistory();
+
+        const process = spawnWaiting(
+          buildCaller(awaiter(Promise.reject(runtimeError)), buildCatcher()),
+        );
+
+        await nextMacrotask();
+
+        assert.strictEqual(process.status, "failed");
+        assert.strictEqual(process.error, runtimeError);
+        sinon.assert.calledOnce(consoleErrorStub);
+      }
     });
 
     it("throws an error of the boxing to the continuation that catches errors", async () => {
@@ -4185,6 +4348,85 @@ describe("Scheduler", () => {
       await nextMacrotask();
 
       assert.strictEqual(process.result.caught, error);
+    });
+
+    it("throws a JS error of the boxing as a Hologram.JSError", async () => {
+      let deferring = null;
+
+      const value = {
+        get key() {
+          deferring = HologramBoxedError.deferring;
+          throw new TypeError("my error");
+        },
+      };
+
+      const process = spawnWaiting(
+        buildCaller(awaiter(Promise.resolve(value)), buildCatcher()),
+      );
+
+      await nextMacrotask();
+
+      assertJsError(process.result.caught, "TypeError", "my error");
+      assert.isFalse(deferring);
+    });
+
+    it("throws a JS error of the promise's own then() as a Hologram.JSError, while the process still runs", () => {
+      let deferring = null;
+
+      class MyPromise extends Promise {
+        then() {
+          deferring = HologramBoxedError.deferring;
+          throw new TypeError("my error");
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assertJsError(process.result.caught, "TypeError", "my error");
+      assert.isFalse(deferring);
+    });
+
+    it("goes on when the promise's own then() calls back before it returns, with what it gave first", () => {
+      class MyPromise extends Promise {
+        then(onResolved, onRejected) {
+          onResolved("my value");
+          onRejected(new Error("my error"));
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, {returned: boxedValue});
+      assert.isNull(process.awaiting);
+    });
+
+    it("throws a Hologram.JSError when the promise's own then() rejects before it returns", () => {
+      class MyPromise extends Promise {
+        then(_onResolved, onRejected) {
+          onRejected(new TypeError("my error"));
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assertJsError(process.result.caught, "TypeError", "my error");
     });
 
     it("does nothing when the promise settles after the process was killed", async () => {
@@ -4336,7 +4578,11 @@ describe("Scheduler", () => {
       let status = null;
 
       const process = Scheduler.spawn((stack) => {
-        assert.throws(() => Scheduler.awaitPromise(null, identity), TypeError);
+        assertJsError(
+          thrownBy(() => Scheduler.awaitPromise(null, identity)),
+          "TypeError",
+        );
+
         status = [state.process.status, state.process.awaiting];
         return stack.pop();
       }, []);

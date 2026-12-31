@@ -6,6 +6,7 @@ import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
+import JsError from "../errors/js_error.mjs";
 import JsInterop from "../js_interop.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
@@ -97,13 +98,13 @@ import Utils from "../utils.mjs";
 //    caller's frame first, as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
-// So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
+// So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
 // already paused or ended its process. A block that returns null or undefined without pausing or
 // ending its process is a runtime bug, which fails the process too.
 //
 // closeProcess() is the only place a process ends. It keeps why the process ended, as the exit reason
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
-// a throw or a JS error logs a crash report (see logCrash()). One that returned, failed with an exit
+// a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed with an exit
 // or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
 // the error.
 //
@@ -240,11 +241,12 @@ import Utils from "../utils.mjs";
 //
 // A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
 // go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
-// error is thrown where the process waits, with the stacktrace it has already. Both happen once the
-// process runs again, so its continuations can catch the error, and one that boxing the value raises.
-// An error that isn't a boxed one fails the process, like any JS error. A message doesn't end the wait
-// and stays in the mailbox. A promise that settles once the wait is over, because the process has ended
-// or reset() dropped it, does nothing.
+// error is thrown where the process waits. Both happen once the process runs again, so its
+// continuations can catch the error, and one that boxing the value raises. A JS error becomes a
+// Hologram.JSError with the stacktrace of the wait. A boxed error keeps the stacktrace it has already,
+// and an error of the runtime fails the process. A message doesn't end the wait and stays in the
+// mailbox. A promise that settles once the wait is over, because the process has ended or reset()
+// dropped it, does nothing.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
@@ -917,9 +919,9 @@ function loadEntry(fun, args, env = []) {
 }
 
 // Logs the crash report of a process that failed with the thrown value. An exit isn't a crash, so it
-// logs nothing. The report of a value that isn't a boxed error has the value itself as well, so its
-// JS stack isn't lost. Never throws, also when console.error does, since that would stop the loop
-// with processes still queued.
+// logs nothing. The report of a value that isn't a boxed error has the value itself as well, and the
+// one of a Hologram.JSError has the JS error it was made from, so the JS stack isn't lost. Never
+// throws, also when console.error does, since that would stop the loop with processes still queued.
 function logCrash(process, error) {
   const title = `Process ${inspectPid(process.pid)} raised an exception`;
 
@@ -931,7 +933,14 @@ function logCrash(process, error) {
       // in it.
       console.error("%s", `${title}\n** (${name}) ${message}`, error);
     } else if (Type.atomToString(error.kind) !== "exit") {
-      console.error(`${title}\n${formatCrash(error)}`);
+      const report = `${title}\n${formatCrash(error)}`;
+      const original = error.originalError;
+
+      if (original === null) {
+        console.error(report);
+      } else {
+        console.error("%s", report, original);
+      }
     }
   } catch {
     // There is nowhere left to report it.
@@ -1090,6 +1099,13 @@ function removeMessageAt(process, offset) {
   if (offset < process.priorityCount) {
     --process.priorityCount;
   }
+}
+
+// Calls a function that runs the app's JS in a block, and returns its result. Elixir code can catch
+// what that JS throws. The deferring flag is off meanwhile, as that JS can call back into Elixir code,
+// where an error can get out to the browser without passing through the block.
+function runAppJs(fn) {
+  return HologramBoxedError.withoutDeferring(() => JsError.run(fn));
 }
 
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
@@ -1444,9 +1460,10 @@ export default class Scheduler {
   }
 
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
-  // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the error is
-  // thrown to the continuations on the stack. The block returns what this returns. Raises in the root
-  // process and in a call from JS, which can't wait.
+  // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the reason is
+  // thrown to the continuations on the stack, as the error JsError.wrap() gives for it. So is what the
+  // app's JS throws in the promise's own then() or while the value is boxed. The block returns what
+  // this returns. Raises in the root process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
     if (!canPause()) {
       raiseCantPause("wait for a promise");
@@ -1457,7 +1474,16 @@ export default class Scheduler {
     // Tells this wait from a later one of the same process.
     const token = {};
 
+    // What the first call of wake() was given when it came before the process waits.
+    let early = null;
+    let isWaiting = false;
+
     const wake = (takeValue) => {
+      if (!isWaiting) {
+        early ??= takeValue;
+        return;
+      }
+
       if (process.awaiting !== token) {
         return;
       }
@@ -1472,18 +1498,27 @@ export default class Scheduler {
       Scheduler.resume(process);
     };
 
-    // Before the process is marked, so something that isn't a promise throws while it still runs.
-    promise.then(
-      (value) => wake(() => JsInterop.box(value)),
-      (error) =>
-        wake(() => {
-          throw error;
-        }),
+    // Before the process is marked, so a then() that throws does it while the process still runs.
+    runAppJs(() =>
+      promise.then(
+        (value) => wake(() => runAppJs(() => JsInterop.box(value))),
+        (error) =>
+          wake(() => {
+            throw JsError.wrap(error);
+          }),
+      ),
     );
 
+    const paused = Scheduler.pause(next);
     process.awaiting = token;
+    isWaiting = true;
 
-    return Scheduler.pause(next);
+    // A promise's own then() can call back before it returns.
+    if (early !== null) {
+      wake(early);
+    }
+
+    return paused;
   }
 
   // The entry block of Task.await/1: makes the process wait for the promise of the task, and returns its

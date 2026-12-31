@@ -282,7 +282,9 @@ defmodule HologramFeatureTests.ProcessesPage do
       end)
 
     receive do
-      {:DOWN, ^ref, :process, ^pid, reason} -> put_state(component, :result, {:down, reason})
+      {:DOWN, ^ref, :process, ^pid,
+       {%Hologram.JSError{name: name, message: message}, _stacktrace}} ->
+        put_state(component, :result, {:down, name, message})
     end
   end
 

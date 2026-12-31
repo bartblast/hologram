@@ -13,6 +13,7 @@ import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
+import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
@@ -98,6 +99,50 @@ describe("ActionScheduler", () => {
 
       assert.equal(clock.countTimers(), 0);
       assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    // The JS that dispatches can keep the error, like in a rejected promise, while the Elixir code that
+    // called it runs on.
+    it("gives an error its report, and a stacktrace that later lines don't change", () => {
+      const buildFrame = (functionName, line) => ({
+        module: "MyModule",
+        function: functionName,
+        arityOrArgs: 0,
+        file: "my_file.ex",
+        line,
+        errorInfo: null,
+        hidden: false,
+      });
+
+      const previousDeferring = HologramBoxedError.deferring;
+      HologramBoxedError.deferring = true;
+      CallStack.reset();
+
+      let error = null;
+
+      try {
+        CallStack.push(buildFrame("outer", 10));
+        CallStack.push(buildFrame("inner", 20));
+
+        try {
+          ActionScheduler.dispatch("a".repeat(256), "page");
+        } catch (thrown) {
+          error = thrown;
+        }
+
+        CallStack.frames().forEach((frame) => (frame.line = 99));
+      } finally {
+        CallStack.reset();
+        HologramBoxedError.deferring = previousDeferring;
+      }
+
+      const lines = Object.fromEntries(
+        error.stacktrace.map((frame) => [frame.function, frame.line]),
+      );
+
+      assert.equal(lines.outer, 10);
+      assert.equal(lines.inner, 20);
+      assert.isTrue(Object.hasOwn(error, "message"));
     });
 
     // The JS that dispatches can be called by Elixir code, which catches what JsError.wrap() makes a
