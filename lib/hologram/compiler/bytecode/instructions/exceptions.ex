@@ -37,9 +37,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
     try_case_end: :try_clause
   }
 
-  # The catch block of a function with a try. Only boxed errors are caught, as in Elixir's try: a
-  # JS error or an interpreter error is a bug, not an Erlang exception, and propagates. The newlines
-  # are normalized so a Windows checkout compiles the same JS.
+  # The catch block of a function with a try. Only boxed errors are caught, as in Elixir's try. What
+  # the app's JS throws arrives here boxed, as a Hologram.JSError. Anything else isn't an Erlang
+  # exception and propagates: a JS error that is a bug of the runtime, an interpreter error, or the
+  # exit signal that ends a process. The newlines are normalized so a Windows checkout compiles the
+  # same JS.
   @catch_js StringUtils.normalize_newlines("""
             if (handler === undefined || !(error instanceof HologramBoxedError)) throw error;
             caught = Interpreter.catchError(error);

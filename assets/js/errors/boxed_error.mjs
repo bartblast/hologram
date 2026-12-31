@@ -35,8 +35,9 @@ const derivations = new WeakMap();
 //   * type and text - the two parts message is composed of: what was raised (the exception module,
 //     or the kind for a throw or an exit) and what it says about itself
 //   * message - the report a browser prints when the error goes uncaught
-//   * cause - the JS error a Hologram.JSError was made from, which a browser prints after the report,
-//     with its own stack. It's set along with the message, and other errors don't have it
+//   * cause - the JS error a Hologram.JSError was made from, which Chrome prints after the report, with
+//     its own stack (other browsers weren't checked). It's set along with the message, and other errors
+//     don't have it
 //
 // A throw or an exit has no struct and no blamedStruct.
 //
@@ -311,8 +312,8 @@ export default class HologramBoxedError extends Error {
 
   // Returns the JS object that a Hologram.JSError was made from, or null for any other error. It's found
   // through the struct, so an error that raises the struct again has it too. It's also null for a thrown
-  // value that isn't an object, which the message shows already, and for a struct that came from a web
-  // worker, as the object is there.
+  // value that wasn't boxed as a native object, like a primitive or a plain object, which was copied to a
+  // map, and for a struct that came from a web worker, as the object is there.
   get originalError() {
     if (
       !HologramBoxedError.isError(this) ||

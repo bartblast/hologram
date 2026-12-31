@@ -52,8 +52,8 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
-  # Async tests use JS.call/3 but cover JS.call/2 as well, since both go through
-  # the same call/4 runtime implementation and Promise handling.
+  # Async tests use JS.call/3 but cover JS.call/2 as well, since both box what the call returns
+  # the same way, which is where a Promise becomes a task.
   describe "JS.call/3 with async methods" do
     feature "async method", %{session: session} do
       session
@@ -776,6 +776,16 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(
         css("#result"),
         ~s({:rejected, %Hologram.JSError{message: "undefined", name: nil, value: %Hologram.JS.NativeValue{type: :undefined, value: nil}}})
+      )
+    end
+
+    feature "method call on an element that querySelector didn't find", %{session: session} do
+      session
+      |> visit(JSErrorsPage)
+      |> click(button("Call on missing element"))
+      |> assert_text(
+        css("#result"),
+        ~s|{:rescued, "TypeError", "Cannot read properties of null (reading 'focus')"}|
       )
     end
 

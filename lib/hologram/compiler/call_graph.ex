@@ -1117,6 +1117,7 @@ defmodule Hologram.Compiler.CallGraph do
     {Hologram.Entity, :validate, 1},
     {Hologram.Entity, :validate, 2},
     {Hologram.JS, :call, 4},
+    {Hologram.JS, :call_function, 3},
     {Hologram.JS, :delete, 3},
     {Hologram.JS, :dispatch_event, 5},
     {Hologram.JS, :element, 1},

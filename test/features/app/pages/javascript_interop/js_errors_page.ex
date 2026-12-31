@@ -23,6 +23,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.JSErrorsPage do
     <p>
       <button $click="after_rejection"> After rejection </button>
       <button $click="after_throw"> After throw </button>
+      <button $click="call_on_missing_element"> Call on missing element </button>
       <button $click="catch_rejection"> Catch rejection </button>
       <button $click="catch_throw"> Catch throw </button>
       <button $click="load_user"> Load user </button>
@@ -57,6 +58,19 @@ defmodule HologramFeatureTests.JavaScriptInterop.JSErrorsPage do
     put_state(component, :result, user)
   after
     JS.call(:spinner, :hide, [])
+  end
+
+  # focus is also the name of a global function, which must not be called instead.
+  def action(:call_on_missing_element, _params, component) do
+    result =
+      :document
+      |> JS.call(:querySelector, ["#missing"])
+      |> JS.call(:focus, [])
+
+    put_state(component, :result, result)
+  rescue
+    error in Hologram.JSError ->
+      put_state(component, :result, {:rescued, error.name, error.message})
   end
 
   def action(:catch_rejection, _params, component) do

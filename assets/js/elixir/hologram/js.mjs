@@ -28,8 +28,8 @@ function assertCallable(value, name) {
   }
 }
 
-// Returns the text that names the function JS.call was given without a receiver. A native value has no
-// name, so its type stands for it.
+// Returns the text that names the function JS.call/2 was given. A native value has no name, so its
+// type stands for it.
 function functionText(term, value) {
   return Type.isAtom(term)
     ? Type.atomToString(term)
@@ -41,7 +41,11 @@ function readGlobal(name) {
   return JsError.run(() => globalThis[name]);
 }
 
+// Returns the JS value that a receiver, a target, a class or a value to look at stands for. nil is JS
+// null, as in unbox(), so the browser's own error says what can't be done with it.
 function resolveBinding(term, callerModule) {
+  if (Type.isNil(term)) return null;
+
   if (Type.isAtom(term)) {
     const name = Type.atomToString(term);
     const moduleProxy = Interpreter.moduleProxy(callerModule);
@@ -202,23 +206,24 @@ function unboxCut(term, results, walk) {
 // the walk alive, as JS code can hold on to it long after the walk is over.
 //
 // An error of the runtime is marked, so that it stays uncatchable once it has passed through the JS
-// that called the function. Boxing the args and unboxing the result can run the app's getters, so
-// what they throw isn't marked. The report of an error is built before it leaves, as the JS gets the
-// original of a JS error, which no catcher above can settle.
+// that called the function. Boxing the args can run the app's getters, so what it throws isn't marked.
+// Unboxing the result is code of the runtime, and the few steps of it that run the app's JS give a
+// boxed error, which is never marked. The report of an error is built before it leaves, as the JS gets
+// the original of a JS error, which no catcher above can settle.
 function unboxFun(term, callerModule) {
   return (...jsArgs) => {
     try {
       return HologramBoxedError.withReport(() => {
         const boxedArgs = jsArgs.slice(0, term.arity).map(box);
 
-        const result = JsError.runRuntime(() =>
-          Interpreter.withNoWaitPlace(
+        return JsError.runRuntime(() => {
+          const result = Interpreter.withNoWaitPlace(
             () => "a callback JavaScript calls",
             () => Interpreter.callAnonymousFunction(term, boxedArgs),
-          ),
-        );
+          );
 
-        return unbox(result, callerModule);
+          return unbox(result, callerModule);
+        });
       });
     } catch (error) {
       throw JsError.unwrap(error);
@@ -358,34 +363,35 @@ function evaluate(code) {
 // escape to the browser without passing through the caller. They're wrapped whole, as boxing and
 // unboxing can run getters too.
 const Elixir_Hologram_JS = {
-  "call/4": (receiver, methodOrFunction, args, callerModule) =>
+  "call/4": (receiver, method, args, callerModule) =>
     HologramBoxedError.withoutDeferring(() => {
-      let jsFunction;
+      const jsReceiver = resolveBinding(receiver, callerModule);
+      const methodName = Type.atomToString(method);
 
-      if (Type.isNil(receiver)) {
-        jsFunction = resolveBinding(methodOrFunction, callerModule);
+      const receiverText = Type.isAtom(receiver)
+        ? `${Type.atomToString(receiver)}.`
+        : "";
 
-        JsError.run(() =>
-          assertCallable(
-            jsFunction,
-            functionText(methodOrFunction, jsFunction),
-          ),
-        );
-      } else {
-        const jsReceiver = resolveBinding(receiver, callerModule);
-        const methodName = Type.atomToString(methodOrFunction);
+      const jsMethod = JsError.run(() => {
+        const value = jsReceiver[methodName];
+        assertCallable(value, receiverText + methodName);
 
-        const receiverText = Type.isAtom(receiver)
-          ? `${Type.atomToString(receiver)}.`
-          : "";
+        return value.bind(jsReceiver);
+      });
 
-        jsFunction = JsError.run(() => {
-          const method = jsReceiver[methodName];
-          assertCallable(method, receiverText + methodName);
+      const jsArgs = unbox(args, callerModule);
 
-          return method.bind(jsReceiver);
-        });
-      }
+      return JsError.run(() => box(jsMethod(...jsArgs)));
+    }),
+
+  // JS.call/2, which has no receiver. It's not call/4 with a nil receiver, as that one is JS null.
+  "call_function/3": (fun, args, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsFunction = resolveBinding(fun, callerModule);
+
+      JsError.run(() =>
+        assertCallable(jsFunction, functionText(fun, jsFunction)),
+      );
 
       const jsArgs = unbox(args, callerModule);
 
