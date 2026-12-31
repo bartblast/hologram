@@ -10471,7 +10471,7 @@ A few helpers in these modules work in the browser, because they only return a f
 
 `Code.loaded?/1`, `Code.ensure_loaded/1` and `:code.all_loaded/0` work in the browser, and answer for the modules whose code the browser has. For a module that only server code uses, `Code.ensure_loaded/1` returns `{:error, :nofile}`.
 
-The browser can't load a new module or a new version of one yet, because it can't turn a BEAM file into JavaScript. Given a valid BEAM file, `:code.load_binary/3` raises an error that says this isn't ported yet.
+The browser can't load a new module or a new version of one yet, because it can't turn a BEAM file into JavaScript. Given a valid BEAM file of the module, `:code.load_binary/3` raises an error that says this isn't ported yet.
 
 A module that came with the page can't be deleted. `:code.delete/1` returns `true`, but the module's functions keep working.
 
