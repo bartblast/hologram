@@ -10455,6 +10455,10 @@ If nothing else ships the reflection function, a call in the struct's protocol i
 
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client. If nothing rescues the error, the error report in the browser says why. A rescued error has only the server's message, which says that the function is undefined or private. Name the function in the call, or reference it anywhere in client-reachable code.
 
+A call through `apply/3` with a function name known only at runtime doesn't bring the module's `$handle_undefined_function/2` to the browser either. The call runs that handler only when other client code on the page brings it in.
+
+A handler module set with `Process.flag(:error_handler, module)` also gets calls of functions that the server has but the page doesn't. Write the module in the call itself, like `Process.flag(:error_handler, MyApp.ErrorHandler)`. Hologram doesn't find a module held in a variable, so it doesn't bundle the handler for it.
+
 ##### Module Info
 
 `module_info/0` and `module_info/1` work in the browser when the call names the module. So does `__info__/1`, also with the keys that read the same data, `:attributes`, `:compile` and `:md5`:
