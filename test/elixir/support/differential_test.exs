@@ -1,7 +1,9 @@
 defmodule Hologram.Test.DifferentialTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.BytecodeRunner, except: [prepare_other_modules: 2]
+  import Hologram.Test.BytecodeRunner,
+    except: [prepare_other_modules: 1, prepare_other_modules: 2]
+
   import Hologram.Test.Differential
 
   alias Hologram.Compiler.Bytecode.BeamFile
