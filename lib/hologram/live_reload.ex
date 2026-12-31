@@ -155,6 +155,8 @@ defmodule Hologram.LiveReload do
     end
   end
 
+  # A page that no longer exists comes among the built ones, and gets all that a rebuilt one does: the
+  # tabs that show it reload, and a request waiting for it is let go.
   def handle_call({:bundles_built, built}, _from, state) do
     pages = built -- [:chunks, :data_model, :runtime]
 
@@ -185,9 +187,10 @@ defmodule Hologram.LiveReload do
     # reloads, the ones on pages this pass has not built yet included: they ask for their page,
     # which is then built next. Rebuilt chunks reload every tab too: a tab that loaded a chunk
     # holds its old code, and no page bundle carries the implementation that changed, so only a
-    # reload brings the new code in. So does a rewritten data model bundle: every tab holds the
-    # data model it loaded with, which no longer is the server's. So does a moved cursor digest (see
-    # check_cursor_digest/1).
+    # reload brings the new code in. Removed ones do as well, since any tab may hold such a chunk, and
+    # the workers it starts later can't load the deleted file. So does a rewritten data model bundle:
+    # every tab holds the data model it loaded with, which no longer is the server's. So does a moved
+    # cursor digest (see check_cursor_digest/1).
     cursor_digest_moved? = state.pass.cursor_digest_moved? and not state.pass.registries_reloaded?
     shared_bundle_built? = Enum.any?([:chunks, :data_model, :runtime], &(&1 in built))
 
@@ -197,14 +200,14 @@ defmodule Hologram.LiveReload do
       broadcast_reload(pages)
     end
 
-    # A tab whose stream is not attached yet misses the broadcast, so the rebuilt bundles count as a
+    # A tab whose stream is not attached yet misses the broadcast, so the changed bundles count as a
     # reload version, which its stream is sent the reload for (see replay_asset_change/2). A moved
     # cursor digest alone doesn't count (see check_cursor_digest/1).
     reload_version =
       if shared_bundle_built?, do: state.reload_version + 1, else: state.reload_version
 
-    # The rebuilt pages count as a page version the same way: a tab that rendered one of them before is
-    # then sent the reload for that page.
+    # The rebuilt and removed pages count as a page version the same way: a tab that rendered one of
+    # them before is then sent the reload for that page.
     page_version = if pages == [], do: state.page_version, else: state.page_version + 1
 
     built_page_versions =
@@ -292,17 +295,18 @@ defmodule Hologram.LiveReload do
   # stream reconnects, when the tab has no stream to be told. A reload brings changed CSS in too, so
   # a tab that missed one is sent only the reload.
   #
-  # A tab is also sent the reload for the pages it rendered that were rebuilt since, and for those an
-  # error page was shown in place of. All of them, not only the last one: the tab can show an earlier
-  # one, which it went back to, when the last one was only loaded ahead or left before it showed. The
-  # tab reloads only when it shows, or is loading, one of them, as with the broadcast, so a CSS change
-  # it missed is sent too.
+  # A tab is also sent the reload for the pages it rendered that were rebuilt or removed since, and
+  # for those an error page was shown in place of. All of them, not only the last one: the tab can
+  # show an earlier one, which it went back to, when the last one was only loaded ahead or left before
+  # it showed. The tab reloads only when it shows, or is loading, one of them, as with the broadcast,
+  # so a CSS change it missed is sent too.
   #
   # A tab live reload knows nothing of, rendered before the process started or forgotten since,
   # counts as having missed every CSS change, since a needless swap is harmless, and no reload,
   # since a needless one loses the tab's state. What it missed before can't be known. From its first
-  # stream on, a reload of every tab it misses is replayed like for any tab, but a rebuild of a
-  # page only once it renders that page again, since until then its pages aren't known either.
+  # stream on, a reload of every tab it misses is replayed like for any tab, but a rebuild or
+  # removal of a page only once it renders that page again, since until then its pages aren't known
+  # either.
   #
   # Nothing else is recorded once sent: the stream can close before it writes the message. A tab
   # told twice swaps its stylesheets twice, or reloads once, since a reload renders a new document.
@@ -469,7 +473,7 @@ defmodule Hologram.LiveReload do
   def handle_info({ref, result}, %{pass: %{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
 
-    # A pass that compiled having built no bundle releases here: its registries were reloaded at the
+    # A pass that compiled having reported no bundle releases here: its registries were reloaded at the
     # end of reload/3. A pass that failed before its first batch leaves the hold in place.
     state =
       if result == :ok do
@@ -611,7 +615,7 @@ defmodule Hologram.LiveReload do
       # :other when another asset the tabs load did too, nil when neither did or no timer runs.
       asset_change: nil,
       asset_timer_ref: nil,
-      # The page version each page was last rebuilt at, by page module.
+      # The page version each page was last rebuilt or removed at, by page module.
       built_page_versions: %{},
       # The static files and dirs changed since the asset timer started, by their paths relative to
       # the static dir.
@@ -640,7 +644,7 @@ defmodule Hologram.LiveReload do
       # The outcome the last pass, or a change of the dev database's status, reported, as broadcast:
       # nil before any did, while a pass runs and after one crashed.
       outcome: nil,
-      # Counts the batches that rebuilt pages.
+      # Counts the batches that rebuilt or removed pages.
       page_version: 0,
       # The live reload pass running, if any, with the hold the data model was under as it started,
       # and whether it compared the cursor digest and found it moved (see check_cursor_digest/1).
@@ -693,11 +697,11 @@ defmodule Hologram.LiveReload do
   @doc """
   Records that the tab with the given instance id shows the given page, which a live reload then
   builds first. The versions are the ones `asset_versions/0` returned before the render, by which the
-  tab is told of a rebuild of the page it missed, also after it rendered other pages (see
-  `replay_asset_change/2`). With nil the page is recorded without a version: a rebuild of it is
-  replayed only by a version recorded for it earlier. For an error page, the requested page
-  is the one it is shown in place of, whose rebuild the tab is told of too. Does nothing when live
-  reload is not running.
+  tab is told of a rebuild or removal of the page it missed, also after it rendered other pages (see
+  `replay_asset_change/2`). With nil the page is recorded without a version: a rebuild or removal of
+  it is replayed only by a version recorded for it earlier. For an error page, the requested page is
+  the one it is shown in place of, whose rebuild or removal the tab is told of too. Does nothing when
+  live reload is not running.
   """
   @spec page_rendered(
           String.t(),
@@ -778,7 +782,7 @@ defmodule Hologram.LiveReload do
   batch (see `handle_call/3`). The compile validates the data model and has the dev database apply
   the finalized migrations it hasn't (see `reload_database/2`) before it builds anything, then has
   it build the indexes the queries it derived need (see `reload_indexes/0`). The runtime registries
-  are reloaded once more at the end, for a compile that built no bundle. Clients only ever reload
+  are reloaded once more at the end, for a compile that reported no bundle. Clients only ever reload
   into a database brought along, since that happens before the first batch is built and its tabs
   told to reload.
 
@@ -930,12 +934,12 @@ defmodule Hologram.LiveReload do
   @doc """
   Sends the given process the changes the tab with the given instance id missed, as the messages they
   were broadcast as. Since its document rendered: `{:reload, :all}` when an asset other than CSS changed
-  or the runtime, the data model or the chunks were rebuilt, else `:css_changed` when CSS changed. Unless
-  every tab reloads, also `{:reload, pages}` with the pages rebuilt since the tab last rendered them, or
-  last rendered an error page in place of them. A tab live reload knows nothing of, rendered before the
-  process started or forgotten since, is sent `:css_changed` and no reload. A `{:reload, :all}` it
-  misses later is replayed, and a `{:reload, pages}` only for the pages it renders from then on.
-  Sends nothing when live reload is not running.
+  or the runtime, the data model or the chunks changed, else `:css_changed` when CSS changed. Unless
+  every tab reloads, also `{:reload, pages}` with the pages rebuilt or removed since the tab last
+  rendered them, or last rendered an error page in place of them. A tab live reload knows nothing of,
+  rendered before the process started or forgotten since, is sent `:css_changed` and no reload. A
+  `{:reload, :all}` it misses later is replayed, and a `{:reload, pages}` only for the pages it renders
+  from then on. Sends nothing when live reload is not running.
   """
   @spec replay_asset_change(pid, String.t()) :: :ok
   def replay_asset_change(pid, instance_id) do
@@ -1185,7 +1189,7 @@ defmodule Hologram.LiveReload do
     if Model.current_hold() == nil, do: reply_to_model_waiters(state), else: state
   end
 
-  # The pages the tab rendered that were rebuilt since it last did, sorted.
+  # The pages the tab rendered that were rebuilt or removed since it last did, sorted.
   defp missed_page_rebuilds(state, instance_id) do
     state.open_page_versions
     |> Map.get(instance_id, %{})
@@ -1257,8 +1261,8 @@ defmodule Hologram.LiveReload do
       {:error, Diagnostic.exception_to_lines(error, __STACKTRACE__)}
   end
 
-  # A pass that built no bundle tells the tabs here when the cursor digest moved. One that built
-  # some told them with its first batch.
+  # A pass that reported no bundle tells the tabs here when the cursor digest moved. One that
+  # reported some told them with its first batch.
   defp reload_all_on_cursor_digest_move(state) do
     if state.pass.cursor_digest_moved? and not state.pass.registries_reloaded? do
       broadcast_reload(:all)
