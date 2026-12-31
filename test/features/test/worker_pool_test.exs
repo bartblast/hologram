@@ -94,7 +94,8 @@ defmodule HologramFeatureTests.WorkerPoolTest do
       })();
       """)
 
-    expected_products = Enum.map(0..(result["coreCount"] - 1), &inspect(&1 * 10))
+    # Slot 0 is the page's, so the workers' ids start at 1.
+    expected_products = Enum.map(1..result["coreCount"], &inspect(&1 * 10))
 
     assert result["nextId"] == nil
     assert result["products"] == expected_products
@@ -255,7 +256,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     |> assert_text(css("#result"), "42")
   end
 
-  # A new document would start the ids again, so the mark shows that it's still the same one.
+  # A new document would have no started slots either, so the mark shows that it's still the same one.
   feature "no worker starts by itself", %{session: session} do
     session
     |> visit_with_pool(Page1)
@@ -265,7 +266,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     |> click(link("Page 2 link"))
     |> await_page_mount(Page2)
     |> assert_script_result("return globalThis.__hologramMarkedDocument === true;", true)
-    |> assert_script_result("return globalThis.__test__.pool.nextId;", 0)
+    |> assert_script_result("return globalThis.__test__.ERTS.threads.slotStates.size;", 0)
   end
 
   defp visit_with_pool(session, page_module) do

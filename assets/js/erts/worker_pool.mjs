@@ -9,6 +9,7 @@ import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramRuntimeError from "../errors/runtime_error.mjs";
 import NodeTable from "./node_table.mjs";
 import Serializer from "../serializer.mjs";
+import Threads from "./threads.mjs";
 import TrustedTypes from "../trusted_types.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
@@ -18,31 +19,49 @@ import WorkerRuntime from "./worker_runtime.mjs";
 // The page's web workers. Each one runs the page's own runtime script and loads the scripts the page
 // has loaded, so it has the same functions (see WorkerRuntime, which also describes the messages).
 //
-// A worker that couldn't load a script is lost, and no other is started after that: it would load the
-// same scripts and fail the same way. Once a live reload releases one of those scripts, a new worker
-// doesn't load the same ones any more, so workers are started again. The workers that run already have
-// their scripts, so they stay.
+// The workers have the slots from 1 to maxSize, and a slot has at most one worker in the life of the
+// page. Threads.slotStates has the slots' states, and those without one are unstarted. When a slot
+// starts, the page makes its channels to every other slot, also to the unstarted ones, and keeps the
+// worker's ports until the worker is ready. The ports queue what is sent to the worker before that, and
+// take it along when they're transferred.
+//
+// When a worker can't start, the page adopts its slot: it uses the ports itself, so it gets what was sent
+// to the worker, and nothing is lost. A worker that can't load a script later is retired: it keeps what
+// runs in it, but gets no new work.
+//
+// After either, no other worker is started: it would load the same scripts and fail the same way. Once a
+// live reload releases one of those scripts, a new worker doesn't load the same ones any more, so the
+// slots that are still unstarted can start.
 //
 // The app goes on without a lost worker, only slower, so a warning in the console is all that tells why.
 export default class WorkerPool {
+  // The calls not answered yet, each as its promise's {resolve, reject} by the call's id.
+  //
+  // Made public to make tests easier
+  static calls = new Map();
+
   // The failures that stop new workers, each as the digests of the scripts that the lost worker was
   // loading. One without digests has nothing to do with the scripts, and is never taken off.
   //
   // Made public to make tests easier
   static failures = [];
 
-  // How many workers can live at the same time.
-  static maxSize = globalThis.navigator?.hardwareConcurrency || 1;
+  // The ports of the slots that are unstarted or starting, by the slot and then by the peer slot.
+  //
+  // Made public to make tests easier
+  static heldPorts = new Map();
+
+  // How many slots there are for workers. A slot has 8 bits in a process number. A worker gets the page's
+  // value, since the ports go by it, and nothing promises the same hardwareConcurrency in both.
+  static maxSize = Math.min(
+    globalThis.navigator?.hardwareConcurrency || 1,
+    255,
+  );
 
   // The id of the next call, unique among all the workers.
   //
   // Made public to make tests easier
   static nextCallId = 0;
-
-  // The id of the next worker. An id isn't used again after its worker is lost.
-  //
-  // Made public to make tests easier
-  static nextId = 0;
 
   // The digests of the scripts that a live reload rebuilt or deleted, see releaseScripts().
   //
@@ -58,9 +77,8 @@ export default class WorkerPool {
   // Made public to make tests easier
   static scripts = [];
 
-  // The live workers by id, each as {worker, state, calls}. The state is "starting" until the worker
-  // has loaded the scripts it was started with, and "ready" from then on. The calls are the ones not
-  // answered yet, each as its promise's {resolve, reject} by the call's id.
+  // The workers by slot, without the ones whose slot was adopted. Also keeps a browser from collecting a
+  // worker that waits for a message.
   //
   // Made public to make tests easier
   static workers = new Map();
@@ -74,19 +92,17 @@ export default class WorkerPool {
     }
 
     $.scripts.push(script);
-    $.#postToAll({type: "load", script: script});
+    $.#share({kind: "load", script: script});
   }
 
-  // Calls the function in the worker with the given id. The function's name is an atom, and args an
+  // Calls the function in the worker with the given slot. The function's name is an atom, and args an
   // Erlang list. Returns a promise of the result, which rejects with what the function raised, threw or
-  // exited with, or with WorkerLostError when the worker was lost before it started the call.
-  static call(id, module, fun, args) {
+  // exited with, or with WorkerLostError when no worker started the call.
+  static call(slot, module, fun, args) {
     // What the function below throws rejects the promise, also when a term can't be serialized.
     return new Promise((resolve, reject) => {
-      const entry = $.workers.get(id);
-
-      if (entry === undefined) {
-        throw new WorkerLostError(`worker ${id} isn't running`);
+      if (!Threads.slotStates.has(slot)) {
+        throw new WorkerLostError(`worker ${slot} isn't running`);
       }
 
       const call = Serializer.serialize(
@@ -95,15 +111,21 @@ export default class WorkerPool {
       );
 
       const callId = $.nextCallId++;
-      entry.calls.set(callId, {resolve: resolve, reject: reject});
 
-      entry.worker.postMessage({type: "call", id: callId, call: call});
+      // On the channel, so that the call finds the functions of the scripts added before it.
+      Threads.post(slot, {type: "call", id: callId, call: call});
+      $.calls.set(callId, {resolve: resolve, reject: reject});
     });
   }
 
   // Whether work can be given to a worker: one is live, or one can be started.
   static isAvailable() {
-    return $.workers.size > 0 || $.failures.length === 0;
+    return (
+      [...Threads.slotStates.values()].some(
+        (state) => state === "starting" || state === "ready",
+      ) ||
+      ($.failures.length === 0 && $.#unstartedSlot() !== null)
+    );
   }
 
   // Takes the digests of the scripts that a live reload rebuilt or deleted. Their files are gone or
@@ -118,43 +140,36 @@ export default class WorkerPool {
 
     $.failures = $.failures.filter((failure) => !$.#hasReleased(failure));
 
-    $.#postToAll({type: "release", digests: released});
+    $.#share({kind: "release", digests: released});
   }
 
-  // Returns the id of the new worker, or null when there can't be one more. The worker can be given
-  // work at once: it handles its messages in order, so the work waits for the scripts.
+  // Starts the slot, unless it's started already. The slot can be sent anything from then on, also when
+  // its worker can't start, since the page adopts it then.
   //
   // Deps: [:erlang.time_offset/0]
-  static startWorker() {
-    if ($.failures.length > 0 || $.workers.size >= $.maxSize) {
-      return null;
+  static startSlot(slot) {
+    if (Threads.slotStates.has(slot)) {
+      return;
     }
+
+    $.#openChannels(slot);
 
     const path = globalThis.Hologram.assetManifest["hologram/runtime.js"];
-    let worker;
+    const worker = $.failures.length === 0 ? $.#createWorker(path) : null;
 
-    try {
-      worker = new Worker(TrustedTypes.scriptUrl(path));
-    } catch (error) {
-      // For example, Trusted Types refused the URL.
-      $.failures.push([]);
-
-      const {name, message} = Utils.jsErrorParts(error);
-      $.#warn("can't create a web worker", `${name}: ${message}`);
-
-      return null;
+    if (worker === null) {
+      $.#adopt(slot);
+      return;
     }
 
-    const id = $.nextId++;
-    const entry = {worker: worker, state: "starting", calls: new Map()};
-    $.workers.set(id, entry);
+    $.workers.set(slot, worker);
 
     worker.addEventListener("error", (event) =>
-      $.#handleError(id, path, event),
+      $.#handleError(slot, path, event),
     );
 
     worker.addEventListener("message", (event) =>
-      $.#handleMessage(id, entry, event.data),
+      $.#handleMessage(slot, event.data),
     );
 
     // Makes sure there is an offset to send, and that it's up to date.
@@ -170,111 +185,187 @@ export default class WorkerPool {
       // When the page's monotonic time was 0. Not performance.timeOrigin, see WorkerRuntime.
       clockOrigin: Date.now() - performance.now() - ERTS.clockOffset,
       localTermHashSeed: ERTS.localTermHashSeed,
+      maxSize: $.maxSize,
       scripts: $.scripts,
+      slot: slot,
+      threads: Threads.snapshot(),
       timeOffset: ERTS.keptTimeOffset,
     });
 
-    return id;
+    // Right after the snapshot, so that every entry is either in it or posted to the new slot.
+    $.#setSlotState(slot, "starting");
+  }
+
+  // Returns the slot of the new worker, or null when there can't be one more. The worker can be given
+  // work at once: it's queued on the ports that the page holds until the worker has loaded its scripts.
+  static startWorker() {
+    const slot = $.#unstartedSlot();
+
+    if ($.failures.length > 0 || slot === null) {
+      return null;
+    }
+
+    $.startSlot(slot);
+
+    return $.workers.has(slot) ? slot : null;
   }
 
   // Gives the workers the asset paths that a live reload of the CSS replaced.
   static updateAssetPaths() {
-    $.#postToAll({type: "assets", assetManifest: AssetPathRegistry.manifest});
+    $.#share({kind: "assets", assetManifest: AssetPathRegistry.manifest});
+  }
+
+  // Makes the page stand in for the slot, whose channels are made and whose worker, if there is one,
+  // isn't ready. The page then handles what was sent to the slot before.
+  static #adopt(slot) {
+    $.workers.get(slot)?.terminate();
+    $.workers.delete(slot);
+
+    $.#setSlotState(slot, "adopted");
+
+    $.#takeHeldPorts(slot).forEach(([peerSlot, port]) =>
+      Threads.connect(slot, peerSlot, port),
+    );
+  }
+
+  // Returns null when the worker can't be created, for example because Trusted Types refused the URL.
+  static #createWorker(path) {
+    try {
+      return new Worker(TrustedTypes.scriptUrl(path));
+    } catch (error) {
+      $.failures.push([]);
+
+      const {name, message} = Utils.jsErrorParts(error);
+      $.#warn("can't create a web worker", `${name}: ${message}`);
+
+      return null;
+    }
   }
 
   // An error of a starting worker means that its script couldn't be fetched, was blocked by the
   // Content Security Policy or threw. A ready worker has all its code and goes on after an error, which
   // the browser reports in the console.
-  //
-  // Browsers deliver a worker's errors and messages in the order they came up, though no spec says so.
-  // So a worker that is starting here hasn't said it's ready before the error, and has started no call.
-  static #handleError(id, path, event) {
-    if ($.workers.get(id)?.state !== "starting") {
+  static #handleError(slot, path, event) {
+    if (Threads.slotStates.get(slot) !== "starting") {
       return;
     }
 
     // The event has a message only when the script threw.
     const details = event.message ? `: ${event.message}` : "";
 
-    $.#loseWorker(id, {
+    $.#handleFailure(slot, {
       digests: [],
       reason: `${path} couldn't be fetched, was blocked by the Content Security Policy or threw an error${details}`,
-      startedCalls: [],
     });
   }
 
-  // Takes the worker's entry as well, since a lost worker still answers the calls it has started.
-  static #handleMessage(id, entry, message) {
-    switch (message.type) {
-      case "errored":
-      case "raised":
-      case "result":
-        $.#settleCall(entry, message);
-
-        if (!$.workers.has(id)) {
-          $.#terminateIfDone(entry);
-        }
-
-        break;
-
-      case "failed":
-        // The worker can be lost already, with this message on its way.
-        if ($.workers.has(id)) {
-          $.#loseWorker(id, message);
-        }
-
-        break;
-
-      case "ready":
-        entry.state = "ready";
-        break;
-    }
-  }
-
-  static #hasReleased(digests) {
-    return digests.some((digest) => $.releasedDigests.has(digest));
-  }
-
-  // Takes the digests of the scripts the worker was loading, the reason as text and the ids of the
-  // calls that the worker had started. Those have all their code and can have had effects already, so
-  // they finish. The other ones never run.
-  static #loseWorker(id, {digests, reason, startedCalls}) {
-    const entry = $.workers.get(id);
-    $.workers.delete(id);
-
-    for (const [callId, {reject}] of entry.calls) {
-      if (!startedCalls.includes(callId)) {
-        entry.calls.delete(callId);
-        reject(new WorkerLostError(reason));
-      }
-    }
-
-    $.#terminateIfDone(entry);
-
+  // Takes the digests of the scripts the worker was loading, and the reason as text. A retired worker can
+  // fail again, with another script.
+  static #handleFailure(slot, {digests, reason}) {
     // The worker can fail to load a script before or after the page hears that it was released. When
     // it's released already, a new worker can be started, so there is nothing to warn about.
     if (!$.#hasReleased(digests)) {
       $.failures.push(digests);
       $.#warn("lost a web worker", reason);
     }
+
+    switch (Threads.slotStates.get(slot)) {
+      case "ready":
+        $.#setSlotState(slot, "retired");
+        break;
+
+      case "starting":
+        $.#adopt(slot);
+        break;
+    }
   }
 
-  static #postToAll(message) {
-    $.workers.forEach(({worker}) => worker.postMessage(message));
-  }
-
-  // Settles the promise of the call that the message answers.
-  static #settleCall({calls}, message) {
-    const call = calls.get(message.id);
-
-    // Only a guard: a call is answered once, and one rejected with its worker never ran, as the runtime
-    // script has nothing left to throw once it listens for messages.
-    if (call === undefined) {
+  static #handleMessage(slot, message) {
+    // The worker was terminated with this message on its way.
+    if (Threads.slotStates.get(slot) === "adopted") {
       return;
     }
 
-    const {resolve, reject} = call;
-    calls.delete(message.id);
+    switch (message.type) {
+      case "errored":
+      case "lost":
+      case "raised":
+      case "result":
+        $.#settleCall(message);
+        break;
+
+      case "failed":
+        $.#handleFailure(slot, message);
+        break;
+
+      case "ready":
+        $.#handOverPorts(slot);
+        $.#setSlotState(slot, "ready");
+        break;
+    }
+  }
+
+  // Gives the worker its ports, along with what is queued on them.
+  static #handOverPorts(slot) {
+    const ports = $.#takeHeldPorts(slot);
+
+    $.workers.get(slot).postMessage(
+      {type: "connect", ports: ports},
+      ports.map(([_peerSlot, port]) => port),
+    );
+  }
+
+  static #hasReleased(digests) {
+    return digests.some((digest) => $.releasedDigests.has(digest));
+  }
+
+  static #holdPort(slot, peerSlot, port) {
+    if (!$.heldPorts.has(slot)) {
+      $.heldPorts.set(slot, new Map());
+    }
+
+    $.heldPorts.get(slot).set(peerSlot, port);
+  }
+
+  // Makes the channels between the slot, which is unstarted, and every slot that has none with it yet.
+  // Those are the page's own slot and the other unstarted ones, as each other slot has made its channels
+  // to all of them when it was started.
+  static #openChannels(slot) {
+    // What the slots send to the page. An adopted slot runs no calls, only processes.
+    Threads.handlers.call = ({id}) =>
+      $.#settleCall({
+        type: "lost",
+        id: id,
+        reason: "the page stands in for it, as it couldn't start",
+      });
+
+    Threads.handlers.start = (body) => $.startSlot(body.slot);
+
+    for (let peerSlot = 0; peerSlot <= $.maxSize; peerSlot++) {
+      if (peerSlot === slot || Threads.slotStates.has(peerSlot)) {
+        continue;
+      }
+
+      const {port1, port2} = new MessageChannel();
+      $.#holdPort(slot, peerSlot, port1);
+
+      if (peerSlot === 0) {
+        Threads.connect(0, slot, port2);
+      } else {
+        $.#holdPort(peerSlot, slot, port2);
+      }
+    }
+  }
+
+  static #setSlotState(slot, state) {
+    Threads.slotStates.set(slot, state);
+    $.#share({kind: "slot", slot: slot, state: state});
+  }
+
+  // Settles the promise of the call that the message answers.
+  static #settleCall(message) {
+    const {resolve, reject} = $.calls.get(message.id);
+    $.calls.delete(message.id);
 
     // Reading the answer can raise too, and the call must be settled all the same.
     try {
@@ -283,6 +374,10 @@ export default class WorkerPool {
           reject(
             new HologramRuntimeError(`${message.name}: ${message.message}`),
           );
+          break;
+
+        case "lost":
+          reject(new WorkerLostError(message.reason));
           break;
 
         case "raised": {
@@ -303,15 +398,35 @@ export default class WorkerPool {
     }
   }
 
-  // Ends a lost worker once it has answered the calls it had started.
-  static #terminateIfDone({calls, worker}) {
-    if (calls.size === 0) {
-      worker.terminate();
-    }
+  // Makes an entry with the given fields and posts it to every worker. The page's own slots, the adopted
+  // ones included, share the state that the page has just changed.
+  static #share(fields) {
+    const entry = Threads.makeEntry(fields);
+
+    $.workers.forEach((_worker, slot) => Threads.post(slot, entry));
   }
 
-  // The text has no worker id, so the console collapses the equal lines of workers that fail over the
-  // same script.
+  // Returns the slot's ports as [peerSlot, port] pairs, and holds them no more.
+  static #takeHeldPorts(slot) {
+    const ports = [...$.heldPorts.get(slot)];
+    $.heldPorts.delete(slot);
+
+    return ports;
+  }
+
+  // The lowest unstarted slot, or null when there is none.
+  static #unstartedSlot() {
+    for (let slot = 1; slot <= $.maxSize; slot++) {
+      if (!Threads.slotStates.has(slot)) {
+        return slot;
+      }
+    }
+
+    return null;
+  }
+
+  // The text has no slot, so the console collapses the equal lines of workers that fail over the same
+  // script.
   static #warn(what, reason) {
     console.warn(`Hologram: ${what}, the app goes on without it: ${reason}`);
   }

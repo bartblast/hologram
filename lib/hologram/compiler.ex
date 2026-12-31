@@ -8762,7 +8762,7 @@ defmodule Hologram.Compiler do
 
   # The end of the runtime script. In a build with the worker pool the script runs in the pool's workers
   # too, which have no document. Starting the worker must stay the last thing the script does there: an
-  # error thrown after it would make the pool reject calls that still run.
+  # error thrown after it would make the pool give up a worker that could run.
   defp render_runtime_start(true) do
     """
     if (globalThis.document === undefined) {

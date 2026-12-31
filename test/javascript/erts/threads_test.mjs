@@ -696,6 +696,7 @@ describe("Threads", () => {
     it("closes the channels and forgets the counts", async () => {
       const peer = connectPeer(1);
       Threads.ownSlot = 2;
+      Threads.slotStates.set(1, "ready");
       Threads.makeEntry({});
       Threads.tick();
       await peer.send(message("a"), {spawns: [[pair(1, 3), 5]]});
@@ -704,6 +705,7 @@ describe("Threads", () => {
 
       assert.strictEqual(Threads.clock, 0);
       assert.strictEqual(Threads.ownSlot, 0);
+      assert.strictEqual(Threads.slotStates.size, 0);
       assert.throws(() => Threads.post(1, message("b")), TypeError);
 
       const newPeer = connectPeer(1);
@@ -711,6 +713,50 @@ describe("Threads", () => {
       const [envelope] = await newPeer.receive(1);
 
       assert.deepStrictEqual(envelope.knows, {entries: [], spawns: []});
+    });
+  });
+
+  describe("restore()", () => {
+    it("makes a new thread wait only for the entries after the snapshot", async () => {
+      Threads.clock = 7;
+      Threads.slotStates.set(1, "ready");
+      Threads.makeEntry({});
+      Threads.makeEntry({});
+      const snapshot = Threads.snapshot();
+
+      // Plays the new thread.
+      Threads.reset();
+      Threads.ownSlot = 2;
+      Threads.restore(snapshot);
+
+      assert.strictEqual(Threads.clock, 7);
+      assert.deepStrictEqual(Threads.slotStates, new Map([[1, "ready"]]));
+
+      const peer0 = connectPeer(0, 2);
+      const peer1 = connectPeer(1, 2);
+
+      await peer1.send(message("a"), {entries: [[0, 2]]});
+      await peer1.send(message("b"), {entries: [[0, 3]]});
+      await peer0.send(entry(0, 2, "c"));
+      assert.deepStrictEqual(handledNames(), ["a"]);
+
+      await peer0.send(entry(0, 3, "d"));
+      assert.deepStrictEqual(handledNames(), ["a", "d", "b"]);
+    });
+  });
+
+  describe("snapshot()", () => {
+    it("doesn't change with the thread", () => {
+      const snapshot = Threads.snapshot();
+
+      Threads.slotStates.set(1, "ready");
+      Threads.makeEntry({});
+
+      assert.deepStrictEqual(snapshot, {
+        clock: 0,
+        entryCounts: new Map(),
+        slotStates: new Map(),
+      });
     });
   });
 

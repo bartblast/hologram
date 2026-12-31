@@ -40,6 +40,12 @@ export default class Threads {
   // The slot this thread was made for: 0 in the page.
   static ownSlot = 0;
 
+  // The states of the slots that aren't unstarted any more: "starting" until the worker has loaded the
+  // scripts it was started with, "ready" from then on, "retired" once a script failed to load in it
+  // later, or "adopted" when its worker couldn't start, so that the page stands in for it. The page sets
+  // them, and the workers get them in the snapshot and as entries.
+  static slotStates = new Map();
+
   // The channels by the pair of their slots, the peer as the spawner. Each is {slot, peerSlot, port,
   // changedEntries, changedSpawns, arrivedSpawns, waiting}: the slot of this thread, the one at the other
   // end, the keys of the counts to send with the next envelope, how many spawns have arrived, and the
@@ -159,6 +165,26 @@ export default class Threads {
     $.#spawnCounts.clear();
     $.clock = 0;
     $.ownSlot = 0;
+    $.slotStates = new Map();
+  }
+
+  // Takes over what snapshot() gave in the page, in a worker that has just started. So the worker waits
+  // only for the entries made after the snapshot.
+  static restore({clock, entryCounts, slotStates}) {
+    $.clock = clock;
+    $.#entryCounts = entryCounts;
+    $.slotStates = slotStates;
+  }
+
+  // What a new worker has to know about the threads, for its restore(). The entries counted here aren't
+  // sent to the worker, so the state they changed has to be sent along, and each entry made later has to
+  // be posted to the worker.
+  static snapshot() {
+    return {
+      clock: $.clock,
+      entryCounts: new Map($.#entryCounts),
+      slotStates: new Map($.slotStates),
+    };
   }
 
   // Returns the next value of the clock, a whole number. It's the monotonic time in microseconds, or one
