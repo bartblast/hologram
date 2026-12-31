@@ -4301,6 +4301,9 @@ describe("Erlang_Erts_Internal", () => {
         ["m", [...ints(-2), 0x10, 109, 0x10, 102]],
         [longName, [...ints(-2), 0x08, 20, ...bytesOf(longName), 0x10, 102]],
         ["żó", [...ints(-2), 0x40, ...bytesOf("żó"), 0x10, 102]],
+        ["m", [...ints(-2), 0x18, 0, 1, 109, 0x10, 102]],
+        ["m", [...ints(-2), 0x19, 0, 1, 109, 0x10, 102]],
+        ["m", [...ints(-2), 0x38, 0, 0, 1, 109, 0x10, 102]],
       ];
 
       for (const [name, atoms] of cases) {

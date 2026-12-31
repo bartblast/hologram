@@ -68,16 +68,25 @@ const Erlang_Erts_Internal = {
     const bytes = chunks.get("AtU8");
 
     // After the number of atoms comes the size of the first one: in one byte, or, when the number is
-    // negative, in the compact format, which has one byte up to 15 and else two, the high bits first.
-    const isCompact = bytes[0] > 127;
-    const isLong = isCompact && (bytes[4] & 8) !== 0;
-    const start = isLong ? 6 : 5;
-    let size = bytes[4];
+    // negative, in the compact format, which has one byte up to 15, else two, the high bits first, or
+    // a byte that says how many bytes follow.
+    const first = bytes[4];
+    let size = first;
+    let start = 5;
 
-    if (isLong) {
-      size = ((bytes[4] >> 5) << 8) | bytes[5];
-    } else if (isCompact) {
-      size = bytes[4] >> 4;
+    if (bytes[0] > 127) {
+      if ((first & 8) === 0) {
+        size = first >> 4;
+      } else if ((first & 16) === 0) {
+        size = ((first >> 5) << 8) | bytes[5];
+        start = 6;
+      } else {
+        start = 7 + (first >> 5);
+
+        size = bytes
+          .subarray(5, start)
+          .reduce((value, digit) => value * 256 + digit, 0);
+      }
     }
 
     return Bitstring.toText(
