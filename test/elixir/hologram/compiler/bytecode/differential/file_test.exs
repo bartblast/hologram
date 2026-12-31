@@ -29,6 +29,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileTest do
     UnicodeConversionError
   ]
 
+  # File.read/2 and File.read!/2 were added in Elixir 1.20.
+  @read_with_opts if Version.match?(System.version(), ">= 1.20.0"),
+                    do: [read: 2, read!: 2],
+                    else: []
+
   @moduletag :tmp_dir
 
   # The run calls each function on the BEAM too, so the ones that write aren't here.
@@ -42,20 +47,20 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileTest do
     paths = files ++ directories ++ FilesFixture.wrong_paths(dir)
     args = Enum.map(paths, &[&1])
 
-    only = [
-      dir?: 1,
-      dir?: 2,
-      exists?: 1,
-      exists?: 2,
-      ls: 1,
-      ls!: 1,
-      read: 1,
-      read: 2,
-      read!: 1,
-      read!: 2,
-      regular?: 1,
-      regular?: 2
-    ]
+    only =
+      @read_with_opts ++
+        [
+          dir?: 1,
+          dir?: 2,
+          exists?: 1,
+          exists?: 2,
+          ls: 1,
+          ls!: 1,
+          read: 1,
+          read!: 1,
+          regular?: 1,
+          regular?: 2
+        ]
 
     raw_args = for path <- paths, opts <- [[], [:raw]], do: [path, opts]
     empty_opts_args = Enum.map(paths, &[&1, []])
