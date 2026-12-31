@@ -2269,49 +2269,62 @@ defmodule Hologram.CompilerTest do
   end
 
   test "optional_runtime_subsystems/0" do
-    assert optional_runtime_subsystems() == [
-             data_layer: %{
-               class: "DataLayer",
-               file: "data_layer.mjs",
-               handle: "dataLayer",
-               owner: "Hologram",
-               ported_modules: [
-                 Hologram.Auth,
-                 Hologram.DB,
-                 Hologram.Entity,
-                 Hologram.Job,
-                 Hologram.Query.Stage
-               ],
-               struct_modules: [
-                 Date,
-                 DateTime,
-                 Hologram.AccessDeniedError,
-                 Hologram.Entity.Metadata,
-                 Hologram.Entity.NotIncluded,
-                 Hologram.Entity.ServerOnly,
-                 Hologram.Query,
-                 Hologram.WriteBatchTooLargeError,
-                 Hologram.WriteError,
-                 Time
-               ]
-             },
-             dev_tools: %{
-               class: "DevTools",
-               file: "dev_tools.mjs",
-               handle: "devTools",
-               owner: "Hologram",
-               ported_modules: [],
-               struct_modules: []
-             },
-             scheduler: %{
-               class: "Scheduler",
-               file: "erts/scheduler.mjs",
-               handle: "scheduler",
-               owner: "ERTS",
-               ported_modules: [],
-               struct_modules: []
-             }
-           ]
+    subsystems = optional_runtime_subsystems()
+
+    assert Keyword.keys(subsystems) == [:data_layer, :dev_tools, :scheduler, :worker_pool]
+
+    assert subsystems[:data_layer] == %{
+             class: "DataLayer",
+             file: "data_layer.mjs",
+             handle: "dataLayer",
+             owner: "Hologram",
+             ported_modules: [
+               Hologram.Auth,
+               Hologram.DB,
+               Hologram.Entity,
+               Hologram.Job,
+               Hologram.Query.Stage
+             ],
+             struct_modules: [
+               Date,
+               DateTime,
+               Hologram.AccessDeniedError,
+               Hologram.Entity.Metadata,
+               Hologram.Entity.NotIncluded,
+               Hologram.Entity.ServerOnly,
+               Hologram.Query,
+               Hologram.WriteBatchTooLargeError,
+               Hologram.WriteError,
+               Time
+             ]
+           }
+
+    assert subsystems[:dev_tools] == %{
+             class: "DevTools",
+             file: "dev_tools.mjs",
+             handle: "devTools",
+             owner: "Hologram",
+             ported_modules: [],
+             struct_modules: []
+           }
+
+    assert subsystems[:scheduler] == %{
+             class: "Scheduler",
+             file: "erts/scheduler.mjs",
+             handle: "scheduler",
+             owner: "ERTS",
+             ported_modules: [],
+             struct_modules: []
+           }
+
+    assert subsystems[:worker_pool] == %{
+             class: "WorkerPool",
+             file: "erts/worker_pool.mjs",
+             handle: "workerPool",
+             owner: "ERTS",
+             ported_modules: [],
+             struct_modules: []
+           }
   end
 
   describe "pages_checking_permissions/2" do
@@ -10335,6 +10348,46 @@ defmodule Hologram.CompilerTest do
              )
     end
 
+    test "imports the worker pool, hands it to the runtime and starts the script in a worker too when the build ships it" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), @mfa_sets, [],
+          erlang_info_plt: PLT.start(),
+          js_dir: @js_dir,
+          subsystems: [:data_layer, :scheduler, :worker_pool]
+        )
+        |> normalize_newlines()
+
+      assert String.contains?(
+               js,
+               ~s'\nimport WorkerPool from "#{@js_dir}/erts/worker_pool.mjs";\n'
+             )
+
+      assert String.contains?(
+               js,
+               "\n\nglobalThis.Hologram ??= {};\n\nglobalThis.Hologram.config = "
+             )
+
+      expected_end =
+        normalize_newlines("""
+
+
+        Hologram.dataLayer = DataLayer;
+        ERTS.scheduler = Scheduler;
+        ERTS.workerPool = WorkerPool;
+
+        if (globalThis.document === undefined) {
+          WorkerPool.runtime.run(Hologram.dataLayer);
+        } else {
+          Hologram.run();
+
+          console.debug("Hologram: runtime script executed in", PerformanceTimer.diff(startTime));
+        }\
+        """)
+
+      assert String.ends_with?(js, expected_end)
+    end
+
     test "imports no optional subsystem the build does not ship" do
       js =
         []
@@ -10368,6 +10421,8 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(js, "Hologram.dataLayer")
       refute String.contains?(js, "Hologram.devTools")
       refute String.contains?(js, "Scheduler")
+      refute String.contains?(js, "WorkerPool")
+      refute String.contains?(js, "globalThis.Hologram ??=")
     end
 
     test "raises without the Erlang infos", %{ir_plt: ir_plt} do
