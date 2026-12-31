@@ -308,7 +308,8 @@ jobs:
       # --partitions deals out whole files, and because it needs no upkeep: a new test lands in a
       # share by itself, and the shares stay about even, which tags on describes can't give, since
       # one describe holds about half of the tests. Each process pays for its own setup_all
-      # compile.
+      # compile. In the one CI run measured, a job took 8 to 14 minutes: 8 to 12 on Ubuntu and 9
+      # to 14 on Windows.
       #
       # A job's time follows the number of full builds its tests make, not the number of tests.
       # When the jobs grow much slower than the other jobs of a run, first look for tests that make
