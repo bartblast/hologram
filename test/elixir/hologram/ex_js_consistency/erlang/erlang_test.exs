@@ -23743,7 +23743,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         {:time_offset, :finalize, :volatile}
       ]
 
-      assert set_flags_on_peer(cases) == Enum.map(cases, &elem(&1, 2))
+      # A BEAM that can bind schedulers takes a scheduler_bind_type only when it has a CPU topology,
+      # which some Linux machines hide. The old topology isn't checked, since it depends on the machine.
+      topology = [{:cpu, -1, 0, -1, 0, 0, 0}]
+
+      assert [_detected | old_values] =
+               set_flags_on_peer([{:internal_cpu_topology, topology} | cases])
+
+      assert old_values == Enum.map(cases, &elem(&1, 2))
     end
 
     test "returns that an unknown erts_alloc setting isn't supported" do
