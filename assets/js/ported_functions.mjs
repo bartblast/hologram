@@ -58,6 +58,13 @@ export default class PortedFunctions {
 
     Interpreter.defineManuallyPortedFunction(
       "Hologram.JS",
+      "call_function/3",
+      "public",
+      ManuallyPortedElixirHologramJS["call_function/3"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "Hologram.JS",
       "delete/3",
       "public",
       ManuallyPortedElixirHologramJS["delete/3"],

@@ -26,6 +26,36 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
     terminate: 3
   ]
 
+  describe "callback_module_functions/0" do
+    test "lists functions that exist, each with the index of one of its arguments" do
+      for {{module, function, arity} = mfa, {index, _kind}} <- callback_module_functions() do
+        Code.ensure_loaded!(module)
+        assert {mfa, function_exported?(module, function, arity)} == {mfa, true}
+        assert index in 0..(arity - 1)
+      end
+    end
+
+    # One with a new arity has to join the table.
+    test "lists every arity of a function that takes a module" do
+      functions =
+        callback_module_functions()
+        |> Map.keys()
+        |> Enum.group_by(fn {module, name, _arity} -> {module, name} end, &elem(&1, 2))
+
+      # These take options and no module.
+      no_module = [{Supervisor, :start_link, 1}, {DynamicSupervisor, :start_link, 1}]
+
+      for {{module, name}, arities} <- functions do
+        exported =
+          for {^name, arity} <- module.module_info(:exports),
+              {module, name, arity} not in no_module,
+              do: arity
+
+        assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
+      end
+    end
+  end
+
   describe "callbacks/2" do
     test "GenServer and :gen_server" do
       expected = [
@@ -87,6 +117,42 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
              ]
     end
 
+    test ":gen_fsm" do
+      exports = [
+        code_change: 4,
+        format_status: 2,
+        handle_event: 3,
+        handle_info: 3,
+        handle_sync_event: 4,
+        init: 1,
+        start_link: 0,
+        terminate: 3
+      ]
+
+      assert callbacks([:gen_fsm], exports) == exports -- [code_change: 4, start_link: 0]
+    end
+
+    test ":sys" do
+      exports = [
+        format_status: 1,
+        format_status: 2,
+        init: 1,
+        system_code_change: 4,
+        system_continue: 3,
+        system_get_state: 1,
+        system_replace_state: 2,
+        system_terminate: 4
+      ]
+
+      assert callbacks([:sys], exports) == [
+               format_status: 2,
+               system_continue: 3,
+               system_get_state: 1,
+               system_replace_state: 2,
+               system_terminate: 4
+             ]
+    end
+
     test "every exported function of arity 3 is a state function of a :gen_statem module" do
       exports = [open: 3, closed: 3, closed: 2, init: 1]
 
@@ -94,8 +160,17 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([GenServer], exports) == [init: 1]
     end
 
+    test "every exported function of arity 2 or 3 is a state function of a :gen_fsm module" do
+      exports = [closed: 1, closed: 2, closed: 3, closed: 4, init: 1, open: 2]
+
+      assert callbacks([:gen_fsm], exports) == [closed: 2, closed: 3, init: 1, open: 2]
+    end
+
     test "macro is not a state function" do
       assert callbacks([:gen_statem], init: 1, "MACRO-my_macro": 3) == [init: 1]
+
+      assert callbacks([:gen_fsm], init: 1, "MACRO-my_macro": 2, "MACRO-my_macro": 3) ==
+               [init: 1]
     end
 
     test "server handler of a page or a component is not a state function" do
@@ -104,6 +179,9 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([Hologram.Page, :gen_statem], exports) == [init: 1, open: 3]
       assert callbacks([:gen_statem, Hologram.Component], exports) == [init: 1, open: 3]
       assert callbacks([:gen_statem], exports) == exports
+
+      assert callbacks([Hologram.Page, :gen_fsm], exports) == [init: 1, open: 3]
+      assert callbacks([:gen_fsm], exports) == exports
     end
 
     test "callback that isn't exported is left out" do
@@ -203,7 +281,65 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
                [init: 1]
     end
 
-    test "same callbacks whatever OTP behaviour is declared" do
+    test "callbacks of :gen_fsm, when handle_sync_event/4 is exported" do
+      exports = [
+        closed: 2,
+        code_change: 4,
+        format_status: 2,
+        handle_event: 3,
+        handle_info: 3,
+        handle_sync_event: 4,
+        init: 1,
+        open: 3,
+        start_link: 1,
+        terminate: 3
+      ]
+
+      assert server_callbacks([], exports) == exports -- [code_change: 4, start_link: 1]
+    end
+
+    # The shape of oc_fsm, a module of OTP's gen_fsm_SUITE.
+    test "callbacks of :gen_fsm, when only the behaviour is declared" do
+      exports = [handle_event: 3, handle_info: 3, idle: 2, init: 1, start: 0, terminate: 3]
+
+      assert server_callbacks([:gen_fsm], exports) == exports -- [start: 0]
+    end
+
+    test "no callbacks of :gen_fsm, when it's not declared and handle_sync_event/4 isn't exported" do
+      assert server_callbacks([],
+               handle_event: 3,
+               handle_sync_event: 3,
+               idle: 2,
+               init: 1,
+               terminate: 3
+             ) == [init: 1]
+    end
+
+    test "callbacks of a special process, when system_continue/3 is exported" do
+      exports = [
+        format_status: 2,
+        start_link: 1,
+        system_code_change: 4,
+        system_continue: 3,
+        system_get_state: 1,
+        system_replace_state: 2,
+        system_terminate: 4
+      ]
+
+      assert server_callbacks([], exports) == exports -- [start_link: 1, system_code_change: 4]
+    end
+
+    test "no callbacks of a special process, when system_continue/3 isn't exported" do
+      assert server_callbacks([],
+               init: 1,
+               system_continue: 2,
+               system_get_state: 1,
+               system_replace_state: 2,
+               system_terminate: 4
+             ) == [init: 1]
+    end
+
+    test "same callbacks whatever OTP behaviour other than :gen_fsm is declared" do
       exports = [handle_event: 2, init: 1, open: 3, terminate: 2]
       expected = [handle_event: 2, init: 1, terminate: 2]
 
@@ -233,36 +369,6 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
 
   test "server_handlers/0" do
     assert server_handlers() == [command: 3, init: 3]
-  end
-
-  describe "start_functions/0" do
-    test "lists functions that exist, each with the index of one of its arguments" do
-      for {{module, function, arity} = mfa, {index, _kind}} <- start_functions() do
-        Code.ensure_loaded!(module)
-        assert {mfa, function_exported?(module, function, arity)} == {mfa, true}
-        assert index in 0..(arity - 1)
-      end
-    end
-
-    # A start function with a new arity has to join the table.
-    test "lists every arity of a function that takes a module" do
-      functions =
-        start_functions()
-        |> Map.keys()
-        |> Enum.group_by(fn {module, name, _arity} -> {module, name} end, &elem(&1, 2))
-
-      # These take options and no module.
-      no_module = [{Supervisor, :start_link, 1}, {DynamicSupervisor, :start_link, 1}]
-
-      for {{module, name}, arities} <- functions do
-        exported =
-          for {^name, arity} <- module.module_info(:exports),
-              {module, name, arity} not in no_module,
-              do: arity
-
-        assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
-      end
-    end
   end
 
   test "switch_tuples/0" do

@@ -6,6 +6,7 @@ import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
+import JsError from "../errors/js_error.mjs";
 import JsInterop from "../js_interop.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
@@ -14,6 +15,7 @@ import ProcessExit from "../errors/process_exit.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
+import WaitingCall from "./waiting_call.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
 // call sites, and the loop in run() calls one block after another, so a process's calls live on its
@@ -44,9 +46,10 @@ import Utils from "../utils.mjs";
 //    call it pushes the same first. The frame layout is the compiled code's choice: the runtime only
 //    places the bottom entry, the exit block, the one callEntry() puts below a call from JS, and the
 //    frame markers (see 8), which compiled code pops like any continuation. Blocks are the only JS
-//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. A
-//    saved value may be a JS number too, like a handler's label. It's never taken for a
-//    continuation's label, because a block pops its own saved values before it returns stack.pop().
+//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. That's
+//    why a port that waits (see 11) has its WaitingCall there, not the functions in it. A saved
+//    value may be a JS number too, like a handler's label. It's never taken for a continuation's
+//    label, because a block pops its own saved values before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -92,18 +95,23 @@ import Utils from "../utils.mjs";
 // 11. String.replace/3, elixir_erl_pass:no_parens_remote/2 and file:format_error/1 are ported by hand
 //    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
 //    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
-//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. They are used like the ones
-//    in 10, but on the BEAM the four aren't implemented in C, so a tail call of one drops the
-//    caller's frame first, as in 8.
+//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3, IO.warn/1,2
+//    and IO.warn_once/3 can wait for an output device of the app's own and for the app's String.Chars
+//    code, which makes the text of a label or a message, and the last one for its message function
+//    too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2 and warnOnce, run
+//    the port itself, with one more argument that tells it whether it can wait. The port then returns
+//    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
+//    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
+//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
-// So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
+// So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
 // already paused or ended its process. A block that returns null or undefined without pausing or
 // ending its process is a runtime bug, which fails the process too.
 //
 // closeProcess() is the only place a process ends. It keeps why the process ended, as the exit reason
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
-// a throw or a JS error logs a crash report (see logCrash()). One that returned, failed with an exit
+// a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed with an exit
 // or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
 // the error.
 //
@@ -170,9 +178,9 @@ import Utils from "../utils.mjs";
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
-// frees the registered names and drops the aliases and the ETS tables. The counter also starts over
-// in each page load, but each has its own creation (see NodeTable.clientCreation), so the PIDs of
-// another page load or tab match no process here.
+// frees the registered and the global names and drops the aliases and the ETS tables. The counter also
+// starts over in each page load, but each has its own creation (see NodeTable.clientCreation), so the
+// PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -221,11 +229,16 @@ import Utils from "../utils.mjs";
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
-// looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
-// the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
-// messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
-// that resets the cursor too), so the next receive starts at the first message.
-// takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
+// looks only at the new messages, a priority one included, although that one goes in before the
+// ordinary ones (see erts/mailbox.mjs). Every receive ends with removeMessage() or resetReceive() (or
+// an error that resets the cursor too), so the next receive starts at the first message. Only an error
+// raised by the fun of prim_eval:'receive'/2 leaves the cursor where it was.
+// takeMessage() is a whole receive with timeout 0 in one call, for demonitor's flush option.
+//
+// A receive that matches a reference the process has just made doesn't look at the messages older than
+// the reference. reserveMarker() marks the end of the mailbox before the reference is made,
+// bindMarker() ties the marker to the reference, useMarker() moves the cursor to the marker before the
+// receive starts, and clearMarker() drops the marker after it.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
 // of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
@@ -238,13 +251,36 @@ import Utils from "../utils.mjs";
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires.
 //
+// suspend() keeps another process from running until unsuspend() has taken the suspend away. A
+// process can suspend another one more than once, and several processes can suspend the same one: it
+// goes on when all of their suspends are gone. The end of a process takes the suspends it made away.
+// Only the queue and the timers know about suspends. A suspended process keeps its status, and what
+// wakes a waiting one, like a message, makes it runnable as always, but it isn't queued until its last
+// suspend is gone, and the loop skips one that was queued already. Messages wait in its mailbox, and an
+// exit signal ends it at once, or becomes a message when it traps exits. The process that is switched
+// in is never suspended, since only another process can suspend it and none runs meanwhile.
+//
+// While a process is suspended, the timeout of its receive and the message timers to it are paused.
+// They go on with the time they had left when its last suspend is gone, and a message timer set
+// meanwhile starts then, with its full time. A message timer to a name goes on, also when a suspended
+// process has the name. This is what OTP 29 does. OTP 28 pauses only the receive timeouts. But on
+// OTP 29 a paused message timer can't be found by its reference, so a cancel says it's gone and its
+// message still comes. Here readTimer() gives the time it has left, which stands still, and
+// cancelTimer() cancels it.
+//
+// The root process and the standard output devices can be suspended like any other process, but it
+// stops only the message timers to them, since the loop doesn't run their code. The root's code still
+// runs, and a device still answers a message sent to it at once. The root never ends, so its suspends
+// last until its code takes them away or reset() runs.
+//
 // A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
 // go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
-// error is thrown where the process waits, with the stacktrace it has already. Both happen once the
-// process runs again, so its continuations can catch the error, and one that boxing the value raises.
-// An error that isn't a boxed one fails the process, like any JS error. A message doesn't end the wait
-// and stays in the mailbox. A promise that settles once the wait is over, because the process has ended
-// or reset() dropped it, does nothing.
+// error is thrown where the process waits. Both happen once the process runs again, so its
+// continuations can catch the error, and one that boxing the value raises. A JS error becomes a
+// Hologram.JSError with the stacktrace of the wait. A boxed error keeps the stacktrace it has already,
+// and an error of the runtime fails the process. A message doesn't end the wait and stays in the
+// mailbox. A promise that settles once the wait is over, because the process has ended or reset()
+// dropped it, does nothing.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
@@ -295,6 +331,28 @@ const FORMAT_FILE_ERROR_FRAME = {
   site: 0,
 };
 
+// The call stack frame of Scheduler.inspect1, inspect2 and inspect3 while they wait. On the BEAM
+// IO.inspect/1,2 tail call IO.inspect/3, so it's the one of all three.
+const INSPECT_FRAME = {
+  module: "IO",
+  moduleIsAtom: false,
+  function: "inspect",
+  arityOrArgs: 3,
+  file: null,
+  line: null,
+  errorInfo: null,
+  hidden: false,
+  site: 0,
+};
+
+// The call stack frame of Scheduler.warn1 and warn2 while they wait. On the BEAM IO.warn/1 tail calls
+// IO.warn/2, so it's the one of both.
+const WARN_FRAME = {...INSPECT_FRAME, function: "warn", arityOrArgs: 2};
+
+// The call stack frame of Scheduler.warnOnce while its message function runs. Then it tail calls
+// IO.warn/2, as on the BEAM, which has the frame above.
+const WARN_ONCE_FRAME = {...INSPECT_FRAME, function: "warn_once"};
+
 // The call stack frame of Scheduler.noParensRemote.
 const NO_PARENS_REMOTE_FRAME = {
   module: "elixir_erl_pass",
@@ -336,9 +394,9 @@ let rootProcess = null;
 // before the first.
 const onDemandProcesses = new Map();
 
-// The active message timers by the map key of their reference. An entry is {timer, process, key}:
-// the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
-// in this map.
+// The active message timers, paused ones included, by the map key of their reference. An entry is
+// {timer, process, key}: the timer (erts/timer.mjs), the destination process, which is null for a
+// name, and the entry's key in this map.
 const messageTimers = new Map();
 
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
@@ -371,19 +429,7 @@ function deliver(process, message, isPriority = false) {
     return;
   }
 
-  if (isPriority) {
-    const offset = process.priorityCount;
-    process.mailbox.splice(process.mailboxHead + offset, 0, message);
-    ++process.priorityCount;
-
-    // A receive that is past the message's place has to look at it too. Match and guard code can't
-    // send, so a compiled receive is never in the middle of looking at a message here. The one of
-    // prim_eval:'receive'/2 can be, since it calls a fun to match. It then skips the priority message,
-    // or removes it in place of the one that matched, and the BEAM does the same.
-    process.receiveIndex = Math.min(process.receiveIndex, offset);
-  } else {
-    process.mailbox.push(message);
-  }
+  process.mailbox.add(message, isPriority);
 
   if (process.waitingForMessage) {
     Scheduler.resume(process);
@@ -441,6 +487,23 @@ function crashStacktrace(error) {
     : Type.list();
 }
 
+// Takes a process out of the ones that suspend the target. When it was the last one, the target goes
+// on.
+function dropSuspender(target, process) {
+  target.suspendedBy.delete(process);
+
+  if (target.suspendedBy.size > 0) {
+    return;
+  }
+
+  target.suspendedBy = null;
+  resumeTimers(target);
+
+  if (target.status === "runnable") {
+    enqueue(target);
+  }
+}
+
 // Drops every timer of a process, for when it ends: the one of its current receive and the message
 // timers set to send to it.
 function dropTimers(process) {
@@ -482,6 +545,7 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+  ERTS.globalNames.releaseOwnedBy(process.pid);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -535,6 +599,22 @@ function closeProcess(process, status, reason, signals) {
     }
 
     process.monitoredBy = null;
+  }
+
+  if (process.suspending !== null) {
+    for (const target of process.suspending.keys()) {
+      dropSuspender(target, process);
+    }
+
+    process.suspending = null;
+  }
+
+  if (process.suspendedBy !== null) {
+    for (const suspender of process.suspendedBy) {
+      suspender.suspending.delete(process);
+    }
+
+    process.suspendedBy = null;
   }
 
   process.onEnd?.();
@@ -640,7 +720,14 @@ function endLoop() {
   }
 }
 
+// Puts a runnable process in the queue. Does nothing for one that is there already, and for a
+// suspended one, which dropSuspender() queues later.
 function enqueue(process) {
+  if (process.isQueued || process.suspendedBy !== null) {
+    return;
+  }
+
+  process.isQueued = true;
   queue.push(process);
 
   if (!running) {
@@ -732,8 +819,8 @@ function exitBlock() {
 }
 
 // Marks the process failed with the thrown value, or exited when an exit signal ended it. The loop
-// then ends it. A ProcessExit whose reason can't be read, like one behind a proxy that throws, fails
-// the process too. Never throws, since that would stop the loop before the process is ended.
+// then ends it. A ProcessExit whose reason can't be read fails the process too. Never throws, since
+// that would stop the loop before the process is ended.
 function failProcess(process, error) {
   if (ProcessExit.is(error)) {
     try {
@@ -769,10 +856,9 @@ function boxedErrorReason(error) {
 
 // The exit reason of a process that failed with the thrown value. The BEAM has no case for a thrown
 // value that isn't a boxed error, so that one gives {{js_error, Message}, []}. So does a boxed error
-// that can't be read, like one behind a proxy that throws. Never throws, since that would stop the
-// loop before the process is ended.
+// that can't be read. Never throws, since that would stop the loop before the process is ended.
 function failureReason(error) {
-  if (isBoxedError(error)) {
+  if (HologramBoxedError.is(error)) {
     try {
       return boxedErrorReason(error);
     } catch {
@@ -792,6 +878,16 @@ function failureReason(error) {
 function finishPlainCall(result) {
   state.x[0] = result;
   return state.stack.pop();
+}
+
+// Takes away the running function's call stack frame when its tail call enters the given block, null
+// when the called function can't pause. Returns the block.
+function enterLast(entry) {
+  if (entry !== null) {
+    Scheduler.dropFrame();
+  }
+
+  return entry;
 }
 
 // The block tracedEntry() puts below everything a function pushes: pops the function's call stack
@@ -864,20 +960,6 @@ function isAtomNamed(term, name) {
   return Type.isAtom(term) && Type.atomToString(term) === name;
 }
 
-function isBoxedError(error) {
-  return isInstanceOf(error, HologramBoxedError);
-}
-
-// Whether a thrown value is of the class. JS code can throw anything, and checking the class of some
-// values throws, like for a revoked proxy.
-function isInstanceOf(error, errorClass) {
-  try {
-    return error instanceof errorClass;
-  } catch {
-    return false;
-  }
-}
-
 // The rest of Scheduler.formatFileError, for a reason with a line: calls the format_error/1 of the
 // reason's module, and joins the line and the text it returns.
 function callFormatError(stack) {
@@ -896,6 +978,43 @@ function callNoParensRemote(stack) {
   stack.push(tagNoParensResult);
 
   return Scheduler.apply(module, name, Type.list());
+}
+
+// Makes the call a port waits for, and goes on in finishWaitingCall() with its result. A tail call
+// takes the port's place instead, so nothing of the port is left on the stack.
+function enterWaitingCall(stack, waitingCall) {
+  if (waitingCall.finish === null) {
+    Scheduler.dropFrame();
+  } else {
+    stack.push(waitingCall, finishWaitingCall);
+  }
+
+  return waitingCall.enter(Scheduler);
+}
+
+// The continuation of enterWaitingCall(): ends the port's block, or makes the next call it waits for.
+function finishWaitingCall(stack) {
+  const result = stack.pop().finish(state.x[0]);
+
+  return result instanceof WaitingCall
+    ? enterWaitingCall(stack, result)
+    : finishPlainCall(result);
+}
+
+// Makes the entry block of the port of the IO module with the "name/arity", which may return a
+// WaitingCall when it's given true after its own args (see 11 in the header). In code that can't pause
+// it's given false, so it makes a plain call instead. The port runs with a frame of its own, like in
+// any plain call, and the given one is on the call stack while the call it waits for runs.
+function waitingPortEntry(key, arity, frame) {
+  return (stack) => {
+    const result = Elixir_IO[key](...state.x.slice(0, arity), canPause());
+
+    return result instanceof WaitingCall
+      ? Scheduler.tracedEntry(frame, () => enterWaitingCall(stack, result))(
+          stack,
+        )
+      : finishPlainCall(result);
+  };
 }
 
 // The continuation of callNoParensRemote().
@@ -932,21 +1051,28 @@ function loadEntry(fun, args, env = []) {
 }
 
 // Logs the crash report of a process that failed with the thrown value. An exit isn't a crash, so it
-// logs nothing. The report of a value that isn't a boxed error has the value itself as well, so its
-// JS stack isn't lost. Never throws, also when console.error does, since that would stop the loop
-// with processes still queued.
+// logs nothing. The report of a value that isn't a boxed error has the value itself as well, and the
+// one of a Hologram.JSError has the JS error it was made from, so the JS stack isn't lost. Never
+// throws, also when console.error does, since that would stop the loop with processes still queued.
 function logCrash(process, error) {
   const title = `Process ${inspectPid(process.pid)} raised an exception`;
 
   try {
-    if (!isBoxedError(error)) {
+    if (!HologramBoxedError.is(error)) {
       const {name, message} = Utils.jsErrorParts(error);
 
       // With more than one argument the first one is a format string, and the message can have a %
       // in it.
       console.error("%s", `${title}\n** (${name}) ${message}`, error);
     } else if (Type.atomToString(error.kind) !== "exit") {
-      console.error(`${title}\n${formatCrash(error)}`);
+      const report = `${title}\n${formatCrash(error)}`;
+      const original = error.originalError;
+
+      if (original === null) {
+        console.error(report);
+      } else {
+        console.error("%s", report, original);
+      }
     }
   } catch {
     // There is nowhere left to report it.
@@ -976,6 +1102,30 @@ function logIgnoredExit(from, reason) {
 // it has none (see 10 and 11 in the header).
 function schedulerEntry(moduleText, key) {
   switch (moduleText) {
+    case "Elixir.IO":
+      switch (key) {
+        case "inspect/1":
+          return Scheduler.inspect1;
+
+        case "inspect/2":
+          return Scheduler.inspect2;
+
+        case "inspect/3":
+          return Scheduler.inspect3;
+
+        case "warn/1":
+          return Scheduler.warn1;
+
+        case "warn/2":
+          return Scheduler.warn2;
+
+        case "warn_once/3":
+          return Scheduler.warnOnce;
+
+        default:
+          return null;
+      }
+
     case "Elixir.String":
       return key === "replace/3" ? Scheduler.replaceString : null;
 
@@ -1051,6 +1201,20 @@ function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
 }
 
+// Pauses the timers of a process, for its first suspend: the one of its current receive and the
+// message timers set to send to it.
+function pauseTimers(process) {
+  const now = performance.now();
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.pause(now);
+    }
+  }
+
+  process.receiveTimer?.pause(now);
+}
+
 // The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
 // exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
 // catches it.
@@ -1072,39 +1236,11 @@ function raiseCantPause(action) {
   Interpreter.raiseCantWaitHereError(action);
 }
 
-// Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
-// taken out of the array once they are more than half of it.
-function removeFirstMessage(process) {
-  const mailbox = process.mailbox;
-  mailbox[process.mailboxHead] = undefined;
-  ++process.mailboxHead;
-
-  // The priority messages are the first ones.
-  if (process.priorityCount > 0) {
-    --process.priorityCount;
-  }
-
-  if (process.mailboxHead === mailbox.length) {
-    mailbox.length = 0;
-    process.mailboxHead = 0;
-  } else if (process.mailboxHead * 2 > mailbox.length) {
-    mailbox.splice(0, process.mailboxHead);
-    process.mailboxHead = 0;
-  }
-}
-
-// Drops the live message at the offset from the first one of the process's mailbox.
-function removeMessageAt(process, offset) {
-  if (offset === 0) {
-    removeFirstMessage(process);
-    return;
-  }
-
-  process.mailbox.splice(process.mailboxHead + offset, 1);
-
-  if (offset < process.priorityCount) {
-    --process.priorityCount;
-  }
+// Calls a function that runs the app's JS in a block, and returns its result. Elixir code can catch
+// what that JS throws. The deferring flag is off meanwhile, as that JS can call back into Elixir code,
+// where an error can get out to the browser without passing through the block.
+function runAppJs(fn) {
+  return HologramBoxedError.withoutDeferring(() => JsError.run(fn));
 }
 
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
@@ -1234,6 +1370,20 @@ function runProcess(process) {
   }
 }
 
+// Lets the timers paused by pauseTimers(), and the ones set since, go on. When a message timer and the
+// receive have the same time left, the message comes first, so the receive can still take it.
+function resumeTimers(process) {
+  const now = performance.now();
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.resume(now);
+    }
+  }
+
+  process.receiveTimer?.resume(now);
+}
+
 // Schedules a run() on a microtask, unless there is one already.
 function scheduleDrain() {
   if (!drainScheduled) {
@@ -1303,13 +1453,11 @@ function startOnDemand(nameText) {
     return null;
   }
 
-  const lastProcess = onDemandProcesses.get(nameText);
-
-  if (lastProcess !== undefined && lastProcess.exitReason === null) {
+  if (onDemandProcesses.get(nameText)?.exitReason === null) {
     return null;
   }
 
-  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+  const module = Interpreter.moduleProxy("hologram_kernel");
 
   if (module === undefined || !Object.hasOwn(module, startKey)) {
     return null;
@@ -1327,6 +1475,7 @@ function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
   ++queueHead;
+  process.isQueued = false;
 
   if (queueHead === queue.length) {
     queue.length = 0;
@@ -1344,7 +1493,7 @@ function takeFromQueue() {
 // its label and the error. When there is none, or the error can't be caught, pops the stack down to
 // base and returns null.
 function unwind(process, error, base) {
-  const canCatch = process.status === "running" && isBoxedError(error);
+  const canCatch = process.status === "running" && HologramBoxedError.is(error);
 
   const stack = process.stack;
   let above;
@@ -1370,7 +1519,23 @@ function unwind(process, error, base) {
 }
 
 export default class Scheduler {
+  // The entry blocks of IO.inspect/1,2,3, which can wait for an output device of the app's own, and
+  // for the String.Chars code of a label.
+  static inspect1 = waitingPortEntry("inspect/1", 1, INSPECT_FRAME);
+  static inspect2 = waitingPortEntry("inspect/2", 2, INSPECT_FRAME);
+  static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
+
+  // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
+  static processTable = processTable;
+
   static state = state;
+
+  // The entry blocks of IO.warn/1,2 and IO.warn_once/3, which can wait for an output device of the
+  // app's own, and for the String.Chars code of the message. The last one can wait for its message
+  // function too.
+  static warn1 = waitingPortEntry("warn/1", 1, WARN_FRAME);
+  static warn2 = waitingPortEntry("warn/2", 2, WARN_FRAME);
+  static warnOnce = waitingPortEntry("warn_once/3", 3, WARN_ONCE_FRAME);
 
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
@@ -1436,32 +1601,25 @@ export default class Scheduler {
 
   // For blocks: the applyFun() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyFunLast(fun, argsList) {
-    const entry = Scheduler.applyFunEntry(fun, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Erlang["apply/2"](fun, argsList));
+    return (
+      enterLast(Scheduler.applyFunEntry(fun, argsList)) ??
+      finishPlainCall(Erlang["apply/2"](fun, argsList))
+    );
   }
 
   // For blocks: the apply() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyLast(module, name, argsList) {
-    const entry = Scheduler.applyEntry(module, name, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Interpreter.applySync(module, name, argsList));
+    return (
+      enterLast(Scheduler.applyEntry(module, name, argsList)) ??
+      finishPlainCall(Interpreter.applySync(module, name, argsList))
+    );
   }
 
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
-  // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the error is
-  // thrown to the continuations on the stack. The block returns what this returns. Raises in the root
-  // process and in a call from JS, which can't wait.
+  // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the reason is
+  // thrown to the continuations on the stack, as the error JsError.wrap() gives for it. So is what the
+  // app's JS throws in the promise's own then() or while the value is boxed. The block returns what
+  // this returns. Raises in the root process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
     if (!canPause()) {
       raiseCantPause("wait for a promise");
@@ -1472,7 +1630,16 @@ export default class Scheduler {
     // Tells this wait from a later one of the same process.
     const token = {};
 
+    // What the first call of wake() was given when it came before the process waits.
+    let early = null;
+    let isWaiting = false;
+
     const wake = (takeValue) => {
+      if (!isWaiting) {
+        early ??= takeValue;
+        return;
+      }
+
       if (process.awaiting !== token) {
         return;
       }
@@ -1487,18 +1654,35 @@ export default class Scheduler {
       Scheduler.resume(process);
     };
 
-    // Before the process is marked, so something that isn't a promise throws while it still runs.
-    promise.then(
-      (value) => wake(() => JsInterop.box(value)),
-      (error) =>
-        wake(() => {
-          throw error;
-        }),
-    );
+    // Before the process is marked, so a then() that throws does it while the process still runs.
+    try {
+      runAppJs(() =>
+        promise.then(
+          (value) => wake(() => runAppJs(() => JsInterop.box(value))),
+          (error) =>
+            wake(() => {
+              throw JsError.wrap(error);
+            }),
+        ),
+      );
+    } catch (error) {
+      // As with await in JS, what then() throws after it called back changes nothing. An exit signal
+      // and an error of the runtime still go on.
+      if (early === null || !HologramBoxedError.is(error)) {
+        throw error;
+      }
+    }
 
+    const paused = Scheduler.pause(next);
     process.awaiting = token;
+    isWaiting = true;
 
-    return Scheduler.pause(next);
+    // A promise's own then() can call back before it returns.
+    if (early !== null) {
+      wake(early);
+    }
+
+    return paused;
   }
 
   // The entry block of Task.await/1: makes the process wait for the promise of the task, and returns its
@@ -1528,6 +1712,11 @@ export default class Scheduler {
     }
 
     return Scheduler.awaitPromise(promise, stack.pop());
+  }
+
+  // For receive: binds a marker that reserveMarker() gave to the reference (recv_marker_bind).
+  static bindMarker(marker, ref) {
+    Scheduler.current().mailbox.bindMarker(marker, ref);
   }
 
   // For JS code: calls the function with the given entry block with the args (a JS array of terms, for
@@ -1625,10 +1814,9 @@ export default class Scheduler {
       Interpreter.raiseFunCallError(fun, args);
     }
 
-    const entry = callableFunEntry(fun, args);
+    const entry = enterLast(callableFunEntry(fun, args));
 
     if (entry !== null) {
-      Scheduler.dropFrame();
       return entry;
     }
 
@@ -1651,6 +1839,12 @@ export default class Scheduler {
     dropMessageTimer(entry);
 
     return timeLeft;
+  }
+
+  // For receive: drops the current process's marker of the reference, if it has one
+  // (recv_marker_clear).
+  static clearMarker(ref) {
+    Scheduler.current().mailbox.clearMarker(ref);
   }
 
   // The running process, or the root process outside the loop.
@@ -1758,8 +1952,9 @@ export default class Scheduler {
 
     const next = () => Scheduler.apply(module, name, argsList);
 
-    // Every receive ends with the cursor at the first message, so this finds any message there is.
-    return Scheduler.peekMessage() === undefined
+    // Any message counts, also one before the receive cursor, which can be past the first message (see
+    // the header).
+    return Scheduler.current().mailbox.length === 0
       ? Scheduler.waitForMessage(next)
       : next();
   }
@@ -1779,6 +1974,11 @@ export default class Scheduler {
   // the root process and for a process made by start().
   static isSpawnedProcessRunning() {
     return state.process !== null && state.process.onEnd === null;
+  }
+
+  // Whether the process suspends the target.
+  static isSuspending(process, target) {
+    return process.suspending !== null && process.suspending.has(target);
   }
 
   // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
@@ -1913,7 +2113,7 @@ export default class Scheduler {
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
   static nextMessage() {
-    ++Scheduler.current().receiveIndex;
+    Scheduler.current().mailbox.next();
   }
 
   // The entry block of elixir_erl_pass:no_parens_remote/2, which is what the dot operator without
@@ -1942,8 +2142,7 @@ export default class Scheduler {
   // For receive: the message at the current process's receive cursor, or undefined when the cursor
   // is past the last message (loop_rec).
   static peekMessage() {
-    const process = Scheduler.current();
-    return process.mailbox[process.mailboxHead + process.receiveIndex];
+    return Scheduler.current().mailbox.peek();
   }
 
   // Made public to make tests easier
@@ -1960,7 +2159,8 @@ export default class Scheduler {
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the
-  // reference has no active timer. 0 when its time has passed and its message isn't sent yet.
+  // reference has no active timer. 0 when its time has passed and its message isn't sent yet. The time
+  // of a paused timer stands still.
   static readTimer(ref) {
     const entry = messageTimers.get(Type.encodeMapKey(ref));
     return entry === undefined ? null : entry.timer.timeLeft();
@@ -1986,14 +2186,12 @@ export default class Scheduler {
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
-  // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
-  // Ends the receive, so its timeout is dropped.
+  // moves the cursor back to the first message (remove_message). Takes nothing out when the cursor is
+  // past the last message. Ends the receive, so its timeout is dropped.
   static removeMessage() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-
-    removeMessageAt(process, process.receiveIndex);
-    process.receiveIndex = 0;
+    process.mailbox.remove();
   }
 
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
@@ -2022,10 +2220,21 @@ export default class Scheduler {
     );
   }
 
+  // For receive: marks the end of the current process's mailbox, before a reference is made. Returns the
+  // marker, or null when the mailbox is empty (recv_marker_reserve).
+  static reserveMarker() {
+    return Scheduler.current().mailbox.reserveMarker();
+  }
+
   static reset() {
     for (const process of processTable.values()) {
       dropTimers(process);
       process.awaiting = null;
+
+      // Neither may be left without the other. So the end of a process whose block called this doesn't
+      // queue one from before, and an exit signal can still end a suspended one.
+      process.suspending = null;
+      process.suspendedBy = null;
     }
 
     // The ones left are to the root process and to names.
@@ -2050,6 +2259,7 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ERTS.globalNames.reset();
     ProcessDictionary.clear();
   }
 
@@ -2073,7 +2283,7 @@ export default class Scheduler {
   static resetReceive() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-    process.receiveIndex = 0;
+    process.mailbox.reset();
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
@@ -2110,8 +2320,8 @@ export default class Scheduler {
         const process = takeFromQueue();
 
         // A block can resume its own process and then throw or end it, which leaves a finished
-        // process in the queue.
-        if (process.status !== "runnable") {
+        // process in the queue. A suspended process is queued again when its last suspend is gone.
+        if (process.status !== "runnable" || process.suspendedBy !== null) {
           continue;
         }
 
@@ -2223,7 +2433,8 @@ export default class Scheduler {
 
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
   // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
-  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive.
+  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive. One
+  // for a suspended process starts paused.
   static startTimer(ref, dest, message, deadline) {
     const isName = Type.isAtom(dest);
     const process = isName ? null : Scheduler.lookup(dest);
@@ -2250,31 +2461,47 @@ export default class Scheduler {
     if (process !== null) {
       process.timers ??= new Set();
       process.timers.add(entry);
+
+      if (process.suspendedBy !== null) {
+        entry.timer.pause();
+      }
     }
   }
 
-  // Takes the first message for which matches() is true out of the live process's mailbox, without a
-  // receive. Returns whether there was one. A receive cursor past the message moves back with it.
-  static takeMessage(process, matches) {
-    const mailbox = process.mailbox;
-
-    for (let index = process.mailboxHead; index < mailbox.length; ++index) {
-      if (!matches(mailbox[index])) {
-        continue;
-      }
-
-      const offset = index - process.mailboxHead;
-
-      removeMessageAt(process, offset);
-
-      if (offset < process.receiveIndex) {
-        --process.receiveIndex;
-      }
-
-      return true;
+  // Makes the process suspend the target once more (see the header). The target has to be another
+  // process, which is up to the caller. Throws when one has ended, since nothing would ever take that
+  // suspend away.
+  static suspend(process, target) {
+    if (process.exitReason !== null || target.exitReason !== null) {
+      throw new HologramInterpreterError(
+        "can't suspend from or on a process that has ended",
+      );
     }
 
-    return false;
+    process.suspending ??= new Map();
+    process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
+
+    if (target.suspendedBy === null) {
+      target.suspendedBy = new Set();
+      pauseTimers(target);
+    }
+
+    target.suspendedBy.add(process);
+  }
+
+  // Takes the first message for which matches() is true out of the live process's mailbox, like a
+  // receive on the reference with timeout 0. Returns whether there was one. It starts at the marker of
+  // the reference, or at the receive cursor when there's no marker, and moves the cursor back to the
+  // first message in both cases. A message taken out also ends the timeout of the receive whose fun
+  // made the call (see prim_eval:'receive'/2), so its time counts from its next wait, as on the BEAM.
+  static takeMessage(process, matches, ref) {
+    const isTaken = process.mailbox.take(matches, ref);
+
+    if (isTaken) {
+      dropReceiveTimer(process);
+    }
+
+    return isTaken;
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
@@ -2326,11 +2553,35 @@ export default class Scheduler {
     return true;
   }
 
+  // Takes away one of the process's suspends of the target, which goes on when no process suspends it
+  // any more. Returns whether there was one.
+  static unsuspend(process, target) {
+    if (!Scheduler.isSuspending(process, target)) {
+      return false;
+    }
+
+    const count = process.suspending.get(target);
+
+    if (count > 1) {
+      process.suspending.set(target, count - 1);
+    } else {
+      process.suspending.delete(target);
+      dropSuspender(target, process);
+    }
+
+    return true;
+  }
+
+  // For receive: moves the current process's receive cursor to the marker of the reference, so that the
+  // receive looks only at the messages newer than that. Does nothing without a marker (recv_marker_use).
+  static useMarker(ref) {
+    Scheduler.current().mailbox.useMarker(ref);
+  }
+
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on, unless a priority one moves
-  // the cursor back (see the header). Raises in the root process and in a call from JS, which can't
-  // wait, and ends the receive then.
+  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
+  // and in a call from JS, which can't wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout

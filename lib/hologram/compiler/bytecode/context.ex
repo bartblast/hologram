@@ -50,10 +50,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # what the function's code calls or refers to, and error_info_formatters the formatters its
   # literals name in an error_info option, which it calls when it raises through erlang:error/3
   # (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps it builds at
-  # runtime). names_modules? says whether the module is Elixir-named, which makes the alias atoms
-  # it names calls. stacktraces? says whether the code writes source locations, for client
-  # stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are compiled to
-  # calls on the client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
+  # runtime). stacktraces? says whether the code writes source locations, for client stacktraces.
+  # drops_frames? says whether a pausable function drops its frame before a tail call of a function
+  # that can't pause too (see the option in Hologram.Compiler.Bytecode.compile/3).
+  # unicode_lookups holds the table lookups of :unicode_util, which are compiled to calls on the
+  # client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
@@ -63,6 +64,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           catches?: boolean,
           constant_order: [term],
           constants: %{term => {String.t(), String.t()}},
+          drops_frames?: boolean,
           entry: pos_integer | nil,
           error_info_formatters: MapSet.t(mfa),
           fail: pos_integer | nil,
@@ -82,7 +84,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
           md5: binary | nil,
           mode: mode,
           module: module,
-          names_modules?: boolean,
           pausable_mfas: MapSet.t(mfa),
           previous_call: {BeamFile.location() | nil, non_neg_integer} | nil,
           registers: MapSet.t(register),
@@ -97,9 +98,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
   # run time, the native record definitions of a module, an Elixir module its code names by its
-  # alias atom, a module whose callbacks OTP calls because the code starts a server with it or
-  # makes a running one switch to it, or the code that only some option values of the functions it
-  # calls need (see Hologram.Compiler.FixedOptions).
+  # alias atom, a module whose callbacks OTP calls because the code starts a server with it, makes a
+  # running one switch to it or hands sys a system message with it, or the code that only some option
+  # values of the functions it calls need (see Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
           | mfa
@@ -127,6 +128,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             catches?: false,
             constant_order: [],
             constants: %{},
+            drops_frames?: false,
             entry: nil,
             error_info_formatters: nil,
             fail: nil,
@@ -146,7 +148,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
             md5: nil,
             mode: :plain,
             module: nil,
-            names_modules?: false,
             pausable_mfas: nil,
             previous_call: nil,
             registers: nil,
@@ -190,7 +191,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
       locals: MapSet.new(),
       md5: md5,
       module: module,
-      names_modules?: alias?(module),
       pausable_mfas: pausable_mfas,
       registers: MapSet.new(),
       server_only_mfas: server_only_mfas,
@@ -390,6 +390,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
+  Returns whether the context's module is Elixir-named, which makes the alias atoms it names calls.
+  """
+  @spec names_modules?(t) :: boolean
+  def names_modules?(%Context{module: module}), do: alias?(module)
+
+  @doc """
   Records something the current function calls or refers to.
   """
   @spec put_call(t, call) :: t
@@ -403,15 +409,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   stay as they are.
   """
   @spec put_alias(t, atom) :: t
-  def put_alias(%Context{names_modules?: true} = context, atom) do
-    if alias?(atom) do
+  def put_alias(context, atom) do
+    if alias?(atom) and names_modules?(context) do
       put_call(context, {:module, atom})
     else
       context
     end
   end
-
-  def put_alias(context, _atom), do: context
 
   @doc """
   Returns the new uniq of the funs made of the given lambda (its name and its arity with the env

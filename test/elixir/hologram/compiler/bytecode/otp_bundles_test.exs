@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
   import Hologram.Test.OtpModules
 
+  alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Reflection
 
@@ -176,6 +177,26 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  test "a gen_server is reached without the code of the server of global names" do
+    reached_mfas =
+      reached_mfas([
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :start_link, 4},
+        {:gen_server, :stop, 1}
+      ])
+
+    assert {:global, :register_name, 3} in reached_mfas
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+  end
+
+  # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
+  # register_name/2 it's also reached through the default resolver.
+  test "the logger is reached from the port that registers a global name" do
+    assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
+  end
+
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
     source = """
     -module(otp_bundles_test_crypto_key).
@@ -237,6 +258,40 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     assert Enum.filter(reached_mfas, &(elem(&1, 0) in [:beam_lib | checker_modules])) ==
              [{Module.ParallelChecker, :verify, 1}]
+  end
+
+  # The compiled versions of code:all_available/0 and code:which/1 would bring the code table's script and
+  # code_server:call/1. The error formatter of elixir_module calls the latter, and the hint of
+  # UndefinedFunctionError for a missing module the former.
+  describe "code scripts" do
+    test "aren't needed for elixir_module:format_error/1" do
+      reached_mfas = reached_mfas([{:elixir_module, :format_error, 1}])
+
+      assert {:code, :which, 1} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
+
+    test "aren't needed for UndefinedFunctionError.blame/2" do
+      reached_mfas =
+        reached_mfas([{UndefinedFunctionError, :blame, 2}],
+          elixir_modules: [UndefinedFunctionError]
+        )
+
+      assert {:code, :all_available, 0} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
+
+    test "aren't needed for code that evaluates code or escapes a term" do
+      for {module, function} <- [{Code, :eval_string}, {Macro, :escape}] do
+        reached_mfas = reached_mfas([{module, function, 1}], elixir_modules: [module])
+
+        assert {module, function, 1} in reached_mfas
+        refute {:code_server, :call, 1} in reached_mfas
+        assert Compiler.list_code_scripts(reached_mfas) == []
+      end
+    end
   end
 
   # Client stacktraces are off in the run. Elixir takes the first frame off the stacktrace of a syntax
@@ -514,6 +569,92 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
       assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
                ok: {{:entered, {:step, 1}}, {:step, 1}, {:entered, {:step, 2}}, :normal}
+             ]
+    end
+
+    test "gen_fsm", %{tmp_dir: tmp_dir} do
+      # The second module declares the behaviour but has no handle_sync_event/4, like oc_fsm of OTP's
+      # gen_fsm_SUITE.
+      fsm_1 = :otp_bundles_test_fsm_1
+      fsm_2 = :otp_bundles_test_fsm_2
+
+      fsm_1_source = """
+      -module(#{fsm_1}).
+      -export([format_status/2, handle_event/3, handle_info/3, handle_sync_event/4, init/1, off/2,
+        off/3, on/2, on/3, start_link/1, terminate/3]).
+      start_link(Parent) -> gen_fsm:start_link(#{fsm_1}, Parent, []).
+      init(Parent) -> {ok, off, {Parent, 0}}.
+      off(push, {Parent, N}) -> {next_state, on, {Parent, N + 1}}.
+      off(count, _, {_, N} = Data) -> {reply, {off, N}, off, Data}.
+      on(push, Data) -> {next_state, off, Data}.
+      on(count, _, {_, N} = Data) -> {reply, {on, N}, on, Data}.
+      handle_event({add, X}, State, {Parent, N}) -> {next_state, State, {Parent, N + X}}.
+      handle_sync_event(state, _, State, Data) -> {reply, State, State, Data}.
+      handle_info(Info, State, {Parent, _} = Data) ->
+        Parent ! {info, Info, State}, {next_state, State, Data}.
+      format_status(Opt, [_, {_, N}]) -> {formatted, Opt, N}.
+      terminate(Reason, State, {Parent, _}) -> Parent ! {terminated, Reason, State}.
+      """
+
+      fsm_2_source = """
+      -module(#{fsm_2}).
+      -behaviour(gen_fsm).
+      -export([enter/1, handle_event/3, idle/3, init/1, start/1]).
+      start(Name) -> gen_fsm:start({local, Name}, #{fsm_2}, started, []).
+      enter(Parent) ->
+        proc_lib:init_ack(Parent, {ok, self()}),
+        gen_fsm:enter_loop(#{fsm_2}, [], idle, entered).
+      init(Data) -> {ok, idle, Data}.
+      handle_event(_, State, Data) -> {next_state, State, Data}.
+      idle(get, _, Data) -> {reply, Data, idle, Data}.
+      """
+
+      write_beams([{fsm_1, fsm_1_source}, {fsm_2, fsm_2_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_fsm_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid1} = #{fsm_1}:start_link(self()),
+        ok = gen_fsm:send_event(Pid1, push),
+        Count = gen_fsm:sync_send_event(Pid1, count),
+        ok = gen_fsm:send_all_state_event(Pid1, {add, 10}),
+        State = gen_fsm:sync_send_all_state_event(Pid1, state),
+        {status, Pid1, {module, gen_fsm}, [_, _, _, _, Status]} = sys:get_status(Pid1),
+        ok = gen_fsm:send_event(Pid1, push),
+        NewCount = gen_fsm:sync_send_event(Pid1, count),
+        Pid1 ! hello,
+        Info = receive {info, _, _} = Msg1 -> Msg1 after 20000 -> none end,
+        ok = gen_fsm:stop(Pid1),
+        Terminated = receive {terminated, _, _} = Msg2 -> Msg2 after 20000 -> none end,
+        Name = otp_bundles_test_fsm_server,
+        {ok, _} = #{fsm_2}:start(Name),
+        Started = gen_fsm:sync_send_event(Name, get),
+        ok = gen_fsm:stop(Name),
+        {ok, Pid2} = proc_lib:start_link(#{fsm_2}, enter, [self()]),
+        Entered = gen_fsm:sync_send_event(Pid2, get),
+        ok = gen_fsm:stop(Pid2),
+        {Count, State, lists:last(Status), NewCount, Info, Terminated, Started, Entered}.
+      """
+
+      mfas = [
+        {fsm_1, :start_link, 1},
+        {fsm_2, :enter, 1},
+        {fsm_2, :start, 1},
+        {:gen_fsm, :send_all_state_event, 2},
+        {:gen_fsm, :send_event, 2},
+        {:gen_fsm, :stop, 1},
+        {:gen_fsm, :sync_send_all_state_event, 2},
+        {:gen_fsm, :sync_send_event, 2},
+        {:lists, :last, 1},
+        {:proc_lib, :start_link, 3},
+        {:sys, :get_status, 1}
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok:
+                 {{:on, 1}, :on, {:formatted, :normal, 11}, {:off, 11}, {:info, :hello, :off},
+                  {:terminated, :normal, :off}, :started, :entered}
              ]
     end
 
@@ -1283,11 +1424,18 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       refute Enum.any?(reached_mfas, &(elem(&1, 0) in [server_1, server_2]))
     end
 
+    # gen_server hands sys its own name, so its vertex is reached from its loop.
     test "kernel_sup leads to no other server" do
       reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 1}])
 
       assert {:supervisor, :init, 1} in reached_mfas
-      assert Enum.filter(reached_mfas, &CallGraph.otp_vertex?/1) == [{:supervisor, :"$otp", 0}]
+
+      assert reached_mfas
+             |> Enum.filter(&CallGraph.otp_vertex?/1)
+             |> Enum.sort() == [
+               CallGraph.otp_vertex(:gen_server),
+               CallGraph.otp_vertex(:supervisor)
+             ]
 
       # The children of the BEAM's own kernel_sup, which the client's one doesn't start
       start_mfas =
@@ -1298,6 +1446,109 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
       assert {:kernel_config, :start_link, 0} in start_mfas
       assert Enum.filter(start_mfas, &(&1 in reached_mfas)) == []
+    end
+  end
+
+  # A special process runs its own loop, and sys calls it back on the module it's given. The run checks
+  # that it still answers after sys took over its loop and gave it back.
+  describe "special processes" do
+    # The process answers each {Pid, Msg} with its state.
+    defp special_process_source(module, attributes \\ "") do
+      """
+      -module('#{module}').
+      -export([format_status/2, init/2, start_link/1, system_code_change/4, system_continue/3,
+        system_get_state/1, system_replace_state/2, system_terminate/4]).
+      #{attributes}
+      start_link(State) -> proc_lib:start_link('#{module}', init, [self(), State]).
+      init(Parent, State) -> proc_lib:init_ack(Parent, {ok, self()}), loop(Parent, [], State).
+      loop(Parent, Debug, State) ->
+        receive
+          {system, From, Request} ->
+            sys:handle_system_msg(Request, From, Parent, '#{module}', Debug, State);
+          {From, Msg} -> From ! {reply, Msg, State}, loop(Parent, Debug, State)
+        end.
+      format_status(Opt, [_, SysState, _, _, State]) -> {formatted, Opt, SysState, State}.
+      system_code_change(State, _, _, _) -> {ok, State}.
+      system_continue(Parent, Debug, State) -> loop(Parent, Debug, State).
+      system_get_state(State) -> {ok, {got, State}}.
+      system_replace_state(Fun, State) -> NewState = Fun(State), {ok, {replaced, NewState}, NewState}.
+      system_terminate(Reason, _, _, State) -> exit({Reason, State}).
+      """
+    end
+
+    defp assert_special_process_runs(module, tmp_dir, opts) do
+      source = """
+      -module(otp_bundles_test_special_process_caller).
+      -export([f/0]).
+      ask(Pid, Msg) ->
+        Pid ! {self(), Msg},
+        receive {reply, Msg, State} -> State after 20000 -> none end.
+      f() ->
+        process_flag(trap_exit, true),
+        {ok, Pid} = '#{module}':start_link(a),
+        First = ask(Pid, 1),
+        ok = sys:suspend(Pid),
+        Pid ! {self(), 2},
+        Suspended = receive {reply, 2, _} -> answered after 50 -> silent end,
+        ok = sys:resume(Pid),
+        Resumed = receive {reply, 2, State2} -> State2 after 20000 -> none end,
+        State = sys:get_state(Pid),
+        Replaced = sys:replace_state(Pid, fun(S) -> {b, S} end),
+        New = ask(Pid, 3),
+        {status, Pid, Module, [_, _, _, _, Status]} = sys:get_status(Pid),
+        ok = sys:terminate(Pid, bye),
+        Exit = receive {'EXIT', Pid, Reason} -> Reason after 20000 -> none end,
+        {First, Suspended, Resumed, State, Replaced, New, Module, Status, Exit}.
+      """
+
+      mfas = [
+        {module, :start_link, 1},
+        {:sys, :get_state, 1},
+        {:sys, :get_status, 1},
+        {:sys, :replace_state, 2},
+        {:sys, :resume, 1},
+        {:sys, :suspend, 1},
+        {:sys, :terminate, 2}
+      ]
+
+      reached_mfas = reached_mfas(mfas, opts)
+      assert {module, :format_status, 2} in reached_mfas
+      refute {module, :system_code_change, 4} in reached_mfas
+
+      js_results = run_js_on_reached(source, mfas, tmp_dir, opts)
+      binary = compile_erlang(source)
+
+      new_state = {:b, :a}
+
+      assert js_results == [
+               ok:
+                 {:a, :silent, :a, {:got, :a}, {:replaced, new_state}, new_state,
+                  {:module, module}, {:formatted, :normal, :running, new_state},
+                  {:bye, new_state}}
+             ]
+
+      assert js_results == run_beam(binary, f: [])
+    end
+
+    test "written in Erlang", %{tmp_dir: tmp_dir} do
+      module = :otp_bundles_test_special_process
+      write_beams([{module, special_process_source(module)}], tmp_dir)
+
+      assert_special_process_runs(module, tmp_dir, [])
+    end
+
+    # Its name and __info__/1 make it an Elixir module for the call graph.
+    test "written in Elixir", %{tmp_dir: tmp_dir} do
+      module = Hologram.OtpBundlesTest.SpecialProcess
+
+      attributes = """
+      -export(['__info__'/1]).
+      '__info__'(module) -> '#{module}'.
+      """
+
+      write_beams([{module, special_process_source(module, attributes)}], tmp_dir)
+
+      assert_special_process_runs(module, tmp_dir, elixir_modules: [module])
     end
   end
 

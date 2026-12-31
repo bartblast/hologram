@@ -3,6 +3,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   IMPORTANT!
   Each Elixir consistency test has a related JavaScript test in test/javascript/interpreter_test.mjs (matchOperator() section)
   Always update both together.
+  A failed match raises MatchError here, and returns false in the JavaScript test.
   """
   use Hologram.Test.BasicCase, async: true
   alias Hologram.Test.Fixtures.ExJsConsistency.MatchOperator.Module1

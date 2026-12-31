@@ -10,7 +10,7 @@ defmodule Hologram.Conformance.Elixir.Kernel.BinaryTest do
            :"test bitsyntax with extra parentheses warns"
          ]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
-           "evaluates code that defines a module (#2318), which the client can't do yet",
+           "evaluates code that defines a module (#2330), which the client can't do yet",
          [:"test literal errors"]}
       ]
     )

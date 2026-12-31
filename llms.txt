@@ -46,14 +46,14 @@
 - [Jobs](https://hologram.page/docs/data-layer/jobs): Defining and creating jobs, who can create them and who a job runs as, retries and backoff, timeouts, concurrency, tracking jobs, cancelling jobs
 - [Testing](https://hologram.page/docs/testing): Setup for tests that need Hologram running, database tests with DatabaseCase, browser tests with E2ECase, migration tests with MigrationCase, processes outside the test, apps that use Ecto
 - [Deploying](https://hologram.page/docs/deploying): Building the release and the environment it runs as, protecting the production database, migrations at boot and rolling back, connection count and poolers, several servers, open tabs across a deploy, backups and failover, what the database keeps, database outages
-- [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, awaiting tasks inside callbacks, task limits, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
+- [JavaScript Interop](https://hologram.page/docs/javascript-interop): Calling JavaScript from Elixir, importing JS modules, API reference, async support, awaiting tasks inside callbacks, task limits, handling JavaScript errors, dispatching actions from JavaScript, type conversion, DOM patching, coming from LiveView, publishing packages
 - [Configuration](https://hologram.page/docs/configuration): Client diagnostics settings, compilation and bundle size limit, content security policy, data layer settings, environment variables
 - [Security](https://hologram.page/docs/security): What Hologram protects against by default, escaping, SQL injection, CSRF protection, the strict Content Security Policy and how to configure it, Trusted Types, data layer access, what the client can fake
 - [Bundling](https://hologram.page/docs/bundling): What goes into the runtime bundle, the error bundle, the data model bundle, the page bundles and chunks, how the code of struct types loads, which format strings make a page larger, when reflection functions, module info and dynamic components ship
 
 ## Reference
 
-- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version, which functions run only on the server, evaluating Elixir code, which atoms exist there, regexes that backtrack too much, time zones and the application environment in the browser, and how structs print
+- [Client Runtime](https://hologram.page/reference/client-runtime): Which Elixir standard library functions and Erlang functions run in the browser, per Elixir and OTP version, which functions run only on the server, loading modules, evaluating Elixir code, which atoms exist there, regexes that backtrack too much, time zones and the application environment in the browser, and how structs print
 - [Features](https://hologram.page/reference/features): Feature implementation status and progress tracking
 - [Roadmap](https://hologram.page/docs/roadmap): Short-term, medium-term, and long-term development goals
 - [Contributing](https://hologram.page/reference/contributing): How to contribute, why contributions go through issues rather than pull requests, where security vulnerabilities go instead

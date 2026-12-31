@@ -431,7 +431,6 @@ defmodule Hologram.Compiler.BodyAtomsTest do
             "Type.errorStruct",
             "Interpreter.raiseError",
             "Interpreter.raiseFunctionClauseError",
-            "Interpreter.#raiseFieldBearingError",
             "$.#exceptionStruct"
           ] do
         assert list_literals(~s/#{helper}("Aaa.Bbb", "Ccc", ["Ddd"]);/) == ["Elixir.Aaa.Bbb"]

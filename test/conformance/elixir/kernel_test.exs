@@ -12,8 +12,8 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"doctest Kernel.spawn_monitor/1 (77)"
      ]},
     {"define a module, which waits for a message, and a case can't do that until it runs in " <>
-       "its own process (#2996), and past that load the module's code, which the client " <>
-       "can't do yet either (#2318)",
+       "its own process (#2996), and past that compile it, which the client can't do yet " <>
+       "either (#2330)",
      [
        :"test @ matching attribute",
        :"test @ setting attribute with do-block",
@@ -24,7 +24,7 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test in/2 inside and/2",
        :"test in/2 too large list in guards"
      ]},
-    {"evaluate code that defines a module, which the client can't do yet (#2318), and which waits for " <>
+    {"evaluate code that defines a module, which the client can't do yet (#2330), and which waits for " <>
        "a message first, and a case can't do that until it runs in its own process (#2996)",
      [
        :"test defdelegate raises with non-variable arguments",
@@ -45,7 +45,7 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test use/2 multi-call with options"
      ]},
     {"captures IO, which reads the group leader with process_info/2, and the client can't do " <>
-       "that yet (#2312), and past that evaluates code that defines a module (#2318), " <>
+       "that yet (#2312), and past that evaluates code that defines a module (#2330), " <>
        "which it can't do yet either", [:"test use/2 multi-call with unquote"]}
   ]
 

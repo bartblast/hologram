@@ -199,13 +199,13 @@ export default class Hologram {
 
   static #listenForErrors() {
     window.addEventListener("error", (event) => {
-      UncaughtErrors.handle(event.error);
+      UncaughtErrors.handle(event.error, event);
     });
 
     // Async action errors surface as rejected Promises (from the .then() path
     // in ActionRunner.execute) and fire "unhandledrejection" instead of "error".
     window.addEventListener("unhandledrejection", (event) => {
-      UncaughtErrors.handle(event.reason);
+      UncaughtErrors.handle(event.reason, event);
     });
 
     // The code that builds error messages is fetched after a mount (see PageMount), which fails while

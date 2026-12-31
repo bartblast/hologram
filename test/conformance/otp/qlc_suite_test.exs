@@ -6,8 +6,7 @@ defmodule Hologram.Conformance.OTP.QlcSuiteTest do
       called: [:erl_lint, :erl_parse, :erl_scan, :ets, :qlc],
       failing: [
         {"write a file, which the client can't do yet (#1532), and past that compile it, and the " <>
-           "client doesn't have the compiler, and load the module's code, which it can't do yet " <>
-           "either (#2318)",
+           "client doesn't have the compiler",
          [
            :append,
            :badarg,
@@ -67,15 +66,13 @@ defmodule Hologram.Conformance.OTP.QlcSuiteTest do
            :unused_var
          ]},
         {"needs the suite's private folder, and the client has no files yet (#1532), and past " <>
-           "that compiles a file, and the client doesn't have the compiler, and loads the " <>
-           "module's code, which it can't do yet either (#2318)", [:cache_list]},
+           "that compiles a file, and the client doesn't have the compiler", [:cache_list]},
         {"start the Dets server under a supervisor of the kernel app, which doesn't run on the " <>
-           "client, and past that write files, which it can't do yet (#1532), compile them, and " <>
-           "the client doesn't have the compiler, and load the modules' code, which it can't do " <>
-           "yet either (#2318)", [:dets, :manpage, :otp_6359, :otp_7238, :table]},
+           "client, and past that write files, which it can't do yet (#1532), and compile them, " <>
+           "and the client doesn't have the compiler",
+         [:dets, :manpage, :otp_6359, :otp_7238, :table]},
         {"compiles a file, and the client doesn't have the compiler and can't read files yet " <>
-           "(#1532), and past that loads the module's code, which it can't do yet either (#2318)",
-         [:backward]},
+           "(#1532)", [:backward]},
         {"needs a node with a name, which the client can't be, and past that writes a file, which " <>
            "it can't do yet (#1532), and starts another node, which it can't do", [:evaluator]}
       ]

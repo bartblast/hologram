@@ -4,11 +4,11 @@ defmodule HologramFeatureTests.SpawnedFunctionTest do
   alias HologramFeatureTests.CallGraph.SpawnedFunctionPage
   alias HologramFeatureTests.SpawnedFunctionFixture
 
-  test "the bundle of a page that spawns a function has it" do
-    page_bundle = read_page_bundle(SpawnedFunctionPage)
+  test "the code of a page that spawns a function has it" do
+    page_code = read_page_code(SpawnedFunctionPage)
 
-    assert bundle_defines?(page_bundle, {SpawnedFunctionFixture, :work, 2})
-    refute bundle_defines?(page_bundle, {SpawnedFunctionFixture, :unused, 2})
+    assert bundle_defines?(page_code, {SpawnedFunctionFixture, :work, 2})
+    refute bundle_defines?(page_code, {SpawnedFunctionFixture, :unused, 2})
   end
 
   feature "the spawned process runs the function", %{session: session} do

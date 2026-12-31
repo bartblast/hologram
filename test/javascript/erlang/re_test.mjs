@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
+  assertRaisedReason,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   collectGarbage,
@@ -4872,6 +4873,23 @@ describe("Erlang_Re", () => {
             ]),
           "MatchError",
           'no match of right hand side value:\n\n    "éx"\n',
+        );
+      }
+    });
+
+    it("raises the raw badmatch reason on a capture with a negative length with the binary and list types", () => {
+      const subject = Type.bitstring("éx");
+
+      for (const type of ["binary", "list"]) {
+        assertRaisedReason(
+          () =>
+            run(subject, Type.bitstring("^\\C(.*)\\1{0,3}éx"), [
+              Type.atom("global"),
+              Type.atom("unicode"),
+              Type.atom("caseless"),
+              captureOption(Type.list([Type.integer(1)]), type),
+            ]),
+          Type.tuple([Type.atom("badmatch"), subject]),
         );
       }
     });

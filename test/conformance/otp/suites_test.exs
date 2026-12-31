@@ -14,28 +14,13 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
     {"writes files in its only case, which the client can't do yet (#1532)", ["ets_tough_SUITE"]},
     {"makes a directory in the setup of every case, which the client can't do yet (#1532). " <>
        "fixbag and other_process_deletes use only ETS, but are lost to that setup too",
-     ["fixtable_SUITE"]}
+     ["fixtable_SUITE"]},
+    {"test starting other nodes, which the client can't do",
+     ["peer_SUITE", "pool_SUITE", "slave_SUITE"]}
   ]
 
   # The suites that later issues add or leave out, by the issue.
   @to_add [
-    {"#2808, processes",
-     [
-       "dict_SUITE",
-       "gen_event_SUITE",
-       "gen_fsm_SUITE",
-       "gen_server_SUITE",
-       "gen_statem_SUITE",
-       "peer_SUITE",
-       "pool_SUITE",
-       "proc_lib_SUITE",
-       "slave_SUITE",
-       "supervisor_SUITE",
-       "supervisor_bridge_SUITE",
-       "sys_SUITE",
-       "timer_SUITE",
-       "timer_simple_SUITE"
-     ]},
     {"#2809, files, input and output",
      [
        "beam_lib_SUITE",

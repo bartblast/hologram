@@ -9,6 +9,23 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
 
   @moduletag :consistency
 
+  defp format_debug_info_error(args) do
+    frame = {:code, :get_debug_info, args, [error_info: %{module: :erl_kernel_errors}]}
+
+    :erl_kernel_errors.format_error(:badarg, [frame])
+  end
+
+  describe "all_available/0" do
+    test "gives the loaded modules, sorted by name" do
+      modules = :code.all_available()
+      names = Enum.map(modules, &elem(&1, 0))
+
+      assert {~c"erlang", :preloaded, true} in modules
+      assert {~c"lists", [_char | _rest], true} = List.keyfind(modules, ~c"lists", 0)
+      assert names == Enum.sort(names)
+    end
+  end
+
   describe "ensure_loaded/1" do
     test "loaded module" do
       assert :code.ensure_loaded(String.Chars) == {:module, String.Chars}
@@ -81,6 +98,58 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
 
     test "raises FunctionClauseError if an item is not an atom" do
       assert_ensure_modules_loaded_error([MyModule1, 1])
+    end
+  end
+
+  test "get_coverage_mode/0" do
+    assert :code.get_coverage_mode() == :none
+  end
+
+  describe "get_debug_info/1" do
+    test "loaded module" do
+      assert :code.get_debug_info(:lists) == :none
+    end
+
+    test "raises ArgumentError if the module is not loaded" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "the atom does not refer to a loaded module"),
+                   {:code, :get_debug_info, [MyModule]}
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:code, :get_debug_info, [1]}
+    end
+
+    test "the error's text for a stacktrace built by hand, loaded module" do
+      assert format_debug_info_error([:lists]) == %{
+               1 => "this runtime system does not support the native debug API"
+             }
+    end
+
+    test "the error's text for a stacktrace built by hand, improper list of args" do
+      assert format_debug_info_error([:lists | :x]) == %{}
+    end
+  end
+
+  describe "which/1" do
+    test "loaded module" do
+      assert [_char | _rest] = :code.which(String.Chars)
+    end
+
+    test "preloaded module" do
+      assert :code.which(:erlang) == :preloaded
+    end
+
+    test "not loaded, non-existing module" do
+      assert :code.which(MyModule) == :non_existing
+    end
+
+    test "raises FunctionClauseError if the argument is not an atom" do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":code.which/1", [1]),
+                   {:code, :which, [1]}
     end
   end
 end

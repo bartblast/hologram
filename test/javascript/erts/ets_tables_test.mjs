@@ -700,10 +700,9 @@ describe("EtsTables", () => {
 
       const rootProcess = Scheduler.lookup(ERTS.INIT_PID);
 
-      assert.deepStrictEqual(
-        rootProcess.mailbox.slice(rootProcess.mailboxHead),
-        [Type.tuple([Type.atom("ETS-TRANSFER"), myTable, process.pid, data])],
-      );
+      assert.deepStrictEqual(rootProcess.mailbox.toArray(), [
+        Type.tuple([Type.atom("ETS-TRANSFER"), myTable, process.pid, data]),
+      ]);
     });
   });
 

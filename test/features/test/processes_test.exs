@@ -53,6 +53,22 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_result({:down, :my_reason})
   end
 
+  feature "a special process answers after sys resumes it, and gives sys its state", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Suspend special process"))
+    |> await_result({:my_state, {:from_callback, :my_state}})
+  end
+
+  feature "a suspended process answers a message only after it's resumed", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Suspend with Erlang"))
+    |> assert_text(css("#result"), "{2, :no_answer, {:status, :suspended}, 4, 2}")
+  end
+
   feature "IO.puts/2 sends the text to a process", %{session: session} do
     session
     |> visit(ProcessesPage)
@@ -180,8 +196,8 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> visit(ProcessesPage)
     |> record_console("error")
     |> click(button("Reject promise"))
-    |> assert_text(css("#result"), ~s'{:down, {{:js_error, "my rejection"}, []}}')
-    |> await_printed_text("(Error) my rejection")
+    |> assert_text(css("#result"), ~s'{:down, "Error", "my rejection"}')
+    |> await_printed_text("(Hologram.JSError) Error: my rejection")
   end
 
   feature "a process rescues the error of a callback called in an async JS function", %{

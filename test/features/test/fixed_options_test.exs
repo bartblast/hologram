@@ -9,8 +9,8 @@ defmodule HologramFeatureTests.FixedOptionsTest do
   # A page gets the code that only some option values or format strings need when its own code can
   # need it. Each case has a page of its own, so that no other call brings that code into its bundle.
   #
-  # Every page of this app preloads a chunk that has the pretty printer too, so a page whose bundle
-  # lacks it by mistake still prints right. The tests that read the bundles are what catch that.
+  # Every page of this app preloads a chunk that has the pretty printer too, so a page whose own code
+  # lacks it by mistake still prints right. The tests that read the page's code are what catch that.
 
   # Too long for one line, so the pretty printer has to break it.
   @long_term {:numbers, Enum.to_list(1..40)}
@@ -25,7 +25,7 @@ defmodule HologramFeatureTests.FixedOptionsTest do
   # since the code that calls it names it too.
   defp has_pretty_printer?(page_module) do
     page_module
-    |> read_page_bundle()
+    |> read_page_code()
     |> String.contains?(~s/"io_lib_pretty.erl"/)
   end
 

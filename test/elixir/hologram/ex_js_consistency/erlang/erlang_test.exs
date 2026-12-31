@@ -38,6 +38,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @erts_info [error_info: %{module: :erl_erts_errors}]
 
+  # Loads a version of the module with the given name. The module is deleted and purged when the test
+  # exits.
+  defp load_module(name) do
+    {:ok, ^name, binary} =
+      :compile.forms([{:attribute, 1, :module, name}, {:eof, 1}], [:deterministic])
+
+    on_exit(fn ->
+      :code.purge(name)
+      :code.delete(name)
+      :code.purge(name)
+    end)
+
+    {:module, ^name} = :erlang.load_module(name, binary)
+  end
+
   # Gives each flag of the caller a value other than its default, then checks that a process the
   # spawner makes to run the function it gets has the default of each.
   defp assert_default_process_flags(spawner) do
@@ -7499,6 +7514,196 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "loading prepared code" do
+    # Returns prepared code of a module with the given name, whose on_load function, if it has one,
+    # gives :b.
+    defp prepare(name, has_on_load? \\ false) do
+      function = {:function, 1, :init, 0, [{:clause, 1, [], [], [{:atom, 1, :b}]}]}
+
+      on_load_forms =
+        if has_on_load?, do: [{:attribute, 1, :on_load, {:init, 0}}, function], else: []
+
+      forms = [{:attribute, 1, :module, name} | on_load_forms]
+      {:ok, ^name, binary} = :compile.forms(forms, [:deterministic])
+
+      on_exit(fn ->
+        :code.purge(name)
+        :code.delete(name)
+        :code.purge(name)
+      end)
+
+      :erlang.prepare_loading(name, binary)
+    end
+
+    # Loads prepared code of modules with the given names at once.
+    defp finish_all(names) do
+      names
+      |> Enum.map(&prepare/1)
+      |> :erlang.finish_loading()
+    end
+
+    # Starts loading a module that has an on_load function, and ends it when the test exits.
+    defp load_pending(name) do
+      {:on_load, [^name]} = :erlang.finish_loading([prepare(name, true)])
+
+      on_exit(fn ->
+        # The purger waits forever for a module that isn't being loaded any more.
+        if pending?(name), do: :erts_code_purger.finish_after_on_load(name, false)
+      end)
+    end
+
+    defp pending?(name) do
+      :erlang.call_on_load_function(name)
+      true
+    rescue
+      ArgumentError -> false
+    end
+
+    test "call_on_load_function/1 returns what the function gives" do
+      load_pending(:erlang_test_pending_1)
+
+      assert :erlang.call_on_load_function(:erlang_test_pending_1) == :b
+      refute :erlang.module_loaded(:erlang_test_pending_1)
+    end
+
+    test "call_on_load_function/1 raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom" do
+      load_module(:erlang_test_pending_2)
+
+      for term <- [:erlang_test_pending_2, :erlang_test_not_loaded, 1] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erlang, :call_on_load_function, [term]}
+      end
+    end
+
+    test "finish_after_on_load/2 makes the module current when it's kept" do
+      load_pending(:erlang_test_pending_3)
+
+      assert :erts_code_purger.finish_after_on_load(:erlang_test_pending_3, true) == :ok
+      assert :erlang.module_loaded(:erlang_test_pending_3)
+    end
+
+    test "finish_after_on_load/2 raises ArgumentError if an argument is invalid" do
+      for args <- [[:erlang_test_not_loaded, true], [1, true]] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erlang, :finish_after_on_load, args}
+      end
+    end
+
+    test "finish_loading/1 loads each module" do
+      names = [:erlang_test_prepared_1, :erlang_test_prepared_2]
+
+      assert finish_all(names) == :ok
+      assert Enum.all?(names, &:erlang.module_loaded/1)
+    end
+
+    test "finish_loading/1, empty list" do
+      assert :erlang.finish_loading([]) == :ok
+    end
+
+    test "finish_loading/1, module that's in the list twice" do
+      names = [:erlang_test_prepared_3, :erlang_test_prepared_4, :erlang_test_prepared_3]
+
+      assert finish_all(names) ==
+               {:duplicated, [:erlang_test_prepared_3]}
+    end
+
+    test "finish_loading/1, modules with old code" do
+      names = [:erlang_test_prepared_5, :erlang_test_prepared_6]
+      Enum.each(names ++ names, &load_module/1)
+
+      assert finish_all(names) ==
+               {:not_purged, [:erlang_test_prepared_6, :erlang_test_prepared_5]}
+    end
+
+    test "finish_loading/1, module with an on_load function" do
+      load_pending(:erlang_test_pending_4)
+
+      refute :erlang.module_loaded(:erlang_test_pending_4)
+    end
+
+    test "finish_loading/1 raises ArgumentError if the argument is not a proper list of prepared code" do
+      loaded = prepare(:erlang_test_prepared_7)
+      :erlang.finish_loading([loaded])
+
+      for term <- [:a, [:a], [loaded], [prepare(:erlang_test_prepared_7) | :a]] do
+        assert_error ArgumentError, "argument error", {:erlang, :finish_loading, [term]}
+      end
+    end
+
+    test "finish_loading/1 raises SystemLimitError if one of several modules has an on_load function" do
+      codes = [prepare(:erlang_test_prepared_8), prepare(:erlang_test_pending_5, true)]
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :finish_loading, [codes]}
+
+      refute :erlang.module_loaded(:erlang_test_prepared_8)
+    end
+
+    test "has_prepared_code_on_load/1 tells whether the module has an on_load function" do
+      code = prepare(:erlang_test_prepared_9)
+      refute :erlang.has_prepared_code_on_load(code)
+
+      code_with_on_load = prepare(:erlang_test_pending_6, true)
+      assert :erlang.has_prepared_code_on_load(code_with_on_load)
+    end
+
+    test "has_prepared_code_on_load/1 raises ArgumentError if the argument is not prepared code" do
+      for term <- [:a, make_ref()] do
+        assert_error ArgumentError,
+                     "argument error",
+                     {:erlang, :has_prepared_code_on_load, [term]}
+      end
+    end
+  end
+
+  describe "check_old_code/1" do
+    test "returns false for a module that isn't loaded" do
+      assert :erlang.check_old_code(:erlang_test_not_loaded) == false
+    end
+
+    test "returns false for a loaded module without old code" do
+      load_module(:erlang_test_check_old_code_1)
+
+      assert :erlang.check_old_code(:erlang_test_check_old_code_1) == false
+    end
+
+    test "returns true for a module with current and old code" do
+      load_module(:erlang_test_check_old_code_2)
+      load_module(:erlang_test_check_old_code_2)
+
+      assert :erlang.check_old_code(:erlang_test_check_old_code_2) == true
+    end
+
+    test "returns true for a deleted module" do
+      load_module(:erlang_test_check_old_code_3)
+      :erlang.delete_module(:erlang_test_check_old_code_3)
+
+      assert :erlang.check_old_code(:erlang_test_check_old_code_3) == true
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :check_old_code, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.check_old_code(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :check_old_code, [1], @erts_info}
+    end
+  end
+
   describe "crc32/1" do
     test "sums iodata" do
       cases = [
@@ -8606,6 +8811,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :delete_element, [:a, :b], @erts_info}
+    end
+  end
+
+  describe "delete_module/1" do
+    test "returns undefined for a module that isn't loaded" do
+      assert :erlang.delete_module(:erlang_test_not_loaded) == :undefined
+    end
+
+    test "deletes the current version of a module" do
+      load_module(:erlang_test_delete_module_1)
+
+      assert :erlang.delete_module(:erlang_test_delete_module_1) == true
+      assert :erlang.module_loaded(:erlang_test_delete_module_1) == false
+    end
+
+    test "returns true for a module whose code was deleted and purged" do
+      load_module(:erlang_test_delete_module_3)
+      :erlang.delete_module(:erlang_test_delete_module_3)
+      :erts_code_purger.purge(:erlang_test_delete_module_3)
+
+      assert :erlang.delete_module(:erlang_test_delete_module_3) == true
+      assert :erlang.check_old_code(:erlang_test_delete_module_3) == false
+    end
+
+    test "raises ArgumentError if the module has old code" do
+      load_module(:erlang_test_delete_module_2)
+      :erlang.delete_module(:erlang_test_delete_module_2)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :delete_module, [:erlang_test_delete_module_2]}
+    end
+
+    # The client-only test has no counterpart here:
+    # "returns true for a module that came with the page and leaves it"
+
+    test "raises ArgumentError if the argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :delete_module, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.delete_module(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :delete_module, [1], @erts_info}
     end
   end
 
@@ -15231,6 +15489,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "loaded/0" do
+    test "lists the loaded modules" do
+      load_module(:erlang_test_loaded_1)
+
+      assert [:erlang, :lists, :erlang_test_loaded_1] -- :erlang.loaded() == []
+    end
+
+    test "lists a module with current and old code once" do
+      load_module(:erlang_test_loaded_2)
+      load_module(:erlang_test_loaded_2)
+
+      assert Enum.count(:erlang.loaded(), &(&1 == :erlang_test_loaded_2)) == 1
+    end
+
+    test "lists a deleted module with old code" do
+      load_module(:erlang_test_loaded_3)
+      :erlang.delete_module(:erlang_test_loaded_3)
+
+      assert :erlang_test_loaded_3 in :erlang.loaded()
+    end
+
+    test "doesn't list a module that isn't loaded" do
+      refute :erlang_test_not_loaded in :erlang.loaded()
+    end
+  end
+
   describe "localtime_to_universaltime/2" do
     test "raises ArgumentError if the year is below 1902" do
       assert_error ArgumentError,
@@ -17450,6 +17734,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       right = wrap_term(%{a: 1.0})
 
       assert :erlang.min(left, right) === %{a: 1}
+    end
+  end
+
+  describe "module_loaded/1" do
+    test "returns true for a loaded module" do
+      assert :erlang.module_loaded(:lists) == true
+    end
+
+    test "returns false for a module that isn't loaded" do
+      assert :erlang.module_loaded(:erlang_test_not_loaded) == false
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :module_loaded, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.module_loaded(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :module_loaded, [1], @erts_info}
     end
   end
 
@@ -20033,6 +20346,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # The client-only tests of pre_loaded/0 have no counterpart here:
+  # "lists the server's preloaded modules that the client has"
+
   describe "process_flag/2" do
     # The client-only tests have no counterpart here:
     # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
@@ -20328,6 +20644,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"
     # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
     # "throws the error of a function that isn't ported for the other valid items"
     # "when the build doesn't ship the scheduler", with all its tests
@@ -20592,6 +20909,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       Process.unlink(pid)
       Process.exit(pid, :kill)
+    end
+
+    test "status: a suspended process, waiting or ready to run" do
+      waiting = spawn_waiting_process()
+
+      busy =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      for pid <- [waiting, busy] do
+        :erlang.suspend_process(pid)
+        assert_info(pid, :status, :suspended)
+
+        :erlang.resume_process(pid)
+        assert {:status, status} = :erlang.process_info(pid, :status)
+        assert status != :suspended
+
+        end_process(pid)
+      end
     end
 
     test "trap_exit: the process itself" do
@@ -21528,6 +21867,107 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :rem, [5, 0], @erts_info}
+    end
+  end
+
+  describe "resume_process/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, after checking the argument"
+
+    @not_suspended_msg "process is not suspended or is not alive"
+
+    defp spawn_idle_process, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+    test "resumes a process that the caller suspends" do
+      pid = spawn_idle_process()
+      :erlang.suspend_process(pid)
+
+      assert :erlang.resume_process(pid) == true
+      refute Process.info(pid, :status) == {:status, :suspended}
+    end
+
+    test "takes one suspend away on each call" do
+      pid = spawn_idle_process()
+      :erlang.suspend_process(pid)
+      :erlang.suspend_process(pid)
+
+      assert :erlang.resume_process(pid) == true
+      assert Process.info(pid, :status) == {:status, :suspended}
+
+      assert :erlang.resume_process(pid) == true
+      refute Process.info(pid, :status) == {:status, :suspended}
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the process is not suspended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [spawn_idle_process()]}
+    end
+
+    test "raises ArgumentError if only another process suspends the process" do
+      test_pid = self()
+      pid = spawn_idle_process()
+
+      spawn_link(fn ->
+        :erlang.suspend_process(pid)
+        send(test_pid, :suspended)
+        Process.sleep(:infinity)
+      end)
+
+      assert_receive :suspended
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+
+      assert Process.info(pid, :status) == {:status, :suspended}
+    end
+
+    test "raises ArgumentError if the PID is of the caller" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [self()]}
+
+      fn ->
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, @not_suspended_msg),
+                     {:erlang, :resume_process, [self()]}
+      end
+      |> Task.async()
+      |> Task.await()
+    end
+
+    test "raises ArgumentError if the process has ended" do
+      pid = spawn_idle_process()
+      end_process(pid)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the PID is of the client's node from another creation" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local pid"),
+                   {:erlang, :resume_process, [remote_pid()]}
+    end
+
+    test "raises ArgumentError if the argument is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :resume_process, [:a]}
     end
   end
 

@@ -76,7 +76,11 @@ defmodule Hologram.Compiler.Bytecode do
   `$.awaitTask` the same way, but a tail call to it drops the caller's frame. So does a call to
   `String.replace/3`, `elixir_erl_pass:no_parens_remote/2` or `file:format_error/1`, which are ported
   by hand and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote` or
-  `$.formatFileError`. A call to any other function is the same JS call as in a plain function.
+  `$.formatFileError`. And so does a call to `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`,
+  which waits when the text goes to an output process of the app's own or the app's `String.Chars` code
+  for the label or the message waits, and the last one also when its message function waits: it enters
+  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to any other
+  function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,
@@ -241,6 +245,12 @@ defmodule Hologram.Compiler.Bytecode do
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
       (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
       set too.
+    * `:drops_frames?` - whether a pausable function takes its frame off the process's stack also
+      before a tail call of a function that can't pause (default: `false`). The code of a module
+      loaded at run time needs it, so that the client can tell which processes run the module (see
+      `assets/js/erts/code_table.mjs`). Every function of the module that this call compiles must
+      be in `:pausable_mfas` then, since a process isn't found while it runs a plain function that
+      was tail-called or that it started with.
     * `:server_only_mfas` - the functions that only the server can run (default: the ones of
       `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
       the function and its caller. One that the module itself defines must be in `:skip` too, or
@@ -260,6 +270,7 @@ defmodule Hologram.Compiler.Bytecode do
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(mfa),
+          drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
           stacktraces?: boolean
         ) :: String.t()
@@ -323,8 +334,8 @@ defmodule Hologram.Compiler.Bytecode do
   `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
   `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server, makes a running one
-  switch to another module or holds child specs also calls what OTP then runs, when the instructions
-  show it (see `Hologram.Compiler.Bytecode.OtpTargets`).
+  switch to another module, hands `:sys` a system message or holds child specs also calls what OTP
+  then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -382,7 +393,8 @@ defmodule Hologram.Compiler.Bytecode do
 
     %{
       context
-      | stacktraces?: Keyword.get(opts, :stacktraces?, true),
+      | drops_frames?: Keyword.get(opts, :drops_frames?, false),
+        stacktraces?: Keyword.get(opts, :stacktraces?, true),
         unicode_lookups: UnicodeTables.lookups(beam_file)
     }
   end

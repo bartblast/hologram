@@ -1,7 +1,6 @@
 "use strict";
 
 import App from "./app.mjs";
-import HologramRuntimeError from "./errors/runtime_error.mjs";
 import TrustedTypes from "./trusted_types.mjs";
 
 // Turns JavaScript code given as a string into a function, without eval() or new Function(), which a
@@ -23,7 +22,7 @@ export default class ScriptEvaluator {
   //
   // A script the document's Content Security Policy refuses runs nothing and raises no error
   // event, the browser only reports the violation in the console, so a missing function with no
-  // error is that refusal.
+  // error is that refusal. It throws an EvalError, as the browser's own eval() does then.
   static compile(code) {
     $.run(
       `window.${$.SLOT} = function (context, Type, Interpreter) {\n${code}\n};`,
@@ -33,7 +32,7 @@ export default class ScriptEvaluator {
     delete window[$.SLOT];
 
     if (fun === undefined) {
-      throw new HologramRuntimeError(
+      throw new EvalError(
         "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
       );
     }

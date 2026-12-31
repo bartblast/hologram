@@ -8,9 +8,9 @@ import Dom from "../../dom.mjs";
 import ERTS from "../../erts.mjs";
 import ElementRefRegistry from "../../element_ref_registry.mjs";
 import HologramBoxedError from "../../errors/boxed_error.mjs";
-import HologramInterpreterError from "../../errors/interpreter_error.mjs";
 import Identifier from "../../identifier.mjs";
 import Interpreter from "../../interpreter.mjs";
+import JsError from "../../errors/js_error.mjs";
 import Type from "../../type.mjs";
 
 const ELEMENT_EXPECTATION =
@@ -20,7 +20,76 @@ const ELEMENT_EXPECTATION =
 const ELIXIR_REFERENCE_HINT =
   "an element ref is an identifier, not an Elixir reference";
 
+// Throws an error that names what was to be called when it isn't a function. The browser's own message
+// names a variable of the runtime.
+function assertCallable(value, name) {
+  if (typeof value !== "function") {
+    throw new TypeError(`${name} is not a function`);
+  }
+}
+
+// Throws an error that names what JS.instanceof was to use as a class when the operator doesn't take it.
+// It takes a function, or an object with a Symbol.hasInstance method, and reading that method can run
+// the app's JS.
+function assertClass(value, name) {
+  const isClass =
+    typeof value === "function" ||
+    (typeof value === "object" &&
+      value !== null &&
+      typeof value[Symbol.hasInstance] === "function");
+
+  if (!isClass) {
+    throw new TypeError(`${name} is not a class`);
+  }
+}
+
+// Throws an error that names what was to be called with new when it isn't a constructor. Not every
+// function is one, like an arrow function or a method. A proxy can be called with new only when its
+// target can, and the trap here answers that call, so none of the app's JS runs. Any other error, like
+// a full stack, says nothing about the value.
+function assertConstructor(value, name) {
+  try {
+    new new Proxy(value, {construct: () => ({})})();
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+
+    throw new TypeError(`${name} is not a constructor`);
+  }
+}
+
+// Throws an error that says what can't be done with a receiver or a target that is null or undefined.
+// Some browsers name a variable of the runtime in their own message.
+function assertNotNullish(value, operation, step, name) {
+  if (value === null || value === undefined) {
+    throw new TypeError(`Cannot ${operation} ${value} (${step} '${name}')`);
+  }
+}
+
+// Returns the text that names a method of a receiver or a target, which only an atom has a name for.
+function methodText(term, methodName) {
+  return Type.isAtom(term)
+    ? `${Type.atomToString(term)}.${methodName}`
+    : methodName;
+}
+
+// Returns the text that names the function or the class a port was given. A native value has no name,
+// so its type stands for it.
+function nameText(term, value) {
+  return Type.isAtom(term)
+    ? Type.atomToString(term)
+    : `a value of type ${typeof value}`;
+}
+
+// Reads a global that exists. The page can define one with a getter, which can throw.
+function readGlobal(name) {
+  return JsError.run(() => globalThis[name]);
+}
+
+// Returns the JS value that a receiver, a target, a class or a value to look at stands for. nil is JS
+// null, as in unbox().
 function resolveBinding(term, callerModule) {
+  if (Type.isNil(term)) return null;
+
   if (Type.isAtom(term)) {
     const name = Type.atomToString(term);
     const moduleProxy = Interpreter.moduleProxy(callerModule);
@@ -33,12 +102,12 @@ function resolveBinding(term, callerModule) {
     // undefined here would surface much later as a TypeError in a minified frame that names
     // neither the module nor the binding.
     if (!(name in globalThis)) {
-      throw new HologramInterpreterError(
-        `there is no JS binding or global named "${name}" in scope in ${Interpreter.moduleExName(callerModule)} (is a js_import declaration missing?)`,
+      Interpreter.raiseMisuseError(
+        `there is no JS binding or global named "${name}" in scope in ${Interpreter.moduleExName(callerModule)} (is a js_import declaration missing, or does this browser not have it?)`,
       );
     }
 
-    return globalThis[name];
+    return readGlobal(name);
   }
 
   if (Type.isNativeValueStruct(term)) {
@@ -106,6 +175,27 @@ function isPlainKeyArray(value) {
   );
 }
 
+// Turns an unboxed map key into the property key it stands for. An object becomes text through its
+// own code, or the code of the values in it, which can throw. The other values are returned as they
+// are, as no such code runs for them.
+function propertyKey(value) {
+  if (
+    value === null ||
+    (typeof value !== "object" && typeof value !== "function")
+  ) {
+    return value;
+  }
+
+  // The text of a nested array is built here, as the language would join it by plain recursion. For
+  // the rest, a computed key converts the value exactly as Object.defineProperty() would, also to a
+  // symbol.
+  return JsError.run(() =>
+    isPlainKeyArray(value)
+      ? arrayKeyText(value)
+      : Reflect.ownKeys({[value]: null})[0],
+  );
+}
+
 // The terms unboxStep() goes into from the given term, or null for one it gives back whole or
 // turns into a single JS value.
 function unboxChildrenOf(term) {
@@ -158,16 +248,30 @@ function unboxCut(term, results, walk) {
 
 // Makes the JS function a fun unboxes to. It's made here, not in unboxStep(), so it doesn't keep
 // the walk alive, as JS code can hold on to it long after the walk is over.
+//
+// An error of the runtime is marked, so that it stays uncatchable once it has passed through the JS
+// that called the function. Boxing the args can run the app's getters, so what it throws isn't marked.
+// Unboxing the result is code of the runtime, and the few steps of it that run the app's JS give a
+// boxed error, which is never marked. The report of an error is built before it leaves, as the JS gets
+// the original of a JS error, which no catcher above can settle.
 function unboxFun(term, callerModule) {
   return (...jsArgs) => {
-    const boxedArgs = jsArgs.slice(0, term.arity).map(box);
+    try {
+      return HologramBoxedError.withReport(() => {
+        const boxedArgs = jsArgs.slice(0, term.arity).map(box);
 
-    const result = Interpreter.withNoWaitPlace(
-      () => "a callback JavaScript calls",
-      () => Interpreter.callAnonymousFunction(term, boxedArgs),
-    );
+        return JsError.runRuntime(() => {
+          const result = Interpreter.withNoWaitPlace(
+            () => "a callback JavaScript calls",
+            () => Interpreter.callAnonymousFunction(term, boxedArgs),
+          );
 
-    return unbox(result, callerModule);
+          return unbox(result, callerModule);
+        });
+      });
+    } catch (error) {
+      throw JsError.unwrap(error);
+    }
   };
 }
 
@@ -192,7 +296,7 @@ function unboxStep(term, depth, results, walk) {
         return moduleProxy.__jsBindings__.get(name);
       }
 
-      return name in globalThis ? globalThis[name] : name;
+      return name in globalThis ? readGlobal(name) : name;
     }
 
     case "bitstring":
@@ -223,14 +327,9 @@ function unboxStep(term, depth, results, walk) {
         const obj = {};
 
         for (const [key, value] of Type.mapEntries(term)) {
-          let jsKey = Type.isAtom(key)
+          const jsKey = Type.isAtom(key)
             ? Type.atomToString(key)
-            : unboxStep(key, depth + 1, results, walk);
-
-          // Object.defineProperty() would join a nested array by plain recursion
-          if (isPlainKeyArray(jsKey)) {
-            jsKey = arrayKeyText(jsKey);
-          }
+            : propertyKey(unboxStep(key, depth + 1, results, walk));
 
           Object.defineProperty(obj, jsKey, {
             value: unboxStep(value, depth + 1, results, walk),
@@ -289,24 +388,59 @@ function unboxNativeValue(term) {
   }
 }
 
+// Runs JS code, given as text, as the body of a function, and boxes what it returns.
+function evaluate(code) {
+  const context = Interpreter.buildContext();
+
+  return JsError.run(() =>
+    box(Interpreter.evaluateJavaScriptCode(code, context)),
+  );
+}
+
+// What the user's JS throws becomes a Hologram.JSError, which Elixir code can catch. JsError.run()
+// goes around the steps that run that JS and around boxing, whose errors are about the value being
+// boxed. Unboxing stays out of it, as it's code of the runtime except for the few steps that it
+// passes to JsError.run() itself.
+//
 // The ports that run the user's JS build error reports at once, even when a caller catches the error.
 // That JS can call back into Elixir from a listener, a callback or a promise, where an error can
 // escape to the browser without passing through the caller. They're wrapped whole, as boxing and
 // unboxing can run getters too.
 const Elixir_Hologram_JS = {
-  "call/4": (receiver, methodOrFunction, args, callerModule) =>
+  "call/4": (receiver, method, args, callerModule) =>
     HologramBoxedError.withoutDeferring(() => {
-      let jsFunction;
+      const jsReceiver = resolveBinding(receiver, callerModule);
+      const methodName = Type.atomToString(method);
 
-      if (Type.isNil(receiver)) {
-        jsFunction = resolveBinding(methodOrFunction, callerModule);
-      } else {
-        const jsReceiver = resolveBinding(receiver, callerModule);
-        jsFunction =
-          jsReceiver[Type.atomToString(methodOrFunction)].bind(jsReceiver);
-      }
+      const jsMethod = JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "read properties of",
+          "reading",
+          methodName,
+        );
 
-      return box(jsFunction(...unbox(args, callerModule)));
+        const value = jsReceiver[methodName];
+        assertCallable(value, methodText(receiver, methodName));
+
+        return value.bind(jsReceiver);
+      });
+
+      const jsArgs = unbox(args, callerModule);
+
+      return JsError.run(() => box(jsMethod(...jsArgs)));
+    }),
+
+  // JS.call/2, which has no receiver. It's not call/4 with a nil receiver, as that one is JS null.
+  "call_function/3": (fun, args, callerModule) =>
+    HologramBoxedError.withoutDeferring(() => {
+      const jsFunction = resolveBinding(fun, callerModule);
+
+      JsError.run(() => assertCallable(jsFunction, nameText(fun, jsFunction)));
+
+      const jsArgs = unbox(args, callerModule);
+
+      return JsError.run(() => box(jsFunction(...jsArgs)));
     }),
 
   "delete/3": (receiver, property, callerModule) =>
@@ -314,7 +448,16 @@ const Elixir_Hologram_JS = {
       const jsReceiver = resolveBinding(receiver, callerModule);
       const jsPropertyName = Type.atomToString(property);
 
-      delete jsReceiver[jsPropertyName];
+      JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "delete properties of",
+          "deleting",
+          jsPropertyName,
+        );
+
+        delete jsReceiver[jsPropertyName];
+      });
 
       return receiver;
     }),
@@ -324,11 +467,29 @@ const Elixir_Hologram_JS = {
       const jsTarget = resolveBinding(target, callerModule);
       const EventClass = resolveBinding(eventType, callerModule);
       const jsEventName = Bitstring.toText(eventName);
+
+      JsError.run(() => {
+        assertNotNullish(
+          jsTarget,
+          "dispatch events on",
+          "dispatching",
+          jsEventName,
+        );
+
+        assertConstructor(EventClass, nameText(eventType, EventClass));
+      });
+
       const jsOpts = unbox(opts, callerModule);
 
-      return box(
-        Dom.wrap(jsTarget).dispatchEvent(new EventClass(jsEventName, jsOpts)),
-      );
+      return JsError.run(() => {
+        const targetView = Dom.wrap(jsTarget);
+        const dispatchEvent = targetView.dispatchEvent;
+        assertCallable(dispatchEvent, methodText(target, "dispatchEvent"));
+
+        const event = new EventClass(jsEventName, jsOpts);
+
+        return box(Reflect.apply(dispatchEvent, targetView, [event]));
+      });
     }),
 
   // A native value is returned as it is, so code that takes a ref or an element alike can pass
@@ -370,24 +531,27 @@ const Elixir_Hologram_JS = {
 
   "eval/1": (expression) =>
     HologramBoxedError.withoutDeferring(() =>
-      box(
-        Interpreter.evaluateJavaScriptCode(
-          "return (" + Bitstring.toText(expression) + ")",
-        ),
-      ),
+      evaluate("return (" + Bitstring.toText(expression) + ")"),
     ),
 
   "exec/1": (code) =>
-    HologramBoxedError.withoutDeferring(() =>
-      box(Interpreter.evaluateJavaScriptCode(Bitstring.toText(code))),
-    ),
+    HologramBoxedError.withoutDeferring(() => evaluate(Bitstring.toText(code))),
 
   "get/3": (receiver, property, callerModule) =>
     HologramBoxedError.withoutDeferring(() => {
       const jsReceiver = resolveBinding(receiver, callerModule);
       const jsPropertyName = Type.atomToString(property);
 
-      return box(jsReceiver[jsPropertyName]);
+      return JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "read properties of",
+          "reading",
+          jsPropertyName,
+        );
+
+        return box(jsReceiver[jsPropertyName]);
+      });
     }),
 
   "instanceof/3": (value, className, callerModule) =>
@@ -395,14 +559,24 @@ const Elixir_Hologram_JS = {
       const jsValue = resolveBinding(value, callerModule);
       const jsClass = resolveBinding(className, callerModule);
 
-      return box(jsValue instanceof jsClass);
+      return JsError.run(() => {
+        assertClass(jsClass, nameText(className, jsClass));
+
+        return box(jsValue instanceof jsClass);
+      });
     }),
 
   "new/3": (className, args, callerModule) =>
     HologramBoxedError.withoutDeferring(() => {
       const jsClass = resolveBinding(className, callerModule);
 
-      return box(new jsClass(...unbox(args, callerModule)));
+      JsError.run(() =>
+        assertConstructor(jsClass, nameText(className, jsClass)),
+      );
+
+      const jsArgs = unbox(args, callerModule);
+
+      return JsError.run(() => box(new jsClass(...jsArgs)));
     }),
 
   "set/4": (receiver, property, value, callerModule) =>
@@ -410,7 +584,18 @@ const Elixir_Hologram_JS = {
       const jsReceiver = resolveBinding(receiver, callerModule);
       const jsPropertyName = Type.atomToString(property);
 
-      jsReceiver[jsPropertyName] = unbox(value, callerModule);
+      const jsValue = unbox(value, callerModule);
+
+      JsError.run(() => {
+        assertNotNullish(
+          jsReceiver,
+          "set properties of",
+          "setting",
+          jsPropertyName,
+        );
+
+        jsReceiver[jsPropertyName] = jsValue;
+      });
 
       return receiver;
     }),

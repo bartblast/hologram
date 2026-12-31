@@ -1415,6 +1415,183 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang check_old_code: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("check_old_code", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang check_old_code: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "check_old_code",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang check_old_code: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "check_old_code",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang load_module and prepare_loading: arity instead of args", () => {
+      for (const functionName of ["load_module", "prepare_loading"]) {
+        const stacktrace = erlangStacktrace(functionName, Type.integer(2));
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
+    it("erlang load_module and prepare_loading: invalid args", () => {
+      const module = Type.atom("m");
+      const one = Type.integer(1);
+      const notAtom = [one, Type.bitstring("not an atom")];
+      const notBinary = [Type.integer(2), Type.bitstring("not a binary")];
+
+      const cases = [
+        [[module, Type.bitstring("code")], []],
+        [[one, Type.bitstring("code")], [notAtom]],
+        [[module, Type.atom("code")], [notBinary]],
+        [
+          [one, Type.bitstring([1])],
+          [notAtom, notBinary],
+        ],
+        [[one], []],
+      ];
+
+      for (const functionName of ["load_module", "prepare_loading"]) {
+        for (const [args, expected] of cases) {
+          const stacktrace = erlangStacktrace(functionName, Type.list(args));
+
+          const result = format_error(Type.atom("badarg"), stacktrace);
+
+          assert.deepStrictEqual(result, Type.map(expected));
+        }
+      }
+    });
+
+    it("erlang check_process_code: arity instead of args", () => {
+      for (const arity of [2, 3]) {
+        const stacktrace = erlangStacktrace(
+          "check_process_code",
+          Type.integer(arity),
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
+    it("erlang check_process_code: wrong PID and module", () => {
+      const pid = Type.pid("hologram_client", [0, 1, 2]);
+      const remotePid = Type.pid("a@host", [5, 0, 7]);
+      const module = Type.atom("a");
+      const one = Type.integer(1);
+      const notAtom = [Type.integer(2), Type.bitstring("not an atom")];
+      const notPid = [one, Type.bitstring("not a pid")];
+      const notLocal = [one, Type.bitstring("not a local pid")];
+
+      for (const [checked, name, errors] of [
+        [pid, module, []],
+        [one, module, [notPid]],
+        [remotePid, module, [notLocal]],
+        [pid, one, [notAtom]],
+        [one, one, [notPid, notAtom]],
+      ]) {
+        for (const options of [[], [Type.list()]]) {
+          const stacktrace = erlangStacktrace(
+            "check_process_code",
+            Type.list([checked, name, ...options]),
+          );
+
+          const result = format_error(Type.atom("badarg"), stacktrace);
+
+          assert.deepStrictEqual(result, Type.map(errors));
+        }
+      }
+    });
+
+    it("erlang check_process_code: wrong options", () => {
+      const pid = Type.pid("hologram_client", [0, 1, 2]);
+
+      const stacktrace = erlangStacktrace(
+        "check_process_code",
+        Type.list([pid, Type.integer(1), Type.atom("a")]),
+        "bad_option",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang check_process_code: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "check_process_code",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang delete_module: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("delete_module", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang delete_module: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "delete_module",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang delete_module: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "delete_module",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang floor: not a number", () => {
       const stacktrace = erlangStacktrace("floor", Type.list([Type.atom("a")]));
 
@@ -6122,6 +6299,86 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang resume_process: another creation of the local node", () => {
+      const stacktrace = erlangStacktrace(
+        "resume_process",
+        Type.list([
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+            0,
+            0,
+            ERTS.nodeTable.clientCreation + 1,
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("process is not suspended or is not alive"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang resume_process: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("resume_process", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang resume_process: local PID", () => {
+      const stacktrace = erlangStacktrace(
+        "resume_process",
+        Type.list([localPid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("process is not suspended or is not alive"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang resume_process: not a PID", () => {
+      const stacktrace = erlangStacktrace(
+        "resume_process",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang resume_process: PID of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "resume_process",
+        Type.list([remotePid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local pid")]]),
+      );
+    });
+
     it("erlang round: not a number", () => {
       const stacktrace = erlangStacktrace("round", Type.list([Type.atom("a")]));
 
@@ -7318,6 +7575,230 @@ describe("Erlang_Erl_Erts_Errors", () => {
         result,
         Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
       );
+    });
+
+    it("erlang suspend_process/1: another creation of the local node", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+            0,
+            0,
+            ERTS.nodeTable.clientCreation + 1,
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang suspend_process/1: not a PID", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang suspend_process/1: PID of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([remotePid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local pid")]]),
+      );
+    });
+
+    it("erlang suspend_process/1: PID of another process", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([localPid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang suspend_process/1: PID of the caller", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([ERTS.INIT_PID]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid refers to the current process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang suspend_process/2: another creation of the local node", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+            0,
+            0,
+            ERTS.nodeTable.clientCreation + 1,
+          ]),
+          Type.list(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang suspend_process/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([localPid, Type.list([Type.atom("bad")])]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang suspend_process/2: bad option next to an invalid PID", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([remotePid, Type.list([Type.atom("bad")])]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local pid")],
+          [Type.integer(2), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang suspend_process/2: not a PID", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([Type.atom("a"), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang suspend_process/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([localPid, Type.atom("a")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang suspend_process/2: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([
+          localPid,
+          Type.improperList([Type.atom("a"), Type.atom("b")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang suspend_process/2: PID of the caller", () => {
+      const stacktrace = erlangStacktrace(
+        "suspend_process",
+        Type.list([ERTS.INIT_PID, Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid refers to the current process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang suspend_process: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("suspend_process", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("erlang system_flag: invalid flag", () => {
