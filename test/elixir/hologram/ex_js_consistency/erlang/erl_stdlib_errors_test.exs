@@ -3012,6 +3012,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end
 
+    test "raises the raw case_clause reason for an unknown ets cause" do
+      stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:abc)}]
+
+      assert catch_error(:erl_stdlib_errors.format_error(:badarg, stacktrace)) ==
+               {:case_clause, :abc}
+    end
+
     test "raises CaseClauseError for an ets cause that is not an atom" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info({:id})}]
 

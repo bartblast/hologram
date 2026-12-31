@@ -48,6 +48,8 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
       <button $click="catch_badfun"> Catch badfun </button>
       <button $click="catch_badarity"> Catch badarity </button>
       <button $click="catch_badmap"> Catch badmap </button>
+      <button $click="catch_badmatch"> Catch badmatch </button>
+      <button $click="catch_case_clause"> Catch case_clause </button>
       <button $click="catch_function_clause"> Catch function_clause </button>
       <button $click="catch_elixir_function_clause"> Catch Elixir function_clause </button>
       <button $click="catch_anonymous_function_clause"> Catch anonymous function_clause </button>
@@ -182,6 +184,32 @@ defmodule HologramFeatureTests.ControlFlow.TryPage do
         map_size(term)
       catch
         :error, {:badmap, value} -> {:caught_badmap, value}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_badmatch, _params, component) do
+    fun = wrap_term(:abc)
+
+    result =
+      try do
+        IO.warn("text", file: "a.ex", module: __MODULE__, function: fun)
+      catch
+        :error, {:badmatch, value} -> {:caught_badmatch, value}
+      end
+
+    put_state(component, :result, result)
+  end
+
+  def action(:catch_case_clause, _params, component) do
+    pretty = wrap_term(:abc)
+
+    result =
+      try do
+        Kernel.inspect(1, pretty: pretty)
+      catch
+        :error, {:case_clause, value} -> {:caught_case_clause, value}
       end
 
     put_state(component, :result, result)

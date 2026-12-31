@@ -2129,6 +2129,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       end
     end
 
+    test "raises the raw badmatch reason on a capture with a negative length with the binary and list types" do
+      for type <- [:binary, :list] do
+        opts = [:global, :unicode, :caseless, {:capture, [1], type}]
+
+        assert catch_error(:re.run("éx", "^\\C(.*)\\1{0,3}éx", opts)) == {:badmatch, "éx"}
+      end
+    end
+
     test "raises plain ArgumentError on a capture with a negative length with the list type when only a UTF verb turns unicode mode on" do
       opts = [:global, :caseless, {:capture, [1], :list}]
 

@@ -392,6 +392,23 @@ export function assertRaisedLater(callable, errorClass, message) {
   assert.equal(errors[0].message, message);
 }
 
+// Asserts that the call raises the raw reason, the term a catch clause matches. assertBoxedError()
+// compares the struct made from the reason, so it can't tell the two apart.
+export function assertRaisedReason(callable, expectedReason) {
+  let error;
+
+  try {
+    callable();
+  } catch (e) {
+    error = e;
+  }
+
+  assert.instanceOf(error, HologramBoxedError);
+
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  assert.deepStrictEqual(error.value, expectedReason);
+}
+
 export function assertRegexParseError(source, message, position, opts = {}) {
   let error = null;
 
