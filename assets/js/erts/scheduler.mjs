@@ -1499,15 +1499,23 @@ export default class Scheduler {
     };
 
     // Before the process is marked, so a then() that throws does it while the process still runs.
-    runAppJs(() =>
-      promise.then(
-        (value) => wake(() => runAppJs(() => JsInterop.box(value))),
-        (error) =>
-          wake(() => {
-            throw JsError.wrap(error);
-          }),
-      ),
-    );
+    try {
+      runAppJs(() =>
+        promise.then(
+          (value) => wake(() => runAppJs(() => JsInterop.box(value))),
+          (error) =>
+            wake(() => {
+              throw JsError.wrap(error);
+            }),
+        ),
+      );
+    } catch (error) {
+      // As with await in JS, what then() throws after it called back changes nothing. An exit signal
+      // and an error of the runtime still go on.
+      if (early === null || !HologramBoxedError.is(error)) {
+        throw error;
+      }
+    }
 
     const paused = Scheduler.pause(next);
     process.awaiting = token;

@@ -4429,6 +4429,65 @@ describe("Scheduler", () => {
       assertJsError(process.result.caught, "TypeError", "my error");
     });
 
+    it("goes on with what the promise's own then() gave first when it throws afterwards", () => {
+      class MyPromise extends Promise {
+        then(onResolved) {
+          onResolved("my value");
+          throw new Error("my error");
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, {returned: boxedValue});
+      assert.isNull(process.awaiting);
+    });
+
+    it("throws the rejection reason when the promise's own then() rejects and throws afterwards", () => {
+      class MyPromise extends Promise {
+        then(_onResolved, onRejected) {
+          onRejected(new TypeError("my reason"));
+          throw new Error("my error");
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assertJsError(process.result.caught, "TypeError", "my reason");
+    });
+
+    it("fails the process with an error of the runtime that the promise's own then() throws after it called back", () => {
+      const runtimeError = new HologramInterpreterError("my error");
+
+      class MyPromise extends Promise {
+        then(onResolved) {
+          onResolved("my value");
+          throw runtimeError;
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, runtimeError);
+    });
+
     it("does nothing when the promise settles after the process was killed", async () => {
       for (const settle of ["resolve", "reject"]) {
         const deferred = buildDeferred();
