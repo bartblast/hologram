@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
+  alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -5986,6 +5987,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         erlang_js_dir
         |> Path.join("file.mjs")
         |> File.read!()
+        |> StringUtils.normalize_newlines()
 
       ported_functions =
         ~r"// Start ([a-z_]+)/(\d+)\n"
