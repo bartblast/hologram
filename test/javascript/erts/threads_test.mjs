@@ -783,9 +783,14 @@ describe("Threads", () => {
       const peer = connectPeer(1);
       Threads.setSlotState(1, "ready");
 
-      for (let number = 1; number < 256; number++) {
-        await peer.send(entry(1, number));
-      }
+      // Sent together, since waiting for each takes seconds where timers are coarse, like on Windows.
+      await Promise.all(
+        Array.from({length: 255}, (_item, index) =>
+          peer.send(entry(1, index + 1)),
+        ),
+      );
+
+      await waitForEventLoop();
 
       assert.deepStrictEqual(peer.received, []);
 
@@ -800,9 +805,11 @@ describe("Threads", () => {
       const [, peer2] = becomeWorker();
       Threads.setSlotState(2, "ready");
 
-      for (let number = 1; number <= 256; number++) {
-        await peer2.send(entry(2, number));
-      }
+      await Promise.all(
+        Array.from({length: 256}, (_item, index) =>
+          peer2.send(entry(2, index + 1)),
+        ),
+      );
 
       await waitForEventLoop();
       assert.deepStrictEqual(peer2.received, []);
