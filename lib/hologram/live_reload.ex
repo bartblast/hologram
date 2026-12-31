@@ -187,10 +187,11 @@ defmodule Hologram.LiveReload do
     # reloads, the ones on pages this pass has not built yet included: they ask for their page,
     # which is then built next. Rebuilt chunks reload every tab too: a tab that loaded a chunk
     # holds its old code, and no page bundle carries the implementation that changed, so only a
-    # reload brings the new code in. Removed ones do as well, since any tab may hold such a chunk, and
-    # the workers it starts later can't load the deleted file. So does a rewritten data model bundle:
-    # every tab holds the data model it loaded with, which no longer is the server's. So does a moved
-    # cursor digest (see check_cursor_digest/1).
+    # reload brings the new code in. The chunks with code that pages share count as chunks here too.
+    # Removed ones do as well, since any tab may hold such a chunk, and the workers it starts later
+    # can't load the deleted file. So does a rewritten data model bundle: every tab holds the data
+    # model it loaded with, which no longer is the server's. So does a moved cursor digest (see
+    # check_cursor_digest/1).
     cursor_digest_moved? = state.pass.cursor_digest_moved? and not state.pass.registries_reloaded?
     shared_bundle_built? = Enum.any?([:chunks, :data_model, :runtime], &(&1 in built))
 

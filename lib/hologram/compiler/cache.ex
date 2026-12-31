@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 12
+  @dump_version 13
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -131,7 +131,9 @@ defmodule Hologram.Compiler.Cache do
   # port that does it (see Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has
   # the list that the port needs, which every page's has when the runtime or a chunk holds the port.
   # All these are kept here because the page's MFA list isn't dumped: the first edit in a new VM
-  # checks them too.
+  # checks them too. The shared bundle infos are the ones of the files the page loads the code it
+  # shares with other pages from, by the key of each file (see Hologram.share_page_code?/0), none
+  # while the setting is off.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],
@@ -140,6 +142,7 @@ defmodule Hologram.Compiler.Cache do
           looks_up_atoms?: boolean,
           modules: MapSet.t(module),
           reached_copies: MapSet.t(mfa),
+          shared_bundle_infos: %{String.t() => map},
           waiting_mfas: [mfa]
         }
 
@@ -417,7 +420,11 @@ defmodule Hologram.Compiler.Cache do
     PLT.put(state.pages_plt, page_module, page_state)
 
     new_state =
-      add_js_input_paths(%{state | compile_state_changed?: true}, page_state.bundle_info)
+      Enum.reduce(
+        [page_state.bundle_info | Map.values(page_state.shared_bundle_infos)],
+        %{state | compile_state_changed?: true},
+        &add_js_input_paths(&2, &1)
+      )
 
     {:reply, :ok, new_state}
   end
@@ -594,8 +601,8 @@ defmodule Hologram.Compiler.Cache do
   and the page's reachable MFAs in a PLT of their own, which the page partition reads only when the
   runtime's MFAs, or what its dynamic calls open, changed: the per-compile partition copies the state
   of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so the state
-  and the file on disk go together. The files the bundle read (`bundle_info.js_inputs`) join the kept
-  paths.
+  and the file on disk go together. The files that the bundle and the page's shared files read (their
+  `js_inputs`) join the kept paths.
   """
   @spec put_page(module, page_state, [mfa]) :: :ok
   def put_page(page_module, page_state, mfas) do

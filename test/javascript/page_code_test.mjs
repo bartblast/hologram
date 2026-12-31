@@ -27,7 +27,9 @@ describe("PageCode", () => {
   let originalAssetManifest,
     originalChunkDigests,
     originalChunksDigest,
-    originalFailureHandler;
+    originalFailureHandler,
+    originalMountedChunkDigests,
+    originalSharedPageCodeDigests;
 
   // The tests set the statuses and paths of scripts and the digests the mount waits for, and all of
   // them are shared with the other test files.
@@ -37,7 +39,12 @@ describe("PageCode", () => {
     originalChunksDigest = globalThis.Hologram.chunksDigest;
     originalFailureHandler = ScriptRegistry.failureHandler;
 
+    originalMountedChunkDigests = PageCode.mountedChunkDigests;
+    originalSharedPageCodeDigests = ScriptRegistry.sharedPageCodeDigests;
+
     PageCode.chunkDigests = new Set();
+    PageCode.mountedChunkDigests = new Map();
+    ScriptRegistry.sharedPageCodeDigests = new Set();
 
     ScriptRegistry.failureHandler = (digest) =>
       PageCode.handleScriptFailure(digest);
@@ -47,7 +54,9 @@ describe("PageCode", () => {
     globalThis.Hologram.assetManifest = originalAssetManifest;
     PageCode.chunkDigests = originalChunkDigests;
     globalThis.Hologram.chunksDigest = originalChunksDigest;
+    PageCode.mountedChunkDigests = originalMountedChunkDigests;
     ScriptRegistry.failureHandler = originalFailureHandler;
+    ScriptRegistry.sharedPageCodeDigests = originalSharedPageCodeDigests;
 
     ScriptRegistry.paths.clear();
     ScriptRegistry.statuses.clear();
@@ -538,28 +547,30 @@ describe("PageCode", () => {
     ]);
   });
 
+  it("noteMountedChunks()", () => {
+    const otherPageModule = Type.alias("Hologram.Test.Fixtures.OtherPage");
+
+    PageCode.noteMountedChunks(pageModule, ["AAAAAAAA", "BBBBBBBB"]);
+    PageCode.noteMountedChunks(otherPageModule, []);
+    PageCode.noteMountedChunks(pageModule, ["BBBBBBBB", "CCCCCCCC"]);
+
+    assert.deepStrictEqual(
+      PageCode.mountedChunkDigests,
+      new Map([
+        [
+          "Elixir.Hologram.Test.Fixtures.PageCodePage",
+          new Set(["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"]),
+        ],
+        ["Elixir.Hologram.Test.Fixtures.OtherPage", new Set()],
+      ]),
+    );
+  });
+
   it("pageBundlePath()", () => {
     assert.equal(
       PageCode.pageBundlePath(pageModule, "AAAAAAAA"),
       "/hologram/page-Hologram.Test.Fixtures.PageCodePage-AAAAAAAA.js",
     );
-  });
-
-  describe("loadedChunkDigests()", () => {
-    it("lists the chunks the tab was told of that have loaded", () => {
-      const chunkDigests = PageCode.chunkDigests;
-      PageCode.chunkDigests = new Set(["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"]);
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-      ScriptRegistry.statuses.set("BBBBBBBB", "pending");
-      ScriptRegistry.statuses.set("DDDDDDDD", "loaded");
-
-      try {
-        assert.deepStrictEqual(PageCode.loadedChunkDigests(), ["AAAAAAAA"]);
-      } finally {
-        PageCode.chunkDigests = chunkDigests;
-        ScriptRegistry.statuses.clear();
-      }
-    });
   });
 
   describe("requestChunks()", () => {
@@ -642,5 +653,77 @@ describe("PageCode", () => {
 
   describe("runtimeDigest()", () => {
     itReadsBundleDigest("runtimeDigest", "hologram/runtime.js");
+  });
+
+  describe("snapshotChunkDigests()", () => {
+    const otherPageModule = Type.alias("Hologram.Test.Fixtures.OtherPage");
+
+    const load = (digest, isSharedPageCode = false) => {
+      PageCode.noteChunks([digest]);
+      ScriptRegistry.statuses.set(digest, "loaded");
+
+      if (isSharedPageCode) {
+        ScriptRegistry.sharedPageCodeDigests.add(digest);
+      }
+    };
+
+    it("lists the chunks the tab was told of that have loaded", () => {
+      load("AAAAAAAA");
+      PageCode.noteChunks(["BBBBBBBB", "CCCCCCCC"]);
+      ScriptRegistry.statuses.set("BBBBBBBB", "requested");
+      ScriptRegistry.statuses.set("DDDDDDDD", "loaded");
+
+      assert.deepStrictEqual(PageCode.snapshotChunkDigests(pageModule), [
+        "AAAAAAAA",
+      ]);
+    });
+
+    it("keeps the shared code the page was mounted with and leaves out the rest", () => {
+      load("AAAAAAAA", true);
+      load("BBBBBBBB", true);
+      load("CCCCCCCC", true);
+      PageCode.noteMountedChunks(pageModule, ["AAAAAAAA", "BBBBBBBB"]);
+      PageCode.noteMountedChunks(otherPageModule, ["BBBBBBBB", "CCCCCCCC"]);
+
+      assert.deepStrictEqual(PageCode.snapshotChunkDigests(pageModule), [
+        "AAAAAAAA",
+        "BBBBBBBB",
+      ]);
+
+      assert.deepStrictEqual(PageCode.snapshotChunkDigests(otherPageModule), [
+        "BBBBBBBB",
+        "CCCCCCCC",
+      ]);
+    });
+
+    it("keeps every chunk that isn't shared page code, whatever page it came with", () => {
+      load("AAAAAAAA");
+      load("BBBBBBBB");
+      PageCode.noteMountedChunks(otherPageModule, ["BBBBBBBB"]);
+
+      assert.deepStrictEqual(PageCode.snapshotChunkDigests(pageModule), [
+        "AAAAAAAA",
+        "BBBBBBBB",
+      ]);
+    });
+
+    it("leaves out shared code for a page that was never mounted", () => {
+      load("AAAAAAAA", true);
+
+      assert.deepStrictEqual(PageCode.snapshotChunkDigests(pageModule), []);
+    });
+
+    it("leaves out shared code the page was mounted with that isn't loaded", () => {
+      PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.noteMountedChunks(pageModule, ["AAAAAAAA"]);
+
+      try {
+        assert.deepStrictEqual(PageCode.snapshotChunkDigests(pageModule), []);
+      } finally {
+        document.head
+          .querySelector('script[src="/hologram/chunk-AAAAAAAA.js"]')
+          .remove();
+      }
+    });
   });
 });
