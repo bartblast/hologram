@@ -21,8 +21,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
 
   alias Hologram.Reflection
 
-  # Finding the functions can take over a minute on a busy machine.
-  @moduletag timeout: 180_000
   @moduletag :tmp_dir
 
   @mfas [
@@ -99,8 +97,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
         Enum.flat_map(calls, &[&1, {:printed, []}]),
         context.tmp_dir,
         [
-          other_modules: context.modules,
-          pausable: :all,
+          prepared_other_modules: context.eval_modules,
           setup_js: ported_functions_js() <> @setup_js
         ] ++ opts
       )
@@ -136,11 +133,23 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
     Enum.filter(modules, &Reflection.alias?/1)
   end
 
-  # Finding the functions takes long, so it's done once for all the runs. The ones of the syntax error
-  # test are found on their own, since sharing the others would hide a missing edge, and compiled here
-  # too, since setup_all has no timeout.
+  # Finding the functions and compiling their modules can take over a minute on a busy machine, so it's
+  # done here, since setup_all has no timeout, and once for all the runs of evaluated code. The
+  # functions of the syntax error test are found on their own, since sharing the others would hide a
+  # missing edge.
   setup_all do
     elixir_modules = elixir_modules()
+
+    eval_modules =
+      @mfas
+      |> reached_modules(elixir_modules: elixir_modules, gated_calls: :needed)
+      |> prepare_other_modules(pausable: :all)
+
+    server_mfas =
+      reached_mfas([{Code, :eval_string, 1}, {GenServer, :start_link, 3}],
+        elixir_modules: elixir_modules,
+        gated_calls: :needed
+      )
 
     syntax_error_modules =
       @syntax_error_mfas
@@ -148,17 +157,15 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
       |> prepare_other_modules(pausable: :all)
 
     [
-      modules: reached_modules(@mfas, elixir_modules: elixir_modules, gated_calls: :needed),
+      eval_modules: eval_modules,
+      server_mfas: server_mfas,
       syntax_error_modules: syntax_error_modules
     ]
   end
 
   # A server's errors are printed by code that names erl_eval, which must not count as a need for qlc.
-  test "Erlang's compiler isn't reached, with a server too" do
-    module_names =
-      [{Code, :eval_string, 1}, {GenServer, :start_link, 3}]
-      |> reached_mfas(elixir_modules: elixir_modules(), gated_calls: :needed)
-      |> MapSet.new(fn {module, _function, _arity} -> module end)
+  test "Erlang's compiler isn't reached, with a server too", context do
+    module_names = MapSet.new(context.server_mfas, fn {module, _function, _arity} -> module end)
 
     assert :erl_eval in module_names
     assert :proc_lib in module_names
@@ -305,10 +312,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
 
   # Client stacktraces are off in the run. Elixir takes the first frame off the stacktrace of a syntax
   # error, and there is none then.
-  #
-  # The modules are found and compiled in setup_all, so the test doesn't need the longer timeout of the
-  # other ones.
-  @tag timeout: 60_000
   test "Code.string_to_quoted!/1 raises its own error for each syntax error", context do
     source = """
     -module(code_test_syntax_errors).
