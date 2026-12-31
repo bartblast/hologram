@@ -3467,7 +3467,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "adds no module and no module vertex edges when the BEAM file is gone",
          %{empty_call_graph: call_graph} do
-      info = %{erlang_info(%{}) | beam_path: nil, digest: :missing}
+      info = %{erlang_info(%{}) | beam_path: nil, digest: {:missing, []}}
 
       build_beam_module(call_graph, Struct1, info, nil)
 
@@ -4691,7 +4691,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         reach_build(call_graph, modules, found_modules)
 
         for module <- gone_modules do
-          info = %{erlang_info(%{}) | digest: :missing}
+          info = %{erlang_info(%{}) | digest: {:missing, []}}
           build_beam_module(call_graph, module, info, nil)
           PLT.put(call_graph.erlang_info_plt, module, info)
         end
@@ -12361,7 +12361,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> add_edge({Module1, :my_fun, 0}, {:module_1, :run, 0})
 
       patch_erlang_modules(call_graph, PLT.start(), %{
-        module_1: %{erlang_info(%{}) | digest: :missing}
+        module_1: %{erlang_info(%{}) | digest: {:missing, []}}
       })
 
       assert edges(call_graph) == [{{Module1, :my_fun, 0}, {:module_1, :run, 0}}]

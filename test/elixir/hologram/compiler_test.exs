@@ -5664,12 +5664,10 @@ defmodule Hologram.CompilerTest do
         # implemented in C, in a module with no port file
         {:erl_ddll, :try_load, 3},
         # can be replaced with C code when its module loads
-        {module, :native, 0},
-        # in a module with no BEAM file
-        {:compiler_test_erlang_render_no_beam, :run, 0}
+        {module, :native, 0}
       ]
 
-      modules = [:compiler_test_erlang_render_no_beam, :erl_ddll, :erlang, module]
+      modules = [:erl_ddll, :erlang, module]
       result = render.(mfas, modules, ir_plt)
 
       for {stub_module, function, arity} <- mfas do
@@ -5700,6 +5698,15 @@ defmodule Hologram.CompilerTest do
 
       assert result =~
                ~s/Interpreter.defineNotImplementedErlangFunction("queue", "undefined", 0);/
+    end
+
+    test "renders nothing for a function of a module with no BEAM file", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      module = :compiler_test_erlang_render_no_beam
+
+      refute render.([{module, :run, 0}], [module], ir_plt) =~ ~s/"run"/
     end
 
     test "renders nothing for a function its module doesn't define", %{
@@ -9368,7 +9375,7 @@ defmodule Hologram.CompilerTest do
       module = :compiler_test_erlang_missing
 
       assert module in build_reach.([{module, :run, 0}])
-      assert PLT.get!(erlang_info_plt, module).digest == :missing
+      assert PLT.get!(erlang_info_plt, module).digest == {:missing, []}
 
       assert build_reach!(call_graph, ir_plt) == []
     end
@@ -11510,8 +11517,8 @@ defmodule Hologram.CompilerTest do
       for {module, digest} <- [
             {:lists, "edited"},
             {:maps, CompiledErlang.digest(:maps, [], @erlang_js_dir)},
-            {:sets, :missing},
-            {missing_module, :missing},
+            {:sets, {:missing, []}},
+            {missing_module, {:missing, []}},
             {removed_module, "my_digest"}
           ] do
         info = CompiledErlang.info(module, @erlang_js_dir)
@@ -16036,7 +16043,7 @@ defmodule Hologram.CompilerTest do
         named_types: [Module1]
       }
 
-      entry_2 = %{beam_md5: nil, beam_stamp: nil, digest: :missing, named_types: []}
+      entry_2 = %{beam_md5: nil, beam_stamp: nil, digest: {:missing, []}, named_types: []}
 
       plt =
         PLT.start(items: [module_1: Map.put(entry_1, :records?, false), module_2: entry_2])
@@ -17852,7 +17859,7 @@ defmodule Hologram.CompilerTest do
       patch_erlang_modules!(call_graph, ir_plt, [module])
 
       refute PLT.member?(ir_plt, module)
-      assert PLT.get!(call_graph.erlang_info_plt, module).digest == :missing
+      assert PLT.get!(call_graph.erlang_info_plt, module).digest == {:missing, []}
     end
   end
 

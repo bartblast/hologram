@@ -3961,7 +3961,7 @@ defmodule Hologram.Compiler do
     # whose BEAM file is gone has no IR to build.
     ir_modules =
       for {module, info} <- infos,
-          info.digest != :missing,
+          not match?({:missing, _hand_ported}, info.digest),
           Reflection.alias?(module),
           do: module
 
@@ -6532,10 +6532,9 @@ defmodule Hologram.Compiler do
   end
 
   # Whether the Erlang module of the given function, which isn't compiled, defines it. Also true when
-  # that isn't known: for a module with no BEAM file or no entry in the PLT.
+  # that isn't known: for a module with no entry in the PLT.
   defp maybe_defined_by_erlang_module?({module, function, arity}, erlang_info_plt) do
     case PLT.get(erlang_info_plt, module) do
-      {:ok, %{digest: :missing}} -> true
       {:ok, %{skipped: skipped}} -> MapSet.member?(skipped, {function, arity})
       :error -> true
     end

@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       frames_js: 1,
       ported_functions_js: 0,
       run_beam: 2,
+      run_beam: 3,
       run_js: 4
     ]
 
@@ -1394,7 +1395,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       run_js(compile_erlang(@await_source), calls, tmp_dir,
         other_modules: [enum_binary, lists_binary],
         pausable: :listed,
-        ported: CallGraph.manually_ported_elixir_mfas(),
+        ported: [{:tasks_js, :start, 1} | CallGraph.manually_ported_elixir_mfas()],
         setup_js: @tasks_js <> ported_functions_js(),
         stacktraces: stacktraces?
       )
@@ -1448,6 +1449,152 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
                  {:error, :error, error}
                ]
       end
+    end
+  end
+
+  describe "a call of a missing function" do
+    @describetag :tmp_dir
+
+    # Its handler waits for a message that comes later, so it can only run in a function entered
+    # through the scheduler's loop.
+    @handler_source """
+    -module(pausable_execution_test_handler).
+    -export(['$handle_undefined_function'/2, own_local/0, own_missing/0, own_private/0]).
+
+    '$handle_undefined_function'(Name, Args) ->
+      erlang:send_after(1, self(), {go, Name}),
+      receive {go, Name} -> {handled, Name, Args} end.
+
+    own_local() -> {priv(1)}.
+    own_missing() -> {pausable_execution_test_handler:missing(1)}.
+    own_private() -> {pausable_execution_test_handler:priv(1)}.
+    priv(X) -> {priv, X}.
+    """
+
+    # The receives of in_waiting/0 and no_handler_waiting/0 make them pausable, whatever they call.
+    @missing_calls_source """
+    -module(pausable_execution_test_missing_calls).
+    -export([
+      applied/3, applied_tail/3, captured/0, direct/0, in_loop/1, in_waiting/0, no_beam/0,
+      no_handler/0, no_handler_applied/0, no_handler_tail/0, no_handler_waiting/0, own_local/0,
+      own_missing/0, own_private/0, private/0, tail/0, without_args/0
+    ]).
+
+    applied(M, F, Args) -> {apply(M, F, Args)}.
+    applied_tail(M, F, Args) -> apply(M, F, Args).
+    captured() -> F = fun pausable_execution_test_handler:missing/1, [F(1), F(2)].
+    direct() -> {pausable_execution_test_handler:missing(1)}.
+
+    in_loop(0) -> [];
+    in_loop(N) -> [pausable_execution_test_handler:missing(N) | in_loop(N - 1)].
+
+    in_waiting() ->
+      self() ! go,
+      receive go -> {pausable_execution_test_handler:missing(1)} end.
+
+    no_beam() -> {pausable_execution_test_no_beam:missing(1)}.
+    no_handler() -> {lists:missing(1, [a])}.
+    no_handler_applied() -> {apply(lists, missing, [1, [a]])}.
+    no_handler_tail() -> lists:missing(1, [a]).
+
+    no_handler_waiting() ->
+      self() ! go,
+      receive go -> {lists:missing(1, [a])} end.
+
+    own_local() -> pausable_execution_test_handler:own_local().
+    own_missing() -> pausable_execution_test_handler:own_missing().
+    own_private() -> pausable_execution_test_handler:own_private().
+    private() -> {pausable_execution_test_handler:priv(1)}.
+    tail() -> pausable_execution_test_handler:missing(1).
+    without_args() -> {pausable_execution_test_handler:missing()}.
+    """
+
+    test "runs a handler that waits for a message", %{tmp_dir: tmp_dir} do
+      handler_module = :pausable_execution_test_handler
+      binary = compile_erlang(@missing_calls_source)
+      other_modules = [compile_erlang(@handler_source)]
+      handled = {:handled, :missing, [1]}
+
+      calls = [
+        applied: [handler_module, :missing, [1]],
+        applied_tail: [handler_module, :missing, [1]],
+        captured: [],
+        direct: [],
+        in_loop: [2],
+        in_waiting: [],
+        own_local: [],
+        own_missing: [],
+        own_private: [],
+        private: [],
+        tail: [],
+        without_args: []
+      ]
+
+      expected = [
+        {:ok, {handled}},
+        {:ok, handled},
+        {:ok, [handled, {:handled, :missing, [2]}]},
+        {:ok, {handled}},
+        {:ok, [{:handled, :missing, [2]}, handled]},
+        {:ok, {handled}},
+        {:ok, {{:priv, 1}}},
+        {:ok, {handled}},
+        {:ok, {{:handled, :priv, [1]}}},
+        {:ok, {{:handled, :priv, [1]}}},
+        {:ok, handled},
+        {:ok, {{:handled, :missing, []}}}
+      ]
+
+      assert run_beam(binary, calls, other_modules: other_modules) == expected
+
+      for stacktraces? <- [false, true] do
+        opts = [other_modules: other_modules, pausable: :listed, stacktraces: stacktraces?]
+        assert run_js(binary, calls, tmp_dir, opts) == expected
+      end
+    end
+
+    test "raises the BEAM's error, with its stacktrace, when there's no handler", %{
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_erlang(@missing_calls_source)
+
+      calls = [
+        no_beam: [],
+        no_handler: [],
+        no_handler_applied: [],
+        no_handler_tail: [],
+        no_handler_waiting: []
+      ]
+
+      # Erlang code reads the stacktraces, so both sides give them the same way.
+      traced_source = """
+      -module(pausable_execution_test_traced).
+      -export([trace/1]).
+      trace(F) ->
+        try pausable_execution_test_missing_calls:F() of
+          Result -> {ok, Result}
+        catch
+          Kind:Reason:Stack -> [Frame1, Frame2 | _] = Stack, {Kind, Reason, [Frame1, Frame2]}
+        end.
+      """
+
+      traced_binary = compile_erlang(traced_source)
+      traced_calls = for {name, []} <- calls, do: {:trace, [name]}
+      other_modules = [binary]
+      expected = run_beam(traced_binary, traced_calls, other_modules: other_modules)
+
+      assert [
+               {:ok,
+                {:error, :undef, [{:pausable_execution_test_no_beam, :missing, [1], []}, _frame]}}
+               | rest
+             ] = expected
+
+      for result <- rest do
+        assert {:ok, {:error, :undef, [{:lists, :missing, [1, [:a]], []}, _frame]}} = result
+      end
+
+      opts = [other_modules: other_modules, pausable: :listed, stacktraces: true]
+      assert run_js(traced_binary, traced_calls, tmp_dir, opts) == expected
     end
   end
 end

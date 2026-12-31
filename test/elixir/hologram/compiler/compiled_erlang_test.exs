@@ -1044,7 +1044,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
     @tag :tmp_dir
     test "missing module", %{js_dir: js_dir} do
-      assert digest(:compiled_erlang_test_nonexistent, [], js_dir) == :missing
+      assert digest(:compiled_erlang_test_nonexistent, [], js_dir) == {:missing, []}
     end
 
     @tag :tmp_dir
@@ -1414,10 +1414,11 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "only the hand port of :unicode_util is skipped" do
+    test "only the hand ports of :unicode_util are skipped" do
       info = info(:unicode_util, @erlang_js_dir)
 
-      assert info.skipped == MapSet.new(gc: 1)
+      # The second one is a helper of other ports, which the module doesn't define.
+      assert info.skipped == MapSet.new(gc: 1, _starts_with_non_character: 1)
       refute compiled?(info, {:gc, 1})
       assert compiled?(info, {:cp, 1})
       assert compiled?(info, {:gc_h_lv_lvt, 3})
@@ -1703,7 +1704,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                beam_path: nil,
                beam_stamp: nil,
                compiled: %{},
-               digest: :missing,
+               digest: {:missing, []},
                named_types: [],
                otp_callbacks: [],
                pause_targets: %{},
@@ -1711,6 +1712,25 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                skipped: MapSet.new(),
                undefined_handler_exports: nil
              }
+    end
+
+    @tag :tmp_dir
+    test "hand ports of a missing module, and of functions a module doesn't define", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_ported_only
+      port = "// Start run/1\n// End run/1\n// Deps: []\n"
+
+      tmp_dir
+      |> Path.join("#{module}.mjs")
+      |> File.write!(port)
+
+      info = info(module, tmp_dir)
+      assert info.digest == {:missing, [run: 1]}
+      assert info.skipped == MapSet.new(run: 1)
+
+      refute function_exported?(:io, :_ansi_style_to_css, 1)
+      assert {:_ansi_style_to_css, 1} in info(:io, @erlang_js_dir).skipped
     end
   end
 
@@ -1830,6 +1850,19 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
+    test "lists a missing module that got a hand port", %{module: module, tmp_dir: tmp_dir} do
+      entries = %{module => info(module, tmp_dir)}
+      assert {[], _new_stamps} = list_changed(entries, tmp_dir)
+
+      tmp_dir
+      |> Path.join("#{module}.mjs")
+      |> File.write!("// Start run/1\n// End run/1\n// Deps: []\n")
+
+      assert {[^module], _new_stamps} = list_changed(entries, tmp_dir)
+      assert digest(module, [], tmp_dir) == {:missing, [run: 1]}
+    end
+
+    @tag :tmp_dir
     test "lists the edited, the removed and the returned modules, sorted", %{tmp_dir: tmp_dir} do
       edited = :compiled_erlang_test_list_changed_edited
       removed = :compiled_erlang_test_list_changed_a_removed
@@ -1839,7 +1872,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       entries = Map.new([returned, edited, removed, :lists], &{&1, info(&1, tmp_dir)})
 
-      assert entries[returned].digest == :missing
+      assert entries[returned].digest == {:missing, []}
 
       write_beam(run_source(edited, 2), edited, tmp_dir)
       write_beam(run_source(returned, 1), returned, tmp_dir)
@@ -2106,7 +2139,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       # The first lookup lists the directory.
       entries = %{module => info(module, tmp_dir)}
       assert {[], _new_stamps} = list_changed(entries, tmp_dir)
-      assert digest(module, [], tmp_dir) == :missing
+      assert digest(module, [], tmp_dir) == {:missing, []}
 
       binary =
         compile_erlang("""
@@ -2119,7 +2152,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       |> Path.join("#{module}.beam")
       |> File.write!(binary)
 
-      assert digest(module, [], tmp_dir) == :missing
+      assert digest(module, [], tmp_dir) == {:missing, []}
       assert {[^module], _new_stamps} = list_changed(entries, tmp_dir)
     end
   end

@@ -1797,8 +1797,8 @@ defmodule Hologram.Compiler.CallGraph do
   and every compiled function of it has a vertex, even one that calls nothing. A protocol's functions
   get no edge to the callback call vertex: they dispatch with a remote call on the implementation
   module, but their edges to the implementations already lead to the ones that call callbacks. When
-  its BEAM file is gone (the info's digest is `:missing`), the module is neither recorded nor given
-  module vertex edges.
+  its BEAM file is gone (the info's digest is `{:missing, functions}`), the module is neither recorded
+  nor given module vertex edges.
 
   A function that can need the code only some option values need has an edge to the option vertex of
   the rule, or to its by-name vertex (see `option_vertex/1` and `option_by_name_vertex/1`). It
@@ -4102,7 +4102,7 @@ defmodule Hologram.Compiler.CallGraph do
   defp build_elixir_beam_module(call_graph, module, info, module_def) do
     protocol? = module_flag?(call_graph, module, :protocol?)
 
-    built? = info.digest != :missing
+    built? = not match?({:missing, _hand_ported}, info.digest)
 
     kind_edges = if built?, do: list_module_kind_edges(call_graph, module, info), else: []
 

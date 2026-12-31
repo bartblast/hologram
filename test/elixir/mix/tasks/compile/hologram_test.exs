@@ -953,7 +953,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     call_graph = kept_call_graph()
 
     info = CompiledErlang.info(@erlang_module, call_graph.erlang_js_dir)
-    assert info.digest == :missing
+    assert info.digest == {:missing, []}
 
     CallGraph.add_edge(call_graph, caller, {@erlang_module, :run, 1})
     PLT.put(call_graph.erlang_info_plt, @erlang_module, info)
@@ -6379,7 +6379,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # A file another test has just written has no stamp yet, or an old one.
       num_not_kept =
         Enum.count(infos, fn {_module, info} ->
-          info.digest != :missing and info.beam_stamp != file_stamp(info.beam_path)
+          not match?({:missing, _hand_ported}, info.digest) and
+            info.beam_stamp != file_stamp(info.beam_path)
         end)
 
       Code.ensure_loaded!(CompiledErlang)

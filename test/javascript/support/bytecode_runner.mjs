@@ -122,7 +122,8 @@ export class MissingFunction extends Error {
 // apply/3 reaches it too, but function_exported/3 reports it as absent, as on a client without the
 // function. A [module, function, arity] import the BEAM lacks too raises undef, as on the BEAM. The
 // runtime does that by itself, except on a plain module object, so only those get a function
-// raising it, which stays unexported. Checked by reading the function, which a proxy always gives.
+// raising it, which stays unexported. Pausable code enters it through its entry, as it enters a
+// missing function of a proxy. Checked by reading the function, which a proxy always gives.
 export function installMissingImportStubs(stubbedImports, absentImports) {
   // Function/arity keys by module, since a module or function name can hold a colon.
   const stubbedKeys = new Map();
@@ -155,12 +156,16 @@ export function installMissingImportStubs(stubbedImports, absentImports) {
     const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
     if (moduleGlobal !== undefined && moduleGlobal[key] === undefined) {
-      moduleGlobal[key] = (...args) =>
+      const fun = (...args) =>
         Interpreter.raiseUndefinedFunctionError(
           Type.atom(module),
           functionName,
           args,
         );
+
+      fun.entry = () => fun(...Interpreter.scheduler().state.x.slice(0, arity));
+
+      moduleGlobal[key] = fun;
     }
   }
 
