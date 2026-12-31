@@ -6,12 +6,11 @@ defmodule Hologram.Compiler.Bytecode do
   registers the module's native record definitions with `Interpreter.defineNativeRecord`, then
   registers every compiled function with `Interpreter.defineErlangFunction`, local functions with
   `isExported` false, which leaves them off the module proxy, as compiled code calls them by their JS
-  names. A function of the copy set gets a waiting copy after it, registered with
-  `Interpreter.defineErlangFunctionCopy`. Last, it registers each lambda the compiled functions make
-  a fun of with `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its
-  code, and keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs
-  from with `Type.compiledFunctionOf`. The functions read the definitions only when they are called,
-  and nothing calls them while the IIFE runs. When the module's `module_info/0` or `module_info/1` is
+  names. Last, it registers each lambda the compiled functions make a fun of with
+  `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its code, and
+  keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs from with
+  `Type.compiledFunctionOf`. The functions read the definitions only when they are called, and
+  nothing calls them while the IIFE runs. When the module's `module_info/0` or `module_info/1` is
   among the functions, the IIFE ends with an `Interpreter.defineModuleInfo` call that registers what
   they answer from (see "Module info"). Each function takes its arguments as the registers
   `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
@@ -229,21 +228,9 @@ defmodule Hologram.Compiler.Bytecode do
     * `:external` - functions another bundle has the compiled versions of (default: none). They are
       left out and called like the ones in `:skip`, but they may be in the pausable set: a pausable
       function then enters the version the other bundle has through the module proxy.
-    * `:async_mfas` - the build's async set, the functions that wait for what they call (default:
-      none). A function of the module in it is compiled in waiting mode as its only version: an
-      async JS function that awaits the functions of the set it calls, the waiting versions of
-      other functions (see `Hologram.Compiler.JsCode.encode_waiting_remote_call/4`), funs and
-      apply. Outside waiting mode, apply raises when the function it calls returns a promise.
-    * `:copy_mfas` - the functions the bundle holds a waiting version of besides their plain one,
-      from the build's copy set (default: none). Each function of the output in it and not in the
-      async set gets a waiting copy, an async JS function named wN after its plain function fN,
-      compiled in waiting mode. Waiting code calls a local function's copy when it has one, and a
-      fun it makes of a local function carries the function's copy, or its waiting version looked
-      up at run time when the function is left out of the output.
     * `:pausable_mfas` - the build's pausable set, the functions that run as blocks of the
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
-      (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
-      set too.
+      (see "Pausable functions" in the module docs).
     * `:drops_frames?` - whether a pausable function takes its frame off the process's stack also
       before a tail call of a function that can't pause (default: `false`). The code of a module
       loaded at run time needs it, so that the client can tell which processes run the module (see
@@ -259,15 +246,13 @@ defmodule Hologram.Compiler.Bytecode do
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
   compile yet in a function it compiles, and `ArgumentError` when two families claim one key, or
-  when a function of the module in the pausable set is in the async set or in `:skip` too, is a BIF,
-  or is a table lookup of `:unicode_util`.
+  when a function of the module in the pausable set is in `:skip` too, is a BIF, or is a table
+  lookup of `:unicode_util`.
   """
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
           skip: MapSet.t({atom, arity}),
           external: MapSet.t({atom, arity}),
-          async_mfas: MapSet.t(mfa),
-          copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(mfa),
           drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
@@ -384,8 +369,6 @@ defmodule Hologram.Compiler.Bytecode do
     context =
       Context.new(
         beam_file,
-        Keyword.get(opts, :async_mfas, MapSet.new()),
-        Keyword.get(opts, :copy_mfas, MapSet.new()),
         Keyword.get(opts, :pausable_mfas, MapSet.new()),
         Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas()))
       )
@@ -422,9 +405,6 @@ defmodule Hologram.Compiler.Bytecode do
   # they're checked before the skipped functions.
   defp pausable_problem(%Context{module: module} = context, {name, arity} = function, skip) do
     cond do
-      Context.async?(context, {module, name, arity}) ->
-        "both the pausable set and the async set"
-
       MapSet.member?(context.unicode_lookups, function) ->
         "the pausable set, but it's a Unicode table lookup, which can't pause"
 
@@ -449,8 +429,8 @@ defmodule Hologram.Compiler.Bytecode do
   # Compiled code calls a local function by its JS name, which only exists inside the module's
   # IIFE, so the functions kept are closed under local calls. What a function calls is only known
   # once it's compiled, so the needed ones are compiled here and again for the output, where only
-  # their constants are interned, in BEAM order. Waiting mode calls the same functions, so they are
-  # compiled in plain mode here.
+  # their constants are interned, in BEAM order. Pausable mode calls the same functions, so they
+  # are compiled in plain mode here.
   defp keep_needed_functions(module_context, nil, _beam_file, _table), do: module_context
 
   defp keep_needed_functions(module_context, functions, beam_file, table) do
@@ -502,14 +482,10 @@ defmodule Hologram.Compiler.Bytecode do
   defp mode(context, function) do
     mfa = {context.module, function.name, function.arity}
 
-    cond do
-      Context.async?(context, mfa) -> :waiting
-      Context.pausable?(context, mfa) -> :pausable
-      true -> :plain
-    end
+    if Context.pausable?(context, mfa), do: :pausable, else: :plain
   end
 
-  # Waiting mode calls the same functions, so the calls are those of plain mode.
+  # Pausable mode calls the same functions, so the calls are those of plain mode.
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table, :plain)
 
@@ -632,20 +608,14 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp compile_unit(functions, module_context, exports, table) do
-    {js, context} =
-      case functions do
-        [function] ->
-          mode = mode(module_context, function)
-          compile_function(function, module_context, exports, table, mode)
+    case functions do
+      [function] ->
+        mode = mode(module_context, function)
+        compile_function(function, module_context, exports, table, mode)
 
-        members ->
-          compile_group(members, module_context, exports, table)
-      end
-
-    {copies_js, new_context} =
-      Enum.map_reduce(functions, context, &compile_copy(&1, &2, exports, table))
-
-    {[js, copies_js], new_context}
+      members ->
+        compile_group(members, module_context, exports, table)
+    end
   end
 
   # The members' cases go into one switch, with their labels numbered without gaps. The labels the
@@ -717,26 +687,14 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
-  # The copy is compiled in waiting mode, after the plain function, whose constants it shares.
-  defp compile_copy(function, context, exports, table) do
-    case Context.copy_function(context, {function.name, function.arity}) do
-      nil -> {[], context}
-      copy -> compile_function(function, context, exports, table, :waiting, copy)
-    end
-  end
-
   # The table lookups of :unicode_util call a JS class instead of running their instructions, so
-  # they call no function. A copy is defined under its own JS name.
-  defp compile_function(function, module_context, exports, table, mode, copy \\ nil) do
+  # they call no function.
+  defp compile_function(function, module_context, exports, table, mode) do
     function = replace_hibernate_body(function, module_context.module)
     function_context = Context.for_function(module_context, function, mode)
     key = {function.name, function.arity}
 
-    {js_name, define} =
-      case copy do
-        nil -> {Map.fetch!(function_context.functions, key), "Function"}
-        copy -> {copy, "FunctionCopy"}
-      end
+    js_name = Map.fetch!(function_context.functions, key)
 
     {body_js, context} =
       if MapSet.member?(function_context.unicode_lookups, key),
@@ -748,24 +706,22 @@ defmodule Hologram.Compiler.Bytecode do
     js =
       if mode == :pausable,
         do: pausable_function_js(function, context, js_name, body_js, exported?),
-        else: direct_function_js(context, js_name, define, body_js, exported?)
+        else: plain_function_js(context, js_name, body_js, exported?)
 
     {js, context}
   end
 
-  defp direct_function_js(context, js_name, define, body_js, exported?) do
+  defp plain_function_js(context, js_name, body_js, exported?) do
     params = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
 
     [
       "const ",
       js_name,
-      " = Interpreter.defineErlang",
-      define,
-      "(m, ",
+      " = Interpreter.defineErlangFunction(m, ",
       encode_atom(context.function),
       ", ",
       Integer.to_string(context.arity),
-      if(context.mode == :waiting, do: ", async (", else: ", ("),
+      ", (",
       params,
       ") => {\n",
       body_js,
@@ -1200,8 +1156,7 @@ defmodule Hologram.Compiler.Bytecode do
   # so an error the function catches doesn't build its report, and one that leaves it does, unless a
   # catcher further up has the flag on too. The flag is written directly in the finally block, since a
   # call there could overflow the JS stack and leave it on. In pausable mode the scheduler turns the
-  # flag on around the blocks, and in waiting mode it stays off, as it must never be on across an
-  # await.
+  # flag on around the blocks.
   defp defer_reports(%Context{mode: :plain}, loop_js) do
     [
       "const previous = HologramBoxedError.deferring;\n",
@@ -1216,7 +1171,7 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
-  defp defer_reports(_context, loop_js), do: loop_js
+  defp defer_reports(%Context{mode: :pausable}, loop_js), do: loop_js
 
   defp encode_atom(atom) do
     atom

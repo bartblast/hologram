@@ -1015,9 +1015,8 @@ export default class Interpreter {
   }
 
   // The waiting version is what waiting code calls in place of the function, for a function that calls
-  // callbacks, so a callback that waits is waited for (see @async_manually_ported_elixir_mfas in
-  // Hologram.Compiler.CallGraph). Frames name the function itself. It isn't exported, so apply/3 and
-  // function_exported?/3 see only the function, as on the server.
+  // callbacks, so a callback that waits is waited for. Frames name the function itself. It isn't
+  // exported, so apply/3 and function_exported?/3 see only the function, as on the server.
   static defineManuallyPortedFunction(
     moduleExName,
     functionArityStr,

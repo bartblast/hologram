@@ -1059,19 +1059,6 @@ defmodule Hologram.Compiler.CallGraph do
                        arity <- 1..3,
                        do: {{:io, function, arity}, {:erl_stdlib_errors, :_check_io_format, 3}}
 
-  # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
-  # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
-  # callbacks. No bundle holds it. An async version calls nothing but what the port calls and the async
-  # versions of those, so it has no "Deps" comment of its own.
-  # :file.format_error/1 calls a callback too, but has no async version (see
-  # @pausable_ported_erlang_mfas).
-  @async_ported_erlang_mfas [
-    # Stays a port for the bundle size.
-    {:elixir_erl_pass, :no_parens_remote, 2},
-    # Stays a port because pausable code doesn't go through it.
-    {:erlang, :apply, 2}
-  ]
-
   # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback
   # can wait for a message. All but :erlang.apply/2 have a block in the scheduler, which lets the
   # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
@@ -1082,13 +1069,6 @@ defmodule Hologram.Compiler.CallGraph do
     {:erlang, :apply, 2},
     {:file, :format_error, 1}
   ]
-
-  # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
-  # waiting version in its JS file, keyed "<fun>@async/<arity>", which awaits what it calls. Waiting
-  # code calls it, so a callback that awaits a task is waited for, and it's registered together with
-  # the port (see PortedFunctions in assets/js/ported_functions.mjs). It calls the waiting versions of
-  # the compiled functions the port calls.
-  @async_manually_ported_elixir_mfas [{String, :replace, 3}]
 
   # See otp_vertex/1 and server_vertex/1.
   @otp_function :"$otp"
@@ -1358,7 +1338,7 @@ defmodule Hologram.Compiler.CallGraph do
     interpreter_class: [
       {Enum, :to_list, 1},
       {Macro, :inspect_atom, 3},
-      # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
+      # Interpreter.applySync, the apply/3 of compiled code for a function that can't pause.
       {:erlang, :apply, 3},
       {:erlang, :error, 1},
       {:erlang, :hd, 1},
@@ -2804,19 +2784,6 @@ defmodule Hologram.Compiler.CallGraph do
         :error
     end
   end
-
-  @doc """
-  Returns the list of manually ported Elixir MFAs that have a waiting version, which awaits their
-  callbacks.
-  """
-  @spec async_manually_ported_elixir_mfas :: [mfa]
-  def async_manually_ported_elixir_mfas, do: @async_manually_ported_elixir_mfas
-
-  @doc """
-  Returns the list of ported Erlang MFAs that have an async version, which awaits their callbacks.
-  """
-  @spec async_ported_erlang_mfas :: [mfa]
-  def async_ported_erlang_mfas, do: @async_ported_erlang_mfas
 
   @doc """
   Returns the vertex that makes the call an edge from the given vertex stands for: the calling

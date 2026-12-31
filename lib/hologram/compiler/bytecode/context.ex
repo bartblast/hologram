@@ -14,26 +14,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, lambda_md5s, async_mfas, copy_mfas, pausable_mfas, server_only_mfas, stacktraces?, the
-  # constants and lambdas are module-wide; the other fields belong to the current function. md5 is
-  # the module's MD5 (see BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the
-  # lambdas that have another one (see BeamFile). async_mfas holds the functions of the build that
-  # wait for what they call (the async set), which are compiled as async JS functions. copy_mfas
-  # holds the functions the bundle has a waiting copy of besides their plain version (from the copy
-  # set). pausable_mfas holds the functions of the build that run as blocks of the scheduler loop
-  # (the pausable set). server_only_mfas holds the functions no bundle has, since only the server
-  # can run them, and a call to one raises an error that says so. mode is :waiting for the code of
-  # a function of the async set or of a waiting copy, which awaits what may wait, :pausable for the
-  # code of a function of the pausable set, and :plain otherwise. In pausable mode, frame_size is
-  # the number of y registers the stack frame has at the current instruction (see
+  # md5, lambda_md5s, pausable_mfas, server_only_mfas, stacktraces?, the constants and lambdas are
+  # module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
+  # BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have another
+  # one (see BeamFile). pausable_mfas holds the functions of the build that run as blocks of the
+  # scheduler loop (the pausable set). server_only_mfas holds the functions no bundle has, since
+  # only the server can run them, and a call to one raises an error that says so. mode is :pausable
+  # for the code of a function of the pausable set, and :plain otherwise. In pausable mode,
+  # frame_size is the number of y registers the stack frame has at the current instruction (see
   # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
   # at after its split calls, newest first. catches? says whether the function has a try or a catch
   # anywhere, which its split calls and waits have to know before the code reaches it. self_calls?
-  # says whether the JS function that holds the function's code calls itself in a non-tail call:
-  # for a function compiled in pausable mode without a try or a catch, whether it calls itself, and
-  # in a group, whether any member calls a member. Such a call pushes the frame and jumps to the
-  # callee's entry, and the returns in that JS function go on in place when the caller on the stack
-  # is in it too. group maps the functions that share the current function's JS function (see
+  # says whether the JS function that holds the function's code calls itself in a non-tail call: for
+  # a function compiled in pausable mode without a try or a catch, whether it calls itself, and in a
+  # group, whether any member calls a member. Such a call pushes the frame and jumps to the callee's
+  # entry, and the returns in that JS function go on in place when the caller on the stack is in it
+  # too. group maps the functions that share the current function's JS function (see
   # Hologram.Compiler.Bytecode.CallGroups), itself included, to their entry labels, and is empty
   # when the function has a JS function of its own. functions maps each compiled function to its JS
   # name. constants maps each interned term to its JS name and encoding, and constant_order lists
@@ -52,13 +48,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps it builds at
   # runtime). stacktraces? says whether the code writes source locations, for client stacktraces.
   # drops_frames? says whether a pausable function drops its frame before a tail call of a function
-  # that can't pause too (see the option in Hologram.Compiler.Bytecode.compile/3).
-  # unicode_lookups holds the table lookups of :unicode_util, which are compiled to calls on the
-  # client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
+  # that can't pause too (see the option in Hologram.Compiler.Bytecode.compile/3). unicode_lookups
+  # holds the table lookups of :unicode_util, which are compiled to calls on the client's
+  # StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
-          async_mfas: MapSet.t(mfa),
-          copy_mfas: MapSet.t(mfa),
           calls: MapSet.t(call),
           catch: String.t() | nil,
           catches?: boolean,
@@ -113,15 +107,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # and old uniq erlc gave it.
   @type lambda :: {atom, arity, non_neg_integer, non_neg_integer}
 
-  @type mode :: :pausable | :plain | :waiting
+  @type mode :: :pausable | :plain
 
   @type register :: {:x | :y | :fr, non_neg_integer}
 
   # The sets are built in the constructors: a MapSet default reads as concrete to Dialyzer and
   # won't unify with the opaque MapSet.t() in the type (see Hologram.Compiler.IR).
   defstruct arity: nil,
-            async_mfas: nil,
-            copy_mfas: nil,
             calls: nil,
             catch: nil,
             catches?: false,
@@ -159,17 +151,15 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
-  build's async set, copy set and pausable set, and the functions that only the server can run (by
-  default the ones of `Hologram.Compiler.CallGraph.server_only_mfas/0`).
+  build's pausable set and the functions that only the server can run (by default the ones of
+  `Hologram.Compiler.CallGraph.server_only_mfas/0`).
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
         %BeamFile{module: module, functions: functions, md5: md5, lambda_md5s: lambda_md5s},
-        async_mfas \\ MapSet.new(),
-        copy_mfas \\ MapSet.new(),
         pausable_mfas \\ MapSet.new(),
         server_only_mfas \\ MapSet.new(CallGraph.server_only_mfas())
       ) do
@@ -180,8 +170,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
       |> Map.new(fn {function, index} -> {{function.name, function.arity}, "f#{index}"} end)
 
     %Context{
-      async_mfas: async_mfas,
-      copy_mfas: copy_mfas,
       calls: MapSet.new(),
       error_info_formatters: MapSet.new(),
       functions: function_names,
@@ -263,12 +251,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
-  Returns whether the function is in the build's async set.
-  """
-  @spec async?(t, mfa) :: boolean
-  def async?(%Context{async_mfas: async_mfas}, mfa), do: MapSet.member?(async_mfas, mfa)
-
-  @doc """
   Returns whether the function is in the build's pausable set.
   """
   @spec pausable?(t, mfa) :: boolean
@@ -281,36 +263,6 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec server_only?(t, mfa) :: boolean
   def server_only?(%Context{server_only_mfas: server_only_mfas}, mfa),
     do: MapSet.member?(server_only_mfas, mfa)
-
-  @doc """
-  Returns the JS name of the waiting copy of a function of the module, wN for the function named
-  fN, or nil when the output has no copy of it: the function is left out of the output, isn't in
-  the copy set, or is in the async set, where its only version already waits.
-  """
-  @spec copy_function(t, {atom, arity}) :: String.t() | nil
-  def copy_function(%Context{functions: functions, module: module} = context, function) do
-    {name, arity} = function
-
-    case functions do
-      %{^function => "f" <> index} ->
-        mfa = {module, name, arity}
-
-        if MapSet.member?(context.copy_mfas, mfa) and not async?(context, mfa),
-          do: "w" <> index
-
-      _no_function ->
-        nil
-    end
-  end
-
-  @doc """
-  Returns the JS of a call, awaited when the current function is compiled in waiting mode, for
-  calls that may return a promise there.
-  """
-  @spec maybe_await(t, String.t()) :: String.t()
-  def maybe_await(%Context{mode: :waiting}, call_js), do: "(await #{call_js})"
-
-  def maybe_await(%Context{mode: mode}, call_js) when mode in [:pausable, :plain], do: call_js
 
   @doc """
   Returns the JS of an instruction operand: the name of a register, recording it, or the name of
@@ -620,8 +572,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   Two calls on one line have different return addresses on the BEAM, so its stacktraces keep an entry
   for each. The site tells them apart on the client. All instructions count, whether or not they write
-  a location, since the plain, waiting and pausable versions of a function write it for different
-  ones, and a call must have the same site in each.
+  a location, since the plain and pausable versions of a function write it for different ones, and a
+  call must have the same site in both.
 
   A call of a function the BEAM implements in C has the address right before it when it raises. When a
   call of another function comes right before it, like in `error(f(x))`, that's the address the frames

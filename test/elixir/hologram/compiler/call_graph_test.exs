@@ -9791,44 +9791,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert defined_module_names == ported_module_names
   end
 
-  describe "async_manually_ported_elixir_mfas/0" do
-    test "lists manually ported functions" do
-      result = async_manually_ported_elixir_mfas()
-
-      assert {String, :replace, 3} in result
-      assert result -- manually_ported_elixir_mfas() == []
-    end
-
-    # A port listed here without its waiting version in PortedFunctions would run its plain version.
-    test "lists the functions whose waiting version is registered" do
-      ported_functions_js =
-        [Reflection.root_dir(), "assets", "js", "ported_functions.mjs"]
-        |> Path.join()
-        |> File.read!()
-
-      registered =
-        ~r/ManuallyPorted\w+\["([^"]+)@async\/(\d+)"\]/
-        |> Regex.scan(ported_functions_js, capture: :all_but_first)
-        |> Enum.map(fn [function, arity] -> {function, String.to_integer(arity)} end)
-
-      listed =
-        Enum.map(async_manually_ported_elixir_mfas(), fn {_module, function, arity} ->
-          {to_string(function), arity}
-        end)
-
-      assert Enum.sort(registered) == Enum.sort(listed)
-    end
-  end
-
-  test "async_ported_erlang_mfas/0" do
-    result = async_ported_erlang_mfas()
-
-    assert {:erlang, :apply, 2} in result
-    assert {:elixir_erl_pass, :no_parens_remote, 2} in result
-    refute {:lists, :foldr, 3} in result
-    refute {:file, :format_error, 1} in result
-  end
-
   test "manually_ported_elixir_mfas/0" do
     result = manually_ported_elixir_mfas()
 

@@ -122,19 +122,6 @@ defmodule Hologram.Compiler.BodyAtomsTest do
              ) == ["aaa", "archived", "g"]
     end
 
-    test "names in waiting copies" do
-      assert list_for_source(
-               """
-               -module(m).
-               -export([f/1]).
-               f(archived) -> 1;
-               f(draft) -> 2;
-               f(X) -> {aaa:g(X)}.
-               """,
-               copy_mfas: MapSet.new([{:m, :f, 1}])
-             ) == ["aaa", "archived", "draft", "g"]
-    end
-
     test "the module and function of a remote call" do
       assert list_for_source("""
              -module(m).
@@ -149,6 +136,14 @@ defmodule Hologram.Compiler.BodyAtomsTest do
              -export([f/1]).
              f(X) -> atom_to_list(X).
              """) == ["atom_to_list"]
+    end
+
+    test "a function name that ends in @async" do
+      assert list_for_source("""
+             -module(m).
+             -export([f/1]).
+             f(X) -> aaa:'foo@async'(X).
+             """) == ["aaa", "foo@async"]
     end
 
     test "a function name with a slash or a quote" do
@@ -174,11 +169,7 @@ defmodule Hologram.Compiler.BodyAtomsTest do
       f(X) -> fun(Y) -> {X, Y} end.
       """
 
-      skip = MapSet.new([{:"-f/1-fun-0-", 2}])
-
-      assert list_for_source(source, skip: skip) == ["-f/1-fun-0-"]
-
-      assert list_for_source(source, skip: skip, copy_mfas: MapSet.new([{:m, :f, 1}])) ==
+      assert list_for_source(source, skip: MapSet.new([{:"-f/1-fun-0-", 2}])) ==
                ["-f/1-fun-0-"]
     end
 
@@ -277,24 +268,6 @@ defmodule Hologram.Compiler.BodyAtomsTest do
       for name <- ["f", "g", "k", Atom.to_string(module)], do: refute(name in names)
     end
 
-    test "the key of a waiting version" do
-      js = JsCode.encode_waiting_remote_call("Elixir_Aaa", {Aaa, :f, 1}, "x", MapSet.new())
-
-      assert js =~ "@async"
-      assert list(js) == ["f"]
-    end
-
-    test "a waiting version looked up when the code runs" do
-      class_js = JsCode.encode_module_ref(:aaa, :m)
-      js = JsCode.encode_waiting_remote_call(class_js, {:aaa, :f, 1}, "x", MapSet.new())
-
-      assert js =~ "Interpreter.waitingFunction("
-      assert list(js) == ["aaa", "f"]
-
-      {extracted_js, _names} = SharedNames.extract(js)
-      assert list(extracted_js) == ["f"]
-    end
-
     test "Type.alias" do
       assert list(~s/Type.alias("Aaa.Bbb")/) == ["Elixir.Aaa.Bbb"]
     end
@@ -343,7 +316,7 @@ defmodule Hologram.Compiler.BodyAtomsTest do
           return Type.atom(reason);
         });
 
-      Interpreter.defineAsyncErlangFunction("aaa", "g", 1, async (term) => {
+      Interpreter.defineErlangFunction("aaa", "g", 1, (term) => {
           Interpreter.raiseBifError(["badkey", term], "aaa", "g", [term]);
         });
       """
