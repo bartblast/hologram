@@ -26,6 +26,8 @@ describe("ScriptRegistry", () => {
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.loadHandler = null;
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
     delete globalThis.Hologram.pendingScripts;
@@ -35,6 +37,8 @@ describe("ScriptRegistry", () => {
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.loadHandler = null;
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
     delete globalThis.Hologram.pendingScripts;
@@ -307,6 +311,61 @@ describe("ScriptRegistry", () => {
         assert.throws(() => ScriptRegistry.defineLoaded(deps), "my error");
 
         sinon.assert.calledOnceWithExactly(loadHandler, scriptB);
+      });
+
+      // Another tool added a copy of the script's element, and that one works.
+      describe("and a copy of the script's element from another tool", () => {
+        const runCopy = () => {
+          globalThis.Hologram.pendingScripts = [
+            {define: () => null, digest: "AAAAAAAA"},
+          ];
+
+          ScriptRegistry.defineLoaded(deps);
+        };
+
+        beforeEach(() => {
+          ScriptRegistry.failureHandler = () => true;
+        });
+
+        it("reports a script that couldn't be fetched, once the copy defines it", () => {
+          ScriptRegistry.request([scriptA]);
+          requestedScripts()[0].onerror();
+
+          sinon.assert.notCalled(loadHandler);
+
+          runCopy();
+
+          sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+        });
+
+        it("reports a script whose definitions raised, once the copy defines it", () => {
+          ScriptRegistry.request([scriptA]);
+
+          globalThis.Hologram.pendingScripts = [
+            {define: failingDefine, digest: "AAAAAAAA"},
+          ];
+
+          assert.throws(() => ScriptRegistry.defineLoaded(deps), "my error");
+          sinon.assert.notCalled(loadHandler);
+
+          runCopy();
+
+          sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+        });
+
+        it("doesn't report a script again that the copy defined, that was marked failed and that loads when it's requested again", () => {
+          ScriptRegistry.request([scriptA]);
+          runCopy();
+          requestedScripts()[0].onerror();
+
+          assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+
+          ScriptRegistry.request([scriptA]);
+          runCopy();
+
+          assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+          sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+        });
       });
     });
   });

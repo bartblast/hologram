@@ -72,6 +72,8 @@ describe("Navigation", () => {
     BackForward.pageUrl = null;
 
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
   });
 
   // A page a test shows is never mounted, so what its mount would have taken in is dropped here,

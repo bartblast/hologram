@@ -73,6 +73,8 @@ describe("InitialScripts", () => {
 
     ScriptRegistry.failureHandler = originalFailureHandler;
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
   });
 
   describe("digests()", () => {

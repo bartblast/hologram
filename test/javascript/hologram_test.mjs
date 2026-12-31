@@ -429,6 +429,8 @@ describe("Hologram", () => {
       ScriptRegistry.failureHandler = null;
       ScriptRegistry.loadHandler = null;
       ScriptRegistry.paths.clear();
+      ScriptRegistry.reportedLoads.clear();
+      ScriptRegistry.unsettledRequests.clear();
       ScriptRegistry.statuses.clear();
       ScriptRegistry.waiters = [];
     });

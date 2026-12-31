@@ -50,6 +50,8 @@ describe("PageCode", () => {
     ScriptRegistry.failureHandler = originalFailureHandler;
 
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
     ScriptRegistry.statuses.clear();
     MountGate.cancel();
     MountGate.require([]);
