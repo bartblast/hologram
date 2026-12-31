@@ -17047,7 +17047,8 @@ defmodule Hologram.CompilerTest do
           },
           component_modules: MapSet.new(),
           mfas: Enum.map(modules, &{&1, :fun_1, 0}),
-          modules: MapSet.new(modules)
+          modules: MapSet.new(modules),
+          shared_bundle_infos: %{}
         }
       end
 
@@ -17316,6 +17317,7 @@ defmodule Hologram.CompilerTest do
           looks_up_atoms?: false,
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
+          shared_bundle_infos: %{},
           waiting_mfas: []
         })
 
@@ -17354,6 +17356,60 @@ defmodule Hologram.CompilerTest do
 
       assert rebuilt == [page_module]
       assert length(kept) == length(page_modules) - 1
+    end
+
+    test "rebuilds a page when a recorded input of a file it shares no longer matches the files",
+         context do
+      [page_module | _rest] = context.page_modules
+      {:ok, state} = PLT.get(context.pages_plt, page_module)
+
+      shared_bundle_info = %{
+        state.bundle_info
+        | js_inputs: %{"/app/helpers.mjs" => {:digest, 1}}
+      }
+
+      update_page_state(context.pages_plt, page_module, %{
+        shared_bundle_infos: %{"key" => shared_bundle_info}
+      })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          js_fingerprints: %{"/app/helpers.mjs" => {:digest, 2}},
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+      assert length(kept) == length(context.page_modules) - 1
+    end
+
+    test "rebuilds a page when a file it shares is gone", context do
+      [page_module | _rest] = context.page_modules
+
+      shared_bundle_info = %{
+        js_inputs: %{},
+        static_bundle_path: Path.join(context.static_dir, "chunk-gone.js"),
+        static_source_map_path: Path.join(context.static_dir, "chunk-gone.js.map")
+      }
+
+      update_page_state(context.pages_plt, page_module, %{
+        shared_bundle_infos: %{"key" => shared_bundle_info}
+      })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+      assert length(kept) == length(context.page_modules) - 1
     end
 
     test "names the pages to rebuild and keeps the rest", %{
@@ -19222,6 +19278,57 @@ defmodule Hologram.CompilerTest do
 
     test "a bundle in another static dir", %{bundle_info: bundle_info} do
       refute usable_bundle?(bundle_info, "/other/static")
+    end
+  end
+
+  describe "usable_page_bundles?/2" do
+    setup do
+      static_dir = Path.join([@tmp_dir, "tests", "compiler", "usable_page_bundles_2"])
+      clean_dir(static_dir)
+
+      [page_bundle_info, shared_bundle_info] =
+        for bundle_name <- ["page-kept", "chunk-kept"] do
+          bundle_path = Path.join(static_dir, bundle_name <> ".js")
+          File.write!(bundle_path, "bundle")
+          File.write!(bundle_path <> ".gz", "gzip copy")
+          File.write!(bundle_path <> ".map", "map")
+
+          %{static_bundle_path: bundle_path, static_source_map_path: bundle_path <> ".map"}
+        end
+
+      page_state = %{
+        bundle_info: page_bundle_info,
+        shared_bundle_infos: %{"key" => shared_bundle_info}
+      }
+
+      [
+        page_bundle_info: page_bundle_info,
+        page_state: page_state,
+        shared_bundle_info: shared_bundle_info,
+        static_dir: static_dir
+      ]
+    end
+
+    test "a page whose bundle and shared files are all there", context do
+      assert usable_page_bundles?(context.page_state, context.static_dir)
+    end
+
+    test "a page that shares no code", context do
+      page_state = %{context.page_state | shared_bundle_infos: %{}}
+
+      assert usable_page_bundles?(page_state, context.static_dir)
+    end
+
+    test "a page whose bundle is gone", context do
+      File.rm!(context.page_bundle_info.static_bundle_path)
+
+      refute usable_page_bundles?(context.page_state, context.static_dir)
+    end
+
+    test "a page with a shared file gone", context do
+      File.rm!(context.shared_bundle_info.static_bundle_path)
+
+      refute usable_page_bundles?(context.page_state, context.static_dir)
     end
   end
 

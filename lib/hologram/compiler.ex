@@ -3851,8 +3851,8 @@ defmodule Hologram.Compiler do
       `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the ones whose waiting functions or
       copies changed; see `partition_affected_pages/6` for what makes a page affected.
     * `:js_fingerprints` - the fingerprints now of the files the kept bundles read (see
-      `fingerprint_js_inputs/2`); a kept page whose recorded inputs no longer match them is
-      rebuilt. Defaults to none, which only a page that recorded no input matches.
+      `fingerprint_js_inputs/2`); a kept page whose recorded inputs, or those of a file it shares
+      code through, no longer match them is rebuilt. Defaults to none, which only a page that recorded no input matches.
     * `:list_atoms?` - whether every page's bundle must have the atom list, because the runtime or a
       chunk looks up atoms (see `looks_up_atoms?/1`). An otherwise kept page is rebuilt when its
       bundle has the list and shouldn't, or the other way round. Defaults to false.
@@ -4334,6 +4334,18 @@ defmodule Hologram.Compiler do
       File.exists?(bundle_path) and
       File.exists?(gzip_path) and
       File.exists?(bundle_info.static_source_map_path)
+  end
+
+  @doc """
+  Whether the bundle of the page with the given state can still be served from the given static dir,
+  along with each file that the page loads the code it shares with other pages from (see
+  `usable_bundle?/2`).
+  """
+  @spec usable_page_bundles?(map, T.file_path()) :: boolean
+  def usable_page_bundles?(page_state, static_dir) do
+    page_state
+    |> list_page_bundle_infos()
+    |> Enum.all?(&usable_bundle?(&1, static_dir))
   end
 
   @doc """
@@ -6231,8 +6243,8 @@ defmodule Hologram.Compiler do
          {:ok, page_state} <- PLT.get(pages_plt, page_module),
          true <- MapSet.disjoint?(page_state.modules, reaching_modules),
          true <- MapSet.disjoint?(page_state.component_modules, reaching_modules),
-         false <- js_inputs_changed?(page_state.bundle_info.js_inputs, js_fingerprints),
-         true <- usable_bundle?(page_state.bundle_info, static_dir) do
+         false <- page_js_inputs_changed?(page_state, js_fingerprints),
+         true <- usable_page_bundles?(page_state, static_dir) do
       page_state
     else
       _fallback -> nil
@@ -6372,6 +6384,11 @@ defmodule Hologram.Compiler do
       |> BodyAtoms.list_literals()
     end)
     |> Enum.concat()
+  end
+
+  # The infos of the page's bundle and of the files it loads the code it shares with other pages from.
+  defp list_page_bundle_infos(page_state) do
+    [page_state.bundle_info | Map.values(page_state.shared_bundle_infos)]
   end
 
   # The templates that render one another, directly or through others, each with its cycle: the
@@ -6751,6 +6768,13 @@ defmodule Hologram.Compiler do
   end
 
   defp page_error_statuses(_page_module, %{error_statuses: error_statuses}), do: error_statuses
+
+  # Whether a file that esbuild read for the page's bundle or for the code it shares changed.
+  defp page_js_inputs_changed?(page_state, js_fingerprints) do
+    page_state
+    |> list_page_bundle_infos()
+    |> Enum.any?(&js_inputs_changed?(&1.js_inputs, js_fingerprints))
+  end
 
   defp parts_text(0), do: "no parts"
 
