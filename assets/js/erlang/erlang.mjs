@@ -9215,8 +9215,7 @@ const Erlang = {
       // process, register it, send it a message or set its flags.
       return {
         links: null,
-        mailbox: [],
-        mailboxHead: 0,
+        mailbox: {length: 0, toArray: () => []},
         registeredName: null,
         status: "running",
         trapExit: false,
@@ -9258,10 +9257,8 @@ const Erlang = {
         Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
       links: (process) =>
         Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
-      message_queue_len: (process) =>
-        Type.integer(process.mailbox.length - process.mailboxHead),
-      messages: (process) =>
-        Type.list(process.mailbox.slice(process.mailboxHead)),
+      message_queue_len: (process) => Type.integer(process.mailbox.length),
+      messages: (process) => Type.list(process.mailbox.toArray()),
       reductions: (_process) => Type.integer(0),
       registered_name: (process) => process.registeredName ?? Type.list(),
       stack_size: (_process) => Type.integer(0),

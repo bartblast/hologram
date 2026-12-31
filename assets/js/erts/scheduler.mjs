@@ -224,7 +224,8 @@ import Utils from "../utils.mjs";
 // looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
 // the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
 // messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
-// that resets the cursor too), so the next receive starts at the first message.
+// that resets the cursor too), so the next receive starts at the first message. Only an error raised by
+// the fun of prim_eval:'receive'/2 leaves the cursor where it was, as on the BEAM.
 // takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
@@ -371,19 +372,7 @@ function deliver(process, message, isPriority = false) {
     return;
   }
 
-  if (isPriority) {
-    const offset = process.priorityCount;
-    process.mailbox.splice(process.mailboxHead + offset, 0, message);
-    ++process.priorityCount;
-
-    // A receive that is past the message's place has to look at it too. Match and guard code can't
-    // send, so a compiled receive is never in the middle of looking at a message here. The one of
-    // prim_eval:'receive'/2 can be, since it calls a fun to match. It then skips the priority message,
-    // or removes it in place of the one that matched, and the BEAM does the same.
-    process.receiveIndex = Math.min(process.receiveIndex, offset);
-  } else {
-    process.mailbox.push(message);
-  }
+  process.mailbox.add(message, isPriority);
 
   if (process.waitingForMessage) {
     Scheduler.resume(process);
@@ -1070,41 +1059,6 @@ function processOutcome(process) {
 // Raises for code that canPause() is false for. The action is what it can't do.
 function raiseCantPause(action) {
   Interpreter.raiseCantWaitHereError(action);
-}
-
-// Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
-// taken out of the array once they are more than half of it.
-function removeFirstMessage(process) {
-  const mailbox = process.mailbox;
-  mailbox[process.mailboxHead] = undefined;
-  ++process.mailboxHead;
-
-  // The priority messages are the first ones.
-  if (process.priorityCount > 0) {
-    --process.priorityCount;
-  }
-
-  if (process.mailboxHead === mailbox.length) {
-    mailbox.length = 0;
-    process.mailboxHead = 0;
-  } else if (process.mailboxHead * 2 > mailbox.length) {
-    mailbox.splice(0, process.mailboxHead);
-    process.mailboxHead = 0;
-  }
-}
-
-// Drops the live message at the offset from the first one of the process's mailbox.
-function removeMessageAt(process, offset) {
-  if (offset === 0) {
-    removeFirstMessage(process);
-    return;
-  }
-
-  process.mailbox.splice(process.mailboxHead + offset, 1);
-
-  if (offset < process.priorityCount) {
-    --process.priorityCount;
-  }
 }
 
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
@@ -1913,7 +1867,7 @@ export default class Scheduler {
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
   static nextMessage() {
-    ++Scheduler.current().receiveIndex;
+    Scheduler.current().mailbox.next();
   }
 
   // The entry block of elixir_erl_pass:no_parens_remote/2, which is what the dot operator without
@@ -1942,8 +1896,7 @@ export default class Scheduler {
   // For receive: the message at the current process's receive cursor, or undefined when the cursor
   // is past the last message (loop_rec).
   static peekMessage() {
-    const process = Scheduler.current();
-    return process.mailbox[process.mailboxHead + process.receiveIndex];
+    return Scheduler.current().mailbox.peek();
   }
 
   // Made public to make tests easier
@@ -1991,9 +1944,7 @@ export default class Scheduler {
   static removeMessage() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-
-    removeMessageAt(process, process.receiveIndex);
-    process.receiveIndex = 0;
+    process.mailbox.remove();
   }
 
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
@@ -2073,7 +2024,7 @@ export default class Scheduler {
   static resetReceive() {
     const process = Scheduler.current();
     dropReceiveTimer(process);
-    process.receiveIndex = 0;
+    process.mailbox.reset();
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
@@ -2254,27 +2205,9 @@ export default class Scheduler {
   }
 
   // Takes the first message for which matches() is true out of the live process's mailbox, without a
-  // receive. Returns whether there was one. A receive cursor past the message moves back with it.
+  // receive. Returns whether there was one. A receive cursor stays at its message.
   static takeMessage(process, matches) {
-    const mailbox = process.mailbox;
-
-    for (let index = process.mailboxHead; index < mailbox.length; ++index) {
-      if (!matches(mailbox[index])) {
-        continue;
-      }
-
-      const offset = index - process.mailboxHead;
-
-      removeMessageAt(process, offset);
-
-      if (offset < process.receiveIndex) {
-        --process.receiveIndex;
-      }
-
-      return true;
-    }
-
-    return false;
+    return process.mailbox.take(matches);
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
