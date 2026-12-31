@@ -31,6 +31,12 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   id(X) -> X.
   """
 
+  @loop_source """
+  -module(bytecode_runner_test_loop).
+  -export([loop/0]).
+  loop() -> loop().
+  """
+
   # The registered field names of Range as a binary.
   @range_fields_js ~s/Type.bitstring(ERTS.structFields["Range"].join(","))/
 
@@ -378,12 +384,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   end
 
   test "a node run past the timeout is killed and raises naming the module", %{tmp_dir: tmp_dir} do
-    source = """
-    -module(bytecode_runner_test_loop).
-    -export([loop/0]).
-    loop() -> loop().
-    """
-
     # Written synchronously, since the loop blocks node's event loop before a buffered write. On a
     # slow machine node may be killed before it prints it.
     setup_js = """
@@ -395,7 +395,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert_raise RuntimeError,
                    ~r/didn't finish running :bytecode_runner_test_loop in 3000 ms/,
                    fn ->
-                     run_js(compile_erlang(source), [{:loop, []}], tmp_dir,
+                     run_js(compile_erlang(@loop_source), [{:loop, []}], tmp_dir,
                        setup_js: setup_js,
                        timeout: 3000
                      )
@@ -408,6 +408,20 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       [_match, printed_os_pid] -> assert printed_os_pid == os_pid
       nil -> :ok
     end
+  end
+
+  test "a node run past the timeout is killed even when it hasn't printed anything", %{
+    tmp_dir: tmp_dir
+  } do
+    error =
+      assert_raise RuntimeError,
+                   ~r/didn't finish running :bytecode_runner_test_loop in 1 ms/,
+                   fn ->
+                     run_js(compile_erlang(@loop_source), [{:loop, []}], tmp_dir, timeout: 1)
+                   end
+
+    [_match, os_pid] = Regex.run(~r/^node \(OS process (\d+)\)/, error.message)
+    refute os_process_alive?(os_pid)
   end
 
   test "run_beam/3 gives values and caught errors" do
