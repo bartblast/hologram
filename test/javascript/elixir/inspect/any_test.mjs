@@ -9,6 +9,7 @@ import {
   inspectOptsFixture,
   nativeRecordFixture,
   raiseWithFrames,
+  sinon,
   withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
@@ -83,6 +84,31 @@ describe("Elixir_Inspect_Any", () => {
         InspectAlgebra.format(Type.tupleGet(result, 0), 80),
         "%Hologram.Query{entity: MyApp.Task, cardinality: :set}",
       );
+    });
+
+    // The compiled inspect_as_struct/4 refuses the options, not Inspect.Any.
+    it("passes on wrong options with the struct of a query term", () => {
+      const opts = Type.list();
+      const result = Type.atom("my_result");
+
+      const stub = sinon
+        .stub(globalThis.Elixir_Inspect_Map, "inspect_as_struct/4")
+        .returns(result);
+
+      try {
+        withQueryTermFixture(({struct, term}) => {
+          assert.strictEqual(inspect(term, opts), result);
+          sinon.assert.calledOnce(stub);
+
+          const [passedStruct, name, , passedOpts] = stub.firstCall.args;
+
+          assert.strictEqual(passedStruct, struct);
+          assert.deepStrictEqual(name, Type.bitstring("Hologram.Query"));
+          assert.strictEqual(passedOpts, opts);
+        });
+      } finally {
+        stub.restore();
+      }
     });
 
     it("raises FunctionClauseError for an object that isn't a query term", () => {
