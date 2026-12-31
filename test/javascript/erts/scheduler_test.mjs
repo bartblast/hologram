@@ -5060,6 +5060,447 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("suspend() and unsuspend()", () => {
+    const message = Type.atom("my_message");
+    const reason = Type.atom("my_reason");
+
+    let root;
+
+    beforeEach(() => {
+      root = Scheduler.current();
+    });
+
+    // Sends an exit signal from the root process, like exit/2 does.
+    function exit(process, reason) {
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+    }
+
+    // Starts a process that runs the block, and runs it until it waits.
+    function spawnWaiting(entry) {
+      const process = Scheduler.spawn(entry, []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    // Starts a process that waits for a message and returns the first one.
+    function spawnReceiver() {
+      return spawnWaiting(receiver(() => true));
+    }
+
+    // Asserts that the process, which the root process suspends once, is ready to run but ends with
+    // the result only once the suspend is gone.
+    function assertRunsOnceUnsuspended(process, result) {
+      Scheduler.run();
+      assert.strictEqual(process.status, "runnable");
+
+      assert.isTrue(Scheduler.unsuspend(root, process));
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, result);
+    }
+
+    // Asserts that the process runs again, so nothing suspends it.
+    function assertReceives(process) {
+      assert.isNull(process.suspendedBy);
+
+      Scheduler.send(process.pid, message);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message);
+    }
+
+    describe("a suspended process", () => {
+      it("gets a message sent to it only after the suspend", () => {
+        const process = spawnReceiver();
+        Scheduler.suspend(root, process);
+        Scheduler.send(process.pid, message);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+        assertRunsOnceUnsuspended(process, message);
+      });
+
+      it("keeps waiting after the suspend when nothing woke it", () => {
+        const process = spawnReceiver();
+        Scheduler.suspend(root, process);
+        Scheduler.unsuspend(root, process);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assertReceives(process);
+      });
+
+      it("doesn't run when it was queued already", () => {
+        const process = spawnWaiting(pauser);
+        Scheduler.resume(process, [123]);
+        Scheduler.suspend(root, process);
+
+        assertRunsOnceUnsuspended(process, 123);
+      });
+
+      it("doesn't start when it was just spawned", () => {
+        const process = Scheduler.spawn(identity, [123]);
+        Scheduler.suspend(root, process);
+
+        assertRunsOnceUnsuspended(process, 123);
+      });
+
+      it("doesn't go on when its promise settles", async () => {
+        const process = spawnWaiting((stack) =>
+          Scheduler.awaitPromise(Promise.resolve("my value"), stack.pop()),
+        );
+
+        Scheduler.suspend(root, process);
+        await nextMacrotask();
+
+        assertRunsOnceUnsuspended(process, Type.bitstring("my value"));
+      });
+
+      it("doesn't go on after a yield", () => {
+        const process = Scheduler.spawn(Scheduler.yield, []);
+
+        // Runs while the process waits for its turn.
+        Scheduler.spawn((stack) => {
+          Scheduler.suspend(root, process);
+          return stack.pop();
+        }, []);
+
+        assertRunsOnceUnsuspended(process, Type.boolean(true));
+      });
+
+      it("goes on in the same run when a running process takes the suspend away", () => {
+        const process = spawnReceiver();
+        Scheduler.suspend(root, process);
+        Scheduler.send(process.pid, message);
+
+        Scheduler.spawn((stack) => {
+          Scheduler.unsuspend(root, process);
+          return stack.pop();
+        }, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.result, message);
+      });
+
+      it("goes on in a microtask when the suspend is taken away outside the loop", async () => {
+        const process = Scheduler.spawn(identity, [123]);
+        Scheduler.suspend(root, process);
+        await nextMacrotask();
+        assert.strictEqual(process.status, "runnable");
+
+        Scheduler.unsuspend(root, process);
+        await nextMacrotask();
+        assert.strictEqual(process.result, 123);
+      });
+
+      it("keeps its place and has one turn when the suspend ends while it's queued", () => {
+        const log = [];
+
+        // Logs its name three times, and yields after each.
+        function logger(stack) {
+          const [name, count] = x;
+
+          if (count === 3) {
+            return stack.pop();
+          }
+
+          log.push(name);
+          stack.push(name, count + 1, (stack) => {
+            x[1] = stack.pop();
+            x[0] = stack.pop();
+            return logger;
+          });
+
+          return Scheduler.yield;
+        }
+
+        const process = Scheduler.spawn(logger, ["a", 0]);
+        Scheduler.spawn(logger, ["b", 0]);
+
+        Scheduler.suspend(root, process);
+        Scheduler.unsuspend(root, process);
+        Scheduler.run();
+
+        assert.deepStrictEqual(log, ["a", "b", "a", "b", "a", "b"]);
+      });
+
+      it("takes its place when the suspend ends, not when it was woken", () => {
+        const log = [];
+
+        const processes = ["a", "b"].map((name) =>
+          spawnWaiting((stack) => {
+            stack.push((stack) => {
+              log.push(name);
+              return stack.pop();
+            });
+
+            return receiver(() => true);
+          }),
+        );
+
+        Scheduler.suspend(root, processes[0]);
+        Scheduler.send(processes[0].pid, message);
+        assert.isFalse(processes[0].isQueued);
+
+        Scheduler.send(processes[1].pid, message);
+        Scheduler.unsuspend(root, processes[0]);
+        Scheduler.run();
+
+        assert.deepStrictEqual(log, ["b", "a"]);
+      });
+    });
+
+    describe("counts", () => {
+      it("needs as many unsuspends as there were suspends", () => {
+        const process = Scheduler.spawn(identity, [123]);
+        Scheduler.suspend(root, process);
+        Scheduler.suspend(root, process);
+
+        assert.isTrue(Scheduler.unsuspend(root, process));
+        assert.isTrue(Scheduler.isSuspending(root, process));
+        assertRunsOnceUnsuspended(process, 123);
+        assert.isFalse(Scheduler.isSuspending(root, process));
+      });
+
+      it("keeps the suspends of each process apart", () => {
+        const suspender = spawnReceiver();
+        const process = Scheduler.spawn(identity, [123]);
+        Scheduler.suspend(root, process);
+        Scheduler.suspend(suspender, process);
+
+        assert.isTrue(Scheduler.unsuspend(suspender, process));
+        assert.isFalse(Scheduler.unsuspend(suspender, process));
+        assert.isTrue(Scheduler.isSuspending(root, process));
+        assertRunsOnceUnsuspended(process, 123);
+      });
+
+      it("gives false for a process that doesn't suspend the target", () => {
+        const process = spawnReceiver();
+        const suspender = spawnReceiver();
+
+        assert.isFalse(Scheduler.isSuspending(root, process));
+        assert.isFalse(Scheduler.unsuspend(root, process));
+
+        Scheduler.suspend(suspender, process);
+
+        assert.isFalse(Scheduler.isSuspending(root, process));
+        assert.isFalse(Scheduler.unsuspend(root, process));
+        assert.isTrue(Scheduler.isSuspending(suspender, process));
+      });
+
+      it("raises when one of the processes has ended", () => {
+        const ended = Scheduler.spawn(identity, []);
+        Scheduler.run();
+
+        for (const [process, target] of [
+          [root, ended],
+          [ended, root],
+        ]) {
+          assert.throws(
+            () => Scheduler.suspend(process, target),
+            HologramInterpreterError,
+            "can't suspend from or on a process that has ended",
+          );
+        }
+      });
+    });
+
+    describe("when a process ends", () => {
+      it("ends the suspends of one that returns", () => {
+        const process = spawnReceiver();
+        const suspender = spawnReceiver();
+        Scheduler.suspend(suspender, process);
+        Scheduler.suspend(suspender, process);
+
+        Scheduler.send(suspender.pid, message);
+        Scheduler.run();
+
+        assert.strictEqual(suspender.status, "done");
+        assert.isNull(suspender.suspending);
+        assertReceives(process);
+      });
+
+      it("ends the suspends of one that fails", () => {
+        const process = spawnReceiver();
+
+        const suspender = Scheduler.spawn(() => {
+          Scheduler.suspend(state.process, process);
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(suspender.status, "failed");
+        assertReceives(process);
+      });
+
+      it("ends the suspends of one that an exit signal ends", () => {
+        const process = spawnReceiver();
+        const suspender = spawnReceiver();
+        Scheduler.suspend(suspender, process);
+
+        exit(suspender, reason);
+
+        assert.strictEqual(suspender.status, "exited");
+        assertReceives(process);
+      });
+
+      it("runs the ones that were woken while it suspended them, in the same run", () => {
+        const processes = [spawnReceiver(), spawnReceiver()];
+
+        Scheduler.spawn((stack) => {
+          for (const process of processes) {
+            Scheduler.suspend(state.process, process);
+            Scheduler.send(process.pid, message);
+          }
+
+          return stack.pop();
+        }, []);
+
+        Scheduler.run();
+
+        for (const process of processes) {
+          assert.strictEqual(process.status, "done");
+        }
+      });
+
+      it("leaves the suspends of the other processes", () => {
+        const suspender = spawnReceiver();
+        const process = Scheduler.spawn(identity, [123]);
+        Scheduler.suspend(root, process);
+        Scheduler.suspend(suspender, process);
+
+        exit(suspender, reason);
+
+        assertRunsOnceUnsuspended(process, 123);
+      });
+
+      it("takes a suspended one away from the processes that suspend it", () => {
+        const process = spawnReceiver();
+        const suspender = spawnReceiver();
+        Scheduler.suspend(root, process);
+        Scheduler.suspend(suspender, process);
+
+        exit(process, reason);
+
+        assert.isNull(process.suspendedBy);
+        assert.isFalse(Scheduler.unsuspend(root, process));
+        assert.strictEqual(root.suspending.size, 0);
+        assert.strictEqual(suspender.suspending.size, 0);
+      });
+
+      it("ends both of two linked processes when one suspends the other", () => {
+        const process = spawnReceiver();
+        const suspender = spawnReceiver();
+        Scheduler.link(suspender, process);
+        Scheduler.suspend(suspender, process);
+        Scheduler.send(process.pid, message);
+
+        exit(suspender, reason);
+        Scheduler.run();
+
+        assert.strictEqual(suspender.status, "exited");
+        assert.strictEqual(process.status, "exited");
+      });
+    });
+
+    describe("exit signals to a suspended process", () => {
+      it("end it at once", () => {
+        const process = spawnReceiver();
+        Scheduler.suspend(root, process);
+
+        exit(process, reason);
+
+        assert.strictEqual(process.status, "exited");
+        assert.strictEqual(process.exitReason, reason);
+      });
+
+      it("end one that was ready to run, which then never runs", () => {
+        const process = Scheduler.spawn(identity, [123]);
+        Scheduler.suspend(root, process);
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "exited");
+        assert.isNull(process.result);
+      });
+
+      it("become messages when it traps exits", () => {
+        const process = spawnReceiver();
+        process.trapExit = true;
+        Scheduler.suspend(root, process);
+
+        exit(process, reason);
+
+        const exitMessage = Type.tuple([
+          Type.atom("EXIT"),
+          ERTS.INIT_PID,
+          reason,
+        ]);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [exitMessage]);
+        assertRunsOnceUnsuspended(process, exitMessage);
+      });
+    });
+
+    describe("the root process", () => {
+      it("still runs code and gets messages", () => {
+        const suspender = spawnReceiver();
+        Scheduler.suspend(suspender, root);
+        Scheduler.send(root.pid, message);
+
+        const result = Scheduler.callEntry(
+          receiver(() => true),
+          [],
+        );
+
+        assert.strictEqual(result, message);
+        assert.isTrue(Scheduler.isSuspending(suspender, root));
+      });
+
+      it("isn't queued when the suspend ends", () => {
+        const suspender = spawnReceiver();
+        Scheduler.suspend(suspender, root);
+
+        assert.isTrue(Scheduler.unsuspend(suspender, root));
+        assert.isNull(root.suspendedBy);
+        assert.isFalse(root.isQueued);
+        assert.strictEqual(root.status, "running");
+      });
+    });
+
+    it("leaves a suspended output device answering at once", () => {
+      const device = Scheduler.lookup(StandardDevices.userPid);
+      const replyAs = Type.atom("my_ref");
+      Scheduler.suspend(root, device);
+
+      Scheduler.send(
+        device.pid,
+        Type.tuple([
+          Type.atom("io_request"),
+          root.pid,
+          replyAs,
+          Type.atom("my_request"),
+        ]),
+      );
+
+      assert.deepStrictEqual(root.mailbox.toArray(), [
+        Type.tuple([
+          Type.atom("io_reply"),
+          replyAs,
+          Type.tuple([Type.atom("error"), Type.atom("request")]),
+        ]),
+      ]);
+
+      assert.isTrue(Scheduler.unsuspend(root, device));
+      assert.isFalse(device.isQueued);
+      assert.strictEqual(device.status, "waiting");
+    });
+  });
+
   describe("mailboxes and receive", () => {
     const a = Type.atom("a");
     const b = Type.atom("b");
@@ -10204,6 +10645,38 @@ describe("Scheduler", () => {
         StandardDevices.registeredNames(),
       );
       assert.isNull(Scheduler.current().registeredName);
+    });
+
+    it("lets an exit signal end a suspended process it dropped", () => {
+      const suspender = Scheduler.spawn(pauser, []);
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.suspend(suspender, process);
+
+      Scheduler.reset();
+
+      const reason = Type.atom("my_reason");
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.strictEqual(process.status, "exited");
+      assert.strictEqual(process.exitReason, reason);
+    });
+
+    it("doesn't let a process it drops run once the one that suspends it ends", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      const suspender = Scheduler.spawn((stack) => {
+        Scheduler.suspend(state.process, process);
+        Scheduler.resume(process);
+        Scheduler.reset();
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+      Scheduler.run();
+
+      assert.isNotNull(suspender.exitReason);
+      assert.strictEqual(process.status, "runnable");
     });
 
     it("makes a new root process", () => {

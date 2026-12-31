@@ -250,6 +250,20 @@ import WaitingCall from "./waiting_call.mjs";
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires.
 //
+// suspend() keeps another process from running until unsuspend() has taken the suspend away. A
+// process can suspend another one more than once, and several processes can suspend the same one: it
+// goes on when all of their suspends are gone. The end of a process takes the suspends it made away.
+// Only the queue knows about suspends. A suspended process keeps its status, and what wakes a waiting
+// one, like a message, makes it runnable as always, but it isn't queued until its last suspend is
+// gone, and the loop skips one that was queued already. Messages wait in its mailbox, and an exit
+// signal ends it at once, or becomes a message when it traps exits. The process that is switched in is
+// never suspended, since only another process can suspend it and none runs meanwhile.
+//
+// The root process and the standard output devices can be suspended like any other process, but it
+// stops nothing, since the loop doesn't run their code. The root's code still runs, and a device still
+// answers a message sent to it at once. The root never ends, so its suspends last until its code takes
+// them away or reset() runs.
+//
 // A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
 // go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
 // error is thrown where the process waits, with the stacktrace it has already. Both happen once the
@@ -463,6 +477,22 @@ function crashStacktrace(error) {
     : Type.list();
 }
 
+// Takes a process out of the ones that suspend the target. When it was the last one, the target goes
+// on.
+function dropSuspender(target, process) {
+  target.suspendedBy.delete(process);
+
+  if (target.suspendedBy.size > 0) {
+    return;
+  }
+
+  target.suspendedBy = null;
+
+  if (target.status === "runnable") {
+    enqueue(target);
+  }
+}
+
 // Drops every timer of a process, for when it ends: the one of its current receive and the message
 // timers set to send to it.
 function dropTimers(process) {
@@ -557,6 +587,22 @@ function closeProcess(process, status, reason, signals) {
     }
 
     process.monitoredBy = null;
+  }
+
+  if (process.suspending !== null) {
+    for (const target of process.suspending.keys()) {
+      dropSuspender(target, process);
+    }
+
+    process.suspending = null;
+  }
+
+  if (process.suspendedBy !== null) {
+    for (const suspender of process.suspendedBy) {
+      suspender.suspending.delete(process);
+    }
+
+    process.suspendedBy = null;
   }
 
   process.onEnd?.();
@@ -662,7 +708,14 @@ function endLoop() {
   }
 }
 
+// Puts a runnable process in the queue. Does nothing for one that is there already, and for a
+// suspended one, which dropSuspender() queues later.
 function enqueue(process) {
+  if (process.isQueued || process.suspendedBy !== null) {
+    return;
+  }
+
+  process.isQueued = true;
   queue.push(process);
 
   if (!running) {
@@ -1375,6 +1428,7 @@ function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
   ++queueHead;
+  process.isQueued = false;
 
   if (queueHead === queue.length) {
     queue.length = 0;
@@ -1854,6 +1908,11 @@ export default class Scheduler {
     return state.process !== null && state.process.onEnd === null;
   }
 
+  // Whether the process suspends the target.
+  static isSuspending(process, target) {
+    return process.suspending !== null && process.suspending.has(target);
+  }
+
   // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
   // option of process1's side of the link (see the header), which is all that changes when they are
   // linked already. Does nothing for a process and itself, as on the BEAM. Throws when one has ended,
@@ -2102,6 +2161,11 @@ export default class Scheduler {
     for (const process of processTable.values()) {
       dropTimers(process);
       process.awaiting = null;
+
+      // Neither may be left without the other. So the end of a process whose block called this doesn't
+      // queue one from before, and an exit signal can still end a suspended one.
+      process.suspending = null;
+      process.suspendedBy = null;
     }
 
     // The ones left are to the root process and to names.
@@ -2186,8 +2250,8 @@ export default class Scheduler {
         const process = takeFromQueue();
 
         // A block can resume its own process and then throw or end it, which leaves a finished
-        // process in the queue.
-        if (process.status !== "runnable") {
+        // process in the queue. A suspended process is queued again when its last suspend is gone.
+        if (process.status !== "runnable" || process.suspendedBy !== null) {
           continue;
         }
 
@@ -2329,6 +2393,23 @@ export default class Scheduler {
     }
   }
 
+  // Makes the process suspend the target once more (see the header). The target has to be another
+  // process, which is up to the caller. Throws when one has ended, since nothing would ever take that
+  // suspend away.
+  static suspend(process, target) {
+    if (process.exitReason !== null || target.exitReason !== null) {
+      throw new HologramInterpreterError(
+        "can't suspend from or on a process that has ended",
+      );
+    }
+
+    process.suspending ??= new Map();
+    process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
+
+    target.suspendedBy ??= new Set();
+    target.suspendedBy.add(process);
+  }
+
   // Takes the first message for which matches() is true out of the live process's mailbox, like a
   // receive on the reference with timeout 0. Returns whether there was one. It starts at the marker of
   // the reference, or at the receive cursor when there's no marker, and moves the cursor back to the
@@ -2389,6 +2470,25 @@ export default class Scheduler {
     }
 
     dropName(process);
+
+    return true;
+  }
+
+  // Takes away one of the process's suspends of the target, which goes on when no process suspends it
+  // any more. Returns whether there was one.
+  static unsuspend(process, target) {
+    if (!Scheduler.isSuspending(process, target)) {
+      return false;
+    }
+
+    const count = process.suspending.get(target);
+
+    if (count > 1) {
+      process.suspending.set(target, count - 1);
+    } else {
+      process.suspending.delete(target);
+      dropSuspender(target, process);
+    }
 
     return true;
   }
