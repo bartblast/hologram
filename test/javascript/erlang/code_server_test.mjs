@@ -120,6 +120,16 @@ describe("Erlang_Code_Server", () => {
       assertCall([Type.atom("del_path"), Type.integer(1)], badName);
     });
 
+    it("del_path with a deeply nested name", () => {
+      let dir = Type.charlist("/code_server_test_missing_dir");
+
+      for (let i = 0; i < 50_000; ++i) {
+        dir = Type.list([dir]);
+      }
+
+      assertBoxedFalse(call(Type.atom("del_path"), dir));
+    });
+
     it("del_paths", () => {
       const dirs = Type.list([Type.charlist("/code_server_test_missing_dir")]);
 

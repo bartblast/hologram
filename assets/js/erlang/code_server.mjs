@@ -50,19 +50,30 @@ const Erlang_Code_Server = {
   // such lists, or an atom. Returns null for a term that isn't one.
   // Start _path_chars/1
   "_path_chars/1": (term) => {
-    if (Type.isAtom(term)) {
-      return Array.from(Type.atomToString(term), (char) => char.codePointAt(0));
+    const chars = [];
+
+    // The terms left to read, the next one last. The lists can nest deeper than JavaScript's call stack.
+    const pending = [term];
+
+    while (pending.length > 0) {
+      const item = pending.pop();
+
+      if (Type.isAtom(item)) {
+        for (const char of Type.atomToString(item)) {
+          chars.push(char.codePointAt(0));
+        }
+      } else if (Type.isProperList(item)) {
+        for (const nested of Type.listToArray(item).toReversed()) {
+          pending.push(nested);
+        }
+      } else if (Type.isInteger(item) && item !== term) {
+        chars.push(item);
+      } else {
+        return null;
+      }
     }
 
-    if (!Type.isProperList(term)) {
-      return null;
-    }
-
-    const chars = Type.listToArray(term).map((item) =>
-      Type.isInteger(item) ? [item] : Erlang_Code_Server["_path_chars/1"](item),
-    );
-
-    return chars.includes(null) ? null : chars.flat();
+    return chars;
   },
   // End _path_chars/1
   // Deps: []
