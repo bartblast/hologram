@@ -42,17 +42,26 @@ defmodule Hologram.JS do
 
   @doc """
   Calls a function from the current scope (imported binding or global).
+
+  Raises `Hologram.MisuseError` in the browser when the function is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro call(function, args) do
     module = __CALLER__.module
 
     quote do
-      Hologram.JS.call(nil, unquote(function), unquote(args), unquote(module))
+      Hologram.JS.call_function(unquote(function), unquote(args), unquote(module))
     end
   end
 
   @doc """
   Calls a method on a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
+
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro call(receiver, method, args) do
     module = __CALLER__.module
@@ -67,8 +76,19 @@ defmodule Hologram.JS do
   @spec call(any(), atom(), list(), module()) :: any()
   def call(_receiver, _method, _args, _caller_module), do: __server_pass_through__()
 
+  # Server-side pass-through; implemented in JavaScript. It has its own name, as call/3 is a macro.
+  @doc false
+  @spec call_function(any(), list(), module()) :: any()
+  def call_function(_function, _args, _caller_module), do: __server_pass_through__()
+
   @doc """
   Deletes a property from a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
+
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro delete(receiver, property) do
     module = __CALLER__.module
@@ -85,6 +105,13 @@ defmodule Hologram.JS do
 
   @doc """
   Dispatches a JavaScript event on a target element.
+
+  Raises `Hologram.MisuseError` in the browser when the target or the event type is an atom that
+  names neither an imported binding nor a global.
+
+  Raises `Hologram.JSError` with the name `"TypeError"` when the target is `nil`, which is
+  JavaScript's `null`, or another value that can't receive events, or when the event type isn't a
+  constructor.
   """
   defmacro dispatch_event(target, name) do
     module = __CALLER__.module
@@ -185,6 +212,12 @@ defmodule Hologram.JS do
 
   @doc """
   Gets a property from a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
+
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro get(receiver, property) do
     module = __CALLER__.module
@@ -201,6 +234,14 @@ defmodule Hologram.JS do
 
   @doc """
   Checks if a value is an instance of a JS class.
+
+  Raises `Hologram.MisuseError` in the browser when the value or the class is an atom that names
+  neither an imported binding nor a global.
+
+  Raises `Hologram.JSError` with the name `"TypeError"` when the class isn't a JS class, like a
+  plain object or `nil`.
+
+  A `nil` value is JavaScript's `null`, so the result is `false` for any ordinary class.
   """
   defmacro instanceof(value, class) do
     module = __CALLER__.module
@@ -278,6 +319,12 @@ defmodule Hologram.JS do
 
   @doc """
   Instantiates a JS class.
+
+  Raises `Hologram.MisuseError` in the browser when the class is an atom that names neither an
+  imported binding nor a global.
+
+  Raises `Hologram.JSError` with the name `"TypeError"` when the class isn't a constructor, like a
+  plain object, an arrow function or `nil`.
   """
   defmacro new(class, args) do
     module = __CALLER__.module
@@ -294,6 +341,12 @@ defmodule Hologram.JS do
 
   @doc """
   Sets a property on a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
+
+  A `nil` receiver is JavaScript's `null`, so it raises `Hologram.JSError` with the name
+  `"TypeError"`.
   """
   defmacro set(receiver, property, value) do
     module = __CALLER__.module

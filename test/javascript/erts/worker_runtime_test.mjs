@@ -681,6 +681,38 @@ describe("WorkerRuntime", () => {
       assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
+    // The value is a reference to an object of the worker, so only the texts can be read on the page.
+    it("answers a rejected promise with a Hologram.JSError that has its name and message", async () => {
+      Interpreter.definePausableFunction(
+        "worker_runtime_test",
+        "awaiting",
+        0,
+        (stack) =>
+          Scheduler.awaitPromise(
+            Promise.reject(new TypeError("my_message")),
+            stack.pop(),
+          ),
+      );
+
+      call(1, "awaiting");
+      await waitForEventLoop();
+
+      assert.lengthOf(posted(), 1);
+      assert.equal(posted()[0].type, "raised");
+
+      const [kind, struct] = Type.tupleToArray(
+        Deserializer.deserialize(posted()[0].error),
+      );
+
+      const field = (name) => Type.mapGet(struct, Type.atom(name));
+
+      assert.deepStrictEqual(kind, Type.atom("error"));
+      assert.isTrue(Type.isStruct(struct, "Hologram.JSError"));
+      assert.deepStrictEqual(field("name"), Type.bitstring("TypeError"));
+      assert.deepStrictEqual(field("message"), Type.bitstring("my_message"));
+      assert.isTrue(Type.isNativeValueStruct(field("value")));
+    });
+
     for (const kind of ["throw", "exit"]) {
       it(`answers a call that ends with a value of kind ${kind}`, async () => {
         define(

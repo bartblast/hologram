@@ -169,6 +169,7 @@ defmodule Hologram.MixProject do
           Errors: [
             Hologram.AssetNotFoundError,
             Hologram.CompileError,
+            Hologram.JSError,
             Hologram.ParamError,
             Hologram.TemplateSyntaxError
           ]

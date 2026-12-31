@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.ProcessesPage do
 
   alias HologramFeatureTests.Components.ActionWrites.Todos
   alias HologramFeatureTests.Entities.Todo
+  alias HologramFeatureTests.SpecialProcessFixture
 
   js_import from: "./javascript_interop/helpers.mjs", as: :helpers
 
@@ -53,6 +54,7 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="send_after_delay"> Send after delay </button>
       <button $click="sleep_in_action"> Pause in action </button>
       <button $click="sleep"> Sleep </button>
+      <button $click="suspend_special_process"> Suspend special process </button>
       <button $click="use_dictionary"> Use dictionary </button>
     </p>
     <Todos cid="todos" />
@@ -282,7 +284,9 @@ defmodule HologramFeatureTests.ProcessesPage do
       end)
 
     receive do
-      {:DOWN, ^ref, :process, ^pid, reason} -> put_state(component, :result, {:down, reason})
+      {:DOWN, ^ref, :process, ^pid,
+       {%Hologram.JSError{name: name, message: message}, _stacktrace}} ->
+        put_state(component, :result, {:down, name, message})
     end
   end
 
@@ -332,6 +336,19 @@ defmodule HologramFeatureTests.ProcessesPage do
     result = Process.sleep(200)
 
     put_state(component, :result, {result, waited?(started_at, 200)})
+  end
+
+  def action(:suspend_special_process, _params, component) do
+    run_in_process(fn ->
+      {:ok, pid} = SpecialProcessFixture.start_link(:my_state)
+
+      :ok = :sys.suspend(pid)
+      :ok = :sys.resume(pid)
+
+      {SpecialProcessFixture.ask(pid, :my_message), :sys.get_state(pid)}
+    end)
+
+    component
   end
 
   def action(:use_dictionary, _params, component) do

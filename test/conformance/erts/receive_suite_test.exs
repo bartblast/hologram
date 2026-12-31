@@ -9,10 +9,7 @@ defmodule Hologram.Conformance.ERTS.ReceiveSuiteTest do
       ],
       not_run: [
         {"has two processes give each other work without end, which blocks the page until " <>
-           "the client can interrupt them (#2311)", [:erl_1199]},
-        {"needs a receive to skip the 500,000 messages older than its reference, which " <>
-           "the client doesn't do yet (#3196)",
-         [:call_with_huge_message_queue, :multi_recv_opt, :multi_recv_opt_clear]}
+           "the client can interrupt them (#2311)", [:erl_1199]}
       ],
       own_process: true
     )

@@ -2,6 +2,7 @@
 
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
+import Mailbox from "../../../assets/js/erts/mailbox.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Process from "../../../assets/js/erts/process.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -35,10 +36,7 @@ describe("Process", () => {
     assert.isNull(process.monitors);
     assert.isNull(process.monitoredBy);
     assert.isNull(process.aliases);
-    assert.deepStrictEqual(process.mailbox, []);
-    assert.strictEqual(process.mailboxHead, 0);
-    assert.strictEqual(process.priorityCount, 0);
-    assert.strictEqual(process.receiveIndex, 0);
+    assert.deepStrictEqual(process.mailbox, new Mailbox());
     assert.isFalse(process.waitingForMessage);
     assert.isNull(process.awaiting);
     assert.isNull(process.receiveTimer);

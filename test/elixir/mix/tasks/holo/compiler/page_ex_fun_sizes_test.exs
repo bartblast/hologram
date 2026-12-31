@@ -8,6 +8,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module44
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module52
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module57
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module1
@@ -66,8 +67,21 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
       assert output =~ Regex.compile!(expected_pattern)
     end
 
+    test "lists a reflection function the page's client code calls", %{
+      call_graph: call_graph,
+      gate: gate
+    } do
+      output =
+        capture_io(fn ->
+          assert Task.print_sizes(Module44, call_graph, gate) == :ok
+        end)
+
+      assert output =~ "CallGraph.Module24, :__changeset__, 0}"
+      refute output =~ "__schema__"
+    end
+
     # Only the String.Chars implementation for a struct the page holds calls the function.
-    test "lists a reflection function a struct's protocol implementation calls", %{
+    test "leaves out a reflection function a struct's protocol implementation calls", %{
       call_graph: call_graph,
       gate: gate
     } do
@@ -76,12 +90,13 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
           assert Task.print_sizes(Module57, call_graph, gate) == :ok
         end)
 
-      assert output =~ "CallGraph.Module24, :__changeset__, 0}"
+      assert output =~ "CallGraph.Module57"
+      refute output =~ "__changeset__"
       refute output =~ "__schema__"
     end
 
     # The page does not name the struct type the implementation is for, broadcasting code does.
-    test "lists a reflection function the implementation for a broadcast struct calls", %{
+    test "leaves out a reflection function the implementation for a broadcast struct calls", %{
       call_graph: call_graph,
       gate: gate
     } do
@@ -90,7 +105,9 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
           assert Task.print_sizes(Module52, call_graph, gate) == :ok
         end)
 
-      assert output =~ "CallGraph.Module24, :__changeset__, 0}"
+      assert output =~ "CallGraph.Module52"
+      refute output =~ "__changeset__"
+      refute output =~ "__schema__"
     end
 
     test "lists the compiled functions only", %{call_graph: call_graph, gate: gate} do

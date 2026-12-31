@@ -1,5 +1,7 @@
 "use strict";
 
+import Mailbox from "./mailbox.mjs";
+
 // A process run by the scheduler (erts/scheduler.mjs), which owns all the logic. A process keeps
 // its own stack of frames, so a call deep in its code never grows the JS stack.
 //
@@ -36,12 +38,8 @@
 //   owner's monitors too. Null until the first one, and once it has ended.
 // - aliases: the set of the map keys of its aliases' references. The aliases themselves are the
 //   scheduler's entries. Null until the first one, and once it has ended.
-// - mailbox: the messages sent to it: the priority ones, then the ordinary ones, each oldest first.
-//   The live ones start at mailboxHead. Null once it has ended.
-// - mailboxHead: the index in mailbox of the first live message.
-// - priorityCount: how many of the live messages are priority ones.
-// - receiveIndex: the receive cursor, the message a receive looks at next, relative to
-//   mailboxHead.
+// - mailbox: the messages sent to it, with the cursor of its receive (erts/mailbox.mjs). Null once it
+//   has ended.
 // - waitingForMessage: whether it waits in a receive for a new message.
 // - awaiting: while it waits for a JS promise, an object made for that wait, which tells it from a later
 //   one. Null when it doesn't.
@@ -85,10 +83,7 @@ export default class Process {
     this.monitors = null;
     this.monitoredBy = null;
     this.aliases = null;
-    this.mailbox = [];
-    this.mailboxHead = 0;
-    this.priorityCount = 0;
-    this.receiveIndex = 0;
+    this.mailbox = new Mailbox();
     this.waitingForMessage = false;
     this.awaiting = null;
     this.receiveTimer = null;
