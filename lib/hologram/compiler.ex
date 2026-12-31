@@ -918,8 +918,11 @@ defmodule Hologram.Compiler do
 
     * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
-      code does, and a build with no chunks has one too. The document sends it to the client,
-      which stamps page snapshots with it.
+      code does, and a build with no chunks has one too. The server sends it to the client with
+      every page, and the client stamps page snapshots with the document's.
+
+  The compile task adds one more item, `:build_digest`, a digest of all the bundles the build serves
+  (see `build_digest/1`).
 
   Whatever needs the regex compiler's chunk also gets the `:regex_unicode` one, since a string can
   name any Unicode property. Whatever needs only the regex engine's gets the `:regex_used_unicode`
@@ -1094,6 +1097,26 @@ defmodule Hologram.Compiler do
 
     globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
+  end
+
+  @doc """
+  Builds the digest of a whole build from the bundles it serves, given as maps with the
+  `:static_bundle_path` of each: the first 16 bytes of the SHA-256 of their file names, each once,
+  sorted and joined with commas, as lowercase hex.
+
+  A bundle's file name holds the digest of its content, and a page's holds the page's name too, so the
+  same files give the same digest, whatever their order, and it changes when any bundle does, when a
+  page or a chunk is added or removed, and when two pages swap their bundles.
+  """
+  @spec build_digest(Enumerable.t(%{:static_bundle_path => T.file_path(), optional(atom) => any})) ::
+          String.t()
+  def build_digest(bundle_infos) do
+    bundle_infos
+    |> Enum.map(&Path.basename(&1.static_bundle_path))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.join(",")
+    |> CryptographicUtils.short_digest(16)
   end
 
   @doc """

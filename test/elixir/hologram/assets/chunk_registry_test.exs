@@ -11,6 +11,7 @@ defmodule Hologram.Assets.ChunkRegistryTest do
   use_module_stub :chunk_registry
 
   @items %{
+    :build_digest => "89abcdef0123456789abcdef01234567",
     :chunks_digest => "fedcba9876543210fedcba9876543210",
     {:blame, KeyError} => ["DDDDDDDD", "EEEEEEEE"],
     {:exception, File.Error} => ["HHHHHHHH"],
@@ -60,6 +61,21 @@ defmodule Hologram.Assets.ChunkRegistryTest do
 
     test "digest of the build's chunks" do
       refute chunk?("fedcba9876543210fedcba9876543210")
+    end
+
+    test "digest of the whole build" do
+      refute chunk?("89abcdef0123456789abcdef01234567")
+    end
+  end
+
+  describe "lookup_build_digest/0" do
+    setup do
+      init(nil)
+      :ok
+    end
+
+    test "returns the digest of the whole build" do
+      assert lookup_build_digest() == "89abcdef0123456789abcdef01234567"
     end
   end
 

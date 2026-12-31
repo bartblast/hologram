@@ -91,17 +91,7 @@ defmodule Mix.Tasks.Compile.Hologram.SharedPageCodeTest do
   end
 
   # The digests of the chunks the page's chunk registry entry names.
-  defp chunk_digests(page_module) do
-    chunk_registry_plt = PLT.start()
-
-    dump_path = Path.join(@build_dir, Reflection.chunk_registry_plt_dump_file_name())
-    PLT.load(chunk_registry_plt, dump_path)
-
-    digests = PLT.get!(chunk_registry_plt, {:page, page_module})
-    PLT.stop(chunk_registry_plt)
-
-    digests
-  end
+  defp chunk_digests(page_module), do: chunk_registry_value({:page, page_module})
 
   defp chunk_js(digest) do
     digest
@@ -110,6 +100,18 @@ defmodule Mix.Tasks.Compile.Hologram.SharedPageCodeTest do
   end
 
   defp chunk_path(digest), do: Path.join(@static_dir, "chunk-#{digest}.js")
+
+  defp chunk_registry_value(key) do
+    chunk_registry_plt = PLT.start()
+
+    dump_path = Path.join(@build_dir, Reflection.chunk_registry_plt_dump_file_name())
+    PLT.load(chunk_registry_plt, dump_path)
+
+    value = PLT.get!(chunk_registry_plt, key)
+    PLT.stop(chunk_registry_plt)
+
+    value
+  end
 
   # How many times the given function is defined by the given scripts, each of which defines it once
   # at most.
@@ -406,6 +408,21 @@ defmodule Mix.Tasks.Compile.Hologram.SharedPageCodeTest do
 
         assert named_shared_digests == shared_digests_by_page[page_module]
       end
+    end
+
+    test "the build digest in the chunk registry covers the shared files" do
+      build_digest =
+        @static_dir
+        |> Path.join("{chunk,data-model,page,runtime}-*.js")
+        |> Path.wildcard()
+        |> Enum.map(&%{static_bundle_path: &1})
+        |> Compiler.build_digest()
+
+      assert find_big_helper_digest()
+             |> chunk_path()
+             |> File.exists?()
+
+      assert chunk_registry_value(:build_digest) == build_digest
     end
 
     test "each function that a page's bundle holds without sharing is in the page's bundle or in one shared file it names",

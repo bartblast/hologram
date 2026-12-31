@@ -66,6 +66,17 @@ defmodule Hologram.Assets.ChunkRegistry do
   end
 
   @doc """
+  Returns the digest of all the bundles the build serves (see `Hologram.Compiler.build_digest/1`),
+  which changes when any of them does.
+  """
+  @spec lookup_build_digest :: String.t()
+  def lookup_build_digest do
+    impl().ets_table_name()
+    |> plt()
+    |> PLT.get!(:build_digest)
+  end
+
+  @doc """
   Returns the digest of the build's chunks (see `Hologram.Compiler.build_chunk_registry_plt/4`),
   which changes when any chunk's code does.
   """
