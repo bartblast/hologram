@@ -13,16 +13,21 @@ const UNPRINTABLE_VALUE = "unprintable JavaScript value";
 // Turns what the app's JS throws into a Hologram.JSError, at the places where Elixir code meets that
 // JS. Compiled code catches only boxed errors, so that it can't hide a bug of the runtime.
 export default class JsError {
+  // The boxed errors whose original value went on to the app's JS in their place, by that value. The
+  // entry goes away once the value comes back, to Elixir code or to the browser.
+  static #passedErrors = new WeakMap();
+
   // The thrown objects that come from the runtime, though their class doesn't tell.
   static #runtimeErrors = new WeakSet();
+
+  // What the app's JS threw, by the struct made from it. The struct's value can be a copy, like the map
+  // of a plain object.
+  static #thrownValues = new WeakMap();
 
   // Marks what the runtime threw before it goes through the app's JS, so that wrap() leaves it as it
   // is. A primitive can't be marked.
   static markRuntimeError(error) {
-    if (
-      (typeof error === "object" && error !== null) ||
-      typeof error === "function"
-    ) {
+    if ($.#isObject(error)) {
       $.#runtimeErrors.add(error);
     }
   }
@@ -37,13 +42,70 @@ export default class JsError {
     }
   }
 
+  // Calls a function of the runtime that the app's JS called, and returns its result. What it throws is
+  // marked with markRuntimeError(), unless it's a boxed error.
+  static runRuntime(fn) {
+    try {
+      return fn();
+    } catch (error) {
+      if (!HologramBoxedError.is(error)) {
+        $.markRuntimeError(error);
+      }
+
+      throw error;
+    }
+  }
+
+  // Returns the boxed error that unwrap() gave the value for, or null when there's none, and forgets it.
+  static takePassedError(value) {
+    const error = $.#passedErrors.get(value) ?? null;
+    $.#passedErrors.delete(value);
+
+    return error;
+  }
+
+  // Returns the value to throw into the app's JS in place of an error that leaves Elixir code. For a
+  // Hologram.JSError it's the value that JS threw in the first place, as JS code tells errors apart by
+  // their class, name or code. Any other error is returned as it is, also a struct app code built or
+  // changed, unless its value is a JS object. The boxed error is kept for when the value comes back, so
+  // the Elixir stacktrace isn't lost. A primitive can't be a key, so it's wrapped again then.
+  static unwrap(error) {
+    if (!HologramBoxedError.isError(error)) {
+      return error;
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const struct = error.value;
+    let original;
+
+    if ($.#thrownValues.has(struct)) {
+      original = $.#thrownValues.get(struct);
+    } else {
+      original = error.originalError;
+      if (original === null) return error;
+    }
+
+    if ($.#isObject(original)) {
+      $.#passedErrors.set(original, error);
+    }
+
+    return original;
+  }
+
   // Returns the error to throw in place of what the app's JS threw. The errors of Elixir code and of
-  // the runtime, which can pass through that JS, are returned as they are. The report of a new error
-  // isn't built, as most of them are caught by code that never reads it.
+  // the runtime, which can pass through that JS, are returned as they are, and a value unwrap() gave
+  // that JS becomes the boxed error it was given for. The report of a new error isn't built, as most of
+  // them are caught by code that never reads it.
   static wrap(error) {
-    return $.#isOwnError(error)
-      ? error
-      : HologramBoxedError.underived($.#buildStruct(error));
+    const passedError = $.takePassedError(error);
+
+    if (passedError !== null) return passedError;
+    if ($.#isOwnError(error)) return error;
+
+    const struct = $.#buildStruct(error);
+    $.#thrownValues.set(struct, error);
+
+    return HologramBoxedError.underived(struct);
   }
 
   // Runs a step that uses the thrown value, and returns the fallback when it throws. An exit signal that
@@ -107,6 +169,13 @@ export default class JsError {
     const message = $.#attempt(readMessage, null);
 
     return name === null || message === null ? null : {name, message};
+  }
+
+  static #isObject(value) {
+    return (
+      (typeof value === "object" && value !== null) ||
+      typeof value === "function"
+    );
   }
 
   static #isOwnError(error) {

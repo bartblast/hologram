@@ -6,6 +6,7 @@ import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Interpreter from "./interpreter.mjs";
+import JsError from "./errors/js_error.mjs";
 import JsInterop from "./js_interop.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
@@ -37,7 +38,10 @@ export default class ActionScheduler {
     // the page on screen - which during a transition is not yet the page the registry answers
     // for. The stamp is what lets it wait for that page's mount instead of resolving against the
     // page being left.
-    $.schedule(action, PageEpochs.domEpoch);
+    //
+    // The caller can be JS that Elixir code called, so an error of the runtime is marked as one. What
+    // the values above throw while they're converted is about those values, so it isn't.
+    JsError.runRuntime(() => $.schedule(action, PageEpochs.domEpoch));
   }
 
   // Forgets what is buffered. The array is replaced, not emptied in place.

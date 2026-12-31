@@ -10,6 +10,7 @@ import {
   defineRuntimeGlobals,
   hideFormProperties,
   registerWebApis,
+  sinon,
   syncFunFixture,
 } from "../../support/helpers.mjs";
 
@@ -20,12 +21,15 @@ import Elixir_Hologram_JS, {
 
 import {box} from "../../../../assets/js/js_interop.mjs";
 
+import Bitstring from "../../../../assets/js/bitstring.mjs";
+import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../../assets/js/element_ref_registry.mjs";
 import Elixir_Task from "../../../../assets/js/elixir/task.mjs";
 import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
+import JsError from "../../../../assets/js/errors/js_error.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../../assets/js/type.mjs";
@@ -2239,6 +2243,508 @@ describe("Elixir_Hologram_JS", () => {
       assert.lengthOf(caughtErrors, 1);
       assertReportBuilt(caughtErrors[0]);
       assert.isTrue(HologramBoxedError.deferring);
+    });
+  });
+
+  describe("errors", () => {
+    const callerModule = Type.alias("ErrorsTestModule");
+    const receiver = Type.atom("receiver");
+    const prop = Type.atom("prop");
+    const original = new TypeError("offline");
+
+    let moduleProxy;
+
+    const throwOriginal = () => {
+      throw original;
+    };
+
+    const catchThrown = (fn) => {
+      try {
+        fn();
+      } catch (error) {
+        return error;
+      }
+
+      return assert.fail("nothing was thrown");
+    };
+
+    const callPort = (port, ...args) => Elixir_Hologram_JS[port](...args);
+
+    const catchFromPort = (port, ...args) =>
+      catchThrown(() => callPort(port, ...args));
+
+    const field = (error, name) =>
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      Type.mapGet(error.value, Type.atom(name));
+
+    const assertJsError = (error, name, message) => {
+      assert.isTrue(HologramBoxedError.isError(error));
+      assert.deepStrictEqual(
+        field(error, "__struct__"),
+        Type.alias("Hologram.JSError"),
+      );
+      assert.deepStrictEqual(
+        field(error, "name"),
+        name === null ? Type.nil() : Type.bitstring(name),
+      );
+
+      if (message !== undefined) {
+        assert.deepStrictEqual(
+          field(error, "message"),
+          Type.bitstring(message),
+        );
+      }
+    };
+
+    const assertOriginal = (error) => {
+      assertJsError(error, "TypeError", "offline");
+      assert.strictEqual(error.originalError, original);
+    };
+
+    const bind = (name, value) => moduleProxy.__jsBindings__.set(name, value);
+
+    const nativeValue = (value) =>
+      Type.nativeValueStruct(typeof value, ERTS.registerNativeObject(value));
+
+    beforeEach(() => {
+      delete globalThis.Elixir_ErrorsTestModule;
+
+      Interpreter.defineManuallyPortedFunction(
+        "ErrorsTestModule",
+        "dummy/0",
+        "public",
+        () => {},
+      );
+
+      moduleProxy = Interpreter.moduleProxy(callerModule);
+
+      globalThis.__throwOriginal__ = throwOriginal;
+
+      Object.defineProperty(globalThis, "__throwingGetter__", {
+        get: throwOriginal,
+        configurable: true,
+      });
+    });
+
+    afterEach(() => {
+      delete globalThis.__throwOriginal__;
+      delete globalThis.__throwingGetter__;
+    });
+
+    describe("an operation that throws", () => {
+      class ThrowingClass {
+        constructor() {
+          throwOriginal();
+        }
+
+        static [Symbol.hasInstance]() {
+          throwOriginal();
+        }
+      }
+
+      const throwingReceiver = new Proxy(
+        {},
+        {
+          deleteProperty: throwOriginal,
+          get: throwOriginal,
+          set: throwOriginal,
+        },
+      );
+
+      const empty = Type.list();
+
+      const cases = {
+        "call/4, a method": () => [
+          bind("receiver", {prop: throwOriginal}),
+          [receiver, prop, empty, callerModule],
+        ],
+        "call/4, a function": () => [
+          bind("prop", throwOriginal),
+          [Type.nil(), prop, empty, callerModule],
+        ],
+        "call/4, reading the method": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, empty, callerModule],
+        ],
+        "delete/3": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, callerModule],
+        ],
+        "dispatch_event/5, the constructor": () => [
+          bind("receiver", document.createElement("div")),
+          [
+            receiver,
+            nativeValue(ThrowingClass),
+            Type.bitstring("my_event"),
+            Type.map(),
+            callerModule,
+          ],
+        ],
+        "dispatch_event/5, the dispatch": () => [
+          bind("receiver", {dispatchEvent: throwOriginal}),
+          [
+            receiver,
+            Type.atom("CustomEvent"),
+            Type.bitstring("my_event"),
+            Type.map(),
+            callerModule,
+          ],
+        ],
+        "eval/1": () => [null, [Type.bitstring("__throwOriginal__()")]],
+        "exec/1": () => [null, [Type.bitstring("__throwOriginal__();")]],
+        "get/3": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, callerModule],
+        ],
+        "instanceof/3": () => [
+          null,
+          [Type.integer(1), nativeValue(ThrowingClass), callerModule],
+        ],
+        "new/3": () => [
+          null,
+          [nativeValue(ThrowingClass), empty, callerModule],
+        ],
+        "set/4": () => [
+          bind("receiver", throwingReceiver),
+          [receiver, prop, Type.integer(1), callerModule],
+        ],
+      };
+
+      for (const [name, build] of Object.entries(cases)) {
+        it(name, () => {
+          const [, args] = build();
+
+          assertOriginal(catchFromPort(name.split(",")[0], ...args));
+        });
+      }
+    });
+
+    it("a method that is missing", () => {
+      bind("receiver", {});
+
+      assertJsError(
+        catchFromPort("call/4", receiver, prop, Type.list(), callerModule),
+        "TypeError",
+      );
+    });
+
+    it("a property of a frozen object", () => {
+      bind("receiver", Object.freeze({prop: 1}));
+
+      assertJsError(
+        catchFromPort("set/4", receiver, prop, Type.integer(2), callerModule),
+        "TypeError",
+      );
+
+      assertJsError(
+        catchFromPort("delete/3", receiver, prop, callerModule),
+        "TypeError",
+      );
+    });
+
+    it("a syntax error in the code", () => {
+      for (const port of ["eval/1", "exec/1"]) {
+        assertJsError(
+          catchFromPort(port, Type.bitstring("return ((")),
+          "SyntaxError",
+        );
+      }
+    });
+
+    describe("a result that can't be boxed", () => {
+      it("a getter that throws", () => {
+        bind("receiver", {
+          prop: {
+            get a() {
+              return throwOriginal();
+            },
+          },
+        });
+
+        assertOriginal(catchFromPort("get/3", receiver, prop, callerModule));
+      });
+
+      it("a value that contains itself", () => {
+        const cyclic = [];
+        cyclic.push(cyclic);
+        bind("receiver", {prop: () => cyclic});
+
+        assertJsError(
+          catchFromPort("call/4", receiver, prop, Type.list(), callerModule),
+          "TypeError",
+          "cyclic value",
+        );
+      });
+    });
+
+    describe("a global whose getter throws", () => {
+      const global = Type.atom("__throwingGetter__");
+
+      it("as the receiver", () => {
+        assertOriginal(catchFromPort("get/3", global, prop, callerModule));
+      });
+
+      it("in the args", () => {
+        bind("receiver", {prop: () => 1});
+
+        assertOriginal(
+          catchFromPort(
+            "call/4",
+            receiver,
+            prop,
+            Type.list([global]),
+            callerModule,
+          ),
+        );
+      });
+    });
+
+    describe("a map key that can't be turned into text", () => {
+      class ThrowingKey {
+        toString() {
+          return throwOriginal();
+        }
+      }
+
+      const throwingKey = () => nativeValue(new ThrowingKey());
+
+      const keys = {
+        "an object": throwingKey,
+        "an object nested in a tuple": () => Type.tuple([throwingKey()]),
+        "an array whose length throws": () =>
+          nativeValue(
+            new Proxy([], {
+              get: (target, key) =>
+                key === "length" ? throwOriginal() : Reflect.get(target, key),
+            }),
+          ),
+      };
+
+      for (const [name, buildKey] of Object.entries(keys)) {
+        it(name, () => {
+          const term = Type.map([[buildKey(), Type.integer(1)]]);
+
+          assertOriginal(catchFromPort("typeof/2", term, callerModule));
+        });
+      }
+    });
+
+    it("a map key that becomes a symbol stays a symbol", () => {
+      const symbol = Symbol("my_symbol");
+      const key = nativeValue({[Symbol.toPrimitive]: () => symbol});
+
+      const result = unbox(Type.map([[key, Type.integer(1)]]), callerModule);
+
+      assert.equal(result[symbol], 1);
+    });
+
+    it("an error of the runtime in unboxing stays as it is", () => {
+      const error = new TypeError("my fault");
+      const stub = sinon.stub(Bitstring, "toText").throws(error);
+      bind("receiver", {prop: () => 1});
+
+      try {
+        assert.strictEqual(
+          catchFromPort(
+            "call/4",
+            receiver,
+            prop,
+            Type.list([Type.bitstring("a")]),
+            callerModule,
+          ),
+          error,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("the report is built when nothing puts it off", () => {
+      bind("receiver", {prop: throwOriginal});
+      const args = [receiver, prop, Type.list(), callerModule];
+
+      const error = catchFromPort("call/4", ...args);
+
+      assert.isTrue(Object.hasOwn(error, "message"));
+      assert.strictEqual(error.cause, original);
+
+      HologramBoxedError.deferring = true;
+
+      try {
+        assert.isFalse(
+          Object.hasOwn(catchFromPort("call/4", ...args), "message"),
+        );
+      } finally {
+        HologramBoxedError.deferring = false;
+      }
+    });
+
+    describe("through a callback", () => {
+      let seen;
+
+      const callbackFun = (body) =>
+        clauseFunFixture(
+          1,
+          [
+            {
+              params: (_context) => [Type.variablePattern("x")],
+              guards: [],
+              body: body,
+            },
+          ],
+          Interpreter.buildContext({module: "ErrorsTestModule"}),
+        );
+
+      // Calls JS that calls the callback with the given arg, keeps what that throws, and throws it on
+      const catchThroughCallback = (body, arg = 1) => {
+        bind("receiver", {
+          prop: (callback) => {
+            seen = catchThrown(() => callback(arg));
+            throw seen;
+          },
+        });
+
+        return catchFromPort(
+          "call/4",
+          receiver,
+          prop,
+          Type.list([callbackFun(body)]),
+          callerModule,
+        );
+      };
+
+      const throwInJs = (value) => {
+        let innerError;
+
+        const outerError = catchThroughCallback(() => {
+          bind("inner", () => {
+            throw value;
+          });
+
+          innerError = catchFromPort(
+            "call/4",
+            Type.nil(),
+            Type.atom("inner"),
+            Type.list(),
+            callerModule,
+          );
+
+          throw innerError;
+        });
+
+        return {innerError, outerError};
+      };
+
+      it("an error of the runtime stays uncatchable", () => {
+        const error = new TypeError("my fault");
+
+        const result = catchThroughCallback(() => {
+          throw error;
+        });
+
+        assert.strictEqual(seen, error);
+        assert.strictEqual(result, error);
+      });
+
+      it("an error of Elixir code stays as it is", () => {
+        const result = catchThroughCallback(() =>
+          Interpreter.raiseArgumentError("my message"),
+        );
+
+        assert.isTrue(HologramBoxedError.is(result));
+        assert.strictEqual(seen, result);
+        assert.include(result.message, "(ArgumentError) my message");
+      });
+
+      it("a JS error is the original in JS, and the same boxed error after it", () => {
+        const {innerError, outerError} = throwInJs(original);
+
+        assert.strictEqual(seen, original);
+        assertOriginal(innerError);
+        assert.strictEqual(outerError, innerError);
+      });
+
+      it("a thrown plain object is the original in JS, and the same boxed error after it", () => {
+        const value = {code: 404};
+        const {innerError, outerError} = throwInJs(value);
+
+        assert.strictEqual(seen, value);
+        assert.strictEqual(outerError, innerError);
+      });
+
+      it("a thrown primitive is the original in JS, and wrapped again after it", () => {
+        const {innerError, outerError} = throwInJs("my text");
+
+        assert.strictEqual(seen, "my text");
+        assertJsError(outerError, null, "my text");
+        assert.notStrictEqual(outerError, innerError);
+      });
+
+      it("a getter that throws in an arg", () => {
+        const arg = {
+          get a() {
+            return throwOriginal();
+          },
+        };
+
+        const result = catchThroughCallback(() => Type.nil(), arg);
+
+        assert.strictEqual(seen, original);
+        assertOriginal(result);
+      });
+
+      it("a global in the result whose getter throws", () => {
+        const result = catchThroughCallback(() =>
+          Type.atom("__throwingGetter__"),
+        );
+
+        assert.strictEqual(seen, original);
+        assertOriginal(result);
+        assert.isTrue(Object.hasOwn(result, "message"));
+      });
+
+      it("has its report and stacktrace, with the line it was raised at, under a catcher that puts reports off", () => {
+        const frame = {
+          module: "MyPage",
+          moduleIsAtom: false,
+          function: "my_fun",
+          arityOrArgs: 0,
+          file: "my_page.ex",
+          line: 10,
+          errorInfo: null,
+          hidden: false,
+        };
+
+        const callback = unbox(
+          callbackFun(() => Type.atom("__throwingGetter__")),
+          callerModule,
+        );
+
+        HologramBoxedError.deferring = true;
+        CallStack.push(frame);
+
+        try {
+          assert.strictEqual(
+            catchThrown(() => callback(1)),
+            original,
+          );
+          assert.isTrue(HologramBoxedError.deferring);
+        } finally {
+          CallStack.pop();
+          HologramBoxedError.deferring = false;
+        }
+
+        // The code that called the callback runs on
+        frame.line = 99;
+
+        const error = JsError.takePassedError(original);
+
+        assert.isTrue(Object.hasOwn(error, "message"));
+        assert.include(error.message, "my_page.ex:10:");
+        // The overlay reads the frames, not the message
+        assert.equal(error.stacktrace.at(-1).line, 10);
+        assert.strictEqual(error.cause, original);
+      });
     });
   });
 });

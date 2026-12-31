@@ -259,6 +259,28 @@ export default class HologramBoxedError extends Error {
     }
   }
 
+  // Like withoutDeferring(), but builds the report of an error that leaves the function also when the
+  // flag was on. It's for a function whose errors go where no catcher can settle them. The error can be
+  // read long after the code that called the function ran on, which changes the lines of the frames it
+  // shares with the error's stacktrace. So the stacktrace gets copies of them. One given to
+  // :erlang.raise/3 is boxed already and stays as it is.
+  static withReport(fn) {
+    const previous = $.deferring;
+    $.deferring = false;
+
+    try {
+      return fn();
+    } catch (error) {
+      if ($.is(error) && Array.isArray(error.stacktrace)) {
+        error.stacktrace = error.stacktrace.map((frame) => ({...frame}));
+      }
+
+      throw $.settle(error, false);
+    } finally {
+      $.deferring = previous;
+    }
+  }
+
   get blamedStruct() {
     return this.#part("blamedStruct");
   }
@@ -285,6 +307,36 @@ export default class HologramBoxedError extends Error {
       writable: true,
       configurable: true,
     });
+  }
+
+  // Returns the JS object that a Hologram.JSError was made from, or null for any other error. It's found
+  // through the struct, so an error that raises the struct again has it too. It's also null for a thrown
+  // value that isn't an object, which the message shows already, and for a struct that came from a web
+  // worker, as the object is there.
+  get originalError() {
+    if (
+      !HologramBoxedError.isError(this) ||
+      !Type.isStruct(this.value, "Hologram.JSError")
+    ) {
+      return null;
+    }
+
+    const nativeValue = Type.mapGet(this.value, Type.atom("value"));
+
+    if (
+      nativeValue === undefined ||
+      !Type.isNativeValueStruct(nativeValue) ||
+      Type.mapGet(nativeValue, Type.atom("type")) !== Type.atom("object")
+    ) {
+      return null;
+    }
+
+    const ref = Type.mapGet(nativeValue, Type.atom("value"));
+
+    // App code can build the struct itself, with anything in it.
+    return ref !== undefined && Type.isReference(ref)
+      ? ERTS.nativeObjectRegistry.get(ref)
+      : null;
   }
 
   get struct() {
@@ -332,7 +384,7 @@ export default class HologramBoxedError extends Error {
 
     this.message = this.#guardDerivation(() => $.#report(this));
 
-    const original = this.#originalError();
+    const original = this.originalError;
 
     if (original !== null) {
       Object.defineProperty(this, "cause", {
@@ -372,36 +424,6 @@ export default class HologramBoxedError extends Error {
       $.#isDeriving = wasDeriving;
       $.isRawForm = wasRawForm;
     }
-  }
-
-  // Returns the JS object that a Hologram.JSError was made from, or null for any other error. It's found
-  // through the struct, so an error that raises the struct again has it too. It's also null for a thrown
-  // value that isn't an object, which the message shows already, and for a struct that came from a web
-  // worker, as the object is there.
-  #originalError() {
-    if (
-      !HologramBoxedError.isError(this) ||
-      !Type.isStruct(this.value, "Hologram.JSError")
-    ) {
-      return null;
-    }
-
-    const nativeValue = Type.mapGet(this.value, Type.atom("value"));
-
-    if (
-      nativeValue === undefined ||
-      !Type.isNativeValueStruct(nativeValue) ||
-      Type.mapGet(nativeValue, Type.atom("type")) !== Type.atom("object")
-    ) {
-      return null;
-    }
-
-    const ref = Type.mapGet(nativeValue, Type.atom("value"));
-
-    // App code can build the struct itself, with anything in it.
-    return ref !== undefined && Type.isReference(ref)
-      ? ERTS.nativeObjectRegistry.get(ref)
-      : null;
   }
 
   // Returns the given part, working it out first, along with the parts before it, unless it's there

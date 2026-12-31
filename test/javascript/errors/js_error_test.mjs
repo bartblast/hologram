@@ -23,6 +23,16 @@ const revokedProxy = () => {
   return proxy;
 };
 
+const catchThrown = (fn) => {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+
+  return assert.fail("nothing was thrown");
+};
+
 const structOf = (error) =>
   // eslint-disable-next-line hologram/no-term-field-access -- not a term
   error.value;
@@ -95,6 +105,154 @@ describe("JsError", () => {
       }
 
       assert.strictEqual(thrown, original);
+    });
+  });
+
+  describe("runRuntime()", () => {
+    it("returns the function's result", () => {
+      assert.equal(
+        JsError.runRuntime(() => 123),
+        123,
+      );
+    });
+
+    it("throws on and marks an error that isn't a boxed one", () => {
+      const original = new TypeError("my message");
+
+      assert.strictEqual(
+        catchThrown(() =>
+          JsError.runRuntime(() => {
+            throw original;
+          }),
+        ),
+        original,
+      );
+
+      assert.strictEqual(JsError.wrap(original), original);
+    });
+
+    it("throws on a boxed error", () => {
+      const original = new HologramBoxedError(Type.atom("my_reason"));
+
+      assert.strictEqual(
+        catchThrown(() =>
+          JsError.runRuntime(() => {
+            throw original;
+          }),
+        ),
+        original,
+      );
+    });
+  });
+
+  describe("takePassedError()", () => {
+    it("returns the boxed error once", () => {
+      const original = new TypeError("offline");
+      const error = JsError.wrap(original);
+      JsError.unwrap(error);
+
+      assert.strictEqual(JsError.takePassedError(original), error);
+      assert.isNull(JsError.takePassedError(original));
+    });
+
+    it("returns null for any other value", () => {
+      for (const value of [undefined, null, "my text", 1, new Error()]) {
+        assert.isNull(JsError.takePassedError(value));
+      }
+    });
+  });
+
+  describe("unwrap()", () => {
+    it("returns the very value that was thrown", () => {
+      for (const original of [
+        new TypeError("offline"),
+        {code: 404},
+        [1, "a"],
+        () => 1,
+        Symbol("a"),
+        "my text",
+        404,
+        1n,
+        true,
+        null,
+        undefined,
+      ]) {
+        assert.isTrue(JsError.unwrap(JsError.wrap(original)) === original);
+      }
+    });
+
+    it("makes wrap() give the same boxed error back, once", () => {
+      for (const original of [new TypeError("offline"), {code: 404}, () => 1]) {
+        const error = JsError.wrap(original);
+        JsError.unwrap(error);
+
+        assert.strictEqual(JsError.wrap(original), error);
+        assert.notStrictEqual(JsError.wrap(original), error);
+      }
+    });
+
+    it("leaves a primitive to be wrapped again", () => {
+      const error = JsError.wrap("my text");
+      const result = JsError.wrap(JsError.unwrap(error));
+
+      assert.notStrictEqual(result, error);
+      assert.deepStrictEqual(structOf(result), structOf(error));
+    });
+
+    it("returns the value for an error that raises the struct again", () => {
+      const original = {code: 404};
+      const error = new HologramBoxedError(structOf(JsError.wrap(original)));
+
+      assert.strictEqual(JsError.unwrap(error), original);
+      assert.strictEqual(JsError.wrap(original), error);
+    });
+
+    it("returns the JS object of a struct that was changed", () => {
+      const original = new TypeError("offline");
+
+      const struct = Erlang_Maps["put/3"](
+        Type.atom("message"),
+        Type.bitstring("changed"),
+        structOf(JsError.wrap(original)),
+      );
+
+      const error = new HologramBoxedError(struct);
+
+      assert.strictEqual(JsError.unwrap(error), original);
+      assert.strictEqual(JsError.wrap(original), error);
+    });
+
+    it("returns the error itself when app code built the struct", () => {
+      // What null was made to earlier must not stand in for the nil here
+      JsError.wrap(null);
+
+      const error = new HologramBoxedError(
+        Type.struct("Hologram.JSError", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+          [Type.atom("message"), Type.bitstring("my message")],
+          [Type.atom("name"), Type.nil()],
+          [Type.atom("value"), Type.nil()],
+        ]),
+      );
+
+      assert.strictEqual(JsError.unwrap(error), error);
+    });
+
+    it("returns any other error as it is", () => {
+      const struct = structOf(JsError.wrap(new TypeError("offline")));
+
+      for (const error of [
+        new HologramBoxedError(Type.errorStruct("MyError", "my message")),
+        new HologramBoxedError(Type.integer(1)),
+        new HologramBoxedError(struct, Type.atom("throw")),
+        new HologramBoxedError(struct, Type.atom("exit")),
+        new ProcessExit(Type.atom("my_reason")),
+        new TypeError("my message"),
+        "my text",
+        undefined,
+      ]) {
+        assert.strictEqual(JsError.unwrap(error), error);
+      }
     });
   });
 

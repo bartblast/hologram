@@ -2097,5 +2097,76 @@ describe("HologramBoxedError", () => {
         assert.isFalse(HologramBoxedError.deferring);
       });
     });
+
+    describe("withReport()", () => {
+      it("runs the function with the flag off and returns its result", () => {
+        const result = HologramBoxedError.withReport(
+          () => HologramBoxedError.deferring,
+        );
+
+        assert.isFalse(result);
+        assert.isTrue(HologramBoxedError.deferring);
+      });
+
+      for (const deferring of [true, false]) {
+        it(`builds the report of an error that leaves it when the flag was ${deferring ? "on" : "off"}`, () => {
+          HologramBoxedError.deferring = deferring;
+          const error = HologramBoxedError.underived(struct);
+
+          const thrown = thrownBy(() =>
+            HologramBoxedError.withReport(() => {
+              throw error;
+            }),
+          );
+
+          assert.strictEqual(thrown, error);
+          assert.isTrue(Object.hasOwn(error, "message"));
+          assert.equal(HologramBoxedError.deferring, deferring);
+        });
+      }
+
+      it("copies the frames of the error's stacktrace", () => {
+        const frame = {...myModuleFrame};
+        const error = HologramBoxedError.underived(struct);
+        error.stacktrace = [frame];
+
+        thrownBy(() =>
+          HologramBoxedError.withReport(() => {
+            throw error;
+          }),
+        );
+
+        frame.line = 99;
+
+        assert.deepStrictEqual(error.stacktrace, [myModuleFrame]);
+      });
+
+      it("keeps a stacktrace that is boxed already", () => {
+        const stacktrace = Type.list();
+        const error = HologramBoxedError.underived(struct);
+        error.stacktrace = stacktrace;
+
+        thrownBy(() =>
+          HologramBoxedError.withReport(() => {
+            throw error;
+          }),
+        );
+
+        assert.strictEqual(error.stacktrace, stacktrace);
+      });
+
+      it("throws any other value as it is", () => {
+        const fault = new TypeError("my fault");
+
+        const thrown = thrownBy(() =>
+          HologramBoxedError.withReport(() => {
+            throw fault;
+          }),
+        );
+
+        assert.strictEqual(thrown, fault);
+        assert.isTrue(HologramBoxedError.deferring);
+      });
+    });
   });
 });

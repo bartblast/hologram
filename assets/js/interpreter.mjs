@@ -1202,11 +1202,10 @@ export default class Interpreter {
     return Erlang_Maps["get/2"](right, left);
   }
 
-  // Runs JavaScript code given as a string, with context, Type and Interpreter in scope. The code
+  // Runs JavaScript code given as a string, with the given context, Type and Interpreter in scope. The code
   // is compiled through a script element rather than eval() or new Function(), so it runs under a
   // Content Security Policy without 'unsafe-eval' (see ScriptEvaluator).
-  static evaluateJavaScriptCode(code) {
-    const context = Interpreter.buildContext();
+  static evaluateJavaScriptCode(code, context) {
     const fun = ScriptEvaluator.compile(code);
 
     return fun(context, Type, Interpreter);

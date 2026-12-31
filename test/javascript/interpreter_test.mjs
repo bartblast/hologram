@@ -6573,16 +6573,18 @@ describe("Interpreter", () => {
   });
 
   describe("evaluateJavaScriptCode()", () => {
+    const context = Interpreter.buildContext();
+
     it("single statement with semicolon", () => {
       const code = "return 123;";
-      const result = Interpreter.evaluateJavaScriptCode(code);
+      const result = Interpreter.evaluateJavaScriptCode(code, context);
 
       assert.equal(result, 123);
     });
 
     it("single statement without semicolon", () => {
       const code = "return 123";
-      const result = Interpreter.evaluateJavaScriptCode(code);
+      const result = Interpreter.evaluateJavaScriptCode(code, context);
 
       assert.equal(result, 123);
     });
@@ -6594,7 +6596,7 @@ describe("Interpreter", () => {
         return a + b;
       `;
 
-      const result = Interpreter.evaluateJavaScriptCode(code);
+      const result = Interpreter.evaluateJavaScriptCode(code, context);
 
       assert.equal(result, 3);
     });
@@ -6606,7 +6608,7 @@ describe("Interpreter", () => {
         return a + b
       `;
 
-      const result = Interpreter.evaluateJavaScriptCode(code);
+      const result = Interpreter.evaluateJavaScriptCode(code, context);
 
       assert.equal(result, 3);
     });
@@ -6616,7 +6618,7 @@ describe("Interpreter", () => {
       const code =
         'return Interpreter.dotOperator(Type.map([[Type.atom("a"), Type.integer(1n)], [Type.atom("b"), context.vars.x]]), Type.atom("a"))';
 
-      const result = Interpreter.evaluateJavaScriptCode(code);
+      const result = Interpreter.evaluateJavaScriptCode(code, context);
 
       assert.deepStrictEqual(result, Type.integer(1));
     });

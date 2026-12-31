@@ -15,6 +15,8 @@ import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
+import JsError from "../../assets/js/errors/js_error.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
@@ -96,6 +98,38 @@ describe("ActionScheduler", () => {
 
       assert.equal(clock.countTimers(), 0);
       assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    // The JS that dispatches can be called by Elixir code, which catches what JsError.wrap() makes a
+    // boxed error.
+    it("marks an error of the runtime, so Elixir code can't catch it", () => {
+      const original = new TypeError("my message");
+      const scheduleStub = sinon
+        .stub(ActionScheduler, "schedule")
+        .throws(original);
+
+      try {
+        assert.throws(() => ActionScheduler.dispatch("my_action", "page"));
+      } finally {
+        scheduleStub.restore();
+      }
+
+      assert.strictEqual(JsError.wrap(original), original);
+    });
+
+    it("doesn't mark an error of a getter in the params", () => {
+      const original = new TypeError("my message");
+
+      const params = {
+        get a() {
+          throw original;
+        },
+      };
+
+      assert.throws(() =>
+        ActionScheduler.dispatch("my_action", "page", params),
+      );
+      assert.isTrue(HologramBoxedError.is(JsError.wrap(original)));
     });
   });
 
