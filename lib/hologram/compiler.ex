@@ -3852,7 +3852,8 @@ defmodule Hologram.Compiler do
       copies changed; see `partition_affected_pages/6` for what makes a page affected.
     * `:js_fingerprints` - the fingerprints now of the files the kept bundles read (see
       `fingerprint_js_inputs/2`); a kept page whose recorded inputs, or those of a file it shares
-      code through, no longer match them is rebuilt. Defaults to none, which only a page that recorded no input matches.
+      code through, no longer match them is rebuilt. Defaults to none, which only a page that
+      recorded no input matches.
     * `:list_atoms?` - whether every page's bundle must have the atom list, because the runtime or a
       chunk looks up atoms (see `looks_up_atoms?/1`). An otherwise kept page is rebuilt when its
       bundle has the list and shouldn't, or the other way round. Defaults to false.

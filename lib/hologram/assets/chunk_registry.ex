@@ -81,7 +81,8 @@ defmodule Hologram.Assets.ChunkRegistry do
   client code and the runtime's name need, the one with the implementations of the types synced
   rows can hold (see `Hologram.Compiler.merge_held_chunks/2`), the regex engine's, the regex
   compiler's, the one with the regex Unicode data and the one with the runtime's atoms when the page
-  needs them, and the ones with the code it shares with other pages (see `Hologram.Compiler.build_chunk_registry_plt/4`). A chunk's digest names its file
+  needs them, and the ones with the code it shares with other pages (see
+  `Hologram.Compiler.build_chunk_registry_plt/4`). A chunk's digest names its file
   (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
   """
   @spec lookup_page(module) :: [String.t()]
