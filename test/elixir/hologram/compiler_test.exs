@@ -8372,6 +8372,77 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_digest/1" do
+    setup do
+      bundle_infos = [
+        %{static_bundle_path: "/my_static_dir/runtime-AAAAAAAA.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_1-BBBBBBBB.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_2-CCCCCCCC.js"},
+        %{static_bundle_path: "/my_static_dir/chunk-DDDDDDDD.js"},
+        %{static_bundle_path: "/my_static_dir/data-model-EEEEEEEE.js"}
+      ]
+
+      [bundle_infos: bundle_infos]
+    end
+
+    test "digests the sorted file names of the bundles", %{bundle_infos: bundle_infos} do
+      file_names =
+        "chunk-DDDDDDDD.js,data-model-EEEEEEEE.js,page-my_page_1-BBBBBBBB.js,page-my_page_2-CCCCCCCC.js,runtime-AAAAAAAA.js"
+
+      assert build_digest(bundle_infos) == CryptographicUtils.short_digest(file_names, 16)
+    end
+
+    test "gives the same digest whatever the order of the bundles", %{bundle_infos: bundle_infos} do
+      assert bundle_infos
+             |> Enum.reverse()
+             |> build_digest() == build_digest(bundle_infos)
+    end
+
+    test "counts a bundle given twice once", %{bundle_infos: bundle_infos} do
+      assert build_digest([List.last(bundle_infos) | bundle_infos]) == build_digest(bundle_infos)
+    end
+
+    for {name, old_file_name, new_file_name} <- [
+          {"the runtime", "runtime-AAAAAAAA.js", "runtime-FFFFFFFF.js"},
+          {"a page", "page-my_page_1-BBBBBBBB.js", "page-my_page_1-FFFFFFFF.js"},
+          {"a chunk", "chunk-DDDDDDDD.js", "chunk-FFFFFFFF.js"},
+          {"the data model", "data-model-EEEEEEEE.js", "data-model-FFFFFFFF.js"}
+        ] do
+      test "gives another digest when the bundle of #{name} changes", %{
+        bundle_infos: bundle_infos
+      } do
+        changed =
+          Enum.map(bundle_infos, fn %{static_bundle_path: path} ->
+            %{
+              static_bundle_path:
+                String.replace(path, unquote(old_file_name), unquote(new_file_name))
+            }
+          end)
+
+        assert changed != bundle_infos
+        assert build_digest(changed) != build_digest(bundle_infos)
+      end
+    end
+
+    test "gives another digest when two pages swap the digests of their bundles" do
+      bundle_infos_1 = [
+        %{static_bundle_path: "/my_static_dir/page-my_page_1-AAAAAAAA.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_2-BBBBBBBB.js"}
+      ]
+
+      bundle_infos_2 = [
+        %{static_bundle_path: "/my_static_dir/page-my_page_1-BBBBBBBB.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_2-AAAAAAAA.js"}
+      ]
+
+      assert build_digest(bundle_infos_1) != build_digest(bundle_infos_2)
+    end
+
+    test "gives a build with no bundles a digest" do
+      assert build_digest([]) == CryptographicUtils.short_digest("", 16)
+    end
+  end
+
   describe "build_graph_modules!/3" do
     setup %{module_info_plt: module_info_plt} do
       call_graph =

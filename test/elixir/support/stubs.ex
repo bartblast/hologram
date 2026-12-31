@@ -447,14 +447,15 @@ defmodule Hologram.Test.Stubs do
     ]
   end
 
-  # Two pages, the second preloading no chunk, two struct types that share a chunk, and the
-  # digest of the build's chunks.
+  # Two pages, the second preloading no chunk, two struct types that share a chunk, the digest of
+  # the build's chunks and the digest of the whole build.
   defp setup_chunk_registry_dump(stub) do
     dump_path = stub.dump_path()
 
     File.rm(dump_path)
 
     PLT.start()
+    |> PLT.put(:build_digest, "89abcdef0123456789abcdef01234567")
     |> PLT.put(:chunks_digest, "fedcba9876543210fedcba9876543210")
     |> PLT.put({:blame, KeyError}, ["DDDDDDDD", "EEEEEEEE"])
     |> PLT.put({:exception, File.Error}, ["HHHHHHHH"])

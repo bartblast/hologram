@@ -111,6 +111,10 @@ export default class PageTransition {
     PageUser.noteMountEpochStart(PageEpochs.domEpoch);
     Client.abortBinding();
 
+    // Taken before any of the page's code is asked for, and not at the mount: a navigation superseded
+    // before its mount can still run the scripts it asked for.
+    PageCode.takePageBuild(payload);
+
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = PageCode.isPageModuleRegistered(pageModule);
 

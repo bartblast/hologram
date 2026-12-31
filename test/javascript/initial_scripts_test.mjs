@@ -28,6 +28,7 @@ registerWebApis();
 describe("InitialScripts", () => {
   const fieldNames = [
     "assetManifest",
+    "buildDigest",
     "chunksDigest",
     "csrfToken",
     "identityTag",

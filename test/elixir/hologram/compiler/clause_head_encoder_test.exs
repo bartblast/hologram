@@ -551,32 +551,7 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
                ~s/Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: [(context) => Erlang["is_integer\/1"](context.vars.x)], blame: {params: ["x"], guards: [{source: "is_integer(x)", test: (context) => Erlang["is_integer\/1"](context.vars.x)}]}}]);/
     end
 
-    test "omits the blame metadata when client stacktraces are disabled" do
-      Application.put_env(:hologram, :client_stacktraces, false)
-      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
-
-      # (x) do
-      #  :expr_1
-      clause = %IR.FunctionClause{
-        params: [%IR.Variable{name: :x}],
-        guards: [],
-        body: %IR.Block{expressions: [%IR.AtomType{value: :expr_1}]},
-        blame: %{params: ["x"], guards: []}
-      }
-
-      result =
-        encode_elixir_function_clause_heads("Aaa.Bbb", :my_fun, 1, :public, [clause], %Context{
-          module: Aaa.Bbb
-        })
-
-      assert result ==
-               ~s/Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);/
-    end
-
     test "escapes the module name" do
-      Application.put_env(:hologram, :client_stacktraces, false)
-      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
-
       # (x) do
       #  :expr_1
       clause = %IR.FunctionClause{
@@ -597,13 +572,10 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
         )
 
       assert result ==
-               ~S'Interpreter.defineFunctionClauseHeads("Aaa\"Bbb\\Ccc", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
+               ~S'Interpreter.defineFunctionClauseHeads("Aaa\"Bbb\\Ccc", "my_fun", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: [], blame: {params: ["x"], guards: []}}]);'
     end
 
     test "escapes the function name" do
-      Application.put_env(:hologram, :client_stacktraces, false)
-      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
-
       # (x) do
       #  :expr_1
       clause = %IR.FunctionClause{
@@ -624,7 +596,7 @@ defmodule Hologram.Compiler.ClauseHeadEncoderTest do
         )
 
       assert result ==
-               ~S'Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "a\"b\\c\nd", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: []}]);'
+               ~S'Interpreter.defineFunctionClauseHeads("Aaa.Bbb", "a\"b\\c\nd", 1, "public", [{params: (context) => [Type.variablePattern("x")], guards: [], blame: {params: ["x"], guards: []}}]);'
     end
   end
 

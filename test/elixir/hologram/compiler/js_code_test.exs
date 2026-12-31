@@ -1,5 +1,5 @@
 defmodule Hologram.Compiler.JsCodeTest do
-  # Changes the :client_stacktraces setting, which clause_head_encoder_test.exs changes too.
+  # Not async: changes the global :client_stacktraces setting.
   use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.JsCode
 
