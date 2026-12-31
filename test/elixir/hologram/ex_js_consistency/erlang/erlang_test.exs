@@ -24068,14 +24068,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
             end_process.(pid)
 
-            # The process that counts can get its message about the end later than this one.
-            :sys.get_state(:kernel_refc)
+            # The process that counts can get its message about the end later than this one, so this waits
+            # until the ended process is off its list, for up to 10 seconds.
+            released? =
+              Enum.any?(1..1_000, fn _attempt ->
+                gone? = not is_map_key(:sys.get_state(:kernel_refc).scheduler_wall_time, pid)
+                gone? || Process.sleep(10)
 
-            {result, results, :erlang.system_flag(:scheduler_wall_time, false)}
+                gone?
+              end)
+
+            {result, results, released?, :erlang.system_flag(:scheduler_wall_time, false)}
           end
         )
 
-      assert result == {false, [true, true, true], false}
+      assert result == {false, [true, true, true], true, false}
     end
 
     @tag timeout: 120_000
