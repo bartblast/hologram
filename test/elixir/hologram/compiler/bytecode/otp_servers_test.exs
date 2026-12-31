@@ -95,6 +95,32 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     {call_results, printed}
   end
 
+  describe "global" do
+    test "prints an error when a process with a name asks for another one", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_names).
+      -export([f/0, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        Result1 = global:register_name(my_name_1, self()),
+        Result2 = global:register_name(my_name_2, self()),
+        {Result1, Result2, global:whereis_name(my_name_1) =:= self(), global:whereis_name(my_name_2)}.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir, otp_modules: [:global])
+
+      assert results == [ok: {:yes, :no, true, :undefined}]
+
+      assert [error: message] = printed
+
+      assert message =~
+               ~r/^\[error\] global: <[0-9.]+> registered under several names: \[my_name_2,my_name_1\]\n\z/
+    end
+  end
+
   describe "logger" do
     test "prints messages in every form", %{tmp_dir: tmp_dir} do
       source = ~S"""
