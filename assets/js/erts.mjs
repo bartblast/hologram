@@ -36,6 +36,15 @@ export default class ERTS {
     return $.#initPid;
   }
 
+  // What :erl_erts_errors says about the args of the :erlang functions that the runtime doesn't name,
+  // so that a page without them doesn't pay for it: functions from the args, null when only the arity
+  // is known, and the cause to the fragments (see _format_erlang_error/3), by the function's name.
+  // What :erl_kernel_errors says about the functions of a kernel module other than :os is here too, by
+  // the module's name: a function from the function and the args or arity, as boxed terms, to
+  // the fragments.
+  // What brings such a function sets its entry before the function can raise.
+  static argErrors = new Map();
+
   // A ported Erlang function in a page bundle sees ERTS but not ErlangTermPrinter, so it reaches the
   // printer through here. Lazy since the printer's imports can load ERTS before the printer.
   static get erlangTermPrinter() {

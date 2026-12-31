@@ -10554,6 +10554,16 @@ A few helpers in these modules work in the browser, because they only return a f
 
 `DB.sql` is stricter. A page whose browser code reaches it fails the build. See Reading Data.
 
+#### Loading Modules
+
+`Code.loaded?/1`, `Code.ensure_loaded/1` and `:code.all_loaded/0` work in the browser, and answer for the modules whose code the browser has. For a module that only server code uses, `Code.ensure_loaded/1` returns `{:error, :nofile}`.
+
+The browser can't load a new module or a new version of one yet, because it can't turn a BEAM file into JavaScript. Given a valid BEAM file of the module, `:code.load_binary/3` raises an error that says this isn't ported yet.
+
+A module that came with the page can't be deleted. `:code.delete/1` returns `true`, but the module's functions keep working.
+
+There are no files to look modules up in, so `:code.priv_dir/1` and `:code.lib_dir/1` return `{:error, :bad_name}`, and `:code.which/1` returns `:preloaded` for the modules built into Erlang's runtime, like `:erlang`, an empty charlist for the other modules that the browser has, and `:non_existing` for the ones it doesn't have. Read files from `priv` on the server.
+
 #### Evaluating Code
 
 Your browser code can run Elixir code that arrives as a string, like code the user types. `Code.eval_string/3`, `Code.eval_quoted/3` and `Code.eval_quoted_with_env/4` work in the browser, with or without their optional arguments. `Code.eval_string("n * 2", n: 5)` returns `{10, [n: 5]}`, as on the server.

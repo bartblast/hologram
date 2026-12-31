@@ -3,13 +3,23 @@
 import {createHash} from "node:crypto";
 import nodeZlib from "node:zlib";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  assertBoxedError,
+  buildArgumentErrorMsg,
+  defineRuntimeGlobals,
+} from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
+import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The ports tested here are private, so they have no Elixir consistency tests.
+// IMPORTANT!
+// Each JavaScript test of a public function has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/zlib_test.exs
+// Always update both together. The other ports tested here are private, so they have none.
 
 describe("Erlang_Zlib", () => {
   const adler32 = Erlang_Zlib["_adler32/2"];
@@ -952,6 +962,86 @@ describe("Erlang_Zlib", () => {
 
         assertFails(stream, 0xffffffff, "truncated input");
       });
+    });
+  });
+
+  describe("gunzip/1", () => {
+    const gunzip = Erlang_Zlib["gunzip/1"];
+    const file = [...nodeZlib.gzipSync("")];
+
+    const assertDataError = (data) =>
+      assertBoxedError(
+        () => gunzip(data),
+        "ErlangError",
+        "Erlang error: :data_error",
+      );
+
+    const withByte = (index, byte) => {
+      const bytes = [...file];
+      bytes[index] = byte;
+
+      return Bitstring.fromBytes(bytes);
+    };
+
+    it("raises ErlangError if there are no bytes", () => {
+      assertDataError(Type.bitstring(""));
+      assertDataError(Type.list());
+    });
+
+    it("raises ErlangError if the data is of another kind", () => {
+      assertDataError(Type.bitstring("some text that is long enough"));
+      assertDataError(withByte(0, 0));
+      assertDataError(withByte(1, 0));
+      assertDataError(withByte(2, 7));
+      assertDataError(withByte(3, 0x20));
+    });
+
+    it("raises ErlangError if the file is cut at any point", () => {
+      for (let size = 1; size < file.length; ++size) {
+        assertDataError(Bitstring.fromBytes(file.slice(0, size)));
+      }
+    });
+
+    it("raises ErlangError for an iolist of another kind of data", () => {
+      assertDataError(
+        Type.list([Type.integer(97), Type.list([Type.bitstring("bc")])]),
+      );
+
+      assertDataError(
+        Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not iodata", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.integer(1),
+        Type.bitstring([1]),
+        Type.list([Type.integer(256)]),
+        Type.list([Bitstring.fromBytes(file), Type.atom("abc")]),
+      ]) {
+        assertBoxedError(
+          () => gunzip(term),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an iodata term"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM unpacks the data, or raises a data error if it's damaged.
+    it("raises a not yet ported error for gzip data", () => {
+      for (const data of [
+        Bitstring.fromBytes(file),
+        Type.list([Bitstring.fromBytes(file)]),
+        withByte(3, 0x1f),
+        Bitstring.fromBytes([...nodeZlib.gzipSync("hello")]),
+      ]) {
+        assert.throw(
+          () => gunzip(data),
+          HologramInterpreterError,
+          "Function :zlib.gunzip/1 is not yet ported for gzip data.",
+        );
+      }
     });
   });
 });

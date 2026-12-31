@@ -9,6 +9,7 @@ import {assert} from "../../../assets/node_modules/chai/index.js";
 import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
@@ -1223,6 +1224,12 @@ function matchClause(clauses, args, buildContext) {
   }
 
   return null;
+}
+
+// Makes the version of the given module that the given function defines the current one, as if it was
+// loaded from a BEAM file. The function is given the interpreter to define it with.
+export function loadVersion(name, define) {
+  assert.isNull(CodeLoader.finishLoading([{name, define, onLoad: null}]));
 }
 
 // The given query with the given relationship included, its sub-term narrowed by the given function
