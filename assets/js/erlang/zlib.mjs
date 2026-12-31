@@ -1,8 +1,9 @@
 "use strict";
 
-// The functions below, except _crc32/2, _decompress/4 and the public ones, are a translation of parts
-// of zlib to JavaScript, so they are an altered version of it, not the original software.
-// _crc32_combine/3 follows zlib 1.3.2, the others zlib 1.2.11. zlib's license notice:
+// The functions below, except _compress/5, _crc32/2, _decompress/4 and the public ones, are
+// a translation of parts of zlib to JavaScript, so they are an altered version of it, not the
+// original software. _crc32_combine/3 follows zlib 1.3.2, the others zlib 1.2.11. zlib's license
+// notice:
 //
 // Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 //
@@ -90,6 +91,57 @@ const Erlang_Zlib = {
   },
   // End _adler32_combine/3
   // Deps: []
+
+  // Compresses data at level 6 for the public function with the given name, and returns a binary with
+  // the header, the blocks and the trailer. iovec is what :erlang.iolist_to_iovec/1 returns for data.
+  // The public function calls it, so an error it raises has no frame of this one. header is an array
+  // of bytes, and getTrailer(bytes) returns one, given the bytes of data. Only the low 8 bits of each
+  // number in them are used. An output that can't be allocated, or its copy, is raised as
+  // system_limit.
+  // Start _compress/5
+  "_compress/5": (functionName, data, iovec, header, getTrailer) => {
+    // Wraps only what makes a buffer, since not every engine throws a RangeError for one it can't
+    // allocate, see :binary.copy/2.
+    const allocate = (build) => {
+      try {
+        return build();
+      } catch {
+        Interpreter.raiseBifError(
+          "system_limit",
+          "zlib",
+          functionName,
+          [data],
+          null,
+        );
+      }
+    };
+
+    // There's no binary when the data is empty.
+    const [binary = Type.bitstring("")] = Type.listToArray(iovec);
+    const bytes = Bitstring.toBytes(binary);
+
+    // The room _deflate_blocks/4 needs, and at most 18 bytes of a header and a trailer.
+    const output = allocate(() => new Uint8Array(bytes.length * 1.001 + 32));
+
+    output.set(header);
+
+    const blocksEnd = Erlang_Zlib["_deflate_blocks/4"](
+      bytes,
+      6,
+      output,
+      header.length,
+    );
+
+    const trailer = getTrailer(bytes);
+    output.set(trailer, blocksEnd);
+
+    // A copy, so the room that's left isn't kept in memory.
+    return Bitstring.fromBytes(
+      allocate(() => output.slice(0, blocksEnd + trailer.length)),
+    );
+  },
+  // End _compress/5
+  // Deps: [:zlib._deflate_blocks/4]
 
   // Returns the CRC-32 checksum of the bytes, as an unsigned 32-bit number. start is the checksum of
   // the bytes that come before them, or 0 when there are none. This isn't zlib's code: it goes bit by
@@ -1299,6 +1351,28 @@ const Erlang_Zlib = {
   // End _inflate_fail/1
   // Deps: []
 
+  // Start compress/1
+  "compress/1": (data) => {
+    // Deflate with a 32 KB window, at the default level
+    const header = [0x78, 0x9c];
+
+    const iovec = Erlang["iolist_to_iovec/1"](data);
+
+    return Erlang_Zlib["_compress/5"](
+      "compress",
+      data,
+      iovec,
+      header,
+      (bytes) => {
+        const checksum = Erlang_Zlib["_adler32/2"](bytes, 1);
+
+        return [checksum >>> 24, checksum >>> 16, checksum >>> 8, checksum];
+      },
+    );
+  },
+  // End compress/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._adler32/2, :zlib._compress/5]
+
   // The data can hold many gzip streams, one right after the other, and nothing else.
   // Start gunzip/1
   "gunzip/1": (data) => {
@@ -1394,6 +1468,25 @@ const Erlang_Zlib = {
   // End gunzip/1
   // Deps: [:erlang.iolist_to_iovec/1, :zlib._crc32/2, :zlib._decompress/4, :zlib._inflate_blocks/5, :zlib._inflate_fail/1]
 
+  // Start gzip/1
+  "gzip/1": (data) => {
+    // The magic bytes, deflate, no flags, no time, no extra flags, and Unix as the operating system
+    const header = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+
+    const iovec = Erlang["iolist_to_iovec/1"](data);
+
+    return Erlang_Zlib["_compress/5"]("gzip", data, iovec, header, (bytes) =>
+      [Erlang_Zlib["_crc32/2"](bytes, 0), bytes.length].flatMap((value) => [
+        value,
+        value >>> 8,
+        value >>> 16,
+        value >>> 24,
+      ]),
+    );
+  },
+  // End gzip/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._compress/5, :zlib._crc32/2]
+
   // Checks the header and the checksum itself, since sharing that code with _inflate/2 as a function
   // of its own makes the pages that only call :erlang.binary_to_term/1 bigger.
   // Start uncompress/1
@@ -1468,6 +1561,19 @@ const Erlang_Zlib = {
   },
   // End unzip/1
   // Deps: [:erlang.iolist_to_iovec/1, :zlib._decompress/4, :zlib._inflate_blocks/5]
+
+  // Start zip/1
+  "zip/1": (data) => {
+    return Erlang_Zlib["_compress/5"](
+      "zip",
+      data,
+      Erlang["iolist_to_iovec/1"](data),
+      [],
+      () => [],
+    );
+  },
+  // End zip/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._compress/5]
 };
 
 export default Erlang_Zlib;

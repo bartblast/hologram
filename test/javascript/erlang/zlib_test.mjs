@@ -1237,18 +1237,25 @@ describe("Erlang_Zlib", () => {
   const raiseInPorts = (name, data) => {
     const sandbox = sinon.createSandbox();
 
-    for (const key of [name, "_decompress/4", "_inflate_blocks/5"]) {
+    for (const [module, ports, key] of [
+      ["erlang", Erlang, "iolist_to_iovec/1"],
+      ["zlib", Erlang_Zlib, name],
+      ["zlib", Erlang_Zlib, "_compress/5"],
+      ["zlib", Erlang_Zlib, "_decompress/4"],
+      ["zlib", Erlang_Zlib, "_deflate_blocks/4"],
+      ["zlib", Erlang_Zlib, "_inflate_blocks/5"],
+    ]) {
       const [functionName, arity] = key.split("/");
 
       const port = Interpreter.defineErlangFunction(
-        "zlib",
+        module,
         functionName,
         Number(arity),
-        Erlang_Zlib[key],
+        ports[key],
         false,
       );
 
-      sandbox.replace(Erlang_Zlib, key, port);
+      sandbox.replace(ports, key, port);
     }
 
     try {
@@ -1258,8 +1265,43 @@ describe("Erlang_Zlib", () => {
     }
   };
 
-  // The cases of the public functions with the same expected result, given the function, the
-  // Node.js function that compresses for it, and the size of the checksum after the blocks.
+  // What engines throw when they can't allocate: Firefox a plain string, the others a RangeError
+  const allocationFailures = [
+    ["string", "out of memory"],
+    ["RangeError", new RangeError("Array buffer allocation failed")],
+  ];
+
+  const assertSystemLimit = (name, data, error) => {
+    assertBoxedError(
+      () => {
+        throw error;
+      },
+      "SystemLimitError",
+      "a system limit has been reached",
+    );
+
+    // Raised by the public function, with none of the frames of the private ports
+    assert.deepStrictEqual(
+      error.stacktrace.map((frame) => [
+        frame.module,
+        frame.function,
+        frame.arityOrArgs,
+      ]),
+      [["zlib", name.split("/")[0], Type.list([data])]],
+    );
+  };
+
+  // Not iodata
+  const invalidTerms = [
+    Type.atom("abc"),
+    Type.integer(1),
+    Type.bitstring([1]),
+    Type.list([Type.integer(256)]),
+    Type.list([Type.bitstring("abc"), Type.atom("abc")]),
+  ];
+
+  // The cases of the functions that decompress with the same expected result, given the function,
+  // the Node.js function that compresses for it, and the size of the checksum after the blocks.
   const testDecompression = (name, compress, checksumSize) => {
     const testedFun = Erlang_Zlib[name];
     const text = "item 1, item 4, item 9, ".repeat(20);
@@ -1360,35 +1402,13 @@ describe("Erlang_Zlib", () => {
       const content = "a".repeat(1_000_000);
       const data = Bitstring.fromBytes(compress(content));
 
-      const assertSystemLimit = (error) => {
-        assertBoxedError(
-          () => {
-            throw error;
-          },
-          "SystemLimitError",
-          "a system limit has been reached",
-        );
-
-        // Raised by the public function, with none of the frames of the private ports
-        assert.deepStrictEqual(
-          error.stacktrace.map((frame) => [
-            frame.module,
-            frame.function,
-            frame.arityOrArgs,
-          ]),
-          [["zlib", name.split("/")[0], Type.list([data])]],
-        );
-      };
-
-      // Firefox throws a plain string, other engines a RangeError.
-      for (const [title, failure] of [
-        ["string", "out of memory"],
-        ["RangeError", new RangeError("Array buffer allocation failed")],
-      ]) {
+      for (const [title, failure] of allocationFailures) {
         it(`the first buffer, ${title} thrown`, () => {
           const initialSize = Bitstring.toBytes(data).length * 4;
 
           assertSystemLimit(
+            name,
+            data,
             withAllocationLimit(initialSize, failure, () =>
               raiseInPorts(name, data),
             ),
@@ -1397,6 +1417,8 @@ describe("Erlang_Zlib", () => {
 
         it(`a bigger buffer, ${title} thrown`, () => {
           assertSystemLimit(
+            name,
+            data,
             withAllocationLimit(100_000, failure, () =>
               raiseInPorts(name, data),
             ),
@@ -1409,7 +1431,7 @@ describe("Erlang_Zlib", () => {
             .throws(() => failure);
 
           try {
-            assertSystemLimit(raiseInPorts(name, data));
+            assertSystemLimit(name, data, raiseInPorts(name, data));
           } finally {
             stub.restore();
           }
@@ -1418,14 +1440,168 @@ describe("Erlang_Zlib", () => {
     });
   };
 
-  // Not iodata
-  const invalidTerms = [
-    Type.atom("abc"),
-    Type.integer(1),
-    Type.bitstring([1]),
-    Type.list([Type.integer(256)]),
-    Type.list([Type.bitstring("abc"), Type.atom("abc")]),
-  ];
+  // Bytes of over 64 KB that don't compress. Their checksums and size have bytes above 127.
+  const longBytes = randomBytes(65_669);
+
+  // The cases of the public functions that compress, given the function, the bytes it gives for "ab"
+  // and for empty data, the client function and the Node.js one that unpack its output, and the sizes
+  // of what it puts before and after the blocks.
+  const testCompression = (
+    name,
+    {shortOutput, emptyOutput, unpack, nodeUnpack, headerSize, trailerSize},
+  ) => {
+    const testedFun = Erlang_Zlib[name];
+    const text = "item 1, item 4, item 9, ".repeat(20);
+
+    const assertBytes = (binary, expected) => {
+      assert.isTrue(Type.isBinary(binary));
+
+      assert.equal(
+        Buffer.compare(Bitstring.toBytes(binary), Uint8Array.from(expected)),
+        0,
+      );
+    };
+
+    it("short text", () => {
+      assertBytes(testedFun(Type.bitstring("ab")), shortOutput);
+    });
+
+    it("empty data", () => {
+      assertBytes(testedFun(Type.bitstring("")), emptyOutput);
+      assertBytes(testedFun(Type.list()), emptyOutput);
+    });
+
+    it("the matching function unpacks it", () => {
+      for (const bytes of [new Uint8Array(), textBytes(text), longBytes]) {
+        const packed = testedFun(Bitstring.fromBytes(bytes));
+
+        assertBytes(Erlang_Zlib[unpack](packed), bytes);
+      }
+    });
+
+    it("iolist", () => {
+      const [first, second, ...rest] = textBytes(text);
+
+      const data = Type.improperList([
+        Type.integer(first),
+        Type.list([Type.integer(second), Type.bitstring("")]),
+        Bitstring.fromBytes(rest),
+      ]);
+
+      const expected = testedFun(Type.bitstring(text));
+
+      assertBytes(testedFun(data), Bitstring.toBytes(expected));
+    });
+
+    it("raises ArgumentError if the argument is not iodata", () => {
+      for (const term of invalidTerms) {
+        assertBoxedError(
+          () => testedFun(term),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an iodata term"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM's trace has frames of internal functions of :zlib.
+    it("has no frame of a private port in the trace of an ArgumentError", () => {
+      const error = raiseInPorts(name, Type.atom("abc"));
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [frame.module, frame.function]),
+        [
+          ["erlang", "iolist_to_iovec"],
+          ["zlib", name.split("/")[0]],
+        ],
+      );
+    });
+
+    // Client-only: what the BEAM compresses to depends on the zlib it's linked to.
+    it("has the same stream as _deflate/2 at level 6", () => {
+      // No other level gives the same stream as level 6 for these.
+      const twoValues = randomBytes(5_000).map((byte) => byte & 1);
+
+      for (const bytes of [textBytes(text), longBytes, twoValues]) {
+        const packed = Bitstring.toBytes(testedFun(Bitstring.fromBytes(bytes)));
+        const stream = packed.slice(headerSize, packed.length - trailerSize);
+
+        assert.deepStrictEqual(stream, deflate(bytes, 6).slice(2, -4));
+      }
+    });
+
+    // Client-only: Node.js has no counterpart in Elixir.
+    it("Node.js unpacks it", () => {
+      for (const bytes of [new Uint8Array(), textBytes(text), longBytes]) {
+        const packed = Bitstring.toBytes(testedFun(Bitstring.fromBytes(bytes)));
+
+        assert.equal(Buffer.compare(nodeUnpack(packed), bytes), 0);
+      }
+    });
+
+    // Client-only: the BEAM's buffers can't be seen from Elixir.
+    it("doesn't keep a longer buffer", () => {
+      const packed = Bitstring.toBytes(testedFun(Type.bitstring(text)));
+
+      assert.equal(packed.buffer.byteLength, packed.length);
+    });
+
+    // Client-only: the BEAM's VM stops when it can't allocate.
+    describe("raises SystemLimitError if the engine can't allocate", () => {
+      const data = Bitstring.fromBytes(longBytes);
+
+      for (const [title, failure] of allocationFailures) {
+        it(`the output, ${title} thrown`, () => {
+          assertSystemLimit(
+            name,
+            data,
+            withAllocationLimit(longBytes.length, failure, () =>
+              raiseInPorts(name, data),
+            ),
+          );
+        });
+
+        it(`the returned copy, ${title} thrown`, () => {
+          const original = Uint8Array.prototype.slice;
+
+          // Only the output is longer than the data. _huffman_code_lengths/2 calls slice too.
+          const stub = sinon
+            .stub(Uint8Array.prototype, "slice")
+            .callsFake(function (...args) {
+              if (this.length > longBytes.length) throw failure;
+
+              return original.apply(this, args);
+            });
+
+          try {
+            assertSystemLimit(name, data, raiseInPorts(name, data));
+          } finally {
+            stub.restore();
+          }
+        });
+      }
+    });
+  };
+
+  describe("compress/1", () => {
+    testCompression("compress/1", {
+      shortOutput: [0x78, 0x9c, 0x4b, 0x4c, 2, 0, 0x01, 0x26, 0x00, 0xc4],
+      emptyOutput: [0x78, 0x9c, 3, 0, 0, 0, 0, 1],
+      unpack: "uncompress/1",
+      nodeUnpack: nodeZlib.inflateSync,
+      headerSize: 2,
+      trailerSize: 4,
+    });
+
+    it("header and checksum of long data", () => {
+      const result = Erlang_Zlib["compress/1"](Bitstring.fromBytes(longBytes));
+      const packed = Buffer.from(Bitstring.toBytes(result));
+      const checksum = adler32(longBytes, 1);
+
+      assert.isAbove(checksum, 0x7fffffff);
+      assert.equal(packed.readUInt16BE(0), 0x789c);
+      assert.equal(packed.readUInt32BE(packed.length - 4), checksum);
+    });
+  });
 
   describe("gunzip/1", () => {
     const gunzip = Erlang_Zlib["gunzip/1"];
@@ -1548,6 +1724,35 @@ describe("Erlang_Zlib", () => {
     });
   });
 
+  describe("gzip/1", () => {
+    const header = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+
+    testCompression("gzip/1", {
+      shortOutput: [
+        ...header,
+        ...[0x4b, 0x4c, 2, 0],
+        ...[0x6d, 0x48, 0x83, 0x9e],
+        ...[2, 0, 0, 0],
+      ],
+      emptyOutput: [...header, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      unpack: "gunzip/1",
+      nodeUnpack: nodeZlib.gunzipSync,
+      headerSize: 10,
+      trailerSize: 8,
+    });
+
+    it("header, checksum and size of long data", () => {
+      const result = Erlang_Zlib["gzip/1"](Bitstring.fromBytes(longBytes));
+      const packed = Buffer.from(Bitstring.toBytes(result));
+      const checksum = Erlang_Zlib["_crc32/2"](longBytes, 0);
+
+      assert.isAbove(checksum, 0x7fffffff);
+      assert.deepStrictEqual([...packed.subarray(0, 10)], header);
+      assert.equal(packed.readUInt32LE(packed.length - 8), checksum);
+      assert.equal(packed.readUInt32LE(packed.length - 4), longBytes.length);
+    });
+  });
+
   describe("uncompress/1", () => {
     const uncompress = Erlang_Zlib["uncompress/1"];
 
@@ -1623,6 +1828,17 @@ describe("Erlang_Zlib", () => {
 
   describe("unzip/1", () => {
     testDecompression("unzip/1", nodeZlib.deflateRawSync, 0);
+  });
+
+  describe("zip/1", () => {
+    testCompression("zip/1", {
+      shortOutput: [0x4b, 0x4c, 2, 0],
+      emptyOutput: [3, 0],
+      unpack: "unzip/1",
+      nodeUnpack: nodeZlib.inflateRawSync,
+      headerSize: 0,
+      trailerSize: 0,
+    });
   });
 
   for (const [name, compress] of [
