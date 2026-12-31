@@ -4,20 +4,6 @@
 
 import {ERTS} from "./regex_deps.mjs";
 
-// Items that take a character whatever follows them.
-const CONSUMING_ITEM_TYPES = new Set([
-  "class",
-  "classOperation",
-  "dot",
-  "graphemeCluster",
-  "literal",
-  "newlineSequence",
-  "notNewline",
-  "shorthand",
-  "singleByte",
-  "unicodeProperty",
-]);
-
 // Groups a check of what follows a repeat can go into, by kind. Every other kind
 // ends the check, since it can match without taking the next character.
 const ENTERED_GROUP_KINDS = new Set(["atomic", "capture", "plain"]);
@@ -288,7 +274,7 @@ export function autoPossessify(ast, opts) {
   function writeRepeatedGroup({item, max, min, mode}) {
     const isPossessive = mode === "possessive";
 
-    if (isNeverEntered(item)) {
+    if (ERTS.regex.isNeverEntered(item)) {
       writeGroupNode(item);
     } else if (max === 0) {
       steps.push(STOP);
@@ -314,7 +300,7 @@ export function autoPossessify(ast, opts) {
       // PCRE2 doesn't look into a loop that can go round without taking a character,
       // unless it repeats an atomic group
       writeGroupNode(item, {
-        isClosed: item.type !== "atomicGroup" && !mustConsume(item),
+        isClosed: item.type !== "atomicGroup" && !ERTS.regex.mustConsume(item),
         isLoop: true,
         isOptional: min === 0,
       });
@@ -1050,50 +1036,6 @@ export function itemMatches(item, codePoint) {
 
 function lowCodePoints() {
   return Array.from({length: 256}, (_item, codePoint) => codePoint);
-}
-
-// Returns true when PCRE2 finds that the node can't match the empty string. False
-// doesn't mean that it can, since PCRE2 doesn't look into calls and references.
-export function mustConsume(node) {
-  switch (node.type) {
-    case "alternation":
-      return node.branches.every(mustConsume);
-
-    case "concatenation": {
-      const end = node.items.findIndex(
-        ({type, verb}) => type === "verb" && verb === "accept",
-      );
-
-      return node.items
-        .slice(0, end === -1 ? undefined : end)
-        .some(mustConsume);
-    }
-
-    case "conditional":
-      return node.no !== null && [node.yes, node.no].every(mustConsume);
-
-    case "lookaround":
-      return false;
-
-    case "quantifier":
-      return node.min > 0 && mustConsume(node.item);
-
-    default:
-      return node.content === undefined
-        ? CONSUMING_ITEM_TYPES.has(node.type)
-        : mustConsume(node.content);
-  }
-}
-
-// Returns true for a group whose repeat PCRE2 ignores, since its condition is always
-// false and it has no other branch.
-export function isNeverEntered({condition, no, type}) {
-  return (
-    type === "conditional" &&
-    no === null &&
-    (condition.kind === "define" ||
-      (condition.kind === "version" && !ERTS.regex.versionHolds(condition)))
-  );
 }
 
 function negateExtent(extent) {

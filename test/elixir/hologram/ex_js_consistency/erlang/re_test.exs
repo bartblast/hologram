@@ -2440,7 +2440,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
             {"e1", "(?=.)\\s\\d", [{:match_limit, 0}]},
             {"e", "(?=a)\\s+", [{:match_limit, 0}]},
             {"1", "(?=ab)\\d{2}", [{:match_limit, 0}]},
-            {"e", "\\b(?=a)\\s+", [{:match_limit, 0}]}
+            {"e", "\\b(?=a)\\s+", [{:match_limit, 0}]},
+            {"az", "(?=b)()a(?!(?-i))\\1?z", [{:match_limit, 0}]},
+            {"az", "(?x)(?=b)()a(?!(?x))\\1?z", [{:match_limit, 0}]},
+            {"bz", "(?=b)()a(?!(?i))\\1?z", [{:match_limit, 0}]},
+            {"bz", "(?=b)()a(?!(?x))\\1?z", [{:match_limit, 0}]}
           ] do
         assert {pattern, :re.run(subject, pattern, [:report_errors | opts])} ==
                  {pattern, :nomatch}
@@ -2523,6 +2527,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
             {"A", "(?=(?i:x|a){0}b)\\d", []},
             {"b", "(?=(?(?=x)c|b){0}a)\\d", []},
             {"az", "(?=b)()a(?!(?i))\\1?z", []},
+            # These settings change nothing, so PCRE2 makes the lookahead a (*FAIL)
+            {"bz", "(?=b)()a(?!(?-i))\\1?z", []},
+            {"bz", "(?x)(?=b)()a(?!(?x))\\1?z", []},
+            {"bz", "(?=b)()a(?!(?x))\\1?z", [:extended]},
+            {"az", "(?=b)()a(?!(?x))\\1?z", []},
+            {"az", "(?=b)()a(?!(?J))\\1?z", []},
             {"1z!", "(?=(?<!x|y){0}a)\\d(*MARK:x)(?!(?:\\w+\\s?)+$)z", []}
           ] do
         assert {pattern, :re.run(subject, pattern, [:report_errors, {:match_limit, 0} | opts])} ==
