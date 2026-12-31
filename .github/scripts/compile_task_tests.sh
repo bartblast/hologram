@@ -41,14 +41,51 @@ fi
 
 logs_dir="$(mktemp -d)"
 
+# Stops the test processes and all they started, when the script is stopped before they end. They
+# would otherwise go on without their build dir, and share their test dirs with the next run.
+#
+# It walks the process tree, since the BEAM starts each OS process in a session of its own, which
+# a kill of the process group misses. The ps of Git Bash knows -ef, but not -o.
+stop_processes() {
+  local pids
+  pids="$(
+    ps -ef | awk -v root="$$" '
+      { parents[$2] = $3 }
+      END {
+        for (pid in parents) {
+          ancestor = pid
+          for (depth = 0; depth < 100 && ancestor in parents && ancestor != root; depth++)
+            ancestor = parents[ancestor]
+          if (ancestor == root && pid != root) printf "%s ", pid
+        }
+      }'
+  )" || true
+
+  # The list also has the ps and the awk above, which are gone by now. The pids are split on purpose.
+  # The redirect drops most of bash's reports of killed processes.
+  # The jobs are in it already, unless ps failed, and the wait would then last until the tests end.
+  # shellcheck disable=SC2046,SC2086
+  { kill -KILL $pids $(jobs -p) || true; wait || true; } 2> /dev/null
+}
+
 # Runs on every exit. The copy would otherwise end up in the job's build cache.
 clean_up() {
   local status=$?
+  trap '' HUP INT TERM
+  stop_processes
   rm -rf "$second_build_dir" "$logs_dir" || true
   exit "$status"
 }
 
 trap clean_up EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The share of the given process, 1 or 2, counted from 0.
+process_share() {
+  echo "$((2 * (part - 1) + $1 - 1))"
+}
 
 # The lines of the tests that aren't in the given share, counted from 0, each with a colon before it.
 #
@@ -58,6 +95,18 @@ list_other_lines() {
   grep -n "$test_pattern" "$test_file" |
     cut -d: -f1 |
     awk -v share="$1" -v shares="$((2 * parts))" '(NR - 1) % shares != share { printf ":%s", $0 }'
+}
+
+# The number of tests in the given share, without the ones a :skip_on_unix or :skip_on_windows tag
+# may exclude. A line that defines several tests in a loop counts once.
+count_required_tests() {
+  awk -v pattern="$test_pattern" -v share="$1" -v shares="$((2 * parts))" '
+    /^ *@tag :skip_on_/ { may_skip = 1 }
+    $0 ~ pattern {
+      if (tests++ % shares == share && !may_skip) required++
+      may_skip = 0
+    }
+    END { print required + 0 }' "$test_file"
 }
 
 prefix_lines() {
@@ -72,7 +121,7 @@ prefix_lines() {
 run_process() {
   local process="$1"
   local other_lines
-  other_lines="$(list_other_lines "$((2 * (part - 1) + process - 1))")"
+  other_lines="$(list_other_lines "$(process_share "$process")")"
 
   # The variable keeps Git Bash from taking the filter for a list of paths.
   COMPILE_TASK_TEST_RUN="$process" MSYS2_ARG_CONV_EXCL="location:" \
@@ -89,10 +138,62 @@ fail() {
   status=1
 }
 
+# Fails unless the summary of the given process, which has passed, shows that the filter by line
+# worked: the tests of its share ran, and others were excluded.
+#
+# Elixir 1.19 prints "3 tests, 0 failures, 1 skipped (533 excluded)", where the 3 include the skipped
+# test. Elixir 1.20 prints "Result: 2 passed, 1 skipped, 533 excluded", or "Result: 0 tests, ...".
+check_summary() {
+  local process="$1"
+  local summary ran required
+
+  # Without the color codes, and without the carriage returns of Windows. The locale and -a are for
+  # bytes that aren't valid text, which a test may print.
+  summary="$(
+    export LC_ALL=C
+    sed -e $'s/\033\\[[0-9;]*m//g' -e $'s/\r$//' "$logs_dir/$process" |
+      grep -aE '^(Result: [0-9]+ (passed|tests)|[0-9]+ tests?, [0-9]+ failures?)' |
+      tail -n 1
+  )" || true
+
+  if [[ ! "$summary" =~ ^(Result:\ )?([0-9]+)\  ]]; then
+    fail "process $process printed no summary that the script can read"
+    return
+  fi
+
+  ran="${BASH_REMATCH[2]}"
+
+  if [[ "$summary" =~ ^Result:.*\ ([0-9]+)\ skipped ]]; then
+    ran="$((ran + BASH_REMATCH[1]))"
+  fi
+
+  required="$(count_required_tests "$(process_share "$process")")"
+
+  if [[ "$ran" -lt "$required" ]]; then
+    fail "process $process ran $ran tests, but its share has $required, so the filter by line excludes too much"
+  fi
+
+  if [[ ! "$summary" =~ [1-9][0-9]*\ excluded ]]; then
+    fail "process $process excluded no tests, so the filter by line doesn't work"
+  fi
+}
+
+# Waits for the process with the given number and pid.
+finish_process() {
+  if wait "$2"; then
+    check_summary "$1"
+  else
+    fail "process $1 failed"
+  fi
+}
+
 git_status="$(git status --porcelain)"
 
 # Both processes start from a finished build, so neither compiles anything.
-mix compile --warnings-as-errors
+#
+# It runs in the background, since bash handles a signal only once a foreground command ends.
+mix compile --warnings-as-errors &
+wait "$!"
 
 # A killed run leaves its copy behind, and cp would copy into it.
 rm -rf "$second_build_dir"
@@ -104,14 +205,8 @@ first_pid=$!
 MIX_BUILD_PATH="$second_build_dir" run_process 2 &
 second_pid=$!
 
-wait "$first_pid" || fail "process 1 failed"
-wait "$second_pid" || fail "process 2 failed"
-
-for process in 1 2; do
-  if ! grep -Eq '[1-9][0-9]* excluded' "$logs_dir/$process"; then
-    fail "process $process excluded no tests, so the filter by line doesn't work"
-  fi
-done
+finish_process 1 "$first_pid"
+finish_process 2 "$second_pid"
 
 # The processes share the checkout, so a test that edits a tracked file can break the other process.
 # This only catches an edit that the test leaves behind.
