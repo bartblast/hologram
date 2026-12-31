@@ -1011,6 +1011,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
     {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :_inflate_blocks, 5}, {:zlib, :_inflate_fail, 1}},
     {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}}
   ]
 

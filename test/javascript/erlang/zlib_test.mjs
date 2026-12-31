@@ -26,6 +26,7 @@ describe("Erlang_Zlib", () => {
   const deflate = Erlang_Zlib["_deflate/2"];
   const huffmanCodeLengths = Erlang_Zlib["_huffman_code_lengths/2"];
   const inflate = Erlang_Zlib["_inflate/2"];
+  const inflateBlocks = Erlang_Zlib["_inflate_blocks/5"];
 
   const textBytes = (text) => new TextEncoder().encode(text);
 
@@ -962,6 +963,134 @@ describe("Erlang_Zlib", () => {
 
         assertFails(stream, 0xffffffff, "truncated input");
       });
+    });
+  });
+
+  describe("_inflate_blocks/5", () => {
+    const hello = textBytes("hello hello hello");
+    const text = textBytes("abcdefgh".repeat(500));
+    const noise = randomBytes(5_000);
+
+    const failToGrow = () => {
+      throw new Error("no room");
+    };
+
+    // Stored, fixed and dynamic blocks, which end at different places within a byte
+    const streams = [
+      [hello, nodeZlib.deflateRawSync(hello, {level: 0})],
+      [hello, nodeZlib.deflateRawSync(hello)],
+      [text, nodeZlib.deflateRawSync(text, {level: 9})],
+      [noise, nodeZlib.deflateRawSync(noise)],
+    ];
+
+    it("reads from the offset on and returns the offset after the stream", () => {
+      for (const [expected, stream] of streams) {
+        for (const count of [0, 1, 20]) {
+          const bytes = Buffer.concat([
+            textBytes("abc"),
+            stream,
+            new Uint8Array(count).fill(255),
+          ]);
+
+          const output = new Uint8Array(expected.length);
+          const result = inflateBlocks(bytes, 3, output, 0, failToGrow);
+
+          assert.equal(result.output, output);
+          assert.equal(result.outputOffset, expected.length);
+          assert.equal(result.offset, 3 + stream.length);
+          assert.equal(Buffer.compare(output, expected), 0);
+        }
+      }
+    });
+
+    it("writes after the bytes the output already holds, and leaves the rest", () => {
+      for (const [expected, stream] of streams) {
+        const output = new Uint8Array(expected.length + 5).fill(7);
+        const result = inflateBlocks(stream, 0, output, 2, failToGrow);
+
+        assert.equal(result.outputOffset, 2 + expected.length);
+
+        assert.equal(
+          Buffer.compare(output, Buffer.from([7, 7, ...expected, 7, 7, 7])),
+          0,
+        );
+      }
+    });
+
+    it("raises RangeError if a distance reaches before the start of the stream", () => {
+      // The stream starts with a match in the dictionary.
+      const stream = nodeZlib.deflateRawSync(hello, {dictionary: hello});
+      const output = new Uint8Array(100);
+      output.set(hello);
+
+      assert.throws(
+        () => inflateBlocks(stream, 0, output, hello.length, failToGrow),
+        RangeError,
+        "invalid zlib stream: distance too far back",
+      );
+    });
+
+    it("grows the output when it has no room", () => {
+      for (const [expected, stream] of streams) {
+        let growCount = 0;
+
+        const grow = (output, neededSize) => {
+          assert.isAbove(neededSize, output.length);
+          growCount++;
+
+          const grown = new Uint8Array(neededSize);
+          grown.set(output);
+
+          return grown;
+        };
+
+        const result = inflateBlocks(
+          stream,
+          0,
+          Uint8Array.from([1, 2]),
+          2,
+          grow,
+        );
+
+        assert.isAbove(growCount, 0);
+        assert.equal(result.outputOffset, 2 + expected.length);
+
+        assert.equal(
+          Buffer.compare(result.output, Buffer.from([1, 2, ...expected])),
+          0,
+        );
+      }
+    });
+
+    it("lets through the error that grow throws", () => {
+      for (const [expected, stream] of streams) {
+        const output = new Uint8Array(expected.length - 1);
+
+        assert.throws(
+          () => inflateBlocks(stream, 0, output, 0, failToGrow),
+          Error,
+          "no room",
+        );
+      }
+    });
+
+    it("raises RangeError if the stream is truncated anywhere", () => {
+      for (const [expected, stream] of streams.slice(0, 3)) {
+        for (let size = 0; size < stream.length; ++size) {
+          assert.throws(
+            () =>
+              inflateBlocks(
+                stream.subarray(0, size),
+                0,
+                new Uint8Array(expected.length),
+                0,
+                failToGrow,
+              ),
+            RangeError,
+            "invalid zlib stream: truncated input",
+          );
+        }
+      }
     });
   });
 
