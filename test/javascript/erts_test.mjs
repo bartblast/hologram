@@ -717,6 +717,7 @@ describe("ERTS", () => {
 
       afterEach(() => {
         ERTS.referenceCounter = referenceCounter;
+        ERTS.threadSlot = 0;
       });
 
       // Returns the ID words of the reference made after the counter had the given halves.
@@ -741,6 +742,25 @@ describe("ERTS", () => {
       it("carry from one word to the next", () => {
         assert.deepStrictEqual(idWordsAfter(5, 0x3ffff), [0, 0x40000, 5]);
         assert.deepStrictEqual(idWordsAfter(5, 0xffffffff), [0, 0, 6]);
+      });
+
+      it("have the thread's slot in the scheduler bits of the middle one", () => {
+        ERTS.threadSlot = 1;
+        assert.deepStrictEqual(idWordsAfter(5, 6), [7, 1, 5]);
+
+        ERTS.threadSlot = 255;
+
+        assert.deepStrictEqual(
+          idWordsAfter(0x89abcdef, 0xfffffffe),
+          [0x3ffff, 0xfffc00ff, 0x89abcdef],
+        );
+      });
+
+      it("differ between two threads whose counters are the same", () => {
+        const pageIdWords = idWordsAfter(5, 6);
+        ERTS.threadSlot = 1;
+
+        assert.notDeepEqual(idWordsAfter(5, 6), pageIdWords);
       });
 
       it("make a later reference greater, also when a word carries", () => {

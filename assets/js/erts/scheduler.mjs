@@ -12,6 +12,7 @@ import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
+import ProcessNumber from "./process_number.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
@@ -171,8 +172,8 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
-// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the standard output
-// devices (see below). An action runs in a process of its own, made by start(). Code that runs
+// erts/process_number.mjs), and is the table's entry for that number. Numbers 1 and 2 are the standard
+// output devices (see below). An action runs in a process of its own, made by start(). Code that runs
 // outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process: PID
 // ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry.
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
@@ -282,12 +283,6 @@ import WaitingCall from "./waiting_call.mjs";
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
 
-// The BEAM's local PID id is 28 bits (see list_to_pid/1). A number past that carries into the serial.
-const PID_ID_LIMIT = 2 ** 28;
-
-// The numbers below are the root process's and the ones of the standard output devices.
-const FIRST_SPAWNED_NUMBER = 3;
-
 // The servers that start when something asks for their name (see the header): the key of the
 // function in the hologram_kernel module that starts each, by the name's string.
 const ON_DEMAND_SERVERS = new Map([
@@ -360,9 +355,6 @@ let hasDevices = false;
 // {process, mode, priority}: the process, the alias's mode (see the header) and whether it was made
 // with the priority option of :erlang.alias/1, which is never so for the alias of a monitor.
 const processAliases = new Map();
-
-// The number the next spawned process's PID is made from.
-let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
@@ -641,7 +633,7 @@ function canPause() {
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
 // the current process.
 function createProcess(entry, args) {
-  const number = nextProcessNumber++;
+  const number = ProcessNumber.next(ERTS.threadSlot, ERTS.threadSlot);
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
   process.groupLeader = Scheduler.current().groupLeader;
   processTable.set(number, process);
@@ -1914,17 +1906,17 @@ export default class Scheduler {
   static lookup(pid) {
     const [id, serial] = pid.segments;
 
-    if (!Scheduler.isLocalPid(pid) || id >= PID_ID_LIMIT) {
+    if (!Scheduler.isLocalPid(pid) || id >= ProcessNumber.ID_LIMIT) {
       return null;
     }
 
-    const number = serial * PID_ID_LIMIT + id;
+    const number = serial * ProcessNumber.ID_LIMIT + id;
 
     if (number === 0) {
       return getRootProcess();
     }
 
-    if (number < FIRST_SPAWNED_NUMBER) {
+    if (number < ProcessNumber.FIRST_SPAWNED) {
       installDevices();
     }
 
@@ -2049,8 +2041,8 @@ export default class Scheduler {
   // Made public to make tests easier
   // The PID of the spawned process with the given number.
   static pidFor(number) {
-    const id = number % PID_ID_LIMIT;
-    const serial = Math.floor(number / PID_ID_LIMIT);
+    const id = number % ProcessNumber.ID_LIMIT;
+    const serial = Math.floor(number / ProcessNumber.ID_LIMIT);
 
     return Type.pid(NodeTable.CLIENT_NODE, [
       id,
@@ -2142,7 +2134,7 @@ export default class Scheduler {
     processNames.clear();
     hasDevices = false;
     processAliases.clear();
-    nextProcessNumber = FIRST_SPAWNED_NUMBER;
+    ProcessNumber.reset();
     rootProcess = null;
     onDemandProcesses.clear();
     queue.length = 0;

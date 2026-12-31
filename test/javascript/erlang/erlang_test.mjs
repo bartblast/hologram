@@ -27547,6 +27547,34 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only mechanics, no Elixir consistency test counterpart
+    it("own reference with a scheduler ID, with the worker pool", () => {
+      const workerPool = ERTS.workerPool;
+      ERTS.workerPool = {maxSize: 8};
+
+      try {
+        const ref = Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 0x40008, 1],
+        );
+
+        const result = list_to_ref(Erlang["ref_to_list/1"](ref));
+        assert.deepStrictEqual(result, ref);
+
+        assertBoxedError(
+          () => list_to_ref(charlist("#Ref<0.1.9.3>")),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      } finally {
+        ERTS.workerPool = workerPool;
+      }
+    });
+
     it("own reference with a scheduler ID over the scheduler count", () => {
       // The low 16 bits of the number before the last one, which are 2, 65535, 2 and 2 here
       for (const text of [

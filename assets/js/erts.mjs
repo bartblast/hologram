@@ -244,6 +244,11 @@ export default class ERTS {
   // bundle.
   static unicodeLiterals = null;
 
+  // The slot of the thread this code runs in: 0 in the page, and 1 to 255 for the web workers. It's in
+  // the PIDs (see erts/process_number.mjs) and the references the thread makes, so they are unique among
+  // the threads and tell where they come from.
+  static threadSlot = 0;
+
   static uniqueIntegerSequence = new Sequence();
 
   // The RegexUnicode with the data of only the properties the app's fixed regexes use, set by a script
@@ -426,9 +431,9 @@ export default class ERTS {
   }
 
   // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the
-  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is always 0 here,
-  // and its high 32 bits in the last word. Comparison starts at the last word, so a later reference
-  // is greater.
+  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is the thread's slot
+  // here, and its high 32 bits in the last word. Comparison starts at the last word, so a later
+  // reference of the same thread is greater.
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
     const creation = $.nodeTable.clientCreation;
@@ -442,7 +447,7 @@ export default class ERTS {
 
     const idWords = [
       counter.low & 0x3ffff,
-      (counter.low & 0xfffc0000) >>> 0,
+      ((counter.low & 0xfffc0000) | $.threadSlot) >>> 0,
       counter.high,
     ];
 

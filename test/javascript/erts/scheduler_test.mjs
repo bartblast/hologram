@@ -27,6 +27,7 @@ import JsError from "../../../assets/js/errors/js_error.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
@@ -643,6 +644,37 @@ describe("Scheduler", () => {
 
     it("lookup() gives null for a PID whose id is past 28 bits", () => {
       assert.isNull(Scheduler.lookup(clientPid(2 ** 28)));
+    });
+
+    it("spawn() in a web worker puts the worker's slot in the PID, as spawner and home", () => {
+      ERTS.threadSlot = 2;
+
+      try {
+        const process1 = Scheduler.spawn(identity, []);
+        const process2 = Scheduler.spawn(identity, []);
+
+        assert.deepStrictEqual(process1.pid, clientPid(3, 0x202));
+        assert.deepStrictEqual(process2.pid, clientPid(4, 0x202));
+        assert.strictEqual(ProcessNumber.homeSlot(process1.id), 2);
+        assert.strictEqual(ProcessNumber.spawnerSlot(process1.id), 2);
+      } finally {
+        ERTS.threadSlot = 0;
+      }
+    });
+
+    it("lookup() finds a web worker's process by the PID list_to_pid/1 reads back", () => {
+      ERTS.threadSlot = 2;
+
+      try {
+        const process = Scheduler.spawn(identity, []);
+        const text = Erlang["pid_to_list/1"](process.pid);
+        const pid = Erlang["list_to_pid/1"](text);
+
+        assert.deepStrictEqual(pid, process.pid);
+        assert.strictEqual(Scheduler.lookup(pid), process);
+      } finally {
+        ERTS.threadSlot = 0;
+      }
     });
 
     it("isLocalPid() accepts the PIDs of this client, also when no process has had them", () => {

@@ -7831,8 +7831,14 @@ const Erlang = {
     }
 
     // The BEAM limits the first ID word of its own references to 18 bits, and the low 16 bits of the
-    // second one, a scheduler ID, to its scheduler count, which is 1 on the client.
-    if (isOwn && (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > 1)) {
+    // second one, a scheduler ID, to its scheduler count. On the client that's the highest slot a web
+    // worker can have, or 1 without the worker pool.
+    const schedulerCount = ERTS.workerPool?.maxSize ?? 1;
+
+    if (
+      isOwn &&
+      (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > schedulerCount)
+    ) {
       raiseBadarg();
     }
 
