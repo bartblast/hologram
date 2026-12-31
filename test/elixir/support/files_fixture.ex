@@ -17,7 +17,8 @@ defmodule Hologram.Test.FilesFixture do
   }
 
   @doc """
-  Creates the tree in a new directory in the given one, and returns the directory's path.
+  Creates the tree in a new directory in the given one, and returns the directory's path, relative to
+  the working directory. An absolute path of the system leads nowhere on the client.
   """
   @spec create!(Path.t()) :: Path.t()
   def create!(tmp_dir) do
@@ -37,7 +38,7 @@ defmodule Hologram.Test.FilesFixture do
     |> Path.join("empty")
     |> File.mkdir_p!()
 
-    dir
+    Path.relative_to_cwd(dir)
   end
 
   @doc """

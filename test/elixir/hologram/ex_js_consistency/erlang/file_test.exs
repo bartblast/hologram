@@ -169,7 +169,7 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
   end
 
   describe "get_cwd/0" do
-    # The client starts at "/", whereas the server gives its own working directory.
+    # The client starts at "/$hologram/files", whereas the server gives its own working directory.
     test "working directory" do
       assert {:ok, cwd} = :file.get_cwd()
       assert is_list(cwd)

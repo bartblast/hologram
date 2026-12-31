@@ -675,16 +675,16 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
-  Returns the `:setup_js` that puts the files of the directory at the given absolute path into the
-  client's file system, at the same path, for calls that read them on both sides. The client's
-  directories above it have nothing else in them. They're the files the directory has when the run
-  starts.
+  Returns the `:setup_js` that puts the files of the directory at the given path, relative to the
+  working directory, into the client's file system, at the same relative path, for calls that read
+  them on both sides. The client's directories above it have nothing else in them. They're the files
+  the directory has when the run starts.
   """
   @spec files_js(Path.t()) :: String.t()
   def files_js(dir) do
     """
     const {installOpfsWithDirectory} = await import("#{import_url("test/javascript/support/opfs.mjs")}");
-    installOpfsWithDirectory(#{Jason.encode!(dir)});
+    installOpfsWithDirectory(#{Jason.encode!(Path.expand(dir))}, #{Jason.encode!(dir)});
     """
   end
 

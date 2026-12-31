@@ -19,6 +19,9 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("FileSystem", () => {
+  const DROPS = "/$hologram/drops";
+  const FILES = "/$hologram/files";
+
   let opfs, originalStorage;
 
   const error = (reason) => Type.tuple([Type.atom("error"), Type.atom(reason)]);
@@ -54,7 +57,7 @@ describe("FileSystem", () => {
 
   afterEach(() => {
     DroppedFileRegistry.entries = new Map();
-    ERTS.workingDirectory = "/";
+    ERTS.workingDirectory = FILES;
 
     if (originalStorage) {
       Object.defineProperty(navigator, "storage", originalStorage);
@@ -65,15 +68,19 @@ describe("FileSystem", () => {
 
   describe("paths", () => {
     const readable = [
-      ["/a.txt", "a"],
-      ["//dir///b.txt", "bb"],
-      ["/./dir/./b.txt", "bb"],
-      ["/dir/../a.txt", "a"],
-      ["/dir/sub/../../a.txt", "a"],
-      ["/../../a.txt", "a"],
+      [`${FILES}/a.txt`, "a"],
+      ["//$hologram//files///dir///b.txt", "bb"],
+      ["/./$hologram/./files/./dir/./b.txt", "bb"],
+      [`${FILES}/dir/../a.txt`, "a"],
+      [`${FILES}/dir/sub/../../a.txt`, "a"],
+      [`${FILES}/../files/a.txt`, "a"],
+      ["/$hologram/../../$hologram/files/a.txt", "a"],
+      ["/../../$hologram/files/a.txt", "a"],
       ["a.txt", "a"],
       ["./dir/b.txt", "bb"],
-      ["../a.txt", "a"],
+      ["dir/sub/../../a.txt", "a"],
+      ["../files/a.txt", "a"],
+      ["../../../$hologram/files/a.txt", "a"],
     ];
 
     for (const [path, content] of readable) {
@@ -89,26 +96,39 @@ describe("FileSystem", () => {
 
     const failing = [
       // A file used as a directory
-      ["/a.txt/", "enotdir"],
-      ["/a.txt/.", "enotdir"],
-      ["/a.txt/..", "enotdir"],
-      ["/a.txt/b.txt", "enotdir"],
-      ["/a.txt/../a.txt", "enotdir"],
-      ["/dir/b.txt/", "enotdir"],
+      ["a.txt/", "enotdir"],
+      ["a.txt/.", "enotdir"],
+      ["a.txt/..", "enotdir"],
+      ["a.txt/b.txt", "enotdir"],
+      ["a.txt/../a.txt", "enotdir"],
+      ["dir/b.txt/", "enotdir"],
+      [`${FILES}/a.txt/`, "enotdir"],
       // A directory used as a file
       ["/", "eisdir"],
       ["/..", "eisdir"],
+      [FILES, "eisdir"],
+      [`${FILES}/`, "eisdir"],
+      [`${FILES}/dir`, "eisdir"],
       [".", "eisdir"],
-      ["/dir", "eisdir"],
-      ["/dir/", "eisdir"],
-      ["/dir/sub/..", "eisdir"],
+      ["..", "eisdir"],
+      ["dir", "eisdir"],
+      ["dir/", "eisdir"],
+      ["dir/sub/..", "eisdir"],
       // Nothing there
-      ["/nonexistent", "enoent"],
-      ["/nonexistent/", "enoent"],
-      ["/nonexistent/../a.txt", "enoent"],
-      ["/dir/nonexistent/c.txt", "enoent"],
+      [`${FILES}/nonexistent`, "enoent"],
+      ["nonexistent", "enoent"],
+      ["nonexistent/", "enoent"],
+      ["nonexistent/../a.txt", "enoent"],
+      ["dir/nonexistent/c.txt", "enoent"],
+      // Outside the app's files
+      ["/a.txt", "enoent"],
+      ["/dir/b.txt", "enoent"],
+      ["/files/a.txt", "enoent"],
+      ["../a.txt", "enoent"],
+      ["../../a.txt", "enoent"],
       // The byte 255, which isn't valid UTF-8
       ["/\u{DCFF}", "enoent"],
+      ["\u{DCFF}", "enoent"],
     ];
 
     for (const [path, reason] of failing) {
@@ -120,7 +140,7 @@ describe("FileSystem", () => {
     }
 
     it("start at the working directory when they aren't absolute", async () => {
-      ERTS.workingDirectory = "/dir/sub";
+      ERTS.workingDirectory = `${FILES}/dir/sub`;
 
       assert.deepStrictEqual(
         await FileSystem.readFile("c.txt"),
@@ -133,25 +153,28 @@ describe("FileSystem", () => {
       );
 
       assert.deepStrictEqual(
-        await FileSystem.readFile("/a.txt"),
+        await FileSystem.readFile(`${FILES}/a.txt`),
         ok(Bitstring.fromBytes([97])),
       );
     });
 
     it("use the working directory of the time of the call", async () => {
-      ERTS.workingDirectory = "/dir";
+      ERTS.workingDirectory = `${FILES}/dir`;
       const promise = FileSystem.readFile("b.txt");
       ERTS.workingDirectory = "/";
 
       assert.deepStrictEqual(await promise, ok(Bitstring.fromBytes([98, 98])));
     });
 
-    it("don't lead to what is beside the root directory", async () => {
+    it("don't lead to what is beside the app's files in OPFS", async () => {
       opfs.files.set("hologram_page_snapshot_1", "snapshot");
 
-      const result = await FileSystem.readFile("/../hologram_page_snapshot_1");
-
-      assert.deepStrictEqual(result, error("enoent"));
+      for (const directory of ["/", "/$hologram/", "../", ""]) {
+        assert.deepStrictEqual(
+          await FileSystem.readFile(`${directory}hologram_page_snapshot_1`),
+          error("enoent"),
+        );
+      }
     });
   });
 
@@ -160,32 +183,31 @@ describe("FileSystem", () => {
       opfs.files.delete("hologram_files");
     });
 
-    it("the root directory is there", async () => {
-      const [status] = Type.tupleToArray(await FileSystem.info("/"));
+    it("the directory of the app's files is there, and empty", async () => {
+      const [status] = Type.tupleToArray(await FileSystem.info(FILES));
 
       assert.deepStrictEqual(status, Type.atom("ok"));
-    });
 
-    it("the root directory has only $hologram", async () => {
-      const result = await FileSystem.listDirectory("/");
-
-      assert.deepStrictEqual(result, ok(charlists(["$hologram"])));
-    });
-
-    it("no other path is there", async () => {
       assert.deepStrictEqual(
-        await FileSystem.readFile("/a.txt"),
+        await FileSystem.listDirectory(FILES),
+        ok(Type.list()),
+      );
+    });
+
+    it("nothing is in it", async () => {
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
         error("enoent"),
       );
 
       assert.deepStrictEqual(
-        await FileSystem.readFile("/dir/a.txt"),
+        await FileSystem.readFile(`${FILES}/dir/a.txt`),
         error("enoent"),
       );
     });
 
-    it("reading doesn't make the root directory", async () => {
-      await FileSystem.listDirectory("/");
+    it("reading doesn't make it", async () => {
+      await FileSystem.listDirectory(FILES);
 
       assert.isFalse(opfs.files.has("hologram_files"));
     });
@@ -211,7 +233,7 @@ describe("FileSystem", () => {
           getDirectory: () => Promise.reject(new DOMException("", name)),
         });
 
-        const result = await FileSystem.readFile("/a.txt");
+        const result = await FileSystem.readFile("a.txt");
 
         assert.deepStrictEqual(result, error(reason));
       });
@@ -225,7 +247,7 @@ describe("FileSystem", () => {
       const root = {getDirectoryHandle: async () => files};
       setStorage({getDirectory: async () => root});
 
-      const result = await FileSystem.readFile("/a.txt");
+      const result = await FileSystem.readFile("a.txt");
 
       assert.deepStrictEqual(result, error("einval"));
     });
@@ -237,7 +259,7 @@ describe("FileSystem", () => {
       let thrown;
 
       try {
-        await FileSystem.readFile("/a.txt");
+        await FileSystem.readFile("a.txt");
       } catch (error) {
         thrown = error;
       }
@@ -245,24 +267,52 @@ describe("FileSystem", () => {
       assert.equal(thrown, bug);
     });
 
-    it("no OPFS", async () => {
-      setStorage({});
+    // Without a secure context a page has no storage at all.
+    for (const [label, storage] of [
+      ["no OPFS", {}],
+      ["no storage", undefined],
+    ]) {
+      it(label, async () => {
+        setStorage(storage);
 
-      assert.deepStrictEqual(
-        await FileSystem.readFile("/a.txt"),
-        error("enotsup"),
-      );
-    });
+        for (const path of ["a.txt", `${FILES}/dir/b.txt`]) {
+          assert.deepStrictEqual(
+            await FileSystem.readFile(path),
+            error("enotsup"),
+          );
 
-    it("no storage, as on a page without a secure context", async () => {
+          assert.deepStrictEqual(await FileSystem.info(path), error("enotsup"));
+        }
+
+        assert.deepStrictEqual(
+          await FileSystem.listDirectory(FILES),
+          error("enotsup"),
+        );
+      });
+    }
+
+    it("the directories in memory are there without OPFS", async () => {
       setStorage(undefined);
 
-      assert.deepStrictEqual(await FileSystem.info("/"), error("enotsup"));
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory("/"),
+        ok(charlists(["$hologram"])),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory("/$hologram"),
+        ok(charlists(["drops", "files"])),
+      );
+
+      for (const path of ["/", "/$hologram", FILES]) {
+        const [status] = Type.tupleToArray(await FileSystem.info(path));
+
+        assert.deepStrictEqual(status, Type.atom("ok"));
+      }
     });
   });
 
   describe("what was dropped on the page", () => {
-    const DROPS = "/$hologram/drops";
     const MODIFIED_AT = Date.UTC(2026, 6, 1, 12, 30, 15, 999);
 
     const file = (name, content) =>
@@ -303,11 +353,11 @@ describe("FileSystem", () => {
     const readable = [
       [`${DROPS}/id_1/notes.txt`, "note"],
       [`/$hologram//./drops/id_2/../id_1/notes.txt`, "note"],
-      [`/dir/../$hologram/drops/id_1/notes.txt`, "note"],
+      ["../drops/id_1/notes.txt", "note"],
       [`${DROPS}/id_2/photos/b.png`, "bbb"],
       [`${DROPS}/id_2/photos/sub/d.png`, "ddddd"],
       [`${DROPS}/id_2/photos/sub/../a.png`, "aa"],
-      ["/$hologram/../a.txt", "a"],
+      [`${DROPS}/../files/a.txt`, "a"],
     ];
 
     for (const [path, content] of readable) {
@@ -329,7 +379,7 @@ describe("FileSystem", () => {
       [`${DROPS}/id_2/notes.txt`, "enoent"],
       [`${DROPS}/id_2/photos/nonexistent`, "enoent"],
       [`${DROPS}/id_2/photos/nonexistent/d.png`, "enoent"],
-      ["/dir/$hologram", "enoent"],
+      ["dir/$hologram", "enoent"],
       [`${DROPS}/id_1/notes.txt/`, "enotdir"],
       [`${DROPS}/id_1/notes.txt/b`, "enotdir"],
       [`${DROPS}/id_2/photos/a.png/`, "enotdir"],
@@ -343,7 +393,7 @@ describe("FileSystem", () => {
     }
 
     const listed = [
-      ["/$hologram", ["drops"]],
+      ["/$hologram", ["drops", "files"]],
       [DROPS, ["id_1", "id_2"]],
       [`${DROPS}/id_1`, ["notes.txt"]],
       [`${DROPS}/id_2`, ["photos"]],
@@ -388,6 +438,7 @@ describe("FileSystem", () => {
     const modifiedAt = Math.floor(MODIFIED_AT / 1000);
 
     const infos = [
+      ["/", info(0, "directory", 0, 0o40555)],
       ["/$hologram", info(0, "directory", 0, 0o40555)],
       [DROPS, info(0, "directory", 0, 0o40555)],
       [`${DROPS}/id_1`, info(0, "directory", 0, 0o40555)],
@@ -427,7 +478,7 @@ describe("FileSystem", () => {
       );
 
       assert.deepStrictEqual(
-        await FileSystem.readFile("/$hologram/../a.txt"),
+        await FileSystem.readFile(`${DROPS}/../files/a.txt`),
         error("enotsup"),
       );
     });
@@ -635,7 +686,7 @@ describe("FileSystem", () => {
 
       opfs.files.get("hologram_files").set("a.txt", file);
 
-      const [status] = Type.tupleToArray(await FileSystem.info("/a.txt"));
+      const [status] = Type.tupleToArray(await FileSystem.info("a.txt"));
 
       assert.deepStrictEqual(status, Type.atom("ok"));
     });
@@ -653,7 +704,7 @@ describe("FileSystem", () => {
           .get("hologram_files")
           .set("dated.txt", new File([""], "dated.txt", {lastModified}));
 
-        const [, info] = Type.tupleToArray(await FileSystem.info("/dated.txt"));
+        const [, info] = Type.tupleToArray(await FileSystem.info("dated.txt"));
 
         assert.deepStrictEqual(
           Type.tupleToArray(info)[5],
@@ -669,17 +720,30 @@ describe("FileSystem", () => {
     };
 
     it("file", async () => {
-      assert.deepStrictEqual(await type("/dir/b.txt"), Type.atom("regular"));
+      assert.deepStrictEqual(await type("dir/b.txt"), Type.atom("regular"));
     });
 
     it("directory", async () => {
-      assert.deepStrictEqual(await type("/dir/"), Type.atom("directory"));
+      assert.deepStrictEqual(await type("dir/"), Type.atom("directory"));
     });
+
+    for (const [path, mode] of [
+      [FILES, 0o40755],
+      ["dir", 0o40755],
+      ["a.txt", 0o100644],
+    ]) {
+      it(`${path} can be changed`, async () => {
+        const [, info] = Type.tupleToArray(await FileSystem.info(path));
+
+        assert.deepStrictEqual(Type.tupleGet(info, 3), Type.atom("read_write"));
+        assert.deepStrictEqual(Type.tupleGet(info, 7), Type.integer(mode));
+      });
+    }
   });
 
   describe("listDirectory()", () => {
     it("directory", async () => {
-      const result = await FileSystem.listDirectory("/dir");
+      const result = await FileSystem.listDirectory("dir");
 
       assert.deepStrictEqual(
         result,
@@ -690,14 +754,17 @@ describe("FileSystem", () => {
     it("root directory", async () => {
       const result = await FileSystem.listDirectory("/");
 
-      assert.deepStrictEqual(
-        result,
-        ok(charlists(["$hologram", "a.txt", "dir"])),
-      );
+      assert.deepStrictEqual(result, ok(charlists(["$hologram"])));
+    });
+
+    it("directory of the app's files", async () => {
+      const result = await FileSystem.listDirectory(FILES);
+
+      assert.deepStrictEqual(result, ok(charlists(["a.txt", "dir"])));
     });
 
     it("file", async () => {
-      const result = await FileSystem.listDirectory("/a.txt");
+      const result = await FileSystem.listDirectory("a.txt");
 
       assert.deepStrictEqual(result, error("enotdir"));
     });
@@ -707,54 +774,59 @@ describe("FileSystem", () => {
     it("removes the parts that lead nowhere from the path", async () => {
       const result = await FileSystem.setWorkingDirectory("dir//./sub/../sub/");
 
-      assert.deepStrictEqual(result, ok(Type.charlist("/dir/sub")));
-      assert.equal(ERTS.workingDirectory, "/dir/sub");
+      assert.deepStrictEqual(result, ok(Type.charlist(`${FILES}/dir/sub`)));
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir/sub`);
     });
 
-    it("root directory", async () => {
-      ERTS.workingDirectory = "/dir";
+    it("directories above the app's files", async () => {
+      ERTS.workingDirectory = `${FILES}/dir`;
 
       await FileSystem.setWorkingDirectory("..");
+      assert.equal(ERTS.workingDirectory, FILES);
 
+      await FileSystem.setWorkingDirectory("..");
+      assert.equal(ERTS.workingDirectory, "/$hologram");
+
+      await FileSystem.setWorkingDirectory("..");
       assert.equal(ERTS.workingDirectory, "/");
     });
 
     it("counts the last call, even when an earlier one takes longer", async () => {
       await Promise.all([
-        FileSystem.setWorkingDirectory("/dir/sub/../sub/../sub"),
-        FileSystem.setWorkingDirectory("/dir"),
+        FileSystem.setWorkingDirectory(`${FILES}/dir/sub/../sub/../sub`),
+        FileSystem.setWorkingDirectory(`${FILES}/dir`),
       ]);
 
-      assert.equal(ERTS.workingDirectory, "/dir");
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
     });
 
     it("starts a relative path at the directory the call before set", async () => {
       await Promise.all([
-        FileSystem.setWorkingDirectory("/dir"),
+        FileSystem.setWorkingDirectory(`${FILES}/dir`),
         FileSystem.setWorkingDirectory("sub"),
       ]);
 
-      assert.equal(ERTS.workingDirectory, "/dir/sub");
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir/sub`);
     });
 
     it("works after a call that threw", async () => {
       const {storage} = navigator;
       setStorage({getDirectory: () => Promise.reject(new TypeError("my bug"))});
-      await FileSystem.setWorkingDirectory("/dir").catch(() => {});
+      await FileSystem.setWorkingDirectory(`${FILES}/dir`).catch(() => {});
       setStorage(storage);
 
-      await FileSystem.setWorkingDirectory("/dir");
+      await FileSystem.setWorkingDirectory(`${FILES}/dir`);
 
-      assert.equal(ERTS.workingDirectory, "/dir");
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
     });
 
     it("keeps the old one after an error", async () => {
-      ERTS.workingDirectory = "/dir";
+      ERTS.workingDirectory = `${FILES}/dir`;
 
       const result = await FileSystem.setWorkingDirectory("b.txt");
 
       assert.deepStrictEqual(result, error("enotdir"));
-      assert.equal(ERTS.workingDirectory, "/dir");
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
     });
   });
 });

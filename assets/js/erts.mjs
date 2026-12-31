@@ -258,10 +258,10 @@ export default class ERTS {
   static workerPool = null;
 
   // The working directory of the file module: an absolute path without ".", ".." and repeated
-  // slashes. Each tab has its own, and it isn't checked again when another tab removes the
-  // directory. It's kept here because get_cwd/0 works without the script with the file system's
-  // class.
-  static workingDirectory = "/";
+  // slashes. It starts at the directory of the app's files. Each tab has its own, and it isn't checked
+  // again when another tab removes the directory. It's kept here because get_cwd/0 works without the
+  // script with the file system's class.
+  static workingDirectory = "/$hologram/files";
 
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS

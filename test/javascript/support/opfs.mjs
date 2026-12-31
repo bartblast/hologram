@@ -5,7 +5,7 @@
 
 import {File as NodeFile} from "node:buffer";
 import {readdirSync, readFileSync, statSync} from "node:fs";
-import {basename, dirname, join} from "node:path";
+import {join} from "node:path";
 
 // Neither jsdom nor node has OPFS. The root directory held in memory: a read finds the files the test put in it,
 // and a write commits when it closes, or, with commits held, when the test settles it. A file is a
@@ -96,14 +96,15 @@ export function installOpfs({holdCommits = false} = {}) {
   return opfs;
 }
 
-// Installs an OPFS whose app files are the ones of the directory on disk, at the same absolute path, so that
-// a call with that path finds the same files on the BEAM and on the client. The directories above it
-// have nothing else in them. The path has to be a POSIX one.
-export function installOpfsWithDirectory(path) {
-  let entries = readDirectory(path);
+// Installs an OPFS where the app's files are the ones of a directory on disk, at the given relative path. A
+// call with a path that starts with it finds the same files on the BEAM and on the client, each from
+// its own working directory. The directories above it have nothing else in them. The relative path has
+// to be a POSIX one.
+export function installOpfsWithDirectory(diskPath, relativePath) {
+  let entries = readDirectory(diskPath);
 
-  for (let current = path; current !== "/"; current = dirname(current)) {
-    entries = new Map([[basename(current), entries]]);
+  for (const name of relativePath.split("/").reverse()) {
+    entries = new Map([[name, entries]]);
   }
 
   const opfs = installOpfs();

@@ -98,9 +98,13 @@ defmodule HologramFeatureTests.FilesTest do
       session
       |> visit(Page2)
       |> put_files(%{"notes.txt" => "zażółć"})
-      |> click_with_path("Read file", "/notes.txt")
+      |> click_with_path("Read file", "notes.txt")
       |> assert_result({:ok, "zażółć"})
-      |> click_with_path("Read file", "/missing.txt")
+      |> click_with_path("Read file", "missing.txt")
+      |> assert_result({:error, :enoent})
+      |> click_with_path("Read file", "/$hologram/files/notes.txt")
+      |> assert_result({:ok, "zażółć"})
+      |> click_with_path("Read file", "/notes.txt")
       |> assert_result({:error, :enoent})
     end
 
@@ -108,17 +112,17 @@ defmodule HologramFeatureTests.FilesTest do
       session
       |> visit(Page2)
       |> put_files(%{"a.txt" => "aaa", "docs/b.txt" => "bbb"})
-      |> click_with_path("Read each", "/a.txt,/docs/b.txt,/a.txt")
+      |> click_with_path("Read each", "a.txt,/$hologram/files/docs/b.txt,a.txt")
       |> assert_result(["aaa", "bbb", "aaa"])
     end
 
     feature "rescuing the error of a missing file", %{session: session} do
       message =
-        Exception.message(%File.Error{action: "read file", path: "/missing.txt", reason: :enoent})
+        Exception.message(%File.Error{action: "read file", path: "missing.txt", reason: :enoent})
 
       session
       |> visit(Page2)
-      |> click_with_path("Rescue error", "/missing.txt")
+      |> click_with_path("Rescue error", "missing.txt")
       |> assert_result({:rescued, message})
     end
 
@@ -127,12 +131,18 @@ defmodule HologramFeatureTests.FilesTest do
       |> visit(Page2)
       |> click_with_path("List folder", "/")
       |> assert_result(["$hologram"])
+      |> click_with_path("List folder", "/$hologram")
+      |> assert_result(["drops", "files"])
+      |> click_with_path("List folder", ".")
+      |> assert_result([])
       |> put_files(%{"docs/a.txt" => "aaa", "docs/b.txt" => "bbb", "notes.txt" => "note"})
+      |> click_with_path("List folder", "/$hologram/files")
+      |> assert_result(["docs", "notes.txt"])
       |> click_with_path("List folder", "/")
-      |> assert_result(["$hologram", "docs", "notes.txt"])
-      |> click_with_path("List folder", "/docs")
+      |> assert_result(["$hologram"])
+      |> click_with_path("List folder", "docs")
       |> assert_result(["a.txt", "b.txt"])
-      |> click_with_path("List folder", "/notes.txt")
+      |> click_with_path("List folder", "notes.txt")
       |> assert_result({:error, :enotdir})
     end
 
@@ -155,11 +165,13 @@ defmodule HologramFeatureTests.FilesTest do
         """)
 
       session
-      |> click_with_path("Get info", "/docs/a.txt")
+      |> click_with_path("Get info", "docs/a.txt")
       |> assert_result({:regular, 5, :read_write, modified_at})
-      |> click_with_path("Get info", "/docs")
+      |> click_with_path("Get info", "docs")
       |> assert_result({:directory, 0, :read_write, 0})
-      |> click_with_path("Get info", "/missing.txt")
+      |> click_with_path("Get info", "/$hologram")
+      |> assert_result({:directory, 0, :read, 0})
+      |> click_with_path("Get info", "missing.txt")
       |> assert_result({:error, :enoent})
     end
 
@@ -167,11 +179,11 @@ defmodule HologramFeatureTests.FilesTest do
       session
       |> visit(Page2)
       |> put_files(%{"docs/a.txt" => "aaa"})
-      |> click_with_path("Check types", "/docs/a.txt")
+      |> click_with_path("Check types", "docs/a.txt")
       |> assert_result({true, true, false})
-      |> click_with_path("Check types", "/docs")
+      |> click_with_path("Check types", "docs")
       |> assert_result({true, false, true})
-      |> click_with_path("Check types", "/missing.txt")
+      |> click_with_path("Check types", "missing.txt")
       |> assert_result({false, false, false})
     end
 
@@ -180,7 +192,7 @@ defmodule HologramFeatureTests.FilesTest do
       |> visit(Page2)
       |> put_files(%{"docs/a.txt" => "aaa"})
       |> click_with_path("Change directory", "docs")
-      |> assert_result({"/", "/docs", {:ok, "aaa"}})
+      |> assert_result({"/$hologram/files", "/$hologram/files/docs", {:ok, "aaa"}})
     end
 
     feature "reading a file after a reload", %{session: session} do
@@ -191,7 +203,7 @@ defmodule HologramFeatureTests.FilesTest do
       |> reload()
       |> wait_for_unmarked_document()
       |> assert_page(Page2)
-      |> click_with_path("Read file", "/notes.txt")
+      |> click_with_path("Read file", "notes.txt")
       |> assert_result({:ok, "kept"})
     end
   end
@@ -368,7 +380,7 @@ defmodule HologramFeatureTests.FilesTest do
     |> click(link("Page 2 link"))
     |> assert_page(Page2)
     |> assert_script_result("return globalThis.__hologramMarkedDocument;", true)
-    |> click_with_path("Read file", "/notes.txt")
+    |> click_with_path("Read file", "notes.txt")
     |> assert_result({:ok, "note"})
 
     assert loads_file_system?(session)

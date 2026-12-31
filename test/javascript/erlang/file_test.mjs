@@ -75,7 +75,7 @@ describe("Erlang_File", () => {
   });
 
   afterEach(() => {
-    ERTS.workingDirectory = "/";
+    ERTS.workingDirectory = "/$hologram/files";
 
     if (originalStorage) {
       Object.defineProperty(navigator, "storage", originalStorage);
@@ -656,7 +656,7 @@ describe("Erlang_File", () => {
     const altname = Erlang_File["altname/1"];
 
     it("path", async () => {
-      const result = await altname(Type.bitstring("/a.txt"));
+      const result = await altname(Type.bitstring("a.txt"));
 
       assert.deepStrictEqual(result, error("enotsup"));
     });
@@ -678,14 +678,14 @@ describe("Erlang_File", () => {
     it("working directory", () => {
       const result = Erlang_File["get_cwd/0"]();
 
-      assert.deepStrictEqual(result, ok(Type.charlist("/")));
+      assert.deepStrictEqual(result, ok(Type.charlist("/$hologram/files")));
     });
 
     it("working directory another call set", () => {
-      ERTS.workingDirectory = "/dir";
+      ERTS.workingDirectory = "/$hologram/files/dir";
       const result = Erlang_File["get_cwd/0"]();
 
-      assert.deepStrictEqual(result, ok(Type.charlist("/dir")));
+      assert.deepStrictEqual(result, ok(Type.charlist("/$hologram/files/dir")));
     });
   });
 
@@ -774,7 +774,7 @@ describe("Erlang_File", () => {
       const list = Erlang_File[name];
 
       it("directory", async () => {
-        const result = await list(Type.bitstring("/dir"));
+        const result = await list(Type.bitstring("dir"));
 
         assert.deepStrictEqual(
           result,
@@ -783,19 +783,19 @@ describe("Erlang_File", () => {
       });
 
       it("empty directory", async () => {
-        const result = await list(Type.bitstring("/dir/ż"));
+        const result = await list(Type.bitstring("dir/ż"));
 
         assert.deepStrictEqual(result, ok(Type.list()));
       });
 
       it("file", async () => {
-        const result = await list(Type.bitstring("/a.txt"));
+        const result = await list(Type.bitstring("a.txt"));
 
         assert.deepStrictEqual(result, error("enotdir"));
       });
 
       it("directory that doesn't exist", async () => {
-        const result = await list(Type.bitstring("/nonexistent"));
+        const result = await list(Type.bitstring("nonexistent"));
 
         assert.deepStrictEqual(result, error("enoent"));
       });
@@ -826,7 +826,7 @@ describe("Erlang_File", () => {
     let thrown;
 
     try {
-      Erlang_File["open/2"](Type.bitstring("/a.txt"), Type.list());
+      Erlang_File["open/2"](Type.bitstring("a.txt"), Type.list());
     } catch (error) {
       thrown = error;
     }
@@ -843,20 +843,20 @@ describe("Erlang_File", () => {
     const read_file = Erlang_File["read_file/1"];
 
     const cases = [
-      ["binary path", Type.bitstring("/dir/b.txt")],
-      ["charlist path", Type.charlist("/dir/b.txt")],
-      ["atom path", Type.atom("/dir/b.txt")],
+      ["binary path", Type.bitstring("/$hologram/files/dir/b.txt")],
+      ["charlist path", Type.charlist("dir/b.txt")],
+      ["atom path", Type.atom("dir/b.txt")],
       [
         "deep list path",
         Type.list([
-          Type.charlist("/d"),
+          Type.charlist("d"),
           Type.list([Type.atom("ir"), Type.charlist("/b")]),
           Type.atom(".txt"),
         ]),
       ],
       [
         "improper list path with an atom tail",
-        Type.improperList([Type.atom("/dir"), Type.atom("/b.txt")]),
+        Type.improperList([Type.atom("dir"), Type.atom("/b.txt")]),
       ],
     ];
 
@@ -869,13 +869,13 @@ describe("Erlang_File", () => {
     }
 
     it("path with a letter past U+007F", async () => {
-      const result = await read_file(Type.charlist("/ż.txt"));
+      const result = await read_file(Type.charlist("ż.txt"));
 
       assert.deepStrictEqual(result, ok(Bitstring.fromBytes([122])));
     });
 
     it("deeply nested list path", async () => {
-      let path = Type.atom("/ż.txt");
+      let path = Type.atom("ż.txt");
 
       for (let i = 0; i < DEEP_NESTING; ++i) {
         path = Type.list([path]);
@@ -887,13 +887,13 @@ describe("Erlang_File", () => {
     });
 
     it("directory", async () => {
-      const result = await read_file(Type.bitstring("/dir"));
+      const result = await read_file(Type.bitstring("dir"));
 
       assert.deepStrictEqual(result, error("eisdir"));
     });
 
     it("path that doesn't exist", async () => {
-      const result = await read_file(Type.bitstring("/nonexistent"));
+      const result = await read_file(Type.bitstring("nonexistent"));
 
       assert.deepStrictEqual(result, error("enoent"));
     });
@@ -905,7 +905,7 @@ describe("Erlang_File", () => {
     });
 
     it("binary with a null character", async () => {
-      const result = await read_file(Type.bitstring("/a.txt\0"));
+      const result = await read_file(Type.bitstring("a.txt\0"));
 
       assert.deepStrictEqual(result, error("badarg"));
     });
@@ -919,7 +919,7 @@ describe("Erlang_File", () => {
 
   describe("read_file/2", () => {
     const read_file = Erlang_File["read_file/2"];
-    const path = Type.bitstring("/a.txt");
+    const path = Type.bitstring("a.txt");
     const raw = Type.atom("raw");
 
     it("no options", async () => {
@@ -1014,7 +1014,7 @@ describe("Erlang_File", () => {
       const read_info = Erlang_File[`${functionName}/1`];
 
       it("file", async () => {
-        const result = await read_info(Type.bitstring("/dir/b.txt"));
+        const result = await read_info(Type.bitstring("dir/b.txt"));
 
         assert.deepStrictEqual(
           result,
@@ -1023,7 +1023,7 @@ describe("Erlang_File", () => {
       });
 
       it("directory", async () => {
-        const result = await read_info(Type.bitstring("/dir"));
+        const result = await read_info(Type.bitstring("dir"));
 
         assert.deepStrictEqual(
           result,
@@ -1070,7 +1070,7 @@ describe("Erlang_File", () => {
 
     describe(`${functionName}/2`, () => {
       const read_info = Erlang_File[`${functionName}/2`];
-      const path = Type.bitstring("/dir/b.txt");
+      const path = Type.bitstring("dir/b.txt");
       const raw = Type.atom("raw");
       const time = Type.atom("time");
 
@@ -1109,7 +1109,7 @@ describe("Erlang_File", () => {
       }
 
       it("time before 1902", async () => {
-        const oldPath = Type.bitstring("/old.txt");
+        const oldPath = Type.bitstring("old.txt");
         const earliest = Date.UTC(1902, 0, 1);
 
         const expectedTimes = {
@@ -1144,7 +1144,7 @@ describe("Erlang_File", () => {
 
       it("unknown time type, for a path that doesn't exist", async () => {
         const result = await read_info(
-          Type.bitstring("/nonexistent"),
+          Type.bitstring("nonexistent"),
           Type.list([time]),
         );
 
@@ -1273,7 +1273,7 @@ describe("Erlang_File", () => {
         const opts = Type.improperList([Type.atom(option), Type.atom("b")]);
 
         const {stacktrace} = raiseWithFrames(() =>
-          Erlang_File[key](Type.bitstring("/a.txt"), opts),
+          Erlang_File[key](Type.bitstring("a.txt"), opts),
         );
 
         assert.deepStrictEqual(
@@ -1299,20 +1299,20 @@ describe("Erlang_File", () => {
       const read_link = Erlang_File[name];
 
       const cases = [
-        ["binary path of a file", Type.bitstring("/a.txt"), "einval"],
-        ["charlist path of a file", Type.charlist("/a.txt"), "einval"],
-        ["atom path of a file", Type.atom("/a.txt"), "einval"],
+        ["binary path of a file", Type.bitstring("a.txt"), "einval"],
+        ["charlist path of a file", Type.charlist("a.txt"), "einval"],
+        ["atom path of a file", Type.atom("a.txt"), "einval"],
         [
           "deep list path of a file",
           Type.list([
-            Type.charlist("/a"),
+            Type.charlist("a"),
             Type.list([Type.charlist(".t"), Type.atom("xt")]),
           ]),
           "einval",
         ],
         [
           "improper list path of a file, with an atom tail",
-          Type.improperList([Type.atom("/a"), Type.atom(".txt")]),
+          Type.improperList([Type.atom("a"), Type.atom(".txt")]),
           "einval",
         ],
         [
@@ -1349,7 +1349,7 @@ describe("Erlang_File", () => {
       // Client-only, with no Elixir consistency twin - the BEAM gives enoent, while the client doesn't
       // look.
       it("path that doesn't exist", () => {
-        const result = read_link(Type.bitstring("/nonexistent"));
+        const result = read_link(Type.bitstring("nonexistent"));
 
         assert.deepStrictEqual(result, error("einval"));
       });
@@ -1368,19 +1368,19 @@ describe("Erlang_File", () => {
     // Client-only, with no Elixir consistency twin - the BEAM would change the directory of the tests
     // that run at the same time.
     it("absolute path", async () => {
-      const result = await set_cwd(Type.bitstring("/dir/ż"));
+      const result = await set_cwd(Type.bitstring("/$hologram/files/dir/ż"));
 
       assert.deepStrictEqual(result, Type.atom("ok"));
 
       assert.deepStrictEqual(
         Erlang_File["get_cwd/0"](),
-        ok(Type.charlist("/dir/ż")),
+        ok(Type.charlist("/$hologram/files/dir/ż")),
       );
     });
 
     // Client-only, with no Elixir consistency twin - see above.
     it("relative path", async () => {
-      await set_cwd(Type.bitstring("/dir/ż"));
+      await set_cwd(Type.bitstring("dir/ż"));
 
       const result = await set_cwd(Type.bitstring("../../dir"));
 
@@ -1388,13 +1388,13 @@ describe("Erlang_File", () => {
 
       assert.deepStrictEqual(
         Erlang_File["get_cwd/0"](),
-        ok(Type.charlist("/dir")),
+        ok(Type.charlist("/$hologram/files/dir")),
       );
     });
 
     const errors = [
-      ["file", Type.bitstring("/a.txt"), "enotdir"],
-      ["path that doesn't exist", Type.bitstring("/nonexistent"), "enoent"],
+      ["file", Type.bitstring("a.txt"), "enotdir"],
+      ["path that doesn't exist", Type.bitstring("nonexistent"), "enoent"],
       ["empty path", Type.bitstring(""), "enoent"],
       [
         "binary path that isn't valid UTF-8",
@@ -1412,7 +1412,7 @@ describe("Erlang_File", () => {
 
         assert.deepStrictEqual(
           Erlang_File["get_cwd/0"](),
-          ok(Type.charlist("/")),
+          ok(Type.charlist("/$hologram/files")),
         );
       });
     }

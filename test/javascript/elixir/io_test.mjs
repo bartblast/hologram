@@ -893,6 +893,10 @@ describe("Elixir_IO", () => {
             `my warning\n└─ ${expected}:7: (file)`,
           );
 
+        // A file of the OS, like the one in __ENV__
+        assertFile("/my_app/lib/a.ex", "/my_app/lib/a.ex");
+        assertFile("/$hologram/files/a.ex", "a.ex");
+
         try {
           ERTS.workingDirectory = "/my_app";
           assertFile("/my_app/lib/a.ex", "lib/a.ex");
@@ -905,7 +909,7 @@ describe("Elixir_IO", () => {
           assertFile("/my_app/lib/a.ex", "my_app/lib/a.ex");
           assertFile("/", ".");
         } finally {
-          ERTS.workingDirectory = "/";
+          ERTS.workingDirectory = "/$hologram/files";
         }
       });
 
@@ -925,7 +929,7 @@ describe("Elixir_IO", () => {
           // "/ż/\xFF/../a"
           assertFile([47, 197, 188, 47, 255, 47, 46, 46, 47, 97], "a");
         } finally {
-          ERTS.workingDirectory = "/";
+          ERTS.workingDirectory = "/$hologram/files";
         }
       });
 

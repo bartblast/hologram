@@ -2,8 +2,6 @@ defmodule Hologram.Conformance.Elixir.PathTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"expects the current directory to have a parent, and the client starts in the root directory",
-     [:"test relative_to_cwd/2"]},
     {"create directories, which the client can't do yet (#3180)",
      [
        :"test wildcard with UTF-8",

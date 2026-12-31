@@ -34,12 +34,12 @@ defmodule HologramFeatureTests.FileErrorsTest do
     end
   end
 
-  # The client's working directory is "/".
+  # The client's working directory is the one of the app's files.
   feature "expanding a relative path", %{session: session} do
     session
     |> visit(FileErrorsPage)
     |> click(button("Expand path"))
-    |> assert_text(css("#result"), "/my_dir/my_file.txt")
+    |> assert_text(css("#result"), "/$hologram/files/my_dir/my_file.txt")
   end
 
   test "a page that can raise a file error has no formatter" do

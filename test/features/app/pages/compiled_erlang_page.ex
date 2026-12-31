@@ -425,7 +425,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       {"(1]", []},
       {~s("a" 1), []},
       {"~s(a) ~s(b)", []},
-      {"5h", [file: "foo/bar.ex"]}
+      {"5h", [file: "/foo/bar.ex"]}
     ]
 
     eval_errors =

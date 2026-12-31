@@ -1550,7 +1550,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:filename, tmp_dir,
       args: filename_args(),
       known: %{
-        # starts at the working directory, which is "/" on the client
+        # starts at the working directory, which is "/$hologram/files" on the client
         {:absname, 1} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 2} => "by design",
@@ -1591,7 +1591,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         pausable: :listed,
         only: filelib_waiting_functions(),
         args: filelib_waiting_args(dir),
-        # lists the working directory, which is "/" on the client
+        # lists the working directory, which is "/$hologram/files" on the client
         known: %{{:wildcard, 1} => "by design"},
         other_modules: [
           :file,
@@ -1608,9 +1608,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         setup_js: BytecodeRunner.files_js(dir)
       )
 
-    # An absolute pattern gives the same files on both sides.
-    assert Enum.all?(run.known, fn {{:wildcard, [pattern]}, _beam, _js} ->
-             Path.type(pattern) == :relative
+    # A pattern that starts with the directory gives the same files on both sides.
+    refute Enum.any?(run.known, fn {{:wildcard, [pattern]}, _beam, _js} ->
+             List.starts_with?(pattern, String.to_charlist(dir))
            end)
   end
 
@@ -1661,7 +1661,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
             {:read_link_all, 1} => args
           },
           known: %{
-            # the working directory starts as "/" on the client
+            # the working directory starts as "/$hologram/files" on the client
             {:get_cwd, 0} => "by design",
             # doesn't look whether there is anything at the path
             {:read_link, 1} => "#3188",
@@ -1672,7 +1672,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       )
 
     assert Enum.all?(run.known, fn
-             {{:get_cwd, []}, _beam, js} -> js == {:ok, {:ok, ~c"/"}}
+             {{:get_cwd, []}, _beam, js} -> js == {:ok, {:ok, ~c"/$hologram/files"}}
              {_read_link, _beam, js} -> js == {:ok, {:error, :einval}}
            end)
   end

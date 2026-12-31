@@ -31,7 +31,8 @@ defmodule Hologram.Compiler.Bytecode.FileCallsTest do
   # names in a directory is up to the system too.
   @source ~S"""
   -module(file_calls_test_calls).
-  -export([cwd/3, elixir_cwd/3, fold/2, info/3, ls/1, names/2, stat/3, struct_stat/3, wrong_cwd/2]).
+  -export([cwd/3, elixir_cwd/3, fold/2, info/3, ls/1, names/2, other_cwd/2, stat/3, struct_stat/3]).
+  -export([wrong_cwd/2]).
 
   info(Function, Path, Opts) -> common(file:Function(Path, Opts)).
 
@@ -60,13 +61,23 @@ defmodule Hologram.Compiler.Bytecode.FileCallsTest do
       lists:sort(filelib:fold_files(Path, Pattern, true, fun(File, Acc) -> [File | Acc] end, [])).
 
   cwd(Dir, File, Missing) ->
+      Old = file:get_cwd(),
       Set = file:set_cwd(Dir),
-      {Set, file:get_cwd(), file:read_file(File), file:read_file(Missing), filelib:is_dir(".")}.
+      Same = file:get_cwd() =:= Old,
+      {Set, Same, file:read_file(File), file:read_file(Missing), filelib:is_dir(".")}.
 
   elixir_cwd(Dir, File, Missing) ->
+      Old = 'Elixir.File':cwd(),
       Set = 'Elixir.File':cd(Dir),
+      Same = 'Elixir.File':cwd() =:= Old,
       In = 'Elixir.File':'cd!'(Dir, fun() -> 'Elixir.File':read(File) end),
-      {Set, 'Elixir.File':cwd(), In, 'Elixir.File':'exists?'(Missing)}.
+      {Set, Same, In, 'Elixir.File':'exists?'(Missing)}.
+
+  other_cwd(Dir, File) ->
+      In = 'Elixir.File':'cd!'(Dir, fun() -> {'Elixir.File':'cwd!'(), 'Elixir.File':read(File)} end),
+      Back = 'Elixir.File':'cwd!'(),
+      Set = file:set_cwd(Dir),
+      {In, Back, Set, file:get_cwd(), file:read_file(File)}.
 
   wrong_cwd(erlang, Dir) -> file:set_cwd(Dir);
   wrong_cwd(elixir, Dir) -> 'Elixir.File':cd(Dir);
@@ -166,24 +177,40 @@ defmodule Hologram.Compiler.Bytecode.FileCallsTest do
   end
 
   # Other tests run in the working directory at the same time, so it's changed to the one it already
-  # is, which on the client is a change.
+  # is. The two sides have another one, so only whether it stays the same is compared.
   test "the working directory", %{dir: dir} = context do
-    cwd = File.cwd!()
-    file = Path.relative_to("#{dir}/one/a.txt", cwd)
-    assert Path.type(file) == :relative
+    file = "#{dir}/one/a.txt"
+    [top_dir | _rest] = Path.split(dir)
 
-    calls = [
-      {:cwd, [String.to_charlist(cwd), file, "missing.txt"]},
-      {:elixir_cwd, [cwd, file, "missing.txt"]}
-    ]
+    calls =
+      for name <- [:cwd, :elixir_cwd],
+          path <- [".", "#{top_dir}/.."],
+          do: {name, [path, file, "missing.txt"]}
 
     text = "line 1\nline 2\n"
-    cwd_text = String.to_charlist(cwd)
+    erlang_result = {:ok, {:ok, true, {:ok, text}, {:error, :enoent}, true}}
+    elixir_result = {:ok, {:ok, true, {:ok, text}, false}}
 
-    assert [
-             {:ok, {:ok, {:ok, ^cwd_text}, {:ok, ^text}, {:error, :enoent}, true}},
-             {:ok, {:ok, {:ok, ^cwd}, {:ok, ^text}, false}}
-           ] = assert_reads_like_beam(calls, context)
+    assert assert_reads_like_beam(calls, context) ==
+             [erlang_result, erlang_result, elixir_result, elixir_result]
+  end
+
+  # Only on the client, as the BEAM would really change the directory the other tests run in.
+  test "changing the working directory", %{dir: dir} = context do
+    %{binary: binary, opts: opts, tmp_dir: tmp_dir} = context
+    start_dir = "/$hologram/files"
+    new_dir = "#{start_dir}/#{dir}/one"
+    text = "line 1\nline 2\n"
+
+    for pausable <- [:all, :listed] do
+      opts = [pausable: pausable, setup_js: files_js(dir)] ++ opts
+
+      assert run_js(binary, [{:other_cwd, ["#{dir}/one", "a.txt"]}], tmp_dir, opts) == [
+               {:ok,
+                {{new_dir, {:ok, text}}, start_dir, :ok, {:ok, String.to_charlist(new_dir)},
+                 {:ok, text}}}
+             ]
+    end
   end
 
   test "a working directory that can't be set", %{dir: dir} = context do
