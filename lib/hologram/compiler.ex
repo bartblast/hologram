@@ -229,6 +229,7 @@ defmodule Hologram.Compiler do
     Hologram.Component.NotComputed,
     Hologram.File,
     Hologram.JS.NativeValue,
+    Hologram.JSError,
     Hologram.MisuseError,
     Hologram.PropError,
     Hologram.StateError,

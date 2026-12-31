@@ -732,8 +732,8 @@ function exitBlock() {
 }
 
 // Marks the process failed with the thrown value, or exited when an exit signal ended it. The loop
-// then ends it. A ProcessExit whose reason can't be read, like one behind a proxy that throws, fails
-// the process too. Never throws, since that would stop the loop before the process is ended.
+// then ends it. A ProcessExit whose reason can't be read fails the process too. Never throws, since
+// that would stop the loop before the process is ended.
 function failProcess(process, error) {
   if (ProcessExit.is(error)) {
     try {
@@ -769,10 +769,9 @@ function boxedErrorReason(error) {
 
 // The exit reason of a process that failed with the thrown value. The BEAM has no case for a thrown
 // value that isn't a boxed error, so that one gives {{js_error, Message}, []}. So does a boxed error
-// that can't be read, like one behind a proxy that throws. Never throws, since that would stop the
-// loop before the process is ended.
+// that can't be read. Never throws, since that would stop the loop before the process is ended.
 function failureReason(error) {
-  if (isBoxedError(error)) {
+  if (HologramBoxedError.is(error)) {
     try {
       return boxedErrorReason(error);
     } catch {
@@ -864,20 +863,6 @@ function isAtomNamed(term, name) {
   return Type.isAtom(term) && Type.atomToString(term) === name;
 }
 
-function isBoxedError(error) {
-  return isInstanceOf(error, HologramBoxedError);
-}
-
-// Whether a thrown value is of the class. JS code can throw anything, and checking the class of some
-// values throws, like for a revoked proxy.
-function isInstanceOf(error, errorClass) {
-  try {
-    return error instanceof errorClass;
-  } catch {
-    return false;
-  }
-}
-
 // The rest of Scheduler.formatFileError, for a reason with a line: calls the format_error/1 of the
 // reason's module, and joins the line and the text it returns.
 function callFormatError(stack) {
@@ -939,7 +924,7 @@ function logCrash(process, error) {
   const title = `Process ${inspectPid(process.pid)} raised an exception`;
 
   try {
-    if (!isBoxedError(error)) {
+    if (!HologramBoxedError.is(error)) {
       const {name, message} = Utils.jsErrorParts(error);
 
       // With more than one argument the first one is a format string, and the message can have a %
@@ -1344,7 +1329,7 @@ function takeFromQueue() {
 // its label and the error. When there is none, or the error can't be caught, pops the stack down to
 // base and returns null.
 function unwind(process, error, base) {
-  const canCatch = process.status === "running" && isBoxedError(error);
+  const canCatch = process.status === "running" && HologramBoxedError.is(error);
 
   const stack = process.stack;
   let above;

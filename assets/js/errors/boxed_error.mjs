@@ -21,7 +21,7 @@ const PARTS = ["struct", "blamedStruct", "text", "type"];
 
 // How far the derivation of each error's parts got, by error. It isn't kept in private fields, because
 // ChromeDriver counts those among the error's first five properties, which must include the message
-// (see the end of the file).
+// (see the end of the file). Every boxed error is in it, which is() relies on.
 const derivations = new WeakMap();
 
 // What was raised is carried by kind, value and stacktrace. The rest is worked out from them, each
@@ -158,6 +158,8 @@ export default class HologramBoxedError extends Error {
   // Builds an error that leaves building its report to rederive(), whatever the deferring flag is.
   // It's for a raise that sets the stacktrace itself, which has to call rederive() before throwing
   // the error. Otherwise the report would be built twice, running the exception's code each time.
+  // It's also for an error that code most likely catches without reading its report. A catcher has to
+  // pass that one to settle() before it gets out to the browser.
   static underived(value, kind = Type.atom("error")) {
     return new $(value, kind, false);
   }
@@ -212,14 +214,11 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of
-  // some values throws, like for a revoked proxy, which would replace the thrown value.
+  // Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of a
+  // proxy runs the app's code, which can throw. Looking the value up doesn't run any, and a proxy
+  // around a boxed error isn't one.
   static is(value) {
-    try {
-      return value instanceof HologramBoxedError;
-    } catch {
-      return false;
-    }
+    return derivations.has(value);
   }
 
   // Tells whether a thrown value is a boxed error of kind error, rather than a throw, an exit or a JS
@@ -380,11 +379,7 @@ export default class HologramBoxedError extends Error {
         // it. Anything else is the derivation machinery itself faulting, which must not cost the
         // caller the error they raised: they keep it in its raw form, with the fault named alongside
         // so it doesn't pass unnoticed. A fault in the raw form has nothing to fall back to.
-        if (
-          wasRaw ||
-          error instanceof HologramBoxedError ||
-          ProcessExit.is(error)
-        ) {
+        if (wasRaw || HologramBoxedError.is(error) || ProcessExit.is(error)) {
           throw error;
         }
 

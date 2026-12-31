@@ -9941,6 +9941,7 @@ defmodule Hologram.CompilerTest do
       assert without_data_layer["Range"] == ["first", "last", "step"]
       assert without_data_layer["ArgumentError"] == ["__exception__", "message"]
       assert without_data_layer["Hologram.Component"] == struct_fields(Hologram.Component)
+      assert without_data_layer["Hologram.JSError"] == struct_fields(Hologram.JSError)
 
       data_layer_types =
         optional_runtime_subsystems()

@@ -864,13 +864,13 @@ describe("Scheduler", () => {
       });
 
       it("is js_error for a boxed error that can't be read, and the loop goes on", () => {
-        const error = new Proxy(new HologramBoxedError(Type.atom("badarg")), {
-          get(target, key) {
-            if (key === "value") {
-              throw new Error("boom");
-            }
+        const error = new HologramBoxedError(Type.atom("badarg"));
 
-            return key === "message" ? "my message" : target[key];
+        Object.defineProperty(error, "message", {value: "my message"});
+
+        Object.defineProperty(error, "value", {
+          get() {
+            throw new Error("boom");
           },
         });
 
@@ -891,13 +891,57 @@ describe("Scheduler", () => {
         assert.strictEqual(process2.status, "done");
       });
 
+      it("is js_error for a proxy around a boxed error", () => {
+        const process = failWith(
+          () =>
+            new Proxy(new HologramBoxedError(Type.atom("badarg")), {
+              get(target, key) {
+                return key === "message" ? "my message" : target[key];
+              },
+            }),
+        );
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my message")]),
+            Type.list(),
+          ]),
+        );
+      });
+
       it("is js_error for a ProcessExit whose reason can't be read, and the loop goes on", () => {
+        const error = new ProcessExit(Type.atom("boom"));
+
+        Object.defineProperty(error, "message", {value: "my message"});
+
+        Object.defineProperty(error, "reason", {
+          get() {
+            throw new Error("boom");
+          },
+        });
+
+        const process1 = Scheduler.spawn(buildThrower(error), []);
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process1.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my message")]),
+            Type.list(),
+          ]),
+        );
+
+        assert.strictEqual(process1.status, "failed");
+        assertNothingLeft(process1);
+        assert.strictEqual(process2.status, "done");
+      });
+
+      it("is js_error for a proxy around a ProcessExit, and the loop goes on", () => {
         const error = new Proxy(new ProcessExit(Type.atom("boom")), {
           get(target, key) {
-            if (key === "reason") {
-              throw new Error("boom");
-            }
-
             return key === "message" ? "my message" : target[key];
           },
         });
@@ -1029,6 +1073,24 @@ describe("Scheduler", () => {
           "Process #PID<0.3.0> raised an exception\n** (throw) my value",
           "my value",
         );
+      });
+
+      it("gives a proxy around a boxed error like any other thrown JS value", () => {
+        const process = failWith(
+          () => new Proxy(new HologramBoxedError(Type.atom("badarg")), {}),
+        );
+
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        const args = consoleErrorStub.firstCall.args;
+        assert.strictEqual(args[0], "%s");
+
+        assert.strictEqual(
+          args[1],
+          "Process #PID<0.3.0> raised an exception\n** (throw) unprintable JavaScript value",
+        );
+
+        assert.strictEqual(args[2], process.error);
       });
 
       it("gives a fixed text for a thrown JS value that can't be turned into a string", () => {
@@ -6229,6 +6291,23 @@ describe("Scheduler", () => {
 
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result.caught, error2);
+    });
+
+    it("fails the process with a proxy around a boxed error, past the continuations that catch errors", () => {
+      const proxy = new Proxy(error, {});
+      const catcher = sinon.spy();
+      catcher.catches = true;
+
+      const process = Scheduler.spawn(
+        buildCaller(buildThrower(proxy), catcher),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, proxy);
+      assert.isFalse(catcher.called);
     });
 
     it("fails the process when no continuation catches the error", () => {

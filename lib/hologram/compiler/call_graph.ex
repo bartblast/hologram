@@ -1393,6 +1393,10 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :message, 1},
       {Exception, :normalize, 3}
     ],
+    # JsError.wrap builds this by name, for the reason given at manually_ported_auth_module.
+    js_error_class: [
+      {Hologram.JSError, :message, 1}
+    ],
     # The auth port raises this by name, the way the renderer raises Hologram.PropError (see
     # renderer_class), so no module atom appears in client-reachable code for the compiler to
     # follow. Without this, deriving the message of an error the app's own code never names fails

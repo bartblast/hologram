@@ -588,6 +588,26 @@ describe("HologramBoxedError", () => {
       }
     });
 
+    it("keeps the error the caller raised when a proxy whose class can't be checked is thrown", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      normalizeErrorStub = sinon
+        .stub(Interpreter, "normalizeError")
+        .callsFake(() => {
+          throw proxy;
+        });
+
+      const error = new HologramBoxedError(
+        Type.errorStruct("MyType", "my message"),
+      );
+
+      assert.equal(
+        boxedErrorMessage(error),
+        "(MyType) my message (message derivation failed: unprintable JavaScript value)",
+      );
+    });
+
     it("carries the raw form parts, the fault among them", () => {
       deriveByFaulting();
 
@@ -1397,6 +1417,28 @@ describe("HologramBoxedError", () => {
       for (const value of [new TypeError("my fault"), null, "a", proxy]) {
         assert.isFalse(HologramBoxedError.is(value));
       }
+    });
+
+    it("runs no trap of a proxy, and is false for one around a boxed error", () => {
+      const traps = [];
+
+      // Every trap the engine looks up is read from the handler.
+      const handler = new Proxy(
+        {},
+        {
+          get(_target, trap) {
+            traps.push(trap);
+          },
+        },
+      );
+
+      const proxy = new Proxy(
+        new HologramBoxedError(Type.atom("badarg")),
+        handler,
+      );
+
+      assert.isFalse(HologramBoxedError.is(proxy));
+      assert.deepStrictEqual(traps, []);
     });
   });
 
