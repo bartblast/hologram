@@ -37,17 +37,8 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
            :stop8,
            :stop9
          ]},
-        {"use the global name server, which the client doesn't have (#3220)",
-         [
-           :call_format_status,
-           :multicall_down,
-           :otp_5854,
-           :otp_7669,
-           :spec_init,
-           :spec_init_global_registered_parent,
-           :start,
-           :stop6
-         ]},
+        {"calls the global name server process, which the client doesn't have (#3241)",
+         [:multicall_down]},
         {"need the logger's process, handlers and table, which the client doesn't have (#3219)",
          [
            :crash,
@@ -61,9 +52,6 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
         {"monitors the server after its start and expects the reason of its crash, but on the " <>
            "client the server has already crashed by then", [:undef_handle_continue]},
         {"upgrades code while it runs, which a browser never does", [:undef_code_change]}
-      ],
-      not_run: [
-        {"runs for longer than the time limit (#3196)", [:call_with_huge_message_queue]}
       ],
       own_process: true
     )

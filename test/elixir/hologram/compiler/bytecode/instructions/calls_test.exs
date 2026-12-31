@@ -1506,6 +1506,32 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/Interpreter.markTailCall("m.erl", 5);\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
     end
 
+    test "tail calls to any other function drop the frame first with the :drops_frames? option" do
+      compile = fn body, opts ->
+        :m
+        |> beam_file([function(:f, 1, 2, body, {~c"m.erl", 5}), function(:g, 1, 4, [:return])])
+        |> Bytecode.compile(@families, [{:drops_frames?, true} | opts])
+      end
+
+      pausable_opts = [pausable_mfas: MapSet.new([{:m, :f, 1}])]
+
+      for stacktraces? <- [true, false] do
+        opts = [{:stacktraces?, stacktraces?} | pausable_opts]
+
+        assert compile.([{:call_only, 1, {:m, :g, 1}}], opts) =~
+                 "$.dropFrame();\nX[0] = f1(x0); return S.pop();\n"
+
+        assert compile.([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], opts) =~
+                 ~s/$.dropFrame();\nX[0] = #{@aaa}["bbb\/1"](x0); return S.pop();\n/
+      end
+
+      # A C function runs in the frame of its caller, and a plain function has no frame.
+      refute compile.([{:call_ext_only, 1, {:extfunc, :erlang, :hd, 1}}], pausable_opts) =~
+               "dropFrame"
+
+      refute compile.([{:call_only, 1, {:m, :g, 1}}], []) =~ "dropFrame"
+    end
+
     test "a self tail call jumps to the entry label" do
       js = compile_pausable([{:call_only, 1, {:m, :f, 1}}])
 
@@ -1806,6 +1832,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{IO, :inspect, 1}, "inspect1"},
+            {{IO, :inspect, 2}, "inspect2"},
+            {{IO, :inspect, 3}, "inspect3"},
+            {{IO, :warn, 1}, "warn1"},
+            {{IO, :warn, 2}, "warn2"},
+            {{IO, :warn_once, 3}, "warnOnce"},
             {{Task, :await, 1}, "awaitTask"}
           ] do
         {module, name, arity} = mfa
@@ -1835,6 +1867,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{:file, :format_error, 1}, "formatFileError"},
+            {{IO, :inspect, 1}, "inspect1"},
+            {{IO, :inspect, 2}, "inspect2"},
+            {{IO, :inspect, 3}, "inspect3"},
+            {{IO, :warn, 1}, "warn1"},
+            {{IO, :warn, 2}, "warn2"},
+            {{IO, :warn_once, 3}, "warnOnce"},
             {{String, :replace, 3}, "replaceString"},
             {{Task, :await, 1}, "awaitTask"}
           ],
@@ -1876,6 +1914,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext, 3, {:extfunc, IO, :inspect, 3}},
+            {:call_ext_only, 3, {:extfunc, IO, :inspect, 3}},
+            {:call_ext, 2, {:extfunc, IO, :warn, 2}},
+            {:call_ext_only, 2, {:extfunc, IO, :warn, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},

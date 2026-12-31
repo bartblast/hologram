@@ -37,13 +37,16 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisons do
   atom itself, and for `:nonode@nohost` in an Erlang module also the client's node name.
   """
   @spec matched_atoms(Context.t(), atom) :: [atom]
-  def matched_atoms(%Context{names_modules?: false}, :nonode@nohost),
-    do: [:nonode@nohost, @client_node]
+  def matched_atoms(context, :nonode@nohost) do
+    if Context.names_modules?(context),
+      do: [:nonode@nohost],
+      else: [:nonode@nohost, @client_node]
+  end
 
   def matched_atoms(_context, atom), do: [atom]
 
   # The brackets keep the check whole inside a tuple's check, which joins its parts with &&.
-  defp check(%Context{names_modules?: false} = context, js, :nonode@nohost, negated?) do
+  defp check(context, js, :nonode@nohost, negated?) do
     {checks, new_context} =
       context
       |> matched_atoms(:nonode@nohost)
@@ -53,7 +56,9 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisons do
       end)
 
     joiner = if negated?, do: " && ", else: " || "
-    {"(#{Enum.join(checks, joiner)})", new_context}
+    joined_checks = Enum.join(checks, joiner)
+
+    {if(match?([_check], checks), do: joined_checks, else: "(#{joined_checks})"), new_context}
   end
 
   defp check(context, js, value, negated?) when is_atom(value) do

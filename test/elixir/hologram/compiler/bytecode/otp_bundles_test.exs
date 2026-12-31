@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
   import Hologram.Test.OtpModules
 
+  alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Reflection
 
@@ -176,6 +177,26 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  test "a gen_server is reached without the code of the server of global names" do
+    reached_mfas =
+      reached_mfas([
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :start_link, 4},
+        {:gen_server, :stop, 1}
+      ])
+
+    assert {:global, :register_name, 3} in reached_mfas
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+  end
+
+  # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
+  # register_name/2 it's also reached through the default resolver.
+  test "the logger is reached from the port that registers a global name" do
+    assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
+  end
+
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
     source = """
     -module(otp_bundles_test_crypto_key).
@@ -237,6 +258,40 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     assert Enum.filter(reached_mfas, &(elem(&1, 0) in [:beam_lib | checker_modules])) ==
              [{Module.ParallelChecker, :verify, 1}]
+  end
+
+  # The compiled versions of code:all_available/0 and code:which/1 would bring the code table's script and
+  # code_server:call/1. The error formatter of elixir_module calls the latter, and the hint of
+  # UndefinedFunctionError for a missing module the former.
+  describe "code scripts" do
+    test "aren't needed for elixir_module:format_error/1" do
+      reached_mfas = reached_mfas([{:elixir_module, :format_error, 1}])
+
+      assert {:code, :which, 1} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
+
+    test "aren't needed for UndefinedFunctionError.blame/2" do
+      reached_mfas =
+        reached_mfas([{UndefinedFunctionError, :blame, 2}],
+          elixir_modules: [UndefinedFunctionError]
+        )
+
+      assert {:code, :all_available, 0} in reached_mfas
+      refute {:code_server, :call, 1} in reached_mfas
+      assert Compiler.list_code_scripts(reached_mfas) == []
+    end
+
+    test "aren't needed for code that evaluates code or escapes a term" do
+      for {module, function} <- [{Code, :eval_string}, {Macro, :escape}] do
+        reached_mfas = reached_mfas([{module, function, 1}], elixir_modules: [module])
+
+        assert {module, function, 1} in reached_mfas
+        refute {:code_server, :call, 1} in reached_mfas
+        assert Compiler.list_code_scripts(reached_mfas) == []
+      end
+    end
   end
 
   # Client stacktraces are off in the run. Elixir takes the first frame off the stacktrace of a syntax

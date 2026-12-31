@@ -69,7 +69,7 @@ defmodule Hologram.Test.DifferentialTest do
              List.duplicate(:same, length(calls))
   end
 
-  test "a struct whose term differs from the BEAM reason's is different", %{tmp_dir: tmp_dir} do
+  test "a reason whose term differs from the BEAM reason's is different", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("differential_test_errors", "badmatch", 1, (x) => Interpreter.raiseMatchError(Type.integer(2)));
     """
@@ -100,14 +100,21 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   test "a struct on JS is different from its BEAM reason in a strict comparison" do
-    struct = %MatchError{term: 1}
-    beam = {:error, :error, {:badmatch, 1}, []}
+    struct = %ArgumentError{message: "a"}
+    beam = {:error, :error, :badarg, []}
     js = {:error, :error, struct, []}
 
     assert compare(beam, js) == :same
 
     assert compare(beam, js, strict: true) ==
-             {:different, {:error, :error, {:badmatch, 1}, nil}, {:error, :error, struct, nil}}
+             {:different, {:error, :error, :badarg, nil}, {:error, :error, struct, nil}}
+  end
+
+  test "a struct on JS that no raise helper raises in place of a reason is different" do
+    struct = %MatchError{term: 1}
+
+    assert compare({:error, :error, {:badmatch, 1}, []}, {:error, :error, struct, []}) ==
+             {:different, {:error, :error, {:badmatch, 1}}, {:error, :error, struct}}
   end
 
   test "only a strict comparison compares the error_info" do
@@ -123,12 +130,12 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   test "a struct thrown or exited on JS isn't mapped to a reason" do
-    struct = %MatchError{term: 1}
+    struct = %ArgumentError{message: "a"}
 
     assert compare({:error, :throw, struct, []}, {:error, :throw, struct, []}) == :same
 
     assert {:different, _beam, _js} =
-             compare({:error, :exit, {:badmatch, 1}, []}, {:error, :exit, struct, []})
+             compare({:error, :exit, :badarg, []}, {:error, :exit, struct, []})
   end
 
   test "function_clause of another function is different" do

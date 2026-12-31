@@ -11,7 +11,6 @@ import {
 import {VirtualConsole} from "../../assets/node_modules/jsdom/lib/api.js";
 
 import App from "../../assets/js/app.mjs";
-import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import ScriptEvaluator from "../../assets/js/script_evaluator.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
 
@@ -197,7 +196,7 @@ describe("ScriptEvaluator", () => {
 
     // A document that runs no scripts stands in for a policy refusing the element: either way the
     // script runs nothing and no error event is raised.
-    it("throws when the script element runs nothing", () => {
+    it("throws an EvalError when the script element runs nothing", () => {
       const refusingWindow = new JSDOM("", {url: "http://localhost"}).window;
 
       globalThis.document = refusingWindow.document;
@@ -205,7 +204,7 @@ describe("ScriptEvaluator", () => {
 
       assert.throws(
         () => ScriptEvaluator.compile("return 1;"),
-        HologramRuntimeError,
+        EvalError,
         "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
       );
     });

@@ -1873,6 +1873,19 @@ defmodule Hologram.CompilerTest do
       assert build_bundle_inputs(opts) == build_bundle_inputs(opts)
     end
 
+    test "holds the preloaded modules, which the code table's script lists", %{opts: opts} do
+      assert build_bundle_inputs(opts).pre_loaded_modules == :erlang.pre_loaded()
+    end
+
+    test "holds the other sticky modules, which the code table's script lists too", %{opts: opts} do
+      %{sticky_modules: sticky_modules} = build_bundle_inputs(opts)
+
+      assert :compile in sticky_modules
+      assert :kernel in sticky_modules
+      assert :lists in sticky_modules
+      refute Enum in sticky_modules
+    end
+
     test "leaves out directories", %{opts: opts} do
       %{js_sources: js_sources} = build_bundle_inputs(opts)
 
@@ -7296,11 +7309,26 @@ defmodule Hologram.CompilerTest do
           entry_name: "f0f0f0f0"
         })
 
+      bundle_infos_with_code_scripts =
+        Map.merge(bundle_infos_by_signature, %{
+          MapSet.new([:code_loader]) => %{
+            bundle_name: "chunk",
+            digest: "SSSSSSSS",
+            entry_name: "c1c1c1c1"
+          },
+          MapSet.new([:code_table]) => %{
+            bundle_name: "chunk",
+            digest: "TTTTTTTT",
+            entry_name: "c0c0c0c0"
+          }
+        })
+
       build_dir = Path.join("/", "my_build_dir")
 
       [
         build_dir: build_dir,
         bundle_infos_by_signature: bundle_infos_by_signature,
+        bundle_infos_with_code_scripts: bundle_infos_with_code_scripts,
         bundle_infos_with_regex: bundle_infos_with_regex,
         bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
         bundle_infos_with_unicode: bundle_infos_with_unicode,
@@ -7719,6 +7747,46 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(plt, {:type, Version}) == :error
     end
 
+    test "gives a page the code table's chunk only when its code or the runtime's needs it", %{
+      bundle_infos_with_code_scripts: bundle_infos_with_code_scripts,
+      opts: opts
+    } do
+      chunk_types_by_page = %{MyPage1 => [:code_table, Time], MyPage2 => [Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_code_scripts, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "TTTTTTTT"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC"]}
+
+      {plt_with_shared_type, _dump_path} =
+        build_chunk_registry_plt(
+          bundle_infos_with_code_scripts,
+          chunk_types_by_page,
+          [:code_table],
+          opts
+        )
+
+      assert PLT.get(plt_with_shared_type, {:page, MyPage2}) == {:ok, ["CCCCCCCC", "TTTTTTTT"]}
+    end
+
+    test "gives a type whose chunk needs code scripts, and a page naming it, the chunks of the scripts",
+         %{
+           bundle_infos_with_code_scripts: bundle_infos_with_code_scripts,
+           opts: opts
+         } do
+      opts = Keyword.put(opts, :code_script_types, %{Time => [:code_loader, :code_table]})
+      chunk_types_by_page = %{MyPage1 => [Time], MyPage2 => [DateTime]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_code_scripts, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "SSSSSSSS", "TTTTTTTT"]}
+      assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB"]}
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "SSSSSSSS", "TTTTTTTT"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["BBBBBBBB"]}
+    end
+
     test "holds a digest of the build's chunks", %{
       bundle_infos_by_signature: bundle_infos_by_signature,
       opts: opts
@@ -7804,6 +7872,117 @@ defmodule Hologram.CompilerTest do
 
       assert {%PLT{}, ^expected_dump_path} =
                build_chunk_registry_plt(bundle_infos_by_signature, %{}, [], opts)
+    end
+  end
+
+  describe "build_code_loader_js/1" do
+    test "hands the loader the runtime's classes" do
+      result = build_code_loader_js(@js_dir)
+
+      assert String.contains?(
+               result,
+               ~s'import CodeLoader from "#{@js_dir}/erts/code_loader.mjs";'
+             )
+
+      assert String.contains?(
+               result,
+               "CodeLoader.install({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type});"
+             )
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_code_loader_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+
+    test "its bundle holds the loader's file only, with no second copy of the runtime's classes or the table" do
+      opts = bundling_opts("build_code_loader_js_1_bundle")
+
+      entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
+      File.write!(entry_file_path, build_code_loader_js(@js_dir))
+
+      [%{static_source_map_path: source_map_path}] =
+        bundle_chunks([{"00000001", entry_file_path}], opts)
+
+      sources =
+        source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+        |> Enum.map(&Path.basename/1)
+
+      assert Enum.sort(sources) == ["chunk-00000001.entry.js", "code_loader.mjs"]
+    end
+  end
+
+  describe "build_code_table_js/1" do
+    test "hands the table the runtime's classes and the names of the preloaded and the other sticky modules" do
+      result =
+        @js_dir
+        |> build_code_table_js()
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               ~s'import CodeTable from "#{@js_dir}/erts/code_table.mjs";'
+             )
+
+      assert String.contains?(result, "CodeTable.install({ERTS, Interpreter, Type});")
+
+      assert [_match, names] = Regex.run(~r/CodeTable\.preLoadedNames = (\[.*\]);/, result)
+      assert Jason.decode!(names) == Enum.map(:erlang.pre_loaded(), &Atom.to_string/1)
+
+      assert [_match, sticky_names] = Regex.run(~r/CodeTable\.stickyNames = (\[.*\]);/, result)
+
+      modules =
+        sticky_names
+        |> Jason.decode!()
+        |> Enum.map(&String.to_existing_atom/1)
+
+      assert length(modules) > 200
+      assert Enum.all?([:code_server, :compile, :lists], &(&1 in modules))
+
+      for module <- modules, :erlang.module_loaded(module) do
+        assert :code.is_sticky(module)
+      end
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_code_table_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+
+    test "its bundle holds the table's file only, with no second copy of the runtime's classes" do
+      opts = bundling_opts("build_code_table_js_1_bundle")
+
+      entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
+      File.write!(entry_file_path, build_code_table_js(@js_dir))
+
+      [%{static_source_map_path: source_map_path}] =
+        bundle_chunks([{"00000001", entry_file_path}], opts)
+
+      sources =
+        source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+        |> Enum.map(&Path.basename/1)
+
+      assert Enum.sort(sources) == ["chunk-00000001.entry.js", "code_table.mjs"]
     end
   end
 
@@ -10142,6 +10321,7 @@ defmodule Hologram.CompilerTest do
       assert without_data_layer["Range"] == ["first", "last", "step"]
       assert without_data_layer["ArgumentError"] == ["__exception__", "message"]
       assert without_data_layer["Hologram.Component"] == struct_fields(Hologram.Component)
+      assert without_data_layer["Hologram.JSError"] == struct_fields(Hologram.JSError)
 
       data_layer_types =
         optional_runtime_subsystems()
@@ -10193,7 +10373,7 @@ defmodule Hologram.CompilerTest do
 
       # So that a scan that finds nothing can't pass.
       assert {"type.mjs", ~s/"Range"/} in literal
-      assert {"interpreter.mjs", ~s/"MatchError"/} in literal
+      assert {"interpreter.mjs", ~s/"UndefinedFunctionError"/} in literal
       assert {"errors/boxed_error.mjs", ~s/"BadMapError"/} in literal
       assert {"model.mjs", ~s/"Date"/} in literal
 
@@ -10230,8 +10410,7 @@ defmodule Hologram.CompilerTest do
                {"elixir/hologram/entity.mjs", "entityType"},
                # #exceptionStruct(), whose calls are scanned.
                {"errors/boxed_error.mjs", "aliasStr"},
-               # raiseError() and #raiseFieldBearingError(), whose calls are scanned.
-               {"interpreter.mjs", "aliasStr"},
+               # raiseError(), whose calls are scanned.
                {"interpreter.mjs", "aliasStr"},
                # Model.box(), which builds entities.
                {"model.mjs", "type"},
@@ -12178,6 +12357,36 @@ defmodule Hologram.CompilerTest do
              }
     end
 
+    test "renders the code loader's chunk", %{ir_plt: ir_plt, opts: opts} do
+      tmp_dir =
+        Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_code_loader"])
+
+      clean_dir(tmp_dir)
+
+      signature = MapSet.new([:code_loader])
+      chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      assert [{^signature, _signature_digest, entry_file_path}] =
+               create_chunk_entry_files(%{signature => []}, ir_plt, @mfa_sets, chunk_opts)
+
+      assert File.read!(entry_file_path) == build_code_loader_js(@js_dir)
+    end
+
+    test "renders the code table's chunk", %{ir_plt: ir_plt, opts: opts} do
+      tmp_dir =
+        Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_code_table"])
+
+      clean_dir(tmp_dir)
+
+      signature = MapSet.new([:code_table])
+      chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      assert [{^signature, _signature_digest, entry_file_path}] =
+               create_chunk_entry_files(%{signature => []}, ir_plt, @mfa_sets, chunk_opts)
+
+      assert File.read!(entry_file_path) == build_code_table_js(@js_dir)
+    end
+
     test "renders the chunk with the runtime's atoms", %{ir_plt: ir_plt, opts: opts} do
       tmp_dir =
         Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_runtime_atoms"])
@@ -13262,6 +13471,41 @@ defmodule Hologram.CompilerTest do
                pattern_makers
              ) == %{
                MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
+             }
+    end
+
+    test "folds no chunk that needs the code table into one that does not" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:erlang, :delete_module, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == mfas_by_signature
+    end
+
+    test "folds no chunk that needs the code loader into one that needs only the table" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:erlang, :finish_loading, 1}],
+        MapSet.new([Date, Time]) => [{:erlang, :delete_module, 1}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == mfas_by_signature
+    end
+
+    test "folds a chunk that needs the code table into one that does too" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:erlang, :delete_module, 1}],
+        MapSet.new([Date, Time]) => [{:erlang, :loaded, 0}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == %{
+               MapSet.new([Date, Time]) => [{:erlang, :delete_module, 1}, {:erlang, :loaded, 0}]
              }
     end
 
@@ -15341,6 +15585,136 @@ defmodule Hologram.CompilerTest do
 
     test "lists none when no chunk looks up atoms" do
       assert list_atom_lookup_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == []
+    end
+  end
+
+  describe "list_code_script_types/1" do
+    test "lists the scripts that the chunks of each type and exception callback need" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+        MapSet.new([Time, Version]) => [{Module18, :my_fun, 0}, {:erlang, :delete_module, 1}],
+        MapSet.new([Time]) => [{:erlang, :finish_loading, 1}],
+        MapSet.new([{:exception, KeyError}]) => [{:erlang, :loaded, 0}],
+        MapSet.new([:code_table]) => []
+      }
+
+      assert list_code_script_types(mfas_by_signature) == %{
+               Time => [:code_loader, :code_table],
+               Version => [:code_table],
+               {:exception, KeyError} => [:code_table]
+             }
+    end
+
+    test "lists none when no chunk needs a script" do
+      assert list_code_script_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == %{}
+    end
+  end
+
+  describe "list_code_scripts/1" do
+    test "gives the loader and the table when one of the MFAs loads modules" do
+      for mfa <- [
+            {:code, :finish_loading, 1},
+            {:erlang, :call_on_load_function, 1},
+            {:erlang, :finish_after_on_load, 2},
+            {:erlang, :finish_loading, 1},
+            {:erlang, :has_prepared_code_on_load, 1},
+            {:erts_code_purger, :finish_after_on_load, 2},
+            {:erts_internal, :prepare_loading, 2}
+          ] do
+        assert list_code_scripts([{:erlang, :loaded, 0}, mfa]) == [:code_loader, :code_table]
+      end
+    end
+
+    test "gives the table alone when one of the MFAs reads it and none loads modules" do
+      for mfa <- [
+            {:code_server, :call, 1},
+            {:code_server, :is_sticky, 1},
+            {:erlang, :check_old_code, 1},
+            {:erlang, :delete_module, 1},
+            {:erlang, :loaded, 0},
+            {:erlang, :pre_loaded, 0},
+            {:erts_code_purger, :purge, 1},
+            {:erts_code_purger, :soft_purge, 1},
+            {:erts_internal, :check_process_code, 1},
+            {:erts_internal, :check_process_code, 3}
+          ] do
+        assert list_code_scripts([{Module22, :my_fun, 0}, mfa]) == [:code_table]
+      end
+    end
+
+    test "gives none when no MFA needs one" do
+      assert list_code_scripts([
+               {Module22, :my_fun, 0},
+               {:code, :all_available, 0},
+               {:code, :is_loaded, 1},
+               {:code, :which, 1},
+               {:code_server, :is_loaded, 1},
+               {:erlang, :module_loaded, 1}
+             ]) == []
+    end
+
+    test "gives the scripts that each hand-ported function reads" do
+      # The functions that also work without the script they read.
+      guarded_reads = [
+        {{:code, :all_available, 0}, :code_table},
+        {{:code, :which, 1}, :code_table},
+        {{:code_server, :call, 1}, :code_loader},
+        {{:code_server, :is_loaded, 1}, :code_table},
+        {{:erts_internal, :request_system_task, 3}, :code_table}
+      ]
+
+      reads =
+        for path <- Path.wildcard("#{@erlang_js_dir}/*.mjs"),
+            [_match, function, arity, body] <-
+              Regex.scan(~r"// Start (\S+)/(\d+)\R(.*?)// End \1/\2\R"s, File.read!(path)),
+            {name, script} <- [{"codeLoader", :code_loader}, {"codeTable", :code_table}],
+            body =~ ~r/\b#{name}\b/ do
+          module_name = Path.basename(path, ".mjs")
+
+          mfa =
+            {String.to_existing_atom(module_name), String.to_existing_atom(function),
+             String.to_integer(arity)}
+
+          {mfa, script}
+        end
+
+      assert {{:erlang, :loaded, 0}, :code_table} in reads
+      assert {{:erts_internal, :prepare_loading, 2}, :code_loader} in reads
+      assert guarded_reads -- reads == []
+
+      missing =
+        Enum.reject(reads -- guarded_reads, fn {mfa, script} ->
+          script in list_code_scripts([mfa])
+        end)
+
+      assert missing == []
+
+      # The hand-ported functions of Elixir modules have no entries in the lists.
+      elixir_port_paths = Path.wildcard("#{@js_dir}/elixir/**/*.mjs")
+      assert elixir_port_paths != []
+
+      for path <- elixir_port_paths do
+        refute File.read!(path) =~ ~r/\bcode(Loader|Table)\b/
+      end
+    end
+
+    test "code:which/1 names the server's preloaded modules when there's no script to tell them" do
+      code_js = File.read!("#{@erlang_js_dir}/code.mjs")
+      assert [_match, source] = Regex.run(~r"/(\^\(atomics\|.*\)\$)/\.test\(", code_js)
+
+      regex = Regex.compile!(source)
+
+      available =
+        Enum.map(:code.all_available(), fn {name, _file, _loaded?} -> to_string(name) end)
+
+      preloaded = Enum.map(:erlang.pre_loaded(), &to_string/1)
+
+      matching =
+        (available ++ preloaded)
+        |> Enum.uniq()
+        |> Enum.filter(&Regex.match?(regex, &1))
+
+      assert Enum.sort(matching) == Enum.sort(preloaded)
     end
   end
 
@@ -18247,6 +18621,24 @@ defmodule Hologram.CompilerTest do
                {:library_ir, Module1} => {true, :library_ir_1},
                {:library_ir, Module4} => {false, :library_ir_4}
              }
+    end
+  end
+
+  describe "put_code_chunks/1" do
+    test "puts the chunks with no MFAs among the others" do
+      mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
+
+      assert put_code_chunks(mfas_by_signature) == %{
+               MapSet.new([:code_loader]) => [],
+               MapSet.new([:code_table]) => [],
+               MapSet.new([Date]) => [{Module18, :my_fun, 0}]
+             }
+    end
+
+    test "leaves chunks that hold them already as they are" do
+      mfas_by_signature = put_code_chunks(%{MapSet.new([Date]) => []})
+
+      assert put_code_chunks(mfas_by_signature) == mfas_by_signature
     end
   end
 

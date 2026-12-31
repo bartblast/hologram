@@ -253,6 +253,53 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
+    for {name, label} <- [
+          {"string", "abc"},
+          {"nil", nil},
+          {"without a String.Chars implementation", Macro.escape({})}
+        ] do
+      test "options that aren't a keyword list: label: #{name}" do
+        pair = {:label, unquote(label)}
+
+        for {opts, rest} <- [
+              {[pair, :bad], [:bad]},
+              {[:bad, pair], [:bad, pair]},
+              {[pair, {:label, 1, 2}], [{:label, 1, 2}]},
+              {[pair | :bad], :bad}
+            ] do
+          # The server's message goes on with the function's clauses
+          expected_msg =
+            "Keyword.delete_key/2"
+            |> build_function_clause_error_msg([rest, :label])
+            |> Regex.escape()
+            |> then(&Regex.compile!("^" <> &1))
+
+          assert_error FunctionClauseError, expected_msg, fn ->
+            # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+            IO.inspect(:stdio, 1, wrap_term(opts))
+          end
+        end
+      end
+    end
+
+    test "options that aren't a keyword list: label that isn't in a pair" do
+      for {tuple, text} <- [{{:label, 1, 2}, "{:label, 1, 2}"}, {{:label}, "{:label}"}] do
+        assert_error CaseClauseError, "no case clause matching:\n\n    #{text}\n", fn ->
+          # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+          IO.inspect(:stdio, 1, wrap_term([tuple, :bad]))
+        end
+      end
+    end
+
+    test "options that aren't a keyword list: no label" do
+      expected_msg = ~r'^no function clause matching in anonymous fn/2 in Kernel\.struct/2'
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:stdio, 1, wrap_term([:bad]))
+      end
+    end
+
     test "prints a struct with its implementation" do
       assert inspect_output(10..20, base: :hex) == "0xA..0x14\n"
     end
@@ -542,12 +589,25 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
+    test "with a location or a stacktrace, raises the raw badmatch reason for a function that isn't a pair" do
+      opts = [file: @file_path, module: MyModule, function: wrap_term(:abc)]
+
+      assert catch_error(IO.warn("my warning", opts)) == {:badmatch, :abc}
+    end
+
     test "with a location or a stacktrace, raises for a keyword list entry that isn't a pair" do
       expected_msg = ~s'no case clause matching:\n\n    {:file, "lib/my_module.ex", :abc}\n'
 
       assert_error CaseClauseError, expected_msg, fn ->
         IO.warn("my warning", wrap_term([{:line, :abc}, {:file, @file_path, :abc}]))
       end
+    end
+
+    test "with a location or a stacktrace, raises the raw case_clause reason for a keyword list entry that isn't a pair" do
+      entry = {:file, @file_path, :abc}
+
+      assert catch_error(IO.warn("my warning", wrap_term([{:line, :abc}, entry]))) ==
+               {:case_clause, entry}
     end
 
     test "with a location or a stacktrace, raises for a malformed stacktrace entry" do
@@ -750,6 +810,13 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert_error CaseClauseError, "no case clause matching:\n\n    {[], nil}\n", fn ->
         Code.with_diagnostics([log: wrap_term(nil)], fn -> IO.warn("my warning", []) end)
       end
+    end
+
+    test "inside Code.with_diagnostics/2, raises the raw case_clause reason when log is not a boolean" do
+      callable = fn -> IO.warn("my warning", []) end
+
+      assert catch_error(Code.with_diagnostics([log: wrap_term(nil)], callable)) ==
+               {:case_clause, {[], nil}}
     end
 
     test "inside Code.with_diagnostics/2, prints again afterwards" do

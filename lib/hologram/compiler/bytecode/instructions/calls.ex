@@ -29,8 +29,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # The hand-ported functions that can pause the process, with the names of the scheduler's blocks for
   # them, which pausable code enters instead of calling the ports. The BEAM implements the ones of
-  # erlang in C. The others aren't C functions: they wait for a task, or call a function that can wait.
+  # erlang in C. The others aren't C functions: they wait for a task or an output device, or call a
+  # function that can wait.
   @scheduler_blocks %{
+    {IO, :inspect, 1} => "inspect1",
+    {IO, :inspect, 2} => "inspect2",
+    {IO, :inspect, 3} => "inspect3",
+    {IO, :warn, 1} => "warn1",
+    {IO, :warn, 2} => "warn2",
+    {IO, :warn_once, 3} => "warnOnce",
     {String, :replace, 3} => "replaceString",
     {Task, :await, 1} => "awaitTask",
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",
@@ -417,11 +424,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # frame of its own, apart from apply/2,3, which call their target as a tail call would. A call to a
   # server-only function raises in the caller itself, so its frame stays too.
   defp tail_call_js(context, module, name, arity) do
-    if Context.server_only?(context, {module, name, arity}) or
-         Context.c_function?(module, name, arity) do
-      Context.location_js(context)
-    else
-      Context.tail_call_js(context)
+    cond do
+      Context.server_only?(context, {module, name, arity}) or
+          Context.c_function?(module, name, arity) ->
+        Context.location_js(context)
+
+      context.drops_frames? and context.mode == :pausable ->
+        "$.dropFrame();\n"
+
+      true ->
+        Context.tail_call_js(context)
     end
   end
 

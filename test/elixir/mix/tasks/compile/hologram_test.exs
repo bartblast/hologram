@@ -85,6 +85,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module24
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module25
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module27
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module29
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module5
@@ -530,6 +531,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # A page whose template holds a link to another page, and that page.
   @linked_page Hologram.Test.Fixtures.Page.Module2
   @linking_page Hologram.Test.Fixtures.Page.Module5
+
+  # The page that needs the code table: it deletes a module.
+  @page_deleting_module Module29
 
   # The page that looks up atoms: it starts a GenServer.
   @page_looking_up_atoms Module23
@@ -8211,6 +8215,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
       refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/mailbox.mjs"))
     end
 
     test "bundles the scheduler into the runtime", %{opts: opts} do
@@ -9367,6 +9372,25 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert :regex_engine in page_state.chunk_types
     end
 
+    test "a page kept by a new VM still loads the code table", %{opts: opts} do
+      run(opts)
+
+      signature = MapSet.new([:code_table])
+      %{digest: digest} = cache_state().chunks.bundle_infos[signature]
+
+      Cache.reset()
+      fake_recompile()
+
+      assert count_built_bundles(fn -> run(opts) end) == 0
+
+      page_digests =
+        opts
+        |> load_chunk_registry_items()
+        |> Map.fetch!({:page, @page_deleting_module})
+
+      assert digest in page_digests
+    end
+
     test "keeps the regex engine's bundle when the chunks are grouped again", %{opts: opts} do
       run(opts)
 
@@ -9923,6 +9947,68 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end)
 
       assert {:ok, [_mfa | _rest]} = PLT.get(page_mfas_plt, Module1)
+    end
+
+    test "only a page that uses code loading has any code for it", %{opts: opts} do
+      run(opts)
+
+      chunk_infos = cache_state().chunks.bundle_infos
+      code_loader_info = chunk_infos[MapSet.new([:code_loader])]
+      code_table_info = chunk_infos[MapSet.new([:code_table])]
+
+      assert File.read!(code_loader_info.static_bundle_path) =~ "pending_on_load"
+      assert File.read!(code_table_info.static_bundle_path) =~ "preLoadedNames"
+      assert page_bundle_js(@page_deleting_module) =~ ".codeTable"
+
+      other_page_infos =
+        for {page, %{bundle_info: info}} <- PLT.get_all(cache_state().pages_plt),
+            page != @page_deleting_module,
+            do: info
+
+      other_chunk_infos = for {_signature, info} <- chunk_infos, info != code_table_info, do: info
+
+      # GenServer and Ecto call code:is_loaded/1 when they report an error, and it reads the table only
+      # on a page that has it.
+      for info <- [cache_state().runtime.bundle_info] ++ other_page_infos ++ other_chunk_infos do
+        js = File.read!(info.static_bundle_path)
+
+        refute js =~ ~r/preLoadedNames|stickyNames/
+        refute js =~ ~s/"code_server","call"/
+      end
+
+      # The page that only deletes a module has no code of the loader either.
+      for {_page, %{bundle_info: info}} <- PLT.get_all(cache_state().pages_plt) do
+        refute File.read!(info.static_bundle_path) =~ ".codeLoader"
+      end
+
+      refute File.read!(cache_state().runtime.bundle_info.static_bundle_path) =~
+               ~r/\.codeLoader|\.codeTable|code_server/
+
+      # The runtime's atoms are listed in a chunk, for the pages that look up atoms.
+      runtime_atoms_info = chunk_infos[MapSet.new([:runtime_atoms])]
+
+      for info <- [cache_state().runtime.bundle_info, runtime_atoms_info] do
+        refute File.read!(info.static_bundle_path) =~
+                 ~r/beamfile|check_old_code|check_process_code|delete_module|finish_loading|module_loaded|on_load|prepare_loading|purge/
+      end
+
+      # The scheduler compares exit reasons with "kill", so only the list can be checked for it.
+      refute File.read!(runtime_atoms_info.static_bundle_path) =~ ~s/"kill"/
+
+      registry_items = load_chunk_registry_items(opts)
+
+      keys_with = fn info ->
+        keys =
+          for {key, digests} <- registry_items,
+              key != :chunks_digest,
+              info.digest in digests,
+              do: key
+
+        Enum.sort(keys)
+      end
+
+      assert keys_with.(code_table_info) == [{:page, @page_deleting_module}, {:type, :code_table}]
+      assert keys_with.(code_loader_info) == [{:type, :code_loader}]
     end
 
     test "only a page that looks up atoms lists them, without the runtime's", %{opts: opts} do

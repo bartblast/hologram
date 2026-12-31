@@ -73,8 +73,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :spawn_request_link_parent_exit,
              :spawn_request_link_parent_exit_compound_reason
            ]},
-          {"checks if a process runs old code, which the client can't do yet (#2318)",
-           [:otp_16436]},
           {"sends the BEAM's system tasks made only for its tests, which the client doesn't have",
            [:otp_16642]},
           {"suspends a process, which the client can't do yet (#3197)",

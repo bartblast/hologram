@@ -2,6 +2,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import CallStack from "../erts/call_stack.mjs";
+import ERTS from "../erts.mjs";
 import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessExit from "./process_exit.mjs";
@@ -21,7 +22,7 @@ const PARTS = ["struct", "blamedStruct", "text", "type"];
 
 // How far the derivation of each error's parts got, by error. It isn't kept in private fields, because
 // ChromeDriver counts those among the error's first five properties, which must include the message
-// (see the end of the file).
+// (see the end of the file). Every boxed error is in it, which is() relies on.
 const derivations = new WeakMap();
 
 // What was raised is carried by kind, value and stacktrace. The rest is worked out from them, each
@@ -34,6 +35,9 @@ const derivations = new WeakMap();
 //   * type and text - the two parts message is composed of: what was raised (the exception module,
 //     or the kind for a throw or an exit) and what it says about itself
 //   * message - the report a browser prints when the error goes uncaught
+//   * cause - the JS error a Hologram.JSError was made from, which Chrome prints after the report, with
+//     its own stack (other browsers weren't checked). It's set along with the message, and other errors
+//     don't have it
 //
 // A throw or an exit has no struct and no blamedStruct.
 //
@@ -158,6 +162,8 @@ export default class HologramBoxedError extends Error {
   // Builds an error that leaves building its report to rederive(), whatever the deferring flag is.
   // It's for a raise that sets the stacktrace itself, which has to call rederive() before throwing
   // the error. Otherwise the report would be built twice, running the exception's code each time.
+  // It's also for an error that code most likely catches without reading its report. A catcher has to
+  // pass that one to settle() before it gets out to the browser.
   static underived(value, kind = Type.atom("error")) {
     return new $(value, kind, false);
   }
@@ -212,14 +218,11 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of
-  // some values throws, like for a revoked proxy, which would replace the thrown value.
+  // Whether a thrown value is a boxed error. JS code can throw anything, and checking the class of a
+  // proxy runs the app's code, which can throw. Looking the value up doesn't run any, and a proxy
+  // around a boxed error isn't one.
   static is(value) {
-    try {
-      return value instanceof HologramBoxedError;
-    } catch {
-      return false;
-    }
+    return derivations.has(value);
   }
 
   // Tells whether a thrown value is a boxed error of kind error, rather than a throw, an exit or a JS
@@ -242,13 +245,38 @@ export default class HologramBoxedError extends Error {
   }
 
   // Calls the function with the deferring flag off, for code that can let an error out to the
-  // browser under an active catcher, like a DOM event listener. Returns the function's result.
+  // browser under an active catcher, like a DOM event listener. Returns the function's result. An
+  // error made with underived() can leave the function without its report, so it's settled here.
   static withoutDeferring(fn) {
     const previous = $.deferring;
     $.deferring = false;
 
     try {
       return fn();
+    } catch (error) {
+      throw $.settle(error, previous);
+    } finally {
+      $.deferring = previous;
+    }
+  }
+
+  // Like withoutDeferring(), but builds the report of an error that leaves the function also when the
+  // flag was on. It's for a function whose errors go where no catcher can settle them. The error can be
+  // read long after the code that called the function ran on, which changes the lines of the frames it
+  // shares with the error's stacktrace. So the stacktrace gets copies of them. One given to
+  // :erlang.raise/3 is boxed already and stays as it is.
+  static withReport(fn) {
+    const previous = $.deferring;
+    $.deferring = false;
+
+    try {
+      return fn();
+    } catch (error) {
+      if ($.is(error) && Array.isArray(error.stacktrace)) {
+        error.stacktrace = error.stacktrace.map((frame) => ({...frame}));
+      }
+
+      throw $.settle(error, false);
     } finally {
       $.deferring = previous;
     }
@@ -280,6 +308,36 @@ export default class HologramBoxedError extends Error {
       writable: true,
       configurable: true,
     });
+  }
+
+  // Returns the JS object that a Hologram.JSError was made from, or null for any other error. It's found
+  // through the struct, so an error that raises the struct again has it too. It's also null for a thrown
+  // value that wasn't boxed as a native object, like a primitive or a plain object, which was copied to a
+  // map, and for a struct that came from a web worker, as the object is there.
+  get originalError() {
+    if (
+      !HologramBoxedError.isError(this) ||
+      !Type.isStruct(this.value, "Hologram.JSError")
+    ) {
+      return null;
+    }
+
+    const nativeValue = Type.mapGet(this.value, Type.atom("value"));
+
+    if (
+      nativeValue === undefined ||
+      !Type.isNativeValueStruct(nativeValue) ||
+      Type.mapGet(nativeValue, Type.atom("type")) !== Type.atom("object")
+    ) {
+      return null;
+    }
+
+    const ref = Type.mapGet(nativeValue, Type.atom("value"));
+
+    // App code can build the struct itself, with anything in it.
+    return ref !== undefined && Type.isReference(ref)
+      ? ERTS.nativeObjectRegistry.get(ref)
+      : null;
   }
 
   get struct() {
@@ -317,12 +375,25 @@ export default class HologramBoxedError extends Error {
   }
 
   // Works out all the parts, then sets the message to the report and returns it. The parts come
-  // first, because #report() replaces what a part raises with a shorter message.
+  // first, because #report() replaces what a part raises with a shorter message. The cause is defined
+  // after the message, also when the report is built again (see the end of the file).
   #buildReport() {
+    delete this.cause;
+
     this.#part("text");
     this.#part("type");
 
     this.message = this.#guardDerivation(() => $.#report(this));
+
+    const original = this.originalError;
+
+    if (original !== null) {
+      Object.defineProperty(this, "cause", {
+        value: original,
+        writable: true,
+        configurable: true,
+      });
+    }
 
     return this.message;
   }
@@ -380,11 +451,7 @@ export default class HologramBoxedError extends Error {
         // it. Anything else is the derivation machinery itself faulting, which must not cost the
         // caller the error they raised: they keep it in its raw form, with the fault named alongside
         // so it doesn't pass unnoticed. A fault in the raw form has nothing to fall back to.
-        if (
-          wasRaw ||
-          error instanceof HologramBoxedError ||
-          ProcessExit.is(error)
-        ) {
+        if (wasRaw || HologramBoxedError.is(error) || ProcessExit.is(error)) {
           throw error;
         }
 
@@ -746,9 +813,10 @@ export default class HologramBoxedError extends Error {
 }
 
 // ChromeDriver takes the text of an uncaught error from a preview of its first five own properties,
-// which are stack, kind, value, stacktrace and message, as the message is defined last. With one more
-// before it, the text is empty in the browser's log, so the name isn't an own property. Private fields
-// count too, and come first, so the class has none. Private methods don't count.
+// which are stack, kind, value, stacktrace and message. With one more before the message, the text is
+// empty in the browser's log, so the name isn't an own property, and the cause is defined after the
+// message. Private fields count too, and come first, so the class has none. Private methods don't
+// count.
 Object.defineProperty(HologramBoxedError.prototype, "name", {
   value: "HologramBoxedError",
   writable: true,

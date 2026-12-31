@@ -9,22 +9,17 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erl_Kernel_Errors = {
-  // Mirrors OTP's private expand_error/1, returning boxed chardata. Every
-  // fragment text is colocated here, and fragments without an entry are
-  // literal texts that pass through unchanged, like OTP's
-  // expand_error(Other) -> Other fallback.
+  // Mirrors OTP's private expand_error/1, returning boxed chardata. Only the
+  // fragments that ERTS.osEnv.checkChars() gives have an entry here. The others
+  // are the texts themselves, for the size of the runtime, and pass through
+  // unchanged, like OTP's expand_error(Other) -> Other fallback.
   // Start _expand_error/1
   "_expand_error/1": (fragment) => {
     const texts = {
       eq_in_list: '"=" characters is not allowed in environment variable names',
       invalid_characters: "invalid characters",
-      invalid_signal_name: "invalid signal name",
-      invalid_signal_option: "invalid signal handling option",
-      invalid_time_unit: "invalid time unit",
-      not_atom: "not an atom",
       not_charlist: "not a list of characters",
       not_list: "not a list",
-      not_map: "not a map",
       not_proper_list: "not a proper list",
       zero_in_list:
         '"\\0" characters is not allowed in environment variable names or values',
@@ -60,7 +55,7 @@ const Erlang_Erl_Kernel_Errors = {
     const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
 
     const mustBeAtom = (term, fragmentIfAtom) =>
-      Type.isAtom(term) ? fragmentIfAtom : "not_atom";
+      Type.isAtom(term) ? fragmentIfAtom : "not an atom";
 
     // Mirrors OTP's must_be_env_var_name/1 and must_be_env_var_value/1 - an
     // accepted argument gives OTP's [], which leaves its position unnamed.
@@ -97,17 +92,23 @@ const Erlang_Erl_Kernel_Errors = {
 
       if (args?.length === 2) {
         return Type.isAtom(cause) && Type.atomToString(cause) === "badopt"
-          ? ["", "not_map"]
+          ? ["", "not a map"]
           : ["not_charlist"];
       }
     }
 
-    if (funName === "getenv" && args?.length >= 1) {
+    if (
+      (funName === "getenv" && args?.length >= 1) ||
+      (funName === "unsetenv" && args?.length === 1)
+    ) {
       return [mustBeEnvChars(args[0], true)];
     }
 
-    if (funName === "perf_counter" && args?.length === 1) {
-      return ["invalid_time_unit"];
+    if (
+      (funName === "perf_counter" || funName === "system_time") &&
+      args?.length === 1
+    ) {
+      return ["invalid time unit"];
     }
 
     if (funName === "putenv" && args?.length === 2) {
@@ -116,18 +117,10 @@ const Erlang_Erl_Kernel_Errors = {
 
     if (funName === "set_signal" && args?.length === 2) {
       if (Type.isAtom(cause) && Type.atomToString(cause) === "badopt") {
-        return [mustBeAtom(args[0], ""), "invalid_signal_option"];
+        return [mustBeAtom(args[0], ""), "invalid signal handling option"];
       }
 
-      return [mustBeAtom(args[0], "invalid_signal_name")];
-    }
-
-    if (funName === "system_time" && args?.length === 1) {
-      return ["invalid_time_unit"];
-    }
-
-    if (funName === "unsetenv" && args?.length === 1) {
-      return [mustBeEnvChars(args[0], true)];
+      return [mustBeAtom(args[0], "invalid signal name")];
     }
 
     return [];
@@ -161,12 +154,18 @@ const Erlang_Erl_Kernel_Errors = {
 
     let fragments = [];
 
+    // The functions of the other kernel modules aren't named here, for the size of the runtime (see
+    // ERTS.argErrors).
     if (moduleName === "os") {
       fragments = Erlang_Erl_Kernel_Errors["_format_os_error/3"](
         frame.function,
         frame.arityOrArgs,
         cause,
       );
+    } else {
+      fragments =
+        ERTS.argErrors.get(moduleName)?.(frame.function, frame.arityOrArgs) ??
+        [];
     }
 
     return Erlang_Erl_Kernel_Errors["_format_error_map/3"](

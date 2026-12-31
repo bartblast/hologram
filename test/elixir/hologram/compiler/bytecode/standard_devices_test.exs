@@ -5,55 +5,141 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
 
   import Hologram.Test.BytecodeRunner
 
-  alias Hologram.Compiler.CompiledErlang
-  alias Hologram.Reflection
-
-  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+  alias Hologram.Compiler.CallGraph
 
   @moduletag :tmp_dir
 
-  # Runs the function while a process of its own has the name standard_error, and returns the requests
-  # the process got, without the color codes the text has when the tests run in a terminal.
-  defp standard_error_requests(fun) do
-    device = Process.whereis(:standard_error)
-    test_pid = self()
+  @warnings_module :standard_devices_test_warnings
 
-    Process.unregister(:standard_error)
+  # The process that has the name standard_error keeps the requests it gets. An ok one replies ok to
+  # them, a refusing one replies with an error, and an ending one ends in place of a reply.
+  @warnings_source """
+  -module(standard_devices_test_warnings).
+  -export([collected/2, failed/3, once/1, trace/2, warn/1, warn/2]).
 
-    pid =
-      spawn_link(fn ->
-        Process.register(self(), :standard_error)
-        send(test_pid, :registered)
-        collect_requests([])
-      end)
+  warn(Message) -> printed(fun() -> R = 'Elixir.IO':warn(Message), {R} end).
 
-    try do
-      assert_receive :registered
-      fun.()
-      send(pid, {:stop, test_pid})
-      assert_receive {:requests, requests}
+  warn(Message, StacktraceInfo) -> printed(fun() -> 'Elixir.IO':warn(Message, StacktraceInfo) end).
 
-      Enum.map(requests, fn {:put_chars, encoding, text} ->
-        {:put_chars, encoding, String.replace(text, ~r/\e\[\d+m/, "")}
-      end)
+  once(Key) -> printed(fun() -> [warn_once(Key), warn_once(Key)] end).
+
+  warn_once(Key) -> R = 'Elixir.IO':warn_once(Key, fun() -> <<"my warning">> end, 2), {R}.
+
+  failed(Kind, Function, Key) ->
+    with_device(device(Kind), fun() ->
+      try call(Function, Key) catch C:E -> {C, E} end
+    end).
+
+  trace(Function, Key) ->
+    with_device(device(refusing), fun() ->
+      try call(Function, Key)
+      catch error:_:St -> [{M, F, arity(A)} || {M, F, A, _} <- St]
+      end
+    end).
+
+  call(warn1, _) -> R = 'Elixir.IO':warn(<<"my warning">>), {R};
+  call(warn2, _) -> R = 'Elixir.IO':warn(<<"my warning">>, []), {R};
+  call(warn_once, Key) -> warn_once(Key).
+
+  arity(Args) when is_list(Args) -> length(Args);
+  arity(Arity) -> Arity.
+
+  collected(Kind, Log) ->
+    put(elixir_code_diagnostics, {[], Log}),
+    D = device(Kind),
+    R = with_device(D, fun() ->
+      try 'Elixir.IO':warn(<<"my warning">>, []) catch C:E -> {C, E} end
+    end),
+    {{R, erase(elixir_code_diagnostics)}, requests(Kind, D)}.
+
+  printed(F) -> D = device(ok), R = with_device(D, F), {R, requests(ok, D)}.
+
+  with_device(D, F) ->
+    Device = whereis(standard_error),
+    unregister(standard_error),
+    register(standard_error, D),
+    try F()
     after
-      Process.unregister(:standard_error)
-      Process.register(device, :standard_error)
+      catch unregister(standard_error),
+      register(standard_error, Device)
+    end.
+
+  device(Kind) -> spawn(fun() -> device(Kind, []) end).
+
+  device(Kind, Requests) ->
+    receive
+      {io_request, From, Ref, Request} when Kind =:= ok ->
+        erlang:yield(),
+        From ! {io_reply, Ref, ok},
+        device(Kind, [Request | Requests]);
+      {io_request, From, Ref, Request} when Kind =:= refusing ->
+        From ! {io_reply, Ref, {error, refused}},
+        device(Kind, [Request | Requests]);
+      {io_request, _From, _Ref, _Request} -> ended;
+      {requests, From} -> From ! {requests, self(), lists:reverse(Requests)}
+    end.
+
+  requests(ending, _) -> [];
+  requests(_, D) -> D ! {requests, self()}, receive {requests, D, Requests} -> Requests end.
+  """
+
+  # With the ports of Elixir functions, and pausable, since only then the calls wait for the process.
+  defp warnings_opts do
+    opts = otp_module_opts([:erlang, :io, :lists, :unicode])
+
+    Keyword.merge(opts,
+      pausable: :all,
+      ported: CallGraph.manually_ported_elixir_mfas() ++ opts[:ported],
+      setup_js: ported_functions_js(),
+      stacktraces: true
+    )
+  end
+
+  # Runs the calls on the BEAM and on the client, checks that the results are the same, and returns
+  # them.
+  defp assert_warns_like_beam(calls, tmp_dir) do
+    binary = compile_erlang(@warnings_source)
+
+    expected =
+      binary
+      |> run_beam(calls)
+      |> Enum.map(&simplify_requests/1)
+
+    results = run_js(binary, calls, tmp_dir, warnings_opts())
+
+    assert Enum.map(results, &simplify_requests/1) == expected
+
+    expected
+  end
+
+  defp simplify_requests({:ok, {result, requests}}) when is_list(requests) do
+    {:ok, {result, Enum.map(requests, &simplify_request/1)}}
+  end
+
+  defp simplify_requests(result), do: result
+
+  # Leaves out the color codes, which the text has when the tests run in a terminal. A stacktrace that
+  # starts with functions of the test module is turned into those functions. The entries after them are
+  # the test runner's, and the app, the file and the line of an entry differ.
+  defp simplify_request({:put_chars, encoding, text}) do
+    plain_text = String.replace(text, ~r/\e\[\d+m/, "")
+    [message | entries] = String.split(plain_text, "\n  ")
+
+    functions =
+      entries
+      |> Enum.map(&Regex.run(~r/(?:anonymous fn\/\d+ in )?:#{@warnings_module}\.\S+/, &1))
+      |> Enum.take_while(& &1)
+      |> List.flatten()
+
+    if functions == [] do
+      {:put_chars, encoding, plain_text}
+    else
+      {:put_chars, encoding, message, functions}
     end
   end
 
-  # Keeps running once it's stopped, so that it has the name until the caller takes it away.
-  defp collect_requests(requests) do
-    receive do
-      {:io_request, from, reply_as, request} ->
-        send(from, {:io_reply, reply_as, :ok})
-        collect_requests([request | requests])
-
-      {:stop, pid} ->
-        send(pid, {:requests, Enum.reverse(requests)})
-        collect_requests([])
-    end
-  end
+  # The key stays in the VM's table, so a second run in the same VM needs another one.
+  defp warning_key, do: {__MODULE__, System.unique_integer()}
 
   # On the BEAM the devices are the test VM's own, so the requests print nothing, and the links and
   # monitors are taken away again.
@@ -171,51 +257,96 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
   end
 
   describe "IO.warn/1,2 and IO.warn_once/3 without the device under the name standard_error" do
-    # On the client the port is Elixir code, which can't wait for the reply of an app's process yet, so
-    # test/javascript/elixir/io_test.mjs checks what it gives to :io.put_chars/2.
-    test "what a process that took the name gets on the BEAM" do
-      assert standard_error_requests(fn -> assert IO.warn("my warning", []) == :ok end) == [
-               {:put_chars, :unicode, "warning: my warning\n\n"}
-             ]
-
+    test "with a process that took the name", %{tmp_dir: tmp_dir} do
       stacktrace = [
         {MyModule, :my_fun, 1, [file: ~c"lib/my_module.ex", line: 11]},
         {MyModule, :my_fun, [1], []}
       ]
 
-      assert standard_error_requests(fn -> IO.warn("my warning", stacktrace) end) == [
-               {:put_chars, :unicode,
-                "warning: my warning\n  lib/my_module.ex:11: MyModule.my_fun/1\n  MyModule.my_fun(1)\n\n"}
-             ]
+      location = [file: "lib/my_module.ex", line: 7, module: MyModule]
 
-      assert standard_error_requests(fn ->
-               IO.warn("my warning", file: "lib/my_module.ex", line: 7, module: MyModule)
-             end) == [
-               {:put_chars, :unicode,
-                "warning: my warning\n└─ lib/my_module.ex:7: MyModule (module)\n\n"}
-             ]
+      calls = [
+        warn: ["my warning", []],
+        warn: ["my warning", stacktrace],
+        warn: ["my warning", location],
+        warn: ["my warning"],
+        once: [warning_key()]
+      ]
 
-      # The lines after the message are the ones of the current stacktrace, the caller first.
-      assert [{:put_chars, :unicode, "warning: my warning\n  " <> entries}] =
-               standard_error_requests(fn -> assert IO.warn("my warning") == :ok end)
+      # The lines of the last two are the ones of the current stacktrace, the caller first.
+      assert [
+               {:ok, {:ok, [{:put_chars, :unicode, "warning: my warning\n\n"}]}},
+               {:ok,
+                {:ok,
+                 [
+                   {:put_chars, :unicode,
+                    "warning: my warning\n  lib/my_module.ex:11: MyModule.my_fun/1\n  MyModule.my_fun(1)\n\n"}
+                 ]}},
+               {:ok,
+                {:ok,
+                 [
+                   {:put_chars, :unicode,
+                    "warning: my warning\n└─ lib/my_module.ex:7: MyModule (module)\n\n"}
+                 ]}},
+               {:ok,
+                {{:ok},
+                 [
+                   {:put_chars, :unicode, "warning: my warning",
+                    ["anonymous fn/1 in :standard_devices_test_warnings.warn/1" | _warn_callers]}
+                 ]}},
+               {:ok,
+                {[{:ok}, {:ok}],
+                 [
+                   {:put_chars, :unicode, "warning: my warning",
+                    [":standard_devices_test_warnings.warn_once/1" | _once_callers]}
+                 ]}}
+             ] = assert_warns_like_beam(calls, tmp_dir)
+    end
 
-      assert entries =~
-               ~r/^\S+standard_devices_test\.exs:\d+: anonymous fn\/0 in #{inspect(__MODULE__)}\./
+    test "with a process that ends before it replies, or refuses", %{tmp_dir: tmp_dir} do
+      calls =
+        for kind <- [:ending, :refusing], function <- [:warn1, :warn2, :warn_once] do
+          {:failed, [kind, function, warning_key()]}
+        end
 
-      assert String.ends_with?(entries, "\n\n")
+      assert assert_warns_like_beam(calls, tmp_dir) ==
+               List.duplicate({:ok, {:error, :terminated}}, 3) ++
+                 List.duplicate({:ok, {:error, :badarg}}, 3)
+    end
 
-      # The key stays in the VM's table, so a second run in the same VM needs another one.
-      key = {__MODULE__, make_ref()}
+    # Only on the client, since on the BEAM the frames of elixir_errors are there in place of the ones
+    # of IO.warn/2.
+    test "the stacktrace of a failed print", %{tmp_dir: tmp_dir} do
+      calls =
+        for function <- [:warn1, :warn2, :warn_once], do: {:trace, [function, warning_key()]}
 
-      warn_once = fn ->
-        assert IO.warn_once(key, fn -> "my warning" end, 2) == :ok
-      end
+      results = run_js(compile_erlang(@warnings_source), calls, tmp_dir, warnings_opts())
 
-      assert [{:put_chars, :unicode, "warning: my warning\n  " <> once_entries}] =
-               standard_error_requests(fn -> for _i <- 1..2, do: warn_once.() end)
+      expected_starts = [
+        [{:io, :put_chars, 2}, {IO, :warn, 2}, {@warnings_module, :call, 2}],
+        [{:io, :put_chars, 2}, {IO, :warn, 2}, {@warnings_module, :call, 2}],
+        [{:io, :put_chars, 2}, {IO, :warn, 2}, {@warnings_module, :warn_once, 1}]
+      ]
 
-      assert once_entries =~
-               ~r/^\S+standard_devices_test\.exs:\d+: anonymous fn\/1 in #{inspect(__MODULE__)}\./
+      assert Enum.map(results, fn {:ok, trace} -> Enum.take(trace, 3) end) == expected_starts
+    end
+
+    test "inside a collector of warnings", %{tmp_dir: tmp_dir} do
+      calls = [
+        collected: [:ok, true],
+        collected: [:ok, false],
+        collected: [:refusing, true],
+        collected: [:ending, true]
+      ]
+
+      request = {:put_chars, :unicode, "warning: my warning\n\n"}
+
+      assert [
+               {:ok, {{:ok, {[%{message: "my warning"}], true}}, [^request]}},
+               {:ok, {{:ok, {[%{message: "my warning"}], false}}, []}},
+               {:ok, {{{:error, :badarg}, {[], true}}, [^request]}},
+               {:ok, {{{:error, :terminated}, {[], true}}, []}}
+             ] = assert_warns_like_beam(calls, tmp_dir)
     end
 
     test "with nobody or the caller itself under the name", %{tmp_dir: tmp_dir} do
@@ -239,29 +370,13 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
         end.
       """
 
-      # The runner has only the Erlang ports.
-      setup_js = """
-      const {default: ElixirIO} = await import("#{import_url("assets/js/elixir/io.mjs")}");
-      globalThis[Interpreter.moduleJsName("Elixir.IO")] = ElixirIO;
-      """
-
-      {:io, io_binary, _file} = :code.get_object_code(:io)
-
-      ported =
-        for {name, arity} <- CompiledErlang.hand_ported_functions(:io, @erlang_js_dir),
-            {name, arity} != {:execute_request, 3},
-            do: {:io, name, arity}
-
       calls = [{:nobody, [~c"my warning"]}, {:itself, [~c"my warning"]}]
 
       assert [{:error, :error, :badarg}, {:error, :error, :calling_self}] =
                run_beam(compile_erlang(source), calls)
 
-      assert_runs_like_beam(source, calls, tmp_dir,
-        other_modules: [io_binary],
-        ported: ported,
-        setup_js: setup_js
-      )
+      # As plain code and as pausable code.
+      assert_runs_like_beam(source, calls, tmp_dir, Keyword.delete(warnings_opts(), :stacktraces))
     end
   end
 end

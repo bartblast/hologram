@@ -18,8 +18,6 @@ defmodule Hologram.Conformance.OTP.SupervisorSuiteTest do
       failing: [
         {"ask process_info/2 for the current function of a process, which the client doesn't know " <>
            "(#2312)", [:auto_hibernate, :child_adm, :child_adm_simple]},
-        {"registers a global name, and the client doesn't have the global name server (#3220)",
-         [:simple_global_supervisor]},
         {"needs the logger's process, handlers and table, which the client doesn't have (#3219)",
          [:external_start_no_progress_log]},
         {"needs the logger's process, handlers and table, which the client doesn't have (#3219), " <>

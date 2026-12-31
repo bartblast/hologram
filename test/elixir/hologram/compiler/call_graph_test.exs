@@ -97,6 +97,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module88
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module89
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module90
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
   alias Hologram.Test.Fixtures.Component.Module36, as: ComponentModule36
@@ -2908,6 +2909,52 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Enum.sort()
 
       assert result == expected
+    end
+
+    test "adds an edge to erlang:pre_loaded/0 for a call of is_loaded/1 that can use the file", %{
+      empty_call_graph: call_graph
+    } do
+      is_loaded = {:code, :is_loaded, 1}
+      server_is_loaded = {:code_server, :is_loaded, 1}
+      info = erlang_info(%{{:run, 1} => [is_loaded, server_is_loaded]})
+
+      build_beam_module(call_graph, :my_module, info, nil)
+
+      assert sorted_edges(call_graph) == [
+               {{:my_module, :run, 1}, is_loaded},
+               {{:my_module, :run, 1}, server_is_loaded},
+               {{:my_module, :run, 1}, {:erlang, :pre_loaded, 0}}
+             ]
+    end
+
+    test "adds an edge to erlang:pre_loaded/0 for is_loaded/1 named by a call that runs it", %{
+      empty_call_graph: call_graph
+    } do
+      info = erlang_info(%{{:my_fun, 1} => []})
+
+      build_beam_module(call_graph, Module90, info, IR.for_module(Module90))
+
+      assert has_edge?(call_graph, {Module90, :my_fun, 1}, {:code, :is_loaded, 1})
+      assert has_edge?(call_graph, {Module90, :my_fun, 1}, {:erlang, :pre_loaded, 0})
+    end
+
+    test "adds no edge to erlang:pre_loaded/0 for the callers that ignore the file", %{
+      empty_call_graph: call_graph
+    } do
+      for module <- [:gen_event, :gen_fsm, :gen_server, :gen_statem] do
+        info = CompiledErlang.info(module, @erlang_js_dir)
+        build_beam_module(call_graph, module, info, nil)
+      end
+
+      for module <- [Ecto.Queryable.Atom, GenEvent] do
+        info = erlang_info(%{{:run, 1} => [{:code, :is_loaded, 1}]})
+        build_beam_module(call_graph, module, info, nil)
+      end
+
+      vertices = vertices(call_graph)
+
+      assert {:code, :is_loaded, 1} in vertices
+      refute {:erlang, :pre_loaded, 0} in vertices
     end
 
     test "adds the edges to the option vertices", %{empty_call_graph: call_graph} do
@@ -10122,6 +10169,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       assert {Hologram.AccessDeniedError, :message, 1} in result
       assert {Hologram.AssetNotFoundError, :message, 1} in result
+      assert {Hologram.JSError, :message, 1} in result
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
@@ -13412,6 +13460,7 @@ defmodule Hologram.Compiler.CallGraphTest do
             {ArithmeticError, :message, 1},
             {Exception, :message, 1},
             {ArithmeticError, :blame, 2},
+            {Hologram.JSError, :message, 1},
             {:erl_stdlib_errors, :format_error, 2}
           ] do
         assert mfa in result.error_mfas
