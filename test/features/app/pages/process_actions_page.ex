@@ -5,7 +5,12 @@ defmodule HologramFeatureTests.ProcessActionsPage do
   import Hologram.Commons.KernelUtils, only: [inspect: 1]
   import Kernel, except: [inspect: 1]
 
+  alias Hologram.UI.Link
+  alias HologramFeatureTests.Components.ProcessActions.Login
   alias HologramFeatureTests.Components.ProcessActions.Recorder
+  alias HologramFeatureTests.ProcessActionsDestinationPage
+
+  js_import from: "../components/process_actions/helpers.mjs", as: :helpers
 
   route "/process-actions"
 
@@ -26,16 +31,19 @@ defmodule HologramFeatureTests.ProcessActionsPage do
       <button $click="ask_component"> Ask component </button>
       <button $click="report_from_callback"> Report from callback </button>
       <button $click="report_from_nested_process"> Report from nested process </button>
+      <button $click="report_once_released"> Report once released </button>
       <button $click="report_progress"> Report progress </button>
       <button $click="report_to_component"> Report to component </button>
       <button $click="report_to_layout"> Report to layout </button>
       <button $click="report_to_unknown_cid"> Report to unknown cid </button>
       <button $click="report_while_waiting"> Report while waiting </button>
+      <Link to={ProcessActionsDestinationPage}>Destination link</Link>
     </p>
     <div id="log">
       <p>{inspect(Enum.reverse(@log))}</p>
     </div>
     <Recorder cid="recorder" />
+    <Login cid="login" />
     """
   end
 
@@ -72,6 +80,28 @@ defmodule HologramFeatureTests.ProcessActionsPage do
             Hologram.dispatch_action("page", :append, item: :outer_ended)
         end
       end)
+    end)
+
+    append(component, :action_ended)
+  end
+
+  # The process reports nothing until the test lets it go. The last sleep gives the actions the time
+  # to run before the test is told.
+  def action(:report_once_released, _params, component) do
+    spawn(fn ->
+      :helpers
+      |> JS.call(:hold, [])
+      |> Task.await()
+
+      for step <- 1..3 do
+        Hologram.dispatch_action("page", :append, item: step)
+        Process.sleep(20)
+      end
+
+      Hologram.dispatch_action("recorder", :record, %{a: 1, b: 2})
+      Process.sleep(50)
+
+      JS.call(:helpers, :markReported, [])
     end)
 
     append(component, :action_ended)

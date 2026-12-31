@@ -1,7 +1,67 @@
 defmodule HologramFeatureTests.ProcessActionsTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias HologramFeatureTests.EmptyPage
+  alias HologramFeatureTests.ProcessActionsDestinationPage
   alias HologramFeatureTests.ProcessActionsPage
+
+  @all_reports "[:action_ended, 1, 2, 3]"
+
+  defp assert_no_reports(session) do
+    session
+    |> assert_text(css("#log"), "[]")
+    |> assert_text(css("#recorded"), "nil")
+  end
+
+  defp assert_reports(session) do
+    session
+    |> assert_text(css("#log"), @all_reports)
+    |> assert_text(css("#recorded"), inspect(%{a: 1, b: 2}))
+  end
+
+  # The process makes four calls, and only the first one dropped is reported.
+  defp assert_reports_dropped_for_other_user(session) do
+    assert_script_result(session, "return globalThis.__processWarnings;", [
+      "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:"
+    ])
+  end
+
+  defp leave(session) do
+    session
+    |> click(link("Destination link"))
+    |> assert_page(ProcessActionsDestinationPage)
+    |> assert_text("Process actions destination title")
+  end
+
+  # Keeps the warnings about dropped actions of processes, for the test to read.
+  defp record_process_warnings(session) do
+    execute_script(session, """
+    globalThis.__processWarnings = [];
+    const warn = console.warn;
+
+    console.warn = (...args) => {
+      if (String(args[0]).startsWith("Hologram: dropped an action from a process")) {
+        globalThis.__processWarnings.push(args[0]);
+      }
+
+      warn(...args);
+    };
+    """)
+  end
+
+  # Ends once the process has made all its calls.
+  defp release_reports(session) do
+    session
+    |> execute_script("globalThis.__releaseReports();")
+    |> await_script("return globalThis.__reported === true;")
+  end
+
+  defp start_held_process(session) do
+    session
+    |> click(button("Report once released"))
+    |> assert_text(css("#log"), "[:action_ended]")
+    |> await_script("return typeof globalThis.__releaseReports === 'function';")
+  end
 
   feature "a process shows its progress after the action that spawned it", %{session: session} do
     session =
@@ -84,5 +144,109 @@ defmodule HologramFeatureTests.ProcessActionsTest do
     refute_has(session, css(".hologram-error-overlay__content", text: "nil.nil/0"))
 
     assert_text(session, css("#log"), "[went_on: :ok]")
+  end
+
+  # The destination has the same cids, so an action that ran there would show.
+  feature "the actions of a process whose page was left run on that page after Back", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessActionsPage)
+    |> start_held_process()
+    |> leave()
+    |> release_reports()
+    |> assert_no_reports()
+    |> go_back()
+    |> assert_page(ProcessActionsPage)
+    |> assert_reports()
+  end
+
+  feature "a process goes on running actions on its page after Back", %{session: session} do
+    session
+    |> visit(ProcessActionsPage)
+    |> start_held_process()
+    |> leave()
+    |> go_back()
+    |> assert_page(ProcessActionsPage)
+    |> assert_text(css("#log"), "[:action_ended]")
+    |> release_reports()
+    |> assert_reports()
+  end
+
+  # The process ends with its document, so only what was stored with the left page can run.
+  feature "the actions of a process whose page was left run after a full page load and Back", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessActionsPage)
+    |> start_held_process()
+    |> leave()
+    |> release_reports()
+    |> mark_document()
+    |> visit(EmptyPage)
+    |> wait_for_unmarked_document()
+    |> go_back()
+    |> assert_page(ProcessActionsDestinationPage)
+    |> assert_no_reports()
+    |> go_back()
+    |> assert_page(ProcessActionsPage)
+    |> assert_reports()
+  end
+
+  feature "the actions of a process whose page was left are dropped after a login", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessActionsPage)
+    |> record_process_warnings()
+    |> start_held_process()
+    |> leave()
+    |> click(button("Log in"))
+    |> assert_text(css("#login_result"), "logged_in")
+    |> release_reports()
+    |> assert_reports_dropped_for_other_user()
+    |> assert_no_reports()
+    |> go_back()
+    |> assert_page(ProcessActionsPage)
+    |> assert_text(css("#recorded"), "nil")
+    |> refute_has(css("#log", text: "1, 2, 3"))
+  end
+
+  feature "the actions of a process whose page was left are dropped after a logout", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessActionsPage)
+    |> click(button("Log in"))
+    |> assert_text(css("#login_result"), "logged_in")
+    |> record_process_warnings()
+    |> start_held_process()
+    |> leave()
+    |> click(button("Log out"))
+    |> assert_text(css("#login_result"), "logged_out")
+    |> release_reports()
+    |> assert_reports_dropped_for_other_user()
+    |> assert_no_reports()
+    |> go_back()
+    |> assert_page(ProcessActionsPage)
+    |> assert_text(css("#recorded"), "nil")
+    |> refute_has(css("#log", text: "1, 2, 3"))
+  end
+
+  feature "the actions of a process are dropped after a logout on the same page", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessActionsPage)
+    |> click(button("Log in"))
+    |> assert_text(css("#login_result"), "logged_in")
+    |> record_process_warnings()
+    |> start_held_process()
+    |> click(button("Log out"))
+    |> assert_text(css("#login_result"), "logged_out")
+    |> release_reports()
+    |> assert_reports_dropped_for_other_user()
+    |> assert_text(css("#log"), "[:action_ended]")
+    |> assert_text(css("#recorded"), "nil")
   end
 end
