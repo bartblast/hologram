@@ -616,7 +616,8 @@ describe("Hologram", () => {
 
     it("tells the pool of workers about the document's own scripts and the later ones", async () => {
       const addScript = sinon.spy();
-      ERTS.workerPool = {addScript: addScript};
+      const shareState = sinon.spy();
+      ERTS.workerPool = {addScript: addScript, shareState: shareState};
 
       await startFreshDocument("with-worker-pool");
 
@@ -625,6 +626,8 @@ describe("Hologram", () => {
         path: PageCode.pageBundlePath(errorPageModule, "document-error-page"),
       };
 
+      sinon.assert.calledOnce(shareState);
+      assert.isTrue(shareState.calledBefore(addScript));
       sinon.assert.calledOnceWithExactly(addScript, documentScript);
 
       const laterScript = {digest: "later", path: "/hologram/chunk-later.js"};

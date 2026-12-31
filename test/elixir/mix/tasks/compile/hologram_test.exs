@@ -544,7 +544,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @runtime_atoms_signature MapSet.new([:runtime_atoms])
   @used_unicode_signature MapSet.new([:regex_used_unicode])
 
-  @worker_pool_files ["erts/threads.mjs", "erts/worker_pool.mjs", "erts/worker_runtime.mjs"]
+  @worker_pool_files [
+    "erts/shared_state.mjs",
+    "erts/threads.mjs",
+    "erts/worker_pool.mjs",
+    "erts/worker_runtime.mjs"
+  ]
 
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.

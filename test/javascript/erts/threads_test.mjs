@@ -133,6 +133,7 @@ describe("Threads", () => {
     Scheduler.reset();
     Threads.reset();
 
+    Threads.beforePost = null;
     Threads.handlers = originalHandlers;
     ERTS.clockOffset = 0;
     ERTS.scheduler = originalScheduler;
@@ -444,6 +445,265 @@ describe("Threads", () => {
       });
 
       assert.deepStrictEqual(envelope2.knows.spawns, []);
+    });
+  });
+
+  describe("postEntry()", () => {
+    const entryNames = (envelopes) => envelopes.map(({body}) => body.name);
+
+    // Makes this thread the worker in slot 1, and returns the peers in slots 0, 2 and 3.
+    const becomeWorker = () => {
+      Threads.ownSlot = 1;
+      Threads.slotStates.set(1, "ready");
+
+      return [0, 2, 3].map((slot) => connectPeer(slot, 1));
+    };
+
+    it("posts the page's entry to every started slot, but not to an adopted one", async () => {
+      const peers = [1, 2, 3, 4, 5].map((slot) => connectPeer(slot));
+
+      ["starting", "ready", "retired", "adopted"].forEach((state, index) =>
+        Threads.setSlotState(index + 1, state),
+      );
+
+      Threads.postEntry({name: "a"});
+      Threads.postEntry({name: "b"});
+      await peers[2].receive(2);
+
+      assert.deepStrictEqual(
+        peers.map(({received}) => entryNames(received)),
+        [["a", "b"], ["a", "b"], ["a", "b"], [], []],
+      );
+
+      assert.deepStrictEqual(peers[0].received[1].body, entry(0, 2, "b"));
+    });
+
+    it("posts the entry of a process on an adopted slot from that slot, numbered with the page's", async () => {
+      const [peer0, peer2] = [0, 2].map((slot) => connectPeer(1, slot));
+      Threads.setSlotState(1, "ready");
+      Threads.setSlotState(2, "adopted");
+
+      Threads.postEntry({name: "a"});
+      runOnSlot(2, () => Threads.postEntry({name: "b"}));
+
+      const [first] = await peer0.receive(1);
+      const [second] = await peer2.receive(1);
+
+      assert.deepStrictEqual(first.body, entry(0, 1, "a"));
+      assert.deepStrictEqual(second.body, entry(0, 2, "b"));
+      assert.lengthOf(peer0.received, 1);
+    });
+
+    it("posts a worker's entry to the page and to every other started slot", async () => {
+      const [peer0, peer2, peer3] = becomeWorker();
+      Threads.setSlotState(2, "starting");
+
+      Threads.postEntry({name: "a"});
+      await peer2.receive(1);
+
+      assert.deepStrictEqual(entryNames(peer0.received), ["a"]);
+      assert.deepStrictEqual(entryNames(peer2.received), ["a"]);
+      assert.deepStrictEqual(peer3.received, []);
+    });
+
+    it("posts the entries of beforePost first, with a lower number", async () => {
+      const peer = connectPeer(1);
+      Threads.setSlotState(1, "ready");
+
+      let isPending = true;
+
+      Threads.beforePost = () => {
+        if (isPending) {
+          isPending = false;
+          Threads.postEntry({name: "first"});
+        }
+      };
+
+      Threads.postEntry({name: "a"});
+      isPending = true;
+      Threads.post(1, message("b"));
+
+      const envelopes = await peer.receive(4);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body}) => [body.name, body.number]),
+        [
+          ["first", 1],
+          ["a", 2],
+          ["first", 3],
+          ["b", undefined],
+        ],
+      );
+    });
+
+    it("gives a slot that starts the worker's entries that the page hadn't seen", async () => {
+      const [peer0, peer2, peer3] = becomeWorker();
+
+      ["a", "b", "c"].forEach((name) => Threads.postEntry({name: name}));
+
+      // The start of slot 2, whose snapshot has the first two entries.
+      Threads.handlers.entry = ({slot, state}) =>
+        Threads.setSlotState(slot, state);
+
+      await peer0.send(
+        {...entry(0, 1), slot: 2, state: "starting"},
+        {entries: [[1, 2]]},
+      );
+
+      Threads.postEntry({name: "d"});
+      assert.deepStrictEqual(entryNames(await peer2.receive(2)), ["c", "d"]);
+
+      // A later state of the slot brings nothing again.
+      await peer0.send({...entry(0, 2), slot: 2, state: "ready"});
+
+      // The page has seen everything by the start of slot 3.
+      await peer0.send(
+        {...entry(0, 3), slot: 3, state: "starting"},
+        {entries: [[1, 4]]},
+      );
+
+      Threads.postEntry({name: "e"});
+
+      assert.deepStrictEqual(entryNames(await peer3.receive(1)), ["e"]);
+
+      assert.deepStrictEqual(entryNames(await peer2.receive(3)), [
+        "c",
+        "d",
+        "e",
+      ]);
+    });
+
+    it("puts entries that wait for beforePost after the ones a slot that starts is given", async () => {
+      const [, peer2] = becomeWorker();
+      Threads.postEntry({name: "a"});
+
+      let isPending = true;
+
+      Threads.beforePost = () => {
+        if (isPending) {
+          isPending = false;
+          Threads.postEntry({name: "b"});
+        }
+      };
+
+      Threads.setSlotState(2, "starting");
+      Threads.postEntry({name: "c"});
+
+      assert.deepStrictEqual(entryNames(await peer2.receive(3)), [
+        "a",
+        "b",
+        "c",
+      ]);
+    });
+
+    it("takes a confirmation from an adopted slot, but not from another worker", async () => {
+      const [peer0, peer2, peer3] = becomeWorker();
+      Threads.setSlotState(2, "adopted");
+
+      ["a", "b"].forEach((name) => Threads.postEntry({name: name}));
+
+      await peer2.send(message("x"), {entries: [[1, 1]]});
+      await peer3.send(message("y"), {entries: [[1, 2]]});
+      Threads.setSlotState(3, "starting");
+
+      assert.deepStrictEqual(entryNames(await peer3.receive(1)), ["b"]);
+      assert.deepStrictEqual(entryNames(peer0.received), ["a", "b"]);
+      assert.deepStrictEqual(peer2.received, []);
+    });
+
+    it("takes a confirmation from an adopted slot only after the start of a slot that it came after", async () => {
+      const [peer0, peer2, peer3] = becomeWorker();
+      Threads.setSlotState(2, "adopted");
+
+      Threads.handlers.entry = ({slot, state}) =>
+        Threads.setSlotState(slot, state);
+
+      ["a", "b"].forEach((name) => Threads.postEntry({name: name}));
+
+      // The page started slot 3 when it had seen only the first entry, and posted this after both. It
+      // gets here first, since it comes over another channel.
+      await peer2.send(message("x"), {
+        entries: [
+          [0, 1],
+          [1, 2],
+        ],
+      });
+
+      await peer0.send(
+        {...entry(0, 1), slot: 3, state: "starting"},
+        {entries: [[1, 1]]},
+      );
+
+      assert.deepStrictEqual(entryNames(await peer3.receive(1)), ["b"]);
+      assert.deepStrictEqual(handledNames(), ["x"]);
+    });
+
+    it("gives a slot the kept entries before anything else that is posted to it, once", async () => {
+      const [, peer2] = becomeWorker();
+      Threads.postEntry({name: "a"});
+
+      // The worker hasn't heard that the slot was started.
+      Threads.post(2, spawn("b"));
+      Threads.postEntry({name: "c"});
+      Threads.setSlotState(2, "starting");
+      Threads.post(2, message("d"));
+
+      const envelopes = await peer2.receive(4);
+      assert.deepStrictEqual(entryNames(envelopes), ["a", "b", "c", "d"]);
+    });
+
+    it("gives nothing to a slot that the page adopts", async () => {
+      const [peer0, peer2] = becomeWorker();
+      Threads.postEntry({name: "a"});
+      Threads.setSlotState(2, "adopted");
+      Threads.postEntry({name: "b"});
+      await peer0.receive(2);
+
+      assert.deepStrictEqual(peer2.received, []);
+    });
+
+    it("is confirmed by the page after many entries, when it has nothing else to post", async () => {
+      const peer = connectPeer(1);
+      Threads.setSlotState(1, "ready");
+
+      for (let number = 1; number < 256; number++) {
+        await peer.send(entry(1, number));
+      }
+
+      assert.deepStrictEqual(peer.received, []);
+
+      await peer.send(entry(1, 256));
+      const [envelope] = await peer.receive(1);
+
+      assert.deepStrictEqual(envelope.body, {type: "confirm"});
+      assert.deepStrictEqual(envelope.knows.entries, [[1, 256]]);
+    });
+
+    it("isn't confirmed by a worker", async () => {
+      const [, peer2] = becomeWorker();
+      Threads.setSlotState(2, "ready");
+
+      for (let number = 1; number <= 256; number++) {
+        await peer2.send(entry(2, number));
+      }
+
+      await waitForEventLoop();
+      assert.deepStrictEqual(peer2.received, []);
+    });
+
+    it("needs no handler for a confirmation", async () => {
+      const originalReportError = globalThis.reportError;
+      globalThis.reportError = sinon.stub();
+
+      try {
+        const [peer0] = becomeWorker();
+        await peer0.send({type: "confirm"}, {entries: [[1, 0]]});
+
+        sinon.assert.notCalled(globalThis.reportError);
+        assert.deepStrictEqual(handled, []);
+      } finally {
+        globalThis.reportError = originalReportError;
+      }
     });
   });
 

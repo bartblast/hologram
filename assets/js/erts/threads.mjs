@@ -5,6 +5,9 @@
 import ERTS from "../erts.mjs";
 import ProcessNumber from "./process_number.mjs";
 
+// After how many entries of a worker the page confirms them, when it may have nothing else to post to it.
+const CONFIRM_INTERVAL = 256;
+
 // The channels between the threads: the page and its web workers. Each thread has a slot, 0 for the page
 // and 1 to 255 for the workers, and each pair of slots has one MessageChannel. When a worker can't start,
 // the page stands in for it, so the page can have more than one slot, each with ports of its own. Two
@@ -12,9 +15,9 @@ import ProcessNumber from "./process_number.mjs";
 //
 // What goes over a channel is an envelope, {body, clock, knows, now}:
 //
-// - body: a plain object with a type, whose handler is in Threads.handlers. Two types mean something here
-//   too: a "spawn" starts a process on the slot it's sent to, and an "entry" is a change to the state the
-//   threads share, see makeEntry().
+// - body: a plain object with a type, whose handler is in Threads.handlers. Three types mean something
+//   here too: a "spawn" starts a process on the slot it's sent to, an "entry" is a change to the state the
+//   threads share, see makeEntry(), and a "confirm" has no handler and only brings what the page knows.
 // - clock: the sender's clock, see tick().
 // - knows: how many entries and spawns the sender has seen, as {entries, spawns}. The entries are
 //   [origin, count] pairs, with the own slot of the thread that made them, and the spawns are
@@ -28,6 +31,10 @@ import ProcessNumber from "./process_number.mjs";
 // of its target. The envelopes after it on the channel wait as well, and the other channels go on. What an
 // envelope waits for was always sent before it, so channels can't wait for each other in a circle.
 export default class Threads {
+  // Called before a body is posted or an entry is made, and can post entries itself, which then come
+  // first. Null when nothing has to come first. See SharedState.
+  static beforePost = null;
+
   // The highest clock this thread has used or got. See tick().
   //
   // Made public to make tests easier
@@ -52,8 +59,15 @@ export default class Threads {
   // envelopes not handled yet, oldest first.
   static #channels = new Map();
 
+  // The slots that a worker has posted to without having heard that they were started.
+  static #earlySlots = new Set();
+
   // How many entries of each thread this one has seen, its own included, by the thread's own slot.
   static #entryCounts = new Map();
+
+  // The entries of a worker that the page hasn't confirmed yet, oldest first. The page's snapshot for a
+  // new worker may not have them.
+  static #keptEntries = [];
 
   // The slot whose envelope is being handled, or null.
   static #receivingSlot = null;
@@ -94,11 +108,13 @@ export default class Threads {
     };
   }
 
-  // Makes an entry with the given fields: a change to the state the threads share, which this thread has
-  // just made to its own copy. The entries of a thread are numbered from 1. They must be posted to a slot
-  // in that order, and before anything else is, or it would wait there for an entry behind it. The fields
-  // must be ones that a port can copy, since an entry that's never sent would hold the other threads'
-  // channels for good.
+  // Makes an entry with the given fields: a change to the state the threads share, which this thread
+  // makes to its own copy in the same task. The entries of a thread are numbered from 1. They must be
+  // posted to a slot in that order, and before anything else is, or it would wait there for an entry behind
+  // it. The fields must be ones that a port can copy, since an entry that's never sent would hold the other
+  // threads' channels for good.
+  //
+  // Made public to make tests easier
   static makeEntry(fields) {
     const number = ($.#entryCounts.get($.ownSlot) ?? 0) + 1;
     $.#setEntryCount($.ownSlot, number);
@@ -109,6 +125,223 @@ export default class Threads {
   // Sends the body from the acting slot to the peer one. Terms in it must be serialized. When it can't be
   // copied, this raises, and it's as if nothing was sent. But an entry is counted when it's made.
   static post(peerSlot, body) {
+    $.beforePost?.();
+
+    if ($.#isUnheardOf(peerSlot)) {
+      $.#earlySlots.add(peerSlot);
+      $.#postKeptEntries(peerSlot);
+    }
+
+    $.#send(peerSlot, body);
+  }
+
+  // Makes an entry with the given fields, see makeEntry(), and posts it to every other thread. A slot that
+  // is unstarted gets nothing: its worker starts with a snapshot of the page's state, and with the entries
+  // that a worker made before it heard of the start, see setSlotState().
+  static postEntry(fields) {
+    // Before the entry gets its number, since what this posts can be entries.
+    $.beforePost?.();
+
+    const entry = $.makeEntry(fields);
+
+    if ($.ownSlot !== 0) {
+      $.#keptEntries.push(entry);
+    }
+
+    [0, ...$.slotStates.keys(), ...$.#earlySlots]
+      .filter((slot) => $.#getsEntries(slot))
+      .forEach((slot) => $.#send(slot, entry));
+  }
+
+  // Closes the ports and forgets everything but the handlers and the hook.
+  static reset() {
+    for (const {port} of $.#channels.values()) {
+      port.onmessage = null;
+      port.close();
+    }
+
+    $.#channels.clear();
+    $.#earlySlots.clear();
+    $.#keptEntries = [];
+    $.#entryCounts.clear();
+    $.#spawnCounts.clear();
+    $.clock = 0;
+    $.ownSlot = 0;
+    $.slotStates = new Map();
+  }
+
+  // Takes over what snapshot() gave in the page, in a worker that has just started. So the worker waits
+  // only for the entries made after the snapshot.
+  static restore({clock, entryCounts, slotStates}) {
+    $.clock = clock;
+    $.#entryCounts = entryCounts;
+    $.slotStates = slotStates;
+  }
+
+  // Notes the state that the page has given to the slot. A worker that hears of a new slot this way posts
+  // the entries to it that the page hadn't seen when it made the snapshot for it.
+  static setSlotState(slot, state) {
+    const isNew = !$.#getsEntries(slot);
+
+    $.slotStates.set(slot, state);
+    $.#earlySlots.delete(slot);
+
+    if (isNew && $.#getsEntries(slot)) {
+      $.#postKeptEntries(slot);
+    }
+  }
+
+  // What a new worker has to know about the threads, for its restore(). The entries counted here aren't
+  // sent to the worker, so the state they changed has to be sent along, and each entry made later has to
+  // be posted to the worker.
+  static snapshot() {
+    return {
+      clock: $.clock,
+      entryCounts: new Map($.#entryCounts),
+      slotStates: new Map($.slotStates),
+    };
+  }
+
+  // Returns the next value of the clock, a whole number. It's the monotonic time in microseconds, or one
+  // more than the highest value this thread has used or got, when that is higher. So it's above every
+  // value its thread, or the sender of anything that arrived here, had used, and values of threads that
+  // haven't talked compare by time.
+  static tick() {
+    $.clock = Math.max($.clock + 1, Math.floor($.#monotonicTime() * 1_000));
+
+    return $.clock;
+  }
+
+  // Whether everything that the envelope's sender had seen before it has arrived.
+  static #canHandle({slot}, {body, knows}) {
+    return (
+      (body.type !== "entry" || $.#hasEntries(body.origin, body.number - 1)) &&
+      knows.entries.every(([origin, count]) => $.#hasEntries(origin, count)) &&
+      knows.spawns.every(
+        ([pair, count]) =>
+          ProcessNumber.homeOfPair(pair) !== slot ||
+          ($.#channels.get(pair)?.arrivedSpawns ?? 0) >= count,
+      )
+    );
+  }
+
+  // Drops the kept entries that the page says it has seen.
+  static #confirmEntries(peerSlot, seenEntries) {
+    if (peerSlot !== 0 && $.slotStates.get(peerSlot) !== "adopted") {
+      return;
+    }
+
+    for (const [origin, count] of seenEntries) {
+      if (origin === $.ownSlot) {
+        $.#keptEntries = $.#keptEntries.filter(({number}) => number > count);
+      }
+    }
+  }
+
+  // Whether this thread posts its entries to the slot. An adopted slot shares the page's state.
+  static #getsEntries(slot) {
+    return (
+      slot !== $.ownSlot &&
+      $.slotStates.get(slot) !== "adopted" &&
+      (slot === 0 || $.slotStates.has(slot) || $.#earlySlots.has(slot))
+    );
+  }
+
+  static #handle(channel, {body, clock, knows, now}) {
+    $.clock = Math.max($.clock, clock);
+
+    // The monotonic time must not go back from a message's sender to its receiver. The time is read once,
+    // since the offset could go down if it moved on between two reads.
+    ERTS.clockOffset += Math.max(now - $.#monotonicTime(), 0);
+
+    knows.spawns.forEach(([pair, count]) => $.#setSpawnCount(pair, count));
+
+    $.#confirmEntries(channel.peerSlot, knows.entries);
+
+    if (body.type === "entry") {
+      // The page can get an entry on the channel of each of its slots.
+      if ($.#hasEntries(body.origin, body.number)) {
+        return;
+      }
+
+      $.#setEntryCount(body.origin, body.number);
+    } else if (body.type === "spawn") {
+      ++channel.arrivedSpawns;
+
+      $.#setSpawnCount(
+        ProcessNumber.slotPair(channel.peerSlot, channel.slot),
+        channel.arrivedSpawns,
+      );
+    } else if (body.type === "confirm") {
+      return;
+    }
+
+    $.#receivingSlot = channel.slot;
+
+    try {
+      $.handlers[body.type](body, channel.peerSlot);
+    } catch (error) {
+      // Counts as an uncaught error, and what comes after the body is still handled.
+      reportError(error);
+    } finally {
+      $.#receivingSlot = null;
+    }
+
+    // What the envelope knows is all that this is for.
+    if (
+      $.ownSlot === 0 &&
+      body.type === "entry" &&
+      body.number % CONFIRM_INTERVAL === 0
+    ) {
+      $.post(body.origin, {type: "confirm"});
+    }
+  }
+
+  // Handles the envelopes that don't have to wait, on every channel, since each can be what an envelope on
+  // another channel waits for.
+  static #handleWaiting() {
+    let hasHandled;
+
+    do {
+      hasHandled = false;
+
+      for (const channel of $.#channels.values()) {
+        const {waiting} = channel;
+
+        while (waiting.length > 0 && $.#canHandle(channel, waiting[0])) {
+          $.#handle(channel, waiting.shift());
+          hasHandled = true;
+        }
+      }
+    } while (hasHandled);
+  }
+
+  static #hasEntries(origin, count) {
+    return ($.#entryCounts.get(origin) ?? 0) >= count;
+  }
+
+  // Whether the slot is another worker's, which this one hasn't posted to yet, and hasn't heard of.
+  static #isUnheardOf(slot) {
+    return (
+      $.ownSlot !== 0 &&
+      slot !== 0 &&
+      slot !== $.ownSlot &&
+      !$.slotStates.has(slot) &&
+      !$.#earlySlots.has(slot)
+    );
+  }
+
+  // In milliseconds, see :erlang.monotonic_time/0.
+  static #monotonicTime() {
+    return performance.now() + ERTS.clockOffset;
+  }
+
+  // Without calling beforePost, whose entries would come before the kept ones.
+  static #postKeptEntries(slot) {
+    $.#keptEntries.forEach((entry) => $.#send(slot, entry));
+  }
+
+  static #send(peerSlot, body) {
     const slot = $.actingSlot;
     const channel = $.#channels.get(ProcessNumber.slotPair(peerSlot, slot));
     const {changedEntries, changedSpawns} = channel;
@@ -151,128 +384,6 @@ export default class Threads {
       // The peer counts the spawn itself when it arrives.
       changedSpawns.delete(pair);
     }
-  }
-
-  // Closes the ports and forgets everything but the handlers.
-  static reset() {
-    for (const {port} of $.#channels.values()) {
-      port.onmessage = null;
-      port.close();
-    }
-
-    $.#channels.clear();
-    $.#entryCounts.clear();
-    $.#spawnCounts.clear();
-    $.clock = 0;
-    $.ownSlot = 0;
-    $.slotStates = new Map();
-  }
-
-  // Takes over what snapshot() gave in the page, in a worker that has just started. So the worker waits
-  // only for the entries made after the snapshot.
-  static restore({clock, entryCounts, slotStates}) {
-    $.clock = clock;
-    $.#entryCounts = entryCounts;
-    $.slotStates = slotStates;
-  }
-
-  // What a new worker has to know about the threads, for its restore(). The entries counted here aren't
-  // sent to the worker, so the state they changed has to be sent along, and each entry made later has to
-  // be posted to the worker.
-  static snapshot() {
-    return {
-      clock: $.clock,
-      entryCounts: new Map($.#entryCounts),
-      slotStates: new Map($.slotStates),
-    };
-  }
-
-  // Returns the next value of the clock, a whole number. It's the monotonic time in microseconds, or one
-  // more than the highest value this thread has used or got, when that is higher. So it's above every
-  // value its thread, or the sender of anything that arrived here, had used, and values of threads that
-  // haven't talked compare by time.
-  static tick() {
-    $.clock = Math.max($.clock + 1, Math.floor($.#monotonicTime() * 1_000));
-
-    return $.clock;
-  }
-
-  // Whether everything that the envelope's sender had seen before it has arrived.
-  static #canHandle({slot}, {body, knows}) {
-    return (
-      (body.type !== "entry" || $.#hasEntries(body.origin, body.number - 1)) &&
-      knows.entries.every(([origin, count]) => $.#hasEntries(origin, count)) &&
-      knows.spawns.every(
-        ([pair, count]) =>
-          ProcessNumber.homeOfPair(pair) !== slot ||
-          ($.#channels.get(pair)?.arrivedSpawns ?? 0) >= count,
-      )
-    );
-  }
-
-  static #handle(channel, {body, clock, knows, now}) {
-    $.clock = Math.max($.clock, clock);
-
-    // The monotonic time must not go back from a message's sender to its receiver. The time is read once,
-    // since the offset could go down if it moved on between two reads.
-    ERTS.clockOffset += Math.max(now - $.#monotonicTime(), 0);
-
-    knows.spawns.forEach(([pair, count]) => $.#setSpawnCount(pair, count));
-
-    if (body.type === "entry") {
-      // The page can get an entry on the channel of each of its slots.
-      if ($.#hasEntries(body.origin, body.number)) {
-        return;
-      }
-
-      $.#setEntryCount(body.origin, body.number);
-    } else if (body.type === "spawn") {
-      ++channel.arrivedSpawns;
-
-      $.#setSpawnCount(
-        ProcessNumber.slotPair(channel.peerSlot, channel.slot),
-        channel.arrivedSpawns,
-      );
-    }
-
-    $.#receivingSlot = channel.slot;
-
-    try {
-      $.handlers[body.type](body, channel.peerSlot);
-    } catch (error) {
-      // Counts as an uncaught error, and what comes after the body is still handled.
-      reportError(error);
-    } finally {
-      $.#receivingSlot = null;
-    }
-  }
-
-  // Handles the envelopes that don't have to wait, on every channel, since each can be what an envelope on
-  // another channel waits for.
-  static #handleWaiting() {
-    let hasHandled;
-
-    do {
-      hasHandled = false;
-
-      for (const channel of $.#channels.values()) {
-        const {waiting} = channel;
-
-        while (waiting.length > 0 && $.#canHandle(channel, waiting[0])) {
-          $.#handle(channel, waiting.shift());
-          hasHandled = true;
-        }
-      }
-    } while (hasHandled);
-  }
-
-  static #hasEntries(origin, count) {
-    return ($.#entryCounts.get(origin) ?? 0) >= count;
-  }
-
-  // In milliseconds, see :erlang.monotonic_time/0.
-  static #monotonicTime() {
-    return performance.now() + ERTS.clockOffset;
   }
 
   static #setEntryCount(origin, count) {

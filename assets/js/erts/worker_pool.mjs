@@ -9,6 +9,7 @@ import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramRuntimeError from "../errors/runtime_error.mjs";
 import NodeTable from "./node_table.mjs";
 import Serializer from "../serializer.mjs";
+import SharedState from "./shared_state.mjs";
 import Threads from "./threads.mjs";
 import TrustedTypes from "../trusted_types.mjs";
 import Type from "../type.mjs";
@@ -92,7 +93,7 @@ export default class WorkerPool {
     }
 
     $.scripts.push(script);
-    $.#share({kind: "load", script: script});
+    Threads.postEntry({kind: "load", script: script});
   }
 
   // Calls the function in the worker with the given slot. The function's name is an atom, and args an
@@ -140,7 +141,13 @@ export default class WorkerPool {
 
     $.failures = $.failures.filter((failure) => !$.#hasReleased(failure));
 
-    $.#share({kind: "release", digests: released});
+    Threads.postEntry({kind: "release", digests: released});
+  }
+
+  // Makes the page share its changes to the state from now on, and what it has collected with each worker
+  // that starts.
+  static shareState() {
+    SharedState.install();
   }
 
   // Starts the slot, unless it's started already. The slot can be sent anything from then on, also when
@@ -187,12 +194,13 @@ export default class WorkerPool {
       localTermHashSeed: ERTS.localTermHashSeed,
       maxSize: $.maxSize,
       scripts: $.scripts,
+      sharedState: SharedState.snapshot(),
       slot: slot,
       threads: Threads.snapshot(),
       timeOffset: ERTS.keptTimeOffset,
     });
 
-    // Right after the snapshot, so that every entry is either in it or posted to the new slot.
+    // Right after the snapshots, so that every entry is either in it or posted to the new slot.
     $.#setSlotState(slot, "starting");
   }
 
@@ -212,7 +220,10 @@ export default class WorkerPool {
 
   // Gives the workers the asset paths that a live reload of the CSS replaced.
   static updateAssetPaths() {
-    $.#share({kind: "assets", assetManifest: AssetPathRegistry.manifest});
+    Threads.postEntry({
+      kind: "assets",
+      assetManifest: AssetPathRegistry.manifest,
+    });
   }
 
   // Makes the page stand in for the slot, whose channels are made and whose worker, if there is one,
@@ -339,6 +350,9 @@ export default class WorkerPool {
         reason: "the page stands in for it, as it couldn't start",
       });
 
+    // The workers make only entries of the shared state.
+    Threads.handlers.entry = SharedState.applyEntry;
+
     Threads.handlers.start = (body) => $.startSlot(body.slot);
 
     for (let peerSlot = 0; peerSlot <= $.maxSize; peerSlot++) {
@@ -357,9 +371,14 @@ export default class WorkerPool {
     }
   }
 
+  // Reads a term of a worker, which tells the other threads of the term's atoms itself.
+  static #read(serialized) {
+    return Type.ignoringNewAtoms(() => Deserializer.deserialize(serialized));
+  }
+
   static #setSlotState(slot, state) {
-    Threads.slotStates.set(slot, state);
-    $.#share({kind: "slot", slot: slot, state: state});
+    Threads.setSlotState(slot, state);
+    Threads.postEntry({kind: "slot", slot: slot, state: state});
   }
 
   // Settles the promise of the call that the message answers.
@@ -381,29 +400,19 @@ export default class WorkerPool {
           break;
 
         case "raised": {
-          const [kind, value] = Type.tupleToArray(
-            Deserializer.deserialize(message.error),
-          );
+          const [kind, value] = Type.tupleToArray($.#read(message.error));
 
           reject(new HologramBoxedError(value, kind));
           break;
         }
 
         case "result":
-          resolve(Deserializer.deserialize(message.result));
+          resolve($.#read(message.result));
           break;
       }
     } catch (error) {
       reject(error);
     }
-  }
-
-  // Makes an entry with the given fields and posts it to every worker. The page's own slots, the adopted
-  // ones included, share the state that the page has just changed.
-  static #share(fields) {
-    const entry = Threads.makeEntry(fields);
-
-    $.workers.forEach((_worker, slot) => Threads.post(slot, entry));
   }
 
   // Returns the slot's ports as [peerSlot, port] pairs, and holds them no more.

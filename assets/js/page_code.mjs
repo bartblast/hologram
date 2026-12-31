@@ -115,13 +115,13 @@ export default class PageCode {
 
     delete globalThis.Hologram.pendingDataModel;
 
-    define(scriptDeps());
+    Type.ignoringNewAtoms(() => define(scriptDeps()));
   }
 
   // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and nothing
   // else: a worker, which has no page to mount, calls it directly.
   static definePendingScripts() {
-    ScriptRegistry.defineLoaded(scriptDeps());
+    Type.ignoringNewAtoms(() => ScriptRegistry.defineLoaded(scriptDeps()));
   }
 
   // A page bundle or a chunk failed, one the document carried from the start or one requested

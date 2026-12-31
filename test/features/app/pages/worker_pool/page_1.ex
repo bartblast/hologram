@@ -35,11 +35,15 @@ defmodule HologramFeatureTests.WorkerPool.Page1 do
   # reaches, and the tests call these ones in a worker.
   def action(:call_functions, _params, component) do
     result = [
+      atom_exists?(1),
       empty_stacktrace?(),
+      env(),
       local_binary(),
+      make_atom(1),
       monotonic_time(),
       multiply(6, 7),
       own_pid(),
+      put_env(1),
       time_offset(),
       wrong_byte_size()
     ]
@@ -56,19 +60,37 @@ defmodule HologramFeatureTests.WorkerPool.Page1 do
     end
   end
 
+  def atom_exists?(number) do
+    is_atom(String.to_existing_atom("worker_pool_atom_#{number}"))
+  rescue
+    ArgumentError -> false
+  end
+
   def empty_stacktrace? do
     raise "my error"
   rescue
     _error -> __STACKTRACE__ == []
   end
 
+  def env do
+    {Application.get_env(:hologram_feature_tests, :worker_pool), System.get_env("WORKER_POOL")}
+  end
+
   def local_binary, do: :erlang.term_to_binary({:my_term, 123}, [:local])
+
+  # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+  def make_atom(number), do: String.to_atom("worker_pool_atom_#{number}")
 
   def monotonic_time, do: :erlang.monotonic_time()
 
   def multiply(a, b), do: a * b
 
   def own_pid, do: self()
+
+  def put_env(number) do
+    Application.put_env(:hologram_feature_tests, :worker_pool, number)
+    System.put_env("WORKER_POOL", Integer.to_string(number))
+  end
 
   def time_offset, do: :erlang.time_offset()
 

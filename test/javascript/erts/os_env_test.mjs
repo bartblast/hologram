@@ -149,6 +149,30 @@ describe("OsEnv", () => {
     ]);
   });
 
+  it("only put() and delete() call the change hook, before the change", () => {
+    const changes = [];
+
+    OsEnv.changeHook = (name, value) =>
+      changes.push([name, value, OsEnv.get(name)]);
+
+    try {
+      OsEnv.put("NAME", "a");
+      OsEnv.putLocal("NAME", "b");
+      OsEnv.delete("NAME");
+      OsEnv.putLocal("NAME", "c");
+      OsEnv.deleteLocal("NAME");
+    } finally {
+      OsEnv.changeHook = null;
+    }
+
+    assert.isUndefined(OsEnv.get("NAME"));
+
+    assert.deepStrictEqual(changes, [
+      ["NAME", "a", undefined],
+      ["NAME", null, "b"],
+    ]);
+  });
+
   describe("get()", () => {
     it("returns the value put", () => {
       OsEnv.put("NAME", "value");

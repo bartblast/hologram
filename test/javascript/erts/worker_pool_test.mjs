@@ -15,10 +15,12 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
 import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
+import SharedState from "../../../assets/js/erts/shared_state.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import TrustedTypes from "../../../assets/js/trusted_types.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -294,6 +296,8 @@ describe("WorkerPool", () => {
 
   afterEach(() => {
     sinon.restore();
+    SharedState.reset();
+    OsEnv.clear();
 
     WorkerPool.heldPorts.forEach((ports) =>
       ports.forEach((port) => port.close()),
@@ -607,6 +611,83 @@ describe("WorkerPool", () => {
     });
   });
 
+  describe("shareState()", () => {
+    beforeEach(() => WorkerPool.shareState());
+
+    const entries = (bodies) =>
+      bodies.map(({kind, key, names, number}) => [number, kind, key ?? names]);
+
+    // The page has an atom that isn't posted yet when the worker starts, which mustn't be posted only to
+    // the workers before it.
+    it("gives a new worker each change either in its snapshot or as an entry", async () => {
+      const [worker1] = startReadyWorkers(1);
+
+      OsEnv.put("NAME_1", "a");
+      Type.atom("worker_pool_test_new_atom");
+      const [, worker2] = startWorkers(1);
+      OsEnv.put("NAME_2", "b");
+      worker2.getReady();
+
+      const {sharedState, threads} = worker2.posted[0];
+      const {entryCounts} = threads;
+
+      assert.deepStrictEqual(sharedState.atoms, ["worker_pool_test_new_atom"]);
+      assert.deepStrictEqual(
+        sharedState.changes.map(([kind, {key, value}]) => [kind, key, value]),
+        [["env", "NAME_1", "a"]],
+      );
+
+      // The two states of slot 1 and the first change.
+      assert.deepStrictEqual(entryCounts, new Map([[0, 3]]));
+
+      const expected = [
+        [4, "atoms", ["worker_pool_test_new_atom"]],
+        [5, "slot", undefined],
+        [6, "env", "NAME_2"],
+        [7, "slot", undefined],
+      ];
+
+      assert.deepStrictEqual(entries(await receive(worker2, 4)), expected);
+      assert.deepStrictEqual(
+        entries(await receive(worker1, 7)).slice(3),
+        expected,
+      );
+    });
+
+    it("tells the workers of no atoms in a call's answer, which come from the worker", async () => {
+      const [worker] = startReadyWorkers(1);
+      const promise = call();
+      const hook = sinon.spy(Type, "newAtomHook");
+
+      worker.send({
+        ...result(0, a),
+        result: Serializer.serialize(a, "client").replace(
+          /a(?=[^a]*$)/,
+          "worker_pool_test_answer",
+        ),
+      });
+
+      assert.equal((await promise).value, "worker_pool_test_answer");
+      sinon.assert.notCalled(hook);
+    });
+  });
+
+  it("the page applies the entries of a worker", async () => {
+    const [worker] = startReadyWorkers(1);
+
+    worker.post(0, {
+      type: "entry",
+      kind: "env",
+      key: "NAME",
+      value: "a",
+      clock: 1,
+      origin: 1,
+      number: 1,
+    });
+
+    await waitUntil(() => OsEnv.get("NAME") === "a");
+  });
+
   describe("startWorker()", () => {
     it("runs the page's runtime script and starts it with the page's values", () => {
       WorkerPool.addScript(scriptA);
@@ -632,6 +713,7 @@ describe("WorkerPool", () => {
           localTermHashSeed: ERTS.localTermHashSeed,
           maxSize: 3,
           scripts: [scriptA, scriptB],
+          sharedState: {atoms: [], changes: []},
           slot: 1,
           threads: {
             clock: 0,

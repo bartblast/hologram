@@ -12,6 +12,7 @@ import NodeTable from "./node_table.mjs";
 import PageCode from "../page_code.mjs";
 import PortedFunctions from "../ported_functions.mjs";
 import Serializer from "../serializer.mjs";
+import SharedState from "./shared_state.mjs";
 import Threads from "./threads.mjs";
 import TrustedTypes from "../trusted_types.mjs";
 import Type from "../type.mjs";
@@ -31,6 +32,7 @@ import Utils from "../utils.mjs";
 //       * load - a script the page has loaded since the start
 //       * release - the digests of scripts that a live reload rebuilt or deleted
 //       * slot - the new state of a slot
+//       * atoms, env and appEnv - see SharedState
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
 // as text and the digests of the scripts it was loading, none when the error came before them. It
@@ -67,6 +69,10 @@ export default class WorkerRuntime {
         message.ports.forEach(([peerSlot, port]) =>
           Threads.connect(Threads.ownSlot, peerSlot, port),
         );
+
+        // Before this, only the page's code was defined, whose atoms the other threads have, and there
+        // was no port to tell them anything over.
+        SharedState.install();
         break;
 
       case "start":
@@ -88,7 +94,7 @@ export default class WorkerRuntime {
   static async #answer(serializedCall) {
     try {
       const [module, fun, args] = Type.tupleToArray(
-        Deserializer.deserialize(serializedCall),
+        Type.ignoringNewAtoms(() => Deserializer.deserialize(serializedCall)),
       );
 
       const scheduler = Interpreter.scheduler();
@@ -122,7 +128,11 @@ export default class WorkerRuntime {
         break;
 
       case "slot":
-        Threads.slotStates.set(entry.slot, entry.state);
+        Threads.setSlotState(entry.slot, entry.state);
+        break;
+
+      default:
+        SharedState.applyEntry(entry);
         break;
     }
   }
@@ -247,6 +257,7 @@ export default class WorkerRuntime {
     clockOrigin,
     localTermHashSeed,
     maxSize,
+    sharedState,
     slot,
     threads,
     timeOffset,
@@ -279,6 +290,7 @@ export default class WorkerRuntime {
     $.dataLayer?.defineManuallyPortedFunctions();
 
     AssetPathRegistry.populate(assetManifest);
+    SharedState.restore(sharedState);
   }
 
   static #start(message) {

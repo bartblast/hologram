@@ -200,6 +200,66 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     assert result["untilAfter"] >= -10
   end
 
+  # Each step waits until the change has arrived, as a change is only on its way when the call that made it
+  # returns.
+  feature "the page and its workers share the env and the atoms", %{session: session} do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      return (async () => {
+        const {callInWorker, callOnPage, inspect, pool} = globalThis.__test__;
+
+        const onPage = (fun, ...args) => callOnPage("#{inspect(Page1)}", fun, ...args);
+        const inWorker = (id) => (fun, ...args) => callInWorker(id, "#{inspect(Page1)}", fun, ...args);
+
+        const waitFor = async (call, expected, fun, ...args) => {
+          const deadline = performance.now() + 5_000;
+          let text;
+
+          do {
+            text = inspect(await call(fun, ...args));
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          } while (text !== expected && performance.now() < deadline);
+
+          return text;
+        };
+
+        await onPage("put_env", 1);
+        await onPage("make_atom", 1);
+
+        const worker1 = inWorker(pool.startWorker());
+        const inSnapshot = [inspect(await worker1("env")), inspect(await worker1("atom_exists?", 1))];
+
+        const worker2 = inWorker(pool.startWorker());
+        const hadAtom = inspect(await onPage("atom_exists?", 2));
+        await worker1("put_env", 2);
+        await worker1("make_atom", 2);
+
+        const fromWorker = [
+          await waitFor(onPage, '{2, "2"}', "env"),
+          await waitFor(onPage, "true", "atom_exists?", 2),
+          await waitFor(worker2, '{2, "2"}', "env"),
+          await waitFor(worker2, "true", "atom_exists?", 2),
+        ];
+
+        await onPage("put_env", 3);
+        const fromPage = await Promise.all(
+          [worker1, worker2].map((worker) => waitFor(worker, '{3, "3"}', "env")),
+        );
+
+        return {fromPage, fromWorker, hadAtom, inSnapshot};
+      })();
+      """)
+
+    assert result == %{
+             "fromPage" => [~s({3, "3"}), ~s({3, "3"})],
+             "fromWorker" => [~s({2, "2"}), "true", ~s({2, "2"}), "true"],
+             "hadAtom" => "false",
+             "inSnapshot" => [~s({1, "1"}), "true"]
+           }
+  end
+
   # The error bundle builds the message, and the worker imports it at the first error.
   feature "an error raised in a worker reaches the page with its full message", %{
     session: session

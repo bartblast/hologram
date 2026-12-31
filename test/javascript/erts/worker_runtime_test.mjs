@@ -18,10 +18,12 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
+import SharedState from "../../../assets/js/erts/shared_state.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import TrustedTypes from "../../../assets/js/trusted_types.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -104,6 +106,7 @@ describe("WorkerRuntime", () => {
     localTermHashSeed: 456,
     maxSize: 6,
     scripts: [],
+    sharedState: {atoms: [], changes: []},
     slot: 2,
     threads: {
       clock: 7,
@@ -182,6 +185,8 @@ describe("WorkerRuntime", () => {
 
   afterEach(() => {
     sinon.restore();
+    SharedState.reset();
+    OsEnv.clear();
     Scheduler.reset();
     Threads.reset();
     restoreSaved();
@@ -269,6 +274,29 @@ describe("WorkerRuntime", () => {
 
       // The data model and the script each at their import and definition, and the ported functions.
       assert.deepStrictEqual(seen, Array(5).fill(expected));
+    });
+
+    it("takes over the shared state before the scripts are defined", () => {
+      const change = {key: "NAME", value: "a", clock: 1, slot: 0};
+      let seen;
+
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          seen = [
+            OsEnv.get("NAME"),
+            Type.existingAtom("worker_runtime_test_snapshot_atom") !== null,
+          ];
+        });
+
+      start({
+        scripts: [scriptA],
+        sharedState: {
+          atoms: ["worker_runtime_test_snapshot_atom"],
+          changes: [["env", change]],
+        },
+      });
+
+      assert.deepStrictEqual(seen, ["a", true]);
     });
 
     it("defines the data model, then the functions, then the scripts, and is ready last", () => {
@@ -952,6 +980,38 @@ describe("WorkerRuntime", () => {
 
       assert.deepStrictEqual((await received).body, {type: "start", slot: 1});
     });
+
+    it("starts to share the worker's own changes, but not its code's atoms", async () => {
+      scriptBodies[scriptA.path] = () =>
+        announce(() => Type.atom("worker_runtime_test_script_atom"));
+
+      const {port1, port2} = new MessageChannel();
+      const received = [];
+      port2.onmessage = ({data}) => received.push(data.body);
+
+      start({
+        scripts: [scriptA],
+        threads: {
+          clock: 0,
+          entryCounts: new Map(),
+          slotStates: new Map(),
+        },
+      });
+
+      send({type: "connect", ports: [[0, port1]]});
+      OsEnv.put("NAME", "a");
+
+      while (received.length === 0) {
+        await waitForEventLoop();
+      }
+
+      assert.deepStrictEqual(
+        received.map(({kind, key, origin}) => [kind, key, origin]),
+        [["env", "NAME", 2]],
+      );
+
+      port2.close();
+    });
   });
 
   it("release", () => {
@@ -974,6 +1034,12 @@ describe("WorkerRuntime", () => {
       AssetPathRegistry.lookup(Type.bitstring("my-static-path")),
       Type.bitstring("/my-new-path"),
     );
+  });
+
+  it("env, as one of the kinds of the shared state", () => {
+    applyEntry({kind: "env", key: "NAME", value: "a", clock: 1, origin: 0});
+
+    assert.equal(OsEnv.get("NAME"), "a");
   });
 
   it("slot", () => {
