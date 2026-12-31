@@ -18,6 +18,16 @@ defmodule HologramFeatureTests.StacktraceFixture do
       |> Enum.map(fn {module, name, arity, _location} -> {module, name, arity} end)
   end
 
+  # Raises inside a function of a module that's preloaded into the VM and returns the raising frame,
+  # with the arity in place of the arguments, since those hold a pid.
+  def preloaded_module_frame do
+    {:not_raised, :erlang.garbage_collect(self(), wrap_term([:abc]))}
+  rescue
+    _error ->
+      [{module, name, [_pid, _options] = args, location} | _rest] = __STACKTRACE__
+      {module, name, length(args), location}
+  end
+
   def raise_error(x) do
     {x, raise("raised in a remote function")}
   end
