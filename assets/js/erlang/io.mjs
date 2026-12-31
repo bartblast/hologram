@@ -1,5 +1,6 @@
 "use strict";
 
+import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -215,6 +216,107 @@ const Erlang_Io = {
   // End _apply_ansi_codes/2
   // Deps: []
 
+  // The text IO.ANSI.format_fragment/2 gives with escape codes turned on, as a binary: the escape
+  // sequence of each atom in the ANSI data, and the rest as it is.
+  //
+  // The colors of inspect use it instead of the compiled function, which is async in an app where a
+  // String.Chars, Enumerable or Collectable implementation awaits a task, and inspect can't wait.
+  // It ships only in bundles with code that can pass syntax_colors (see Hologram.Compiler.FixedOptions).
+  // Start _format_ansi_fragment/1
+  "_format_ansi_fragment/1": (ansidata) => {
+    const colors = [
+      "black",
+      "red",
+      "green",
+      "yellow",
+      "blue",
+      "magenta",
+      "cyan",
+      "white",
+    ];
+
+    const sequences = new Map([
+      ["blink_off", "25m"],
+      ["blink_rapid", "6m"],
+      ["blink_slow", "5m"],
+      ["bright", "1m"],
+      ["clear", "2J"],
+      ["clear_line", "2K"],
+      ["conceal", "8m"],
+      ["crossed_out", "9m"],
+      ["default_background", "49m"],
+      ["default_color", "39m"],
+      ["encircled", "52m"],
+      ["faint", "2m"],
+      ["font_1", "11m"],
+      ["font_2", "12m"],
+      ["font_3", "13m"],
+      ["font_4", "14m"],
+      ["font_5", "15m"],
+      ["font_6", "16m"],
+      ["font_7", "17m"],
+      ["font_8", "18m"],
+      ["font_9", "19m"],
+      ["framed", "51m"],
+      ["home", "H"],
+      ["inverse", "7m"],
+      ["inverse_off", "27m"],
+      ["italic", "3m"],
+      ["no_underline", "24m"],
+      ["normal", "22m"],
+      ["not_crossed_out", "29m"],
+      ["not_framed_encircled", "54m"],
+      ["not_italic", "23m"],
+      ["not_overlined", "55m"],
+      ["overlined", "53m"],
+      ["primary_font", "10m"],
+      ["reset", "0m"],
+      ["reveal", "28m"],
+      ["reverse", "7m"],
+      ["reverse_off", "27m"],
+      ["underline", "4m"],
+    ]);
+
+    colors.forEach((color, index) => {
+      sequences.set(color, `${30 + index}m`);
+      sequences.set(`${color}_background`, `${40 + index}m`);
+      sequences.set(`light_${color}`, `${90 + index}m`);
+      sequences.set(`light_${color}_background`, `${100 + index}m`);
+    });
+
+    const pending = [ansidata];
+
+    // Nested the way IO.ANSI nests it, since the error for a term that isn't chardata has it.
+    let result = Type.list();
+
+    while (pending.length > 0) {
+      const term = pending.pop();
+
+      if (Type.isList(term)) {
+        // The tail of an improper list counts as a term.
+        if (Type.listLength(term) > 0) {
+          pending.push(Type.listTail(term), Type.listHead(term));
+        }
+      } else if (Type.isAtom(term)) {
+        const sequence = sequences.get(Type.atomToString(term));
+
+        if (sequence === undefined) {
+          Interpreter.raiseArgumentError(
+            `invalid ANSI sequence specification: ${Interpreter.inspect(term)}`,
+          );
+        }
+
+        result = Type.cons(result, Type.bitstring(`\x1b[${sequence}`));
+      } else {
+        result = Type.list([result, term]);
+      }
+    }
+
+    return Erlang["iolist_to_binary/1"](result);
+  },
+  // End _format_ansi_fragment/1
+  // Deps: [:erlang.iolist_to_binary/1]
+
   // Reads the escape sequence that starts at the given index of the text (a JS string). Gives the
   // index after it, and its codes when it sets the style, else null. An unfinished sequence ends
   // before the first character that can't be in it.
@@ -285,7 +387,8 @@ const Erlang_Io = {
   // don't set the style are dropped.
   //
   // Only StandardDevices calls it, and only when it's in a bundle. The call graph has an edge to it
-  // from each function of IO.ANSI that returns escape codes, so it ships only in apps that use them.
+  // from each function of IO.ANSI that returns escape codes and from _format_ansi_fragment/1, so it
+  // ships only in apps that use them.
   // Start _style_ansi_text/2
   "_style_ansi_text/2": (text, initialStyle) => {
     const parts = [];

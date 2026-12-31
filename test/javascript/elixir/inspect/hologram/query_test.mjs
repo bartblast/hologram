@@ -44,6 +44,23 @@ describe("Elixir_Inspect_Hologram_Query", () => {
       );
     });
 
+    it("colors only the values", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([
+          [Type.atom("map"), Type.atom("red")],
+          [Type.atom("atom"), Type.atom("green")],
+          [Type.atom("number"), Type.atom("blue")],
+        ]),
+      });
+
+      const result = inspect(query, opts);
+
+      assert.equal(
+        InspectAlgebra.format(result, 80),
+        "%Hologram.Query{entity: \x1b[32mMyApp.Task\x1b[0m, take: \x1b[34m255\x1b[0m}",
+      );
+    });
+
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
       const args = [query, Type.list()];
 

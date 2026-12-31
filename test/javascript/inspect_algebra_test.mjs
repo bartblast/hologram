@@ -104,6 +104,122 @@ describe("InspectAlgebra", () => {
     );
   });
 
+  describe("colorDoc()", () => {
+    const doc = text("a");
+    const key = atom("atom");
+    const port = "_format_ansi_fragment/1";
+
+    const colorDoc = (syntaxColors, colorKey = key) =>
+      InspectAlgebra.colorDoc(doc, colorKey, Type.keywordList(syntaxColors));
+
+    // What Elixir's color_doc/3 gives.
+    const colored = (codes, codesAfter) =>
+      Type.improperList([color(doc, codes), color(empty(), codesAfter)]);
+
+    it("returns the document as it is without a color for the key", () => {
+      assert.strictEqual(colorDoc([]), doc);
+      assert.strictEqual(colorDoc([[atom("number"), atom("red")]]), doc);
+    });
+
+    it("returns the document as it is for a nil or false color", () => {
+      assert.strictEqual(colorDoc([[key, Type.nil()]]), doc);
+      assert.strictEqual(colorDoc([[key, Type.boolean(false)]]), doc);
+    });
+
+    it("puts the document between the color and a reset", () => {
+      assert.deepStrictEqual(
+        colorDoc([[key, atom("red")]]),
+        colored("\x1b[31m", "\x1b[0m"),
+      );
+    });
+
+    it("takes a list of names and codes as a color", () => {
+      const ansidata = Type.list([atom("bright"), text("\x1b[38;5;208m")]);
+
+      assert.deepStrictEqual(
+        colorDoc([[key, ansidata]]),
+        colored("\x1b[1m\x1b[38;5;208m", "\x1b[0m"),
+      );
+    });
+
+    it("uses the given reset", () => {
+      const syntaxColors = [
+        [key, atom("red")],
+        [atom("reset"), atom("yellow")],
+      ];
+
+      assert.deepStrictEqual(
+        colorDoc(syntaxColors),
+        colored("\x1b[31m", "\x1b[33m"),
+      );
+    });
+
+    it("doesn't read a nil reset as a missing one", () => {
+      const syntaxColors = [
+        [key, atom("red")],
+        [atom("reset"), Type.nil()],
+      ];
+
+      assertBoxedError(
+        () => colorDoc(syntaxColors),
+        "ArgumentError",
+        "invalid ANSI sequence specification: nil",
+      );
+    });
+
+    it("raises for a key that isn't an atom", () => {
+      const integerKey = Type.integer(1);
+
+      assertBoxedError(
+        () => colorDoc([], integerKey),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Keyword.get/3", [
+          Type.list(),
+          integerKey,
+          Type.nil(),
+        ]),
+      );
+    });
+
+    describe("without the code that makes the colors", () => {
+      const message =
+        "inspect got the :syntax_colors option, but the code that makes the colors isn't in the browser, because the compiler found no client code that passes the option. Name the option in the code that runs in the browser, like in inspect(term, syntax_colors: colors).";
+
+      const ioModule = globalThis.Erlang_Io;
+
+      afterEach(() => {
+        globalThis.Erlang_Io = ioModule;
+      });
+
+      it("raises UndefinedFunctionError when :io lacks the function", () => {
+        const {[port]: _port, ...otherFunctions} = ioModule;
+        globalThis.Erlang_Io = otherFunctions;
+
+        assertBoxedError(
+          () => colorDoc([[key, atom("red")]]),
+          "UndefinedFunctionError",
+          message,
+        );
+      });
+
+      it("raises UndefinedFunctionError when there is no :io", () => {
+        globalThis.Erlang_Io = undefined;
+
+        assertBoxedError(
+          () => colorDoc([[key, atom("red")]]),
+          "UndefinedFunctionError",
+          message,
+        );
+      });
+
+      it("returns the document as it is without a color", () => {
+        globalThis.Erlang_Io = undefined;
+
+        assert.strictEqual(colorDoc([]), doc);
+      });
+    });
+  });
+
   it("concat()", () => {
     assert.deepStrictEqual(
       concat(text("a"), text("b")),

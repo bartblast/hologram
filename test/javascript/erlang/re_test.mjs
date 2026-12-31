@@ -5518,6 +5518,10 @@ describe("Erlang_Re", () => {
         ["e", "(?=a)\\s+", [limit(0)]],
         ["1", "(?=ab)\\d{2}", [limit(0)]],
         ["e", "\\b(?=a)\\s+", [limit(0)]],
+        ["az", "(?=b)()a(?!(?-i))\\1?z", [limit(0)]],
+        ["az", "(?x)(?=b)()a(?!(?x))\\1?z", [limit(0)]],
+        ["bz", "(?=b)()a(?!(?i))\\1?z", [limit(0)]],
+        ["bz", "(?=b)()a(?!(?x))\\1?z", [limit(0)]],
       ]) {
         assert.deepEqual(
           run(Type.bitstring(subject), Type.bitstring(pattern), [
@@ -5625,6 +5629,12 @@ describe("Erlang_Re", () => {
         ["A", "(?=(?i:x|a){0}b)\\d"],
         ["b", "(?=(?(?=x)c|b){0}a)\\d"],
         ["az", "(?=b)()a(?!(?i))\\1?z"],
+        // These settings change nothing, so PCRE2 makes the lookahead a (*FAIL)
+        ["bz", "(?=b)()a(?!(?-i))\\1?z"],
+        ["bz", "(?x)(?=b)()a(?!(?x))\\1?z"],
+        ["bz", "(?=b)()a(?!(?x))\\1?z", Type.atom("extended")],
+        ["az", "(?=b)()a(?!(?x))\\1?z"],
+        ["az", "(?=b)()a(?!(?J))\\1?z"],
         ["1z!", "(?=(?<!x|y){0}a)\\d(*MARK:x)(?!(?:\\w+\\s?)+$)z"],
       ]) {
         assert.deepEqual(

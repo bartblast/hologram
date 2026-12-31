@@ -9,6 +9,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Atom from "../../../../assets/js/elixir/inspect/atom.mjs";
+import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -25,6 +26,24 @@ describe("Elixir_Inspect_Atom", () => {
         inspect(Type.atom("a b"), inspectOptsFixture()),
         Type.bitstring(':"a b"'),
       );
+    });
+
+    it("colors the text", () => {
+      for (const [term, key, text] of [
+        [Type.atom("a b"), "atom", ':"a b"'],
+        [Type.boolean(true), "boolean", "true"],
+        [Type.boolean(false), "boolean", "false"],
+        [Type.nil(), "nil", "nil"],
+      ]) {
+        const opts = inspectOptsFixture({
+          syntax_colors: Type.keywordList([[Type.atom(key), Type.atom("red")]]),
+        });
+
+        assert.equal(
+          InspectAlgebra.format(inspect(term, opts), 80),
+          `\x1b[31m${text}\x1b[0m`,
+        );
+      }
     });
 
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {

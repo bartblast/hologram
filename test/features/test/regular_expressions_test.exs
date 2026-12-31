@@ -17,6 +17,10 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
         ["ab"],
         ["a"],
         ["a"],
+        ["a"],
+        ["a"],
+        nil,
+        nil,
         {:error, {~c"(*VERB) not recognized or malformed", 23}}
       ])
     )

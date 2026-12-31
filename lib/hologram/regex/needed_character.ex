@@ -17,8 +17,18 @@ defmodule Hologram.Regex.NeededCharacter do
   of the text it doesn't look for the character when the text has 5,000 bytes or more. A risky pattern
   gets a start option for each of the two.
 
-  A pattern that isn't risky gets none of this, so when it's run with a match limit, the client can
-  find no match where the server gives a limit error, or the other way round.
+  A pattern with a verb is handled like a risky one, since a `(*COMMIT)` at a start that PCRE2 passes
+  over would end the search. It's marked as one that can match only at the start of the text also
+  without a needed character: after a verb gives up a start, a later one could match. When every branch
+  starts with `^` or `.*`, and PCRE2 knows no first byte, it tries only the first start and the ones
+  after a newline, so `.*?(*THEN)b` doesn't match in `"ab"`. Such a pattern gets the
+  `skipsStartInsideLine` option. When PCRE2 knows no first byte and the pattern has a positive
+  lookahead, the `requiredByte` option has the byte that it compares with the one that the lookahead
+  asks for, see `Hologram.Regex.LaterCharacter.known_code_units/3`. It uses that one only when the two
+  differ.
+
+  Any other pattern gets none of this, so when it's run with a match limit, the client can find no
+  match where the server gives a limit error, or the other way round.
 
   WARNING: must give the same tree as the client's `putNeededCharacter()` in
   `regex_needed_character.mjs`.
@@ -34,14 +44,15 @@ defmodule Hologram.Regex.NeededCharacter do
 
   Only a character after a repeat that can vary in length counts, like `a+`, `a?` or `a{1,9}`, since
   without one a search that finds nothing usually ends soon anyway. A call counts as such a repeat. A
-  risky pattern doesn't need the repeat, unless it's anchored, where PCRE2 wants one too.
+  risky pattern or one with a verb doesn't need the repeat, unless it's anchored, where PCRE2 wants
+  one too.
 
   The option's name tells whether the case variants count too. The client's engine adds them, since
   they depend on the browser's Unicode version. No verb has these names.
 
-  Reads the `:caseless` and `:no_start_optimize` options, in a risky pattern also `:anchored` and the
-  ones that an option setting can change, and ignores the others. The ucp and unicode settings are the
-  ones in effect, after the pattern's start options.
+  Reads the `:caseless` and `:no_start_optimize` options, in a risky pattern or one with a verb also
+  `:anchored` and the ones that an option setting can change, and ignores the others. The ucp and
+  unicode settings are the ones in effect, after the pattern's start options.
   """
   @spec put(tuple, list, %{optional(atom) => any, ucp: boolean, unicode: boolean}) :: tuple
   def put(ast, opts, settings) do
@@ -50,18 +61,19 @@ defmodule Hologram.Regex.NeededCharacter do
     found = find_character(ast, opts)
     found_after_repeat = if found != nil and found.after_repeat?, do: found.character
 
+    verb? = CrlfStarts.verb?(ast)
+
     start_options =
-      if Enum.any?(items, &match?({:start_option, "riskyLength", _length}, &1)) do
-        {first, required} = LaterCharacter.known_code_units(ast, opts, settings)
+      if verb? or Enum.any?(items, &match?({:start_option, "riskyLength", _length}, &1)) do
+        {first, required, required_byte} = LaterCharacter.known_code_units(ast, opts, settings)
         anchored? = anchored?(ast, anchor_options(ast, opts, settings))
 
         kept = kept_character(required, anchored? or :anchored in opts, settings, found)
         short = if found_after_repeat != kept, do: found_after_repeat
 
-        flag_option(kept != nil and anchored?, "anchored") ++
-          flag_option(kept != nil and single_byte?(first, settings), "neededAfterStart") ++
-          start_option(server_case(kept, settings), "neededCharacter", "neededCaselessCharacter") ++
-          start_option(short, "shortNeededCharacter", "shortNeededCaselessCharacter")
+        line_options(ast, opts, first, anchored?, verb?) ++
+          required_byte_option(required_byte, first, verb?) ++
+          exact_options(kept, short, first, anchored?, verb?, settings)
       else
         start_option(found_after_repeat, "neededCharacter", "neededCaselessCharacter")
       end
@@ -180,6 +192,14 @@ defmodule Hologram.Regex.NeededCharacter do
     end
   end
 
+  # Returns the start options for a character that has to be the one that PCRE2 keeps.
+  defp exact_options(kept, short, first, anchored?, verb?, settings) do
+    flag_option((kept != nil or verb?) and anchored?, "anchored") ++
+      flag_option(kept != nil and single_byte?(first, settings), "neededAfterStart") ++
+      start_option(server_case(kept, settings), "neededCharacter", "neededCaselessCharacter") ++
+      start_option(short, "shortNeededCharacter", "shortNeededCaselessCharacter")
+  end
+
   # Returns the last character that every match has, with whether its case variants count too, and
   # whether it comes after a repeat that can vary in length. last_long is the last one above U+007F
   # whose case matters, or nil. Returns nil when there is none, or when looking for it could skip a
@@ -219,6 +239,14 @@ defmodule Hologram.Regex.NeededCharacter do
       else: long_character(byte, found)
   end
 
+  # Returns the start option for a pattern with a verb that PCRE2 tries only at the first start and
+  # after a newline. It does that when it knows no first byte.
+  defp line_options(ast, opts, nil, false, true) do
+    flag_option(CrlfStarts.starts_lines?(ast, opts), "skipsStartInsideLine")
+  end
+
+  defp line_options(_ast, _opts, _first, _anchored?, _verb?), do: []
+
   # Returns the character that takes more than one byte and ends with the given one, when it's the last
   # such one found. PCRE2 has no byte for a caseless one.
   defp long_character(byte, %{last_long: code_point}) when code_point != nil do
@@ -233,6 +261,11 @@ defmodule Hologram.Regex.NeededCharacter do
   defp matches_any?(item, options) do
     match?(%{type: ?a}, AutoPossessifier.describe_item(item, options))
   end
+
+  defp required_byte_option(byte, nil, true) when byte > 0,
+    do: [{:start_option, "requiredByte", byte}]
+
+  defp required_byte_option(_byte, _first, _verb?), do: []
 
   # Without :unicode and :ucp only ASCII letters have case variants
   defp server_case({byte, true}, %{ucp: false, unicode: false}) when byte >= 0x80 do

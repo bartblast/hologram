@@ -10,6 +10,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_Integer from "../../../../assets/js/elixir/inspect/integer.mjs";
+import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -28,6 +29,19 @@ describe("Elixir_Inspect_Integer", () => {
           inspectOptsFixture({base: Type.atom("hex")}),
         ),
         Type.bitstring("0xFF"),
+      );
+    });
+
+    it("colors the text", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([
+          [Type.atom("number"), Type.atom("red")],
+        ]),
+      });
+
+      assert.equal(
+        InspectAlgebra.format(inspect(Type.integer(255), opts), 80),
+        "\x1b[31m255\x1b[0m",
       );
     });
 

@@ -202,10 +202,10 @@ defmodule Hologram.Regex.Parser do
   `:no_start_optimize` and `{:newline, type}` options, in a pattern where PCRE2 can change a match by
   making a repeat possessive also `:dotall`, `:multiline` and `:ungreedy`, in a pattern with a
   lookbehind also `:multiline` and `:ungreedy`, in a pattern with a lookahead also `:anchored` and
-  `:multiline`, in one that can reach the match limit also `:anchored`, `:dotall`, `:dupnames`,
-  `:multiline` and `:ungreedy`, and when the newline can be CR LF, or in a Unicode pattern with a `\\C`
-  or a UTF verb, also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the others. Returns
-  `:error` when the pattern uses a construct the parser doesn't handle.
+  `:multiline`, in one that can reach the match limit or has a verb also `:anchored`, `:dotall`,
+  `:dupnames`, `:multiline` and `:ungreedy`, and when the newline can be CR LF, or in a Unicode pattern
+  with a `\\C` or a UTF verb, also `:dotall`, `:dupnames`, `:multiline` and `:ungreedy`. Ignores the
+  others. Returns `:error` when the pattern uses a construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
