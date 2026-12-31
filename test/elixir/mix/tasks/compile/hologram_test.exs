@@ -113,6 +113,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @build_dir Path.join(@test_dir, "build")
   @build_lib_dir Path.join(@test_dir, "build_lib")
   @incremental_snapshot_dir Path.join(@test_dir, "incremental_snapshot")
+  @js_fixtures_dir Path.join(@test_dir, "js_fixtures")
   @legacy_bundles_dir Path.join([@test_dir, "app_static", "hologram"])
   @snapshot_build_dir Path.join(@test_dir, "snapshot_build")
   @snapshot_static_dir Path.join(@test_dir, "snapshot_static")
@@ -1843,6 +1844,30 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
   end
 
+  # Has the module import a copy of its JavaScript fixture, which with_edited_fixture/2 can edit, by
+  # compiling it again. A test calls it before its first run. The copies are kept out of the compile's
+  # tmp dir, whose files a bundle's record leaves out, and have the mtimes of the originals, so that no
+  # bundle records them as written during the bundling (see Hologram.Compiler.bundle/4).
+  defp import_fixture_copy(module) do
+    clean_dir(@js_fixtures_dir)
+
+    for file_name <- ["js_fixture.mjs", "js_fixture_helper.mjs", "runtime_js_fixture.mjs"] do
+      fixture_path = Path.join(@compile_fixtures_dir, file_name)
+      copy_path = Path.join(@js_fixtures_dir, file_name)
+      %File.Stat{mtime: mtime} = File.stat!(fixture_path, time: :posix)
+
+      File.cp!(fixture_path, copy_path)
+      File.touch!(copy_path, mtime)
+    end
+
+    recompile_edited(module, fn code ->
+      edited_code = String.replace(code, "__DIR__", inspect(@js_fixtures_dir))
+      assert edited_code != code
+
+      edited_code
+    end)
+  end
+
   # The bounds of Entity69's derived fields in the kept data layer: the one whose query
   # builder calls its helper and the one whose query builder captures it.
   defp kept_query_bounds do
@@ -2454,12 +2479,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
-  # Appends a comment to one of this file's fixtures while the function runs, and restores it after:
-  # the file's content moves, its meaning does not. The file keeps its old mtime throughout, so that
-  # no bundle records it as written during the bundling (see Hologram.Compiler.bundle/4), whatever
-  # test runs next.
+  # Appends a comment to the copy of a JavaScript fixture (see import_fixture_copy/1) while the
+  # function runs, and restores it after: the file's content moves, its meaning does not. The file
+  # keeps its old mtime throughout, so that no bundle records it as written during the bundling (see
+  # Hologram.Compiler.bundle/4).
   defp with_edited_fixture(file_name, fun) do
-    path = Path.join(@compile_fixtures_dir, file_name)
+    path = Path.join(@js_fixtures_dir, file_name)
     content = File.read!(path)
     %File.Stat{mtime: mtime} = File.stat!(path, time: :posix)
 
@@ -7843,6 +7868,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "rebuilds the page reaching a module whose imported JavaScript changed", %{opts: opts} do
+      import_fixture_copy(Module4)
       run(opts)
       {record_built, recorded_built} = record_calls()
 
@@ -7857,6 +7883,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a new VM rebuilds the page reaching a module whose imported JavaScript changed", %{
       opts: opts
     } do
+      import_fixture_copy(Module4)
       run(opts)
       Cache.reset()
       {record_built, recorded_built} = record_calls()
@@ -7872,6 +7899,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "rebuilds the page again once an edit of its imported JavaScript is undone", %{
       opts: opts
     } do
+      import_fixture_copy(Module4)
       run(opts)
       with_edited_fixture("js_fixture.mjs", fn -> run(opts) end)
       {record_built, recorded_built} = record_calls()
@@ -7883,6 +7911,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "rebuilds only the runtime when imported JavaScript it registers changed",
          %{opts: opts} do
+      import_fixture_copy(Module5)
       run(opts)
       assert MapSet.member?(cache_state().runtime.js_binding_modules, Module5)
       {record_built, recorded_built} = record_calls()
@@ -7897,6 +7926,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "a new VM rebuilds only the runtime when imported JavaScript it registers changed",
          %{opts: opts} do
+      import_fixture_copy(Module5)
       run(opts)
       Cache.reset()
       {record_built, recorded_built} = record_calls()
@@ -7932,6 +7962,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "rebuilds the page whose imported JavaScript imports an edited file", %{opts: opts} do
+      import_fixture_copy(Module4)
       run(opts)
       {record_built, recorded_built} = record_calls()
 
@@ -7946,8 +7977,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "rebuilds a page that read an older content of a file than another kept bundle", %{
       opts: opts
     } do
+      import_fixture_copy(Module4)
       run(opts)
-      path = Path.join(@compile_fixtures_dir, "js_fixture.mjs")
+      path = Path.join(@js_fixtures_dir, "js_fixture.mjs")
       {record_built, recorded_built} = record_calls()
 
       with_edited_fixture("js_fixture.mjs", fn ->
@@ -10879,6 +10911,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "a new VM after an edit of imported JavaScript compiles", %{opts: opts} do
+      import_fixture_copy(Module4)
+      assert run(opts) == :ok
+
+      Cache.reset()
+      assert run(opts) == :noop
+
+      # A run after a :noop in the same VM compiles without reading the record.
+      Cache.reset()
+
       with_edited_fixture("js_fixture.mjs", fn ->
         assert run(opts) == :ok
       end)
