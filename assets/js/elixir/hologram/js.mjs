@@ -8,7 +8,6 @@ import Dom from "../../dom.mjs";
 import ERTS from "../../erts.mjs";
 import ElementRefRegistry from "../../element_ref_registry.mjs";
 import HologramBoxedError from "../../errors/boxed_error.mjs";
-import HologramInterpreterError from "../../errors/interpreter_error.mjs";
 import Identifier from "../../identifier.mjs";
 import Interpreter from "../../interpreter.mjs";
 import JsError from "../../errors/js_error.mjs";
@@ -20,6 +19,22 @@ const ELEMENT_EXPECTATION =
 // WARNING: must match ELIXIR_REFERENCE_HINT in the client renderer (renderer.mjs).
 const ELIXIR_REFERENCE_HINT =
   "an element ref is an identifier, not an Elixir reference";
+
+// Throws an error that names what JS.call was to call when it isn't a function. The browser's own message
+// names a variable of the runtime.
+function assertCallable(value, name) {
+  if (typeof value !== "function") {
+    throw new TypeError(`${name} is not a function`);
+  }
+}
+
+// Returns the text that names the function JS.call was given without a receiver. A native value has no
+// name, so its type stands for it.
+function functionText(term, value) {
+  return Type.isAtom(term)
+    ? Type.atomToString(term)
+    : `a value of type ${typeof value}`;
+}
 
 // Reads a global that exists. The page can define one with a getter, which can throw.
 function readGlobal(name) {
@@ -39,8 +54,8 @@ function resolveBinding(term, callerModule) {
     // undefined here would surface much later as a TypeError in a minified frame that names
     // neither the module nor the binding.
     if (!(name in globalThis)) {
-      throw new HologramInterpreterError(
-        `there is no JS binding or global named "${name}" in scope in ${Interpreter.moduleExName(callerModule)} (is a js_import declaration missing?)`,
+      Interpreter.raiseMisuseError(
+        `there is no JS binding or global named "${name}" in scope in ${Interpreter.moduleExName(callerModule)} (is a js_import declaration missing, or does this browser not have it?)`,
       );
     }
 
@@ -349,11 +364,27 @@ const Elixir_Hologram_JS = {
 
       if (Type.isNil(receiver)) {
         jsFunction = resolveBinding(methodOrFunction, callerModule);
+
+        JsError.run(() =>
+          assertCallable(
+            jsFunction,
+            functionText(methodOrFunction, jsFunction),
+          ),
+        );
       } else {
         const jsReceiver = resolveBinding(receiver, callerModule);
         const methodName = Type.atomToString(methodOrFunction);
 
-        jsFunction = JsError.run(() => jsReceiver[methodName].bind(jsReceiver));
+        const receiverText = Type.isAtom(receiver)
+          ? `${Type.atomToString(receiver)}.`
+          : "";
+
+        jsFunction = JsError.run(() => {
+          const method = jsReceiver[methodName];
+          assertCallable(method, receiverText + methodName);
+
+          return method.bind(jsReceiver);
+        });
       }
 
       const jsArgs = unbox(args, callerModule);

@@ -42,6 +42,9 @@ defmodule Hologram.JS do
 
   @doc """
   Calls a function from the current scope (imported binding or global).
+
+  Raises `Hologram.MisuseError` in the browser when the function is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro call(function, args) do
     module = __CALLER__.module
@@ -53,6 +56,9 @@ defmodule Hologram.JS do
 
   @doc """
   Calls a method on a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro call(receiver, method, args) do
     module = __CALLER__.module
@@ -69,6 +75,9 @@ defmodule Hologram.JS do
 
   @doc """
   Deletes a property from a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro delete(receiver, property) do
     module = __CALLER__.module
@@ -85,6 +94,9 @@ defmodule Hologram.JS do
 
   @doc """
   Dispatches a JavaScript event on a target element.
+
+  Raises `Hologram.MisuseError` in the browser when the target or the event type is an atom that
+  names neither an imported binding nor a global.
   """
   defmacro dispatch_event(target, name) do
     module = __CALLER__.module
@@ -185,6 +197,9 @@ defmodule Hologram.JS do
 
   @doc """
   Gets a property from a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro get(receiver, property) do
     module = __CALLER__.module
@@ -201,6 +216,9 @@ defmodule Hologram.JS do
 
   @doc """
   Checks if a value is an instance of a JS class.
+
+  Raises `Hologram.MisuseError` in the browser when the value or the class is an atom that names
+  neither an imported binding nor a global.
   """
   defmacro instanceof(value, class) do
     module = __CALLER__.module
@@ -278,6 +296,9 @@ defmodule Hologram.JS do
 
   @doc """
   Instantiates a JS class.
+
+  Raises `Hologram.MisuseError` in the browser when the class is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro new(class, args) do
     module = __CALLER__.module
@@ -294,6 +315,9 @@ defmodule Hologram.JS do
 
   @doc """
   Sets a property on a JS receiver.
+
+  Raises `Hologram.MisuseError` in the browser when the receiver is an atom that names neither an
+  imported binding nor a global.
   """
   defmacro set(receiver, property, value) do
     module = __CALLER__.module

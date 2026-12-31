@@ -3,9 +3,12 @@
 import {
   DEEP_NESTING,
   assert,
+  JSDOM,
   assertBoxedError,
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
+  compileInScriptElement,
+  compileInTestRealm,
   deepTermFixture,
   defineRuntimeGlobals,
   hideFormProperties,
@@ -27,11 +30,11 @@ import ERTS from "../../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../../assets/js/element_ref_registry.mjs";
 import Elixir_Task from "../../../../assets/js/elixir/task.mjs";
 import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
-import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import JsError from "../../../../assets/js/errors/js_error.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
+import ScriptEvaluator from "../../../../assets/js/script_evaluator.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -357,15 +360,15 @@ describe("resolveBinding()", () => {
     );
 
     const expectedMessage =
-      'there is no JS binding or global named "__missingBinding__" in scope in TestModule2 (is a js_import declaration missing?)';
+      'there is no JS binding or global named "__missingBinding__" in scope in TestModule2 (is a js_import declaration missing, or does this browser not have it?)';
 
-    assert.throw(
+    assertBoxedError(
       () =>
         resolveBinding(
           Type.atom("__missingBinding__"),
           Type.alias("TestModule2"),
         ),
-      HologramInterpreterError,
+      "Hologram.MisuseError",
       expectedMessage,
     );
   });
@@ -2419,13 +2422,136 @@ describe("Elixir_Hologram_JS", () => {
       }
     });
 
-    it("a method that is missing", () => {
-      bind("receiver", {});
+    describe("a call of something that isn't a function", () => {
+      const catchFromCall = (target, fun) =>
+        catchFromPort("call/4", target, fun, Type.list(), callerModule);
 
-      assertJsError(
-        catchFromPort("call/4", receiver, prop, Type.list(), callerModule),
-        "TypeError",
-      );
+      it("a method of a receiver given as an atom", () => {
+        bind("receiver", {});
+
+        assertJsError(
+          catchFromCall(receiver, prop),
+          "TypeError",
+          "receiver.prop is not a function",
+        );
+      });
+
+      it("a method of any other receiver", () => {
+        assertJsError(
+          catchFromCall(nativeValue({prop: 1}), prop),
+          "TypeError",
+          "prop is not a function",
+        );
+      });
+
+      it("a method of an undefined receiver keeps the browser's message", () => {
+        bind("receiver", undefined);
+
+        assertJsError(
+          catchFromCall(receiver, prop),
+          "TypeError",
+          "Cannot read properties of undefined (reading 'prop')",
+        );
+      });
+
+      it("a name without a receiver", () => {
+        bind("prop", {});
+
+        assertJsError(
+          catchFromCall(Type.nil(), prop),
+          "TypeError",
+          "prop is not a function",
+        );
+      });
+
+      it("a native value without a receiver", () => {
+        assertJsError(
+          catchFromCall(Type.nil(), box(undefined)),
+          "TypeError",
+          "a value of type undefined is not a function",
+        );
+      });
+    });
+
+    describe("a name that is neither a binding nor a global", () => {
+      const missing = Type.atom("__missing__");
+      const empty = Type.list();
+
+      const message =
+        'there is no JS binding or global named "__missing__" in scope in ErrorsTestModule (is a js_import declaration missing, or does this browser not have it?)';
+
+      const cases = {
+        "call/4, the receiver": [missing, prop, empty, callerModule],
+        "call/4, the function": [Type.nil(), missing, empty, callerModule],
+        "delete/3": [missing, prop, callerModule],
+        "dispatch_event/5, the target": [
+          missing,
+          Type.atom("CustomEvent"),
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ],
+        "dispatch_event/5, the event type": [
+          nativeValue(new EventTarget()),
+          missing,
+          Type.bitstring("my_event"),
+          Type.map(),
+          callerModule,
+        ],
+        "get/3": [missing, prop, callerModule],
+        "instanceof/3, the value": [missing, Type.atom("Map"), callerModule],
+        "instanceof/3, the class": [Type.integer(1), missing, callerModule],
+        "new/3": [missing, empty, callerModule],
+        "set/4": [missing, prop, Type.integer(1), callerModule],
+      };
+
+      for (const [name, args] of Object.entries(cases)) {
+        it(name, () => {
+          assertBoxedError(
+            () => callPort(name.split(",")[0], ...args),
+            "Hologram.MisuseError",
+            message,
+          );
+        });
+      }
+
+      // Does what a compiled function with a try does
+      const runWithHandler = (handler) => {
+        try {
+          return callPort("get/3", missing, prop, callerModule);
+        } catch (error) {
+          if (!(error instanceof HologramBoxedError)) throw error;
+
+          return handler(Interpreter.catchError(error));
+        }
+      };
+
+      it("can be rescued", () => {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        const struct = runWithHandler((error) => error.value);
+
+        assert.deepStrictEqual(
+          struct,
+          Type.errorStruct("Hologram.MisuseError", message),
+        );
+      });
+
+      it("runs an after block, and goes on with its report", () => {
+        const afterBlock = sinon.spy();
+
+        assertBoxedError(
+          () =>
+            runWithHandler((error) => {
+              afterBlock();
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              return Interpreter.rawRaise(error.kind, error.value, error);
+            }),
+          "Hologram.MisuseError",
+          message,
+        );
+
+        sinon.assert.calledOnce(afterBlock);
+      });
     });
 
     it("a property of a frozen object", () => {
@@ -2448,6 +2574,31 @@ describe("Elixir_Hologram_JS", () => {
           catchFromPort(port, Type.bitstring("return ((")),
           "SyntaxError",
         );
+      }
+    });
+
+    // A document that runs no scripts stands in for a Content Security Policy that refuses them
+    it("code the Content Security Policy refuses", () => {
+      const originalDocument = globalThis.document;
+      const originalWindow = globalThis.window;
+      const refusingWindow = new JSDOM("", {url: "http://localhost"}).window;
+
+      globalThis.document = refusingWindow.document;
+      globalThis.window = refusingWindow;
+      ScriptEvaluator.compile = compileInScriptElement;
+
+      try {
+        for (const port of ["eval/1", "exec/1"]) {
+          assertJsError(
+            catchFromPort(port, Type.bitstring("1")),
+            "EvalError",
+            "JavaScript code could not be run: the document's Content Security Policy refused the script element running it",
+          );
+        }
+      } finally {
+        ScriptEvaluator.compile = compileInTestRealm;
+        globalThis.document = originalDocument;
+        globalThis.window = originalWindow;
       }
     });
 
