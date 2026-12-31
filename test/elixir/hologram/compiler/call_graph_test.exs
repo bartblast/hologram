@@ -3213,6 +3213,43 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert edges(plain_call_graph) == []
     end
 
+    test "adds the edges of the OTP and server vertices to an undefined function handler and the callbacks next to it" do
+      call_graph = %{start() | pausable_execution?: true}
+
+      for {module, vertex} <- [
+            {:call_graph_test_handler_statem, otp_vertex(:call_graph_test_handler_statem)},
+            {CallGraphTest.HandlerStatem, server_vertex(CallGraphTest.HandlerStatem)}
+          ] do
+        beam_file =
+          """
+          -module('#{module}').
+          -export(['$handle_undefined_function'/2, helper/1, terminate/3]).
+          '$handle_undefined_function'(_, _) -> ok.
+          helper(X) -> X.
+          terminate(_, _, _) -> ok.
+          """
+          |> BytecodeRunner.compile_erlang()
+          |> BeamFile.read()
+
+        info =
+          beam_file
+          |> Bytecode.list_calls()
+          |> erlang_info(
+            otp_callbacks: OtpBehaviours.server_callbacks([], MapSet.to_list(beam_file.exports)),
+            undefined_handler_exports: beam_file.exports
+          )
+
+        build_beam_module(call_graph, module, info, nil)
+
+        targets = for {^vertex, target} <- sorted_edges(call_graph), do: target
+
+        assert targets == [
+                 {module, :"$handle_undefined_function", 2},
+                 {module, :terminate, 3}
+               ]
+      end
+    end
+
     test "adds an edge to the module's records for each compiled function when it defines some",
          %{empty_call_graph: call_graph} do
       info =
