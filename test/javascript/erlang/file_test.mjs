@@ -1003,7 +1003,9 @@ describe("Erlang_File", () => {
         ),
       ]);
 
-    const localTime = dateTime(new Date(MODIFIED_AT));
+    // Worked out while a test runs, since the time zone can change after this file loads: on Windows,
+    // the zone that an earlier test file sets can stay after it's done.
+    const localTime = () => dateTime(new Date(MODIFIED_AT));
 
     const universalTime = Type.tuple([
       Type.tuple([2026, 7, 1].map(Type.integer)),
@@ -1018,7 +1020,7 @@ describe("Erlang_File", () => {
 
         assert.deepStrictEqual(
           result,
-          ok(fileInfo(3, "regular", localTime, 0o100644)),
+          ok(fileInfo(3, "regular", localTime(), 0o100644)),
         );
       });
 
@@ -1079,11 +1081,15 @@ describe("Erlang_File", () => {
       const cases = [
         ["no options", [], localTime],
         ["local time", [timeOption(Type.atom("local"))], localTime],
-        ["universal time", [timeOption(Type.atom("universal"))], universalTime],
+        [
+          "universal time",
+          [timeOption(Type.atom("universal"))],
+          () => universalTime,
+        ],
         [
           "POSIX time",
           [timeOption(Type.atom("posix"))],
-          Type.integer(Math.floor(MODIFIED_AT / 1000)),
+          () => Type.integer(Math.floor(MODIFIED_AT / 1000)),
         ],
         [
           "several time options, with others",
@@ -1093,17 +1099,17 @@ describe("Erlang_File", () => {
             timeOption(Type.atom("universal")),
             timeOption(Type.atom("posix")),
           ],
-          universalTime,
+          () => universalTime,
         ],
       ];
 
-      for (const [label, opts, expected] of cases) {
+      for (const [label, opts, expectedTime] of cases) {
         it(label, async () => {
           const result = await read_info(path, Type.list(opts));
 
           assert.deepStrictEqual(
             result,
-            ok(fileInfo(3, "regular", expected, 0o100644)),
+            ok(fileInfo(3, "regular", expectedTime(), 0o100644)),
           );
         });
       }

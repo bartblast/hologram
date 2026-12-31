@@ -855,6 +855,21 @@ describe("ActionRunner", () => {
           return Scheduler.awaitTask;
         };
 
+        // The entry block of a port that waits until settle() is called, like one that reads a file.
+        const pendingPort = () => {
+          let settle;
+          const promise = new Promise((resolve) => (settle = resolve));
+
+          const block = Scheduler.portEntry(
+            "my_module",
+            "my_port",
+            0,
+            () => promise,
+          );
+
+          return {block, settle};
+        };
+
         // A pausable function like the ones the compiler makes. The body is a generator, which yields
         // the block to run at each point where the function may pause, and gets the block's result or
         // its error back there.
@@ -1309,6 +1324,43 @@ describe("ActionRunner", () => {
           assert.deepStrictEqual(pending(), [
             [cid1, ["a1", "a2"]],
             [cid2, ["b1", "b2"]],
+          ]);
+
+          assert.isNull(Batches.current());
+        });
+
+        it("keeps two actions that wait in ports on their own batches", async () => {
+          const waits = [pendingPort(), pendingPort()];
+
+          const waiting = (block, first, second) =>
+            pausable(function* () {
+              write(first);
+              yield block;
+              write(second);
+
+              return result();
+            });
+
+          actionFuns.a = waiting(waits[0].block, "a1", "a2");
+          actionFuns.b = waiting(waits[1].block, "b1", "b2");
+
+          enqueue("a", cid1);
+          enqueue("b", cid2);
+
+          assert.isNull(Batches.current());
+
+          waits[1].settle(Type.atom("done"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [[cid2, ["b1", "b2"]]]);
+          assert.isNull(Batches.current());
+
+          waits[0].settle(Type.atom("done"));
+          await waitForEventLoop();
+
+          assert.deepStrictEqual(pending(), [
+            [cid2, ["b1", "b2"]],
+            [cid1, ["a1", "a2"]],
           ]);
 
           assert.isNull(Batches.current());
