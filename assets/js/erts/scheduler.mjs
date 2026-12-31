@@ -900,30 +900,45 @@ function frameMarker(stack) {
 }
 
 // The text a crash report gives for a boxed error, in the format of Elixir's Logger. A throw nobody
-// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw.
+// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw. The text is worked
+// out here, outside the process, as the server's Logger does, so it's read from a new error: the thrown
+// one can have parts that were worked out inside the process.
 function formatCrash(error) {
-  try {
-    const reported =
-      Type.atomToString(error.kind) === "throw"
-        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          new HologramBoxedError(nocatchReason(error.value))
-        : error;
+  const isThrow = Type.atomToString(error.kind) === "throw";
+  const {stacktrace} = error;
+  const previous = HologramBoxedError.deferring;
 
-    return Interpreter.formatBoxedError({
+  // Nobody reads the report of the new error, or of one raised while the text is worked out.
+  HologramBoxedError.deferring = true;
+
+  try {
+    const reported = HologramBoxedError.underived(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      type: reported.type,
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      text: reported.text,
-      // Without the limit of crashStacktrace(), but empty in the same case.
-      stacktrace: globalThis.Hologram.config.stacktraces
-        ? error.stacktrace
-        : Type.list(),
-    });
-  } catch {
-    // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
-    // stop the loop, so the report gives what the error already says about itself.
+      isThrow ? nocatchReason(error.value) : error.value,
+    );
+
+    reported.stacktrace = stacktrace;
+    reported.maxTraceDepth = error.maxTraceDepth;
+    reported.rederive();
+
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    return `** (${error.type}) ${error.text}`;
+    const {type, text} = reported;
+
+    try {
+      return Interpreter.formatBoxedError({
+        type,
+        text,
+        // Without the limit of crashStacktrace(), but empty in the same case.
+        stacktrace: globalThis.Hologram.config.stacktraces
+          ? stacktrace
+          : Type.list(),
+      });
+    } catch {
+      // Formatting the stacktrace runs transpiled Elixir, which can raise on a term that resists it.
+      return `** (${type}) ${text}`;
+    }
+  } finally {
+    HologramBoxedError.deferring = previous;
   }
 }
 

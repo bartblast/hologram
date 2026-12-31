@@ -1083,6 +1083,19 @@ describe("Scheduler", () => {
         );
       });
 
+      it("gives the text worked out from the stacktrace of the error", () => {
+        const normalizeError = sinon.spy(Interpreter, "normalizeError");
+        failWith(boxedError(Type.atom("undef")), {framed: true});
+
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        sinon.assert.alwaysCalledWithExactly(
+          normalizeError,
+          Type.atom("undef"),
+          boxedStacktrace,
+        );
+      });
+
       it("gives a throw as a nocatch error with the stacktrace of the throw", () => {
         failWith(boxedError(Type.atom("t"), "throw"), {framed: true});
 
@@ -1182,7 +1195,7 @@ describe("Scheduler", () => {
         );
       });
 
-      it("falls back to what the error says about itself when formatting it fails, and the loop goes on", () => {
+      it("gives the banner alone when formatting the stacktrace fails, and the loop goes on", () => {
         sinon.stub(Interpreter, "formatBoxedError").throws(new Error("boom"));
 
         const process1 = Scheduler.spawn(
@@ -1201,7 +1214,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.3.0> raised an exception\n** (throw) :t",
+          "Process #PID<0.3.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
         );
       });
 
@@ -8343,17 +8356,35 @@ describe("Scheduler", () => {
         sinon.assert.notCalled(consoleErrorStub);
       });
 
-      for (const kind of ["error", "throw"]) {
-        it(`is logged with the value as a map and the failure, ${kind} kind`, () => {
-          spawnThrower(kind);
-          Scheduler.run();
+      for (const [kind, originalText] of [
+        ["error", valueText],
+        ["throw", `{:nocatch, ${valueText}}`],
+      ]) {
+        const banner = `** (ErlangError) %{__struct__: ErlangError, __exception__: true, original: ${originalText}, reason: nil} ${faultText}`;
 
-          sinon.assert.calledOnce(consoleErrorStub);
-          const crashReport = consoleErrorStub.firstCall.args[0];
+        for (const [name, frames, stacktraceText] of [
+          ["with", [frame], "\n    lib/my_module.ex:11: MyModule.my_fun/0\n"],
+          ["without", [], ""],
+        ]) {
+          it(`is logged as a map with the failure, ${kind} kind, ${name} a stacktrace`, () => {
+            Scheduler.spawn(() => {
+              const error = buildError(kind);
+              error.stacktrace = frames;
 
-          assert.include(crashReport, valueText);
-          assert.include(crashReport, faultText);
-        });
+              throw error;
+            }, []);
+
+            const next = Scheduler.spawn(identity, []);
+            Scheduler.run();
+
+            sinon.assert.calledOnceWithExactly(
+              consoleErrorStub,
+              `Process #PID<0.3.0> raised an exception\n${banner}${stacktraceText}`,
+            );
+
+            assert.strictEqual(next.status, "done");
+          });
+        }
       }
 
       it("is what start() throws for an exit signal with that reason", () => {
@@ -8377,6 +8408,140 @@ describe("Scheduler", () => {
           thrown.message,
           `\n\n** (exit) ${valueText} ${faultText}\nJavaScript stacktrace:`,
         );
+      });
+    });
+
+    describe("the text of an error that has the PID of the running process", () => {
+      const rootText = Interpreter.inspect(ERTS.INIT_PID);
+
+      const exception = Type.struct("MyApp.SelfError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      const value = Type.struct("MyApp.Self", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
+
+      // Its struct has the text of the inspected value.
+      const badarg = Type.tuple([Type.atom("badarg"), value]);
+
+      const badargBanner = `** (ArgumentError) argument error: ${rootText}`;
+
+      const cases = [
+        ["message/1", exception, "error", `** (MyApp.SelfError) ${rootText}`],
+        ["Inspect", badarg, "error", badargBanner],
+        [
+          "Inspect",
+          value,
+          "throw",
+          `** (ErlangError) Erlang error: {:nocatch, ${rootText}}`,
+        ],
+      ];
+
+      let undefineInspectFixture;
+
+      function assertCrashReport(banner) {
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.3.0> raised an exception\n${banner}`,
+        );
+      }
+
+      beforeEach(() => {
+        const readSelf = () =>
+          Type.bitstring(Interpreter.inspect(Scheduler.current().pid));
+
+        globalThis.Elixir_MyApp_SelfError = {"message/1": readSelf};
+
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {"MyApp.Self": readSelf},
+          structFields: {"MyApp.Self": ["a"]},
+        });
+      });
+
+      afterEach(() => {
+        undefineInspectFixture();
+        delete globalThis.Elixir_MyApp_SelfError;
+      });
+
+      for (const [name, reason, kind, banner] of cases) {
+        const thrower = () => {
+          throw new HologramBoxedError(reason, Type.atom(kind));
+        };
+
+        it(`is worked out outside the crashed process, with one report, ${name}, ${kind} kind`, () => {
+          const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+
+          Scheduler.spawn(thrower, []);
+          Scheduler.run();
+
+          assertCrashReport(banner);
+          sinon.assert.calledOnce(formatBoxedError);
+        });
+
+        it(`is worked out again after the error passed through a JS callback, ${name}, ${kind} kind`, () => {
+          const process = Scheduler.spawn(() => {
+            unbox(syncFunFixture([], thrower), Type.atom("nil"))();
+          }, []);
+
+          Scheduler.run();
+
+          assert.include(process.error.message, "#PID<0.3.0>");
+          assertCrashReport(banner);
+        });
+      }
+
+      it("is worked out again after a rescue that didn't match read the struct", () => {
+        // The text is read from the struct then.
+        sinon.stub(Interpreter, "blameError").throws(new Error("my fault"));
+
+        const rescuer = (_stack, _label, thrown) => {
+          assert.deepStrictEqual(
+            thrown.struct,
+            Type.errorStruct("ArgumentError", "argument error: #PID<0.3.0>"),
+          );
+
+          throw thrown;
+        };
+
+        rescuer.catches = true;
+
+        Scheduler.spawn(
+          buildCaller(() => {
+            throw new HologramBoxedError(badarg);
+          }, rescuer),
+          [],
+        );
+
+        Scheduler.run();
+
+        assertCrashReport(
+          `${badargBanner} (message derivation failed: my fault)`,
+        );
+      });
+
+      it("has the PID of the process when the process rescues the error", () => {
+        const process = Scheduler.spawn(
+          buildCaller(
+            buildCaller(() => {
+              throw new HologramBoxedError(badarg);
+            }, buildCatcher()),
+            () => {
+              x[0] = x[0].caught.struct;
+              return state.stack.pop();
+            },
+          ),
+          [],
+        );
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process.result,
+          Type.errorStruct("ArgumentError", "argument error: #PID<0.3.0>"),
+        );
+
+        sinon.assert.notCalled(consoleErrorStub);
       });
     });
 
