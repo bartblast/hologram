@@ -57,8 +57,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            [:spawn_opt_max_heap_size, :trap_exit_badarg]},
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
            [:bump_reductions]},
-          {"sleeps with ct:sleep/1, which asks a server of Common Test that doesn't run on the " <>
-             "client", [:low_prio]},
           {"traces processes, which the client can't do yet (#2329)", [:yield2]},
           {"asks for system info that the client doesn't have yet (#3234)",
            [:processes_iter, :processes_this_tab, :system_task_failed_enqueue, :yield]},
@@ -94,11 +92,15 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              ]}
           ]),
       not_run: [
+        # TODO: in #2311, take these cases off this list, so that they run again. low_prio also needs
+        # the scheduler to give low priority processes about 1/8 of the turns of normal ones. If it
+        # doesn't by then, move low_prio to :failing with that as the reason.
         {"keeps a process running without a pause, which blocks the page until the client " <>
            "can interrupt one (#2311)",
          [
            :exit_twice,
            :garb_other_running,
+           :low_prio,
            :no_priority_inversion,
            :no_priority_inversion2,
            :otp_6237,
