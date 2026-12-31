@@ -1735,6 +1735,74 @@ const Erlang_Erts_Internal = {
   // End spawn_request/4
   // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
 
+  // Unlike on the BEAM, it never returns a reference to wait for the answer with: the target doesn't
+  // run while the caller does, so the suspend takes effect at once.
+  // Start suspend_process/2
+  "suspend_process/2": (pid, options) => {
+    const badarg = Type.atom("badarg");
+
+    if (
+      !Type.isPid(pid) ||
+      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2]) ||
+      Interpreter.isStrictlyEqual(pid, Erlang["self/0"]())
+    ) {
+      return badarg;
+    }
+
+    if (!Type.isProperList(options)) {
+      return Type.atom("badopt");
+    }
+
+    let isAsync = false;
+    let isUnlessSuspending = false;
+    let replyTag = null;
+
+    for (const option of Type.listItems(options)) {
+      const isTagged = Type.isTuple(option) && Type.tupleSize(option) === 2;
+      const name = isTagged ? Type.tupleGet(option, 0) : option;
+      const nameText = Type.isAtom(name) ? Type.atomToString(name) : null;
+
+      if (nameText === "asynchronous") {
+        isAsync = true;
+
+        if (isTagged) {
+          replyTag = Type.tupleGet(option, 1);
+        }
+      } else if (nameText === "unless_suspending" && !isTagged) {
+        isUnlessSuspending = true;
+      } else {
+        return Type.atom("badopt");
+      }
+    }
+
+    const scheduler = Interpreter.scheduler();
+    const process = scheduler.current();
+    const target = scheduler.lookup(pid);
+
+    if (target === null && !isAsync) {
+      return badarg;
+    }
+
+    const isSuspend =
+      target !== null &&
+      !(isUnlessSuspending && scheduler.isSuspending(process, target));
+
+    if (isSuspend) {
+      scheduler.suspend(process, target);
+    }
+
+    if (replyTag !== null) {
+      const reply = target === null ? badarg : Type.atom("suspended");
+
+      scheduler.send(process.pid, Type.tuple([replyTag, reply]));
+    }
+
+    // An asynchronous call gives true for a process that has ended too.
+    return Type.boolean(isSuspend || target === null);
+  },
+  // End suspend_process/2
+  // Deps: [:erlang.self/0]
+
   // Start term_type/1
   "term_type/1": (term) => {
     const isLocal = (creation) => ERTS.nodeTable.isLocal(term.node, creation);

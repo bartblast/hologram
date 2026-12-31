@@ -775,6 +775,7 @@ defmodule Hologram.CompilerTest do
     on_exit(fn ->
       Application.delete_env(:hologram, :client_stacktraces)
       Application.delete_env(:hologram, :pausable_execution)
+      Application.delete_env(:hologram, :share_page_code)
     end)
 
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
@@ -1413,6 +1414,23 @@ defmodule Hologram.CompilerTest do
       assert "put_state" in registered_atoms(result)
     end
 
+    test "registers its atoms when only the page's reach looks up atoms", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module24, :action, 3}]
+
+      result =
+        build_page_js(mfas, ir_plt, @mfa_sets,
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          reach_mfas: [{:erlang, :_existing_atom, 1} | mfas]
+        )
+
+      assert "put_state" in registered_atoms(result)
+      refute result =~ "_existing_atom"
+    end
+
     test "hands the runtime the refs its page renders, inside its define", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -1919,6 +1937,13 @@ defmodule Hologram.CompilerTest do
 
       Application.put_env(:hologram, :pausable_execution, false)
       assert build_bundle_inputs(opts).pausable_execution? == false
+    end
+
+    test "names the page code sharing setting", %{opts: opts} do
+      assert build_bundle_inputs(opts).share_page_code? == false
+
+      Application.put_env(:hologram, :share_page_code, true)
+      assert build_bundle_inputs(opts).share_page_code? == true
     end
 
     test "names the version of esbuild", %{opts: opts} do
@@ -5489,6 +5514,45 @@ defmodule Hologram.CompilerTest do
       assert registered_atoms(with_lookup) == registered_atoms(without_lookup)
     end
 
+    test "registers no atoms with a false list_atoms? opt, even when it looks up atoms", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{:erlang, :_existing_atom, 1}, {Module24, :action, 3}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+
+      with_atoms = build_chunk_js(mfas, ir_plt, @mfa_sets, opts)
+      without_atoms = build_chunk_js(mfas, ir_plt, @mfa_sets, [{:list_atoms?, false} | opts])
+
+      assert "put_state" in registered_atoms(with_atoms)
+      refute without_atoms =~ "registerAtoms"
+      assert defined_erlang_functions(without_atoms, Module24) == ["action/3"]
+    end
+
+    test "says that it holds code that pages share only with a true shared_page_code? opt", %{
+      erlang_info_plt: erlang_info_plt,
+      ir_plt: ir_plt
+    } do
+      mfas = [{Module22, :my_fun, 0}]
+      opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir]
+
+      shared =
+        mfas
+        |> build_chunk_js(ir_plt, @mfa_sets, [{:shared_page_code?, true} | opts])
+        |> normalize_newlines()
+
+      not_shared =
+        mfas
+        |> build_chunk_js(ir_plt, @mfa_sets, opts)
+        |> normalize_newlines()
+
+      assert shared =~
+               ~r/pendingScripts\.push\(\{\n  digest: .+,\n  isSharedPageCode: true,\n  define: /
+
+      refute not_shared =~ "isSharedPageCode"
+      assert String.replace(shared, "  isSharedPageCode: true,\n", "") == not_shared
+    end
+
     test "registers nothing when its function bodies name no atom", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt
@@ -6668,6 +6732,98 @@ defmodule Hologram.CompilerTest do
              ]
     end
 
+    test "names in a dispatcher an implementation that only the page's reach has", %{
+      render: render
+    } do
+      mfas = [
+        {FallbackProtocol, :impl_for, 1},
+        {FallbackProtocol, :struct_impl_for, 1},
+        {FallbackProtocol.Any, :run, 1}
+      ]
+
+      reach_mfas = [{FallbackProtocol.Integer, :run, 1} | mfas]
+      modules = [FallbackProtocol, FallbackProtocol.Any, FallbackProtocol.Integer]
+      integer_impl_js = ~s/"#{FallbackProtocol.Integer}"/
+
+      js = render.(mfas, modules, reach_mfas: reach_mfas)
+
+      assert compiled_module_js(js, FallbackProtocol) =~ integer_impl_js
+      assert compiled_module_js(js, FallbackProtocol.Integer) == ""
+
+      own_js = render.(mfas, modules, [])
+
+      refute compiled_module_js(own_js, FallbackProtocol) =~ integer_impl_js
+      assert render.(mfas, modules, reach_mfas: mfas) == own_js
+    end
+
+    # The implementation is in the Erlang info PLT only: neither in the IR PLT nor on the code path.
+    @tag :tmp_dir
+    test "names in a dispatcher an implementation only the Erlang info PLT has, from the page's reach",
+         %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      protocol = __MODULE__.ReachProtocol
+      impl = __MODULE__.ReachProtocol.Integer
+
+      protocol_source = "defprotocol #{inspect(protocol)}, do: def(run(data))"
+      write_elixir_module(protocol_source, protocol, tmp_dir)
+
+      impl_dir = Path.join(tmp_dir, "implementation")
+      File.mkdir!(impl_dir)
+
+      impl_source = "defimpl #{inspect(protocol)}, for: Integer, do: def(run(data), do: data)"
+      write_elixir_module(impl_source, impl, impl_dir)
+
+      impl_infos =
+        [impl]
+        |> erlang_info_plt()
+        |> PLT.get_all()
+        |> Map.to_list()
+
+      impl_dir
+      |> String.to_charlist()
+      |> :code.del_path()
+
+      :code.delete(impl)
+      :code.purge(impl)
+
+      {:ok, protocol_binary} = Protocol.consolidate(protocol, [Integer])
+      write_beam(protocol_binary, protocol, tmp_dir)
+      :code.purge(protocol)
+
+      erlang_info_plt =
+        [protocol]
+        |> erlang_info_plt()
+        |> PLT.put(impl_infos)
+
+      module_info_plt =
+        PLT.start(
+          items: [
+            {protocol, %{protocol?: true, implemented_protocol: nil}},
+            {impl, %{protocol?: false, implemented_protocol: protocol}}
+          ]
+        )
+
+      mfas = [{protocol, :impl_for, 1}, {protocol, :struct_impl_for, 1}]
+
+      render = fn opts ->
+        mfas
+        |> build_page_js(
+          ir_plt,
+          @mfa_sets,
+          [
+            erlang_info_plt: erlang_info_plt,
+            js_dir: @js_dir,
+            module_info_plt: module_info_plt
+          ] ++ opts
+        )
+        |> compiled_module_js(protocol)
+      end
+
+      refute Reflection.elixir_module?(impl, ir_plt)
+
+      assert render.(reach_mfas: [{impl, :run, 1} | mfas]) =~ ~s/"#{impl}"/
+      refute render.([]) =~ ~s/"#{impl}"/
+    end
+
     # The functions of the given modules that can pause, as a build lists them.
     defp pausable_mfas(modules) do
       modules
@@ -7668,6 +7824,37 @@ defmodule Hologram.CompilerTest do
       {plt_2, _dump_path} = build_chunk_registry_plt(changed, %{}, [], opts)
 
       assert PLT.get!(plt_1, :chunks_digest) != PLT.get!(plt_2, :chunks_digest)
+    end
+
+    test "lists for a page the chunks of the code it shares, sorted among its other ones", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      opts = Keyword.put(opts, :shared_digests_by_page, %{MyPage1 => ["SSSSSSSS", "BBBBAAAA"]})
+      chunk_types_by_page = %{MyPage1 => [Date], MyPage2 => [Date]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_by_signature, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) ==
+               {:ok, ["AAAAAAAA", "BBBBAAAA", "BBBBBBBB", "SSSSSSSS"]}
+
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["AAAAAAAA", "BBBBBBBB"]}
+      assert PLT.get(plt, {:type, Date}) == {:ok, ["AAAAAAAA", "BBBBBBBB"]}
+    end
+
+    test "counts each chunk of the code pages share once in the digest of the build's chunks", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      shared_digests_by_page = %{MyPage1 => ["SSSSSSSS", "BBBBAAAA"], MyPage2 => ["SSSSSSSS"]}
+      opts = Keyword.put(opts, :shared_digests_by_page, shared_digests_by_page)
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos_by_signature, %{}, [], opts)
+
+      digests = "AAAAAAAA,BBBBAAAA,BBBBBBBB,CCCCCCCC,SSSSSSSS"
+
+      assert PLT.get(plt, :chunks_digest) == {:ok, CryptographicUtils.short_digest(digests, 16)}
     end
 
     test "gives a build with no chunks a digest", %{opts: opts} do
@@ -10186,7 +10373,7 @@ defmodule Hologram.CompilerTest do
 
       # So that a scan that finds nothing can't pass.
       assert {"type.mjs", ~s/"Range"/} in literal
-      assert {"interpreter.mjs", ~s/"MatchError"/} in literal
+      assert {"interpreter.mjs", ~s/"UndefinedFunctionError"/} in literal
       assert {"errors/boxed_error.mjs", ~s/"BadMapError"/} in literal
       assert {"model.mjs", ~s/"Date"/} in literal
 
@@ -10223,8 +10410,7 @@ defmodule Hologram.CompilerTest do
                {"elixir/hologram/entity.mjs", "entityType"},
                # #exceptionStruct(), whose calls are scanned.
                {"errors/boxed_error.mjs", "aliasStr"},
-               # raiseError() and #raiseFieldBearingError(), whose calls are scanned.
-               {"interpreter.mjs", "aliasStr"},
+               # raiseError(), whose calls are scanned.
                {"interpreter.mjs", "aliasStr"},
                # Model.box(), which builds entities.
                {"model.mjs", "type"},
@@ -12288,6 +12474,34 @@ defmodule Hologram.CompilerTest do
       end)
     end
 
+    test "renders each page by its own whole reach", %{
+      ir_plt: ir_plt,
+      opts: opts
+    } do
+      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_page_entry_files_5_reach"])
+      clean_dir(tmp_dir)
+
+      mfas_by_page = [{Module24, [{Module24, :action, 3}]}, {Module25, [{Module24, :action, 3}]}]
+
+      opts =
+        Keyword.merge(opts,
+          reach_mfas_by_page: %{
+            Module24 => [{:erlang, :_existing_atom, 1}, {Module24, :action, 3}]
+          },
+          tmp_dir: tmp_dir
+        )
+
+      js_by_page =
+        mfas_by_page
+        |> create_page_entry_files(ir_plt, @mfa_sets, MapSet.new(), opts)
+        |> Map.new(fn {page_module, entry_file_path} ->
+          {page_module, File.read!(entry_file_path)}
+        end)
+
+      assert "put_state" in registered_atoms(js_by_page[Module24])
+      refute js_by_page[Module25] =~ "registerAtoms"
+    end
+
     test "gives each page the waiting copies its own waiting code reaches", %{
       ir_plt: ir_plt,
       mfas_by_page: mfas_by_page,
@@ -12462,6 +12676,72 @@ defmodule Hologram.CompilerTest do
              error_mfas
              |> list_error_stubs(@mfa_sets, opts)
              |> Map.new()
+  end
+
+  describe "create_shared_page_entry_files/4" do
+    setup %{erlang_info_plt: erlang_info_plt, module_info_plt: module_info_plt} do
+      [
+        opts: [
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        ]
+      ]
+    end
+
+    @tag :tmp_dir
+    test "creates an entry file for each shared file, named by its key and flagged as shared", %{
+      ir_plt: ir_plt,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      shared_files_by_key = %{
+        "key_2" => %{list_atoms?: true, mfas: [{Module22, :my_fun, 0}]},
+        "key_1" => %{list_atoms?: true, mfas: [{Module24, :action, 3}]}
+      }
+
+      opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+      script_opts = [{:shared_page_code?, true} | opts]
+
+      entry_file_path_1 = Path.join(tmp_dir, "shared-key_1.entry.js")
+      entry_file_path_2 = Path.join(tmp_dir, "shared-key_2.entry.js")
+
+      assert create_shared_page_entry_files(shared_files_by_key, ir_plt, @mfa_sets, opts) == [
+               {"key_1", entry_file_path_1},
+               {"key_2", entry_file_path_2}
+             ]
+
+      assert File.read!(entry_file_path_1) ==
+               build_chunk_js([{Module24, :action, 3}], ir_plt, @mfa_sets, script_opts)
+
+      assert File.read!(entry_file_path_2) ==
+               build_chunk_js([{Module22, :my_fun, 0}], ir_plt, @mfa_sets, script_opts)
+    end
+
+    @tag :tmp_dir
+    test "registers atoms only in the files that ask for it", %{
+      ir_plt: ir_plt,
+      opts: opts,
+      tmp_dir: tmp_dir
+    } do
+      mfas = [{Module24, :action, 3}]
+
+      shared_files_by_key = %{
+        "key_1" => %{list_atoms?: true, mfas: mfas},
+        "key_2" => %{list_atoms?: false, mfas: mfas}
+      }
+
+      opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      [{"key_1", entry_file_path_1}, {"key_2", entry_file_path_2}] =
+        create_shared_page_entry_files(shared_files_by_key, ir_plt, @mfa_sets, opts)
+
+      js_1 = File.read!(entry_file_path_1)
+      js_2 = File.read!(entry_file_path_2)
+
+      assert "put_state" in registered_atoms(js_1)
+      refute js_2 =~ "registerAtoms"
+    end
   end
 
   describe "data_model_bundle/3" do
@@ -13341,6 +13621,47 @@ defmodule Hologram.CompilerTest do
 
     test "no types", %{module_info_plt: module_info_plt} do
       assert list_types_with_impl(MapSet.new(), module_info_plt) == MapSet.new()
+    end
+  end
+
+  describe "measure_mfas/4" do
+    setup %{erlang_info_plt: erlang_info_plt, module_info_plt: module_info_plt} do
+      [
+        opts: [
+          erlang_info_plt: erlang_info_plt,
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        ]
+      ]
+    end
+
+    test "returns the size of the definitions of each list, keyed by the list", %{
+      ir_plt: ir_plt,
+      opts: opts
+    } do
+      mfas_1 = [{Module24, :action, 3}]
+      mfas_2 = [{Module24, :action, 3}, {:lists, :reverse, 2}]
+
+      assert %{^mfas_1 => size_1, ^mfas_2 => size_2} =
+               sizes = measure_mfas([mfas_1, mfas_2], ir_plt, @mfa_sets, opts)
+
+      assert map_size(sizes) == 2
+
+      # What a script holds besides the definitions is the same in every one without JS imports.
+      script_size = fn mfas ->
+        mfas
+        |> build_chunk_js(ir_plt, @mfa_sets, [{:list_atoms?, false} | opts])
+        |> byte_size()
+      end
+
+      wrapper_size = script_size.([])
+
+      assert size_1 == script_size.(mfas_1) - wrapper_size
+      assert size_2 == script_size.(mfas_2) - wrapper_size
+    end
+
+    test "returns an empty map for no lists", %{ir_plt: ir_plt, opts: opts} do
+      assert measure_mfas([], ir_plt, @mfa_sets, opts) == %{}
     end
   end
 
@@ -17107,7 +17428,8 @@ defmodule Hologram.CompilerTest do
           },
           component_modules: MapSet.new(),
           mfas: Enum.map(modules, &{&1, :fun_1, 0}),
-          modules: MapSet.new(modules)
+          modules: MapSet.new(modules),
+          shared_bundle_infos: %{}
         }
       end
 
@@ -17376,6 +17698,7 @@ defmodule Hologram.CompilerTest do
           looks_up_atoms?: false,
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
+          shared_bundle_infos: %{},
           waiting_mfas: []
         })
 
@@ -17414,6 +17737,60 @@ defmodule Hologram.CompilerTest do
 
       assert rebuilt == [page_module]
       assert length(kept) == length(page_modules) - 1
+    end
+
+    test "rebuilds a page when a recorded input of a file it shares no longer matches the files",
+         context do
+      [page_module | _rest] = context.page_modules
+      {:ok, state} = PLT.get(context.pages_plt, page_module)
+
+      shared_bundle_info = %{
+        state.bundle_info
+        | js_inputs: %{"/app/helpers.mjs" => {:digest, 1}}
+      }
+
+      update_page_state(context.pages_plt, page_module, %{
+        shared_bundle_infos: %{"key" => shared_bundle_info}
+      })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          js_fingerprints: %{"/app/helpers.mjs" => {:digest, 2}},
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+      assert length(kept) == length(context.page_modules) - 1
+    end
+
+    test "rebuilds a page when a file it shares is gone", context do
+      [page_module | _rest] = context.page_modules
+
+      shared_bundle_info = %{
+        js_inputs: %{},
+        static_bundle_path: Path.join(context.static_dir, "chunk-gone.js"),
+        static_source_map_path: Path.join(context.static_dir, "chunk-gone.js.map")
+      }
+
+      update_page_state(context.pages_plt, page_module, %{
+        shared_bundle_infos: %{"key" => shared_bundle_info}
+      })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(
+          context.page_modules,
+          context.call_graph_without_runtime_mfas,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+      assert length(kept) == length(context.page_modules) - 1
     end
 
     test "names the pages to rebuild and keeps the rest", %{
@@ -19300,6 +19677,57 @@ defmodule Hologram.CompilerTest do
 
     test "a bundle in another static dir", %{bundle_info: bundle_info} do
       refute usable_bundle?(bundle_info, "/other/static")
+    end
+  end
+
+  describe "usable_page_bundles?/2" do
+    setup do
+      static_dir = Path.join([@tmp_dir, "tests", "compiler", "usable_page_bundles_2"])
+      clean_dir(static_dir)
+
+      [page_bundle_info, shared_bundle_info] =
+        for bundle_name <- ["page-kept", "chunk-kept"] do
+          bundle_path = Path.join(static_dir, bundle_name <> ".js")
+          File.write!(bundle_path, "bundle")
+          File.write!(bundle_path <> ".gz", "gzip copy")
+          File.write!(bundle_path <> ".map", "map")
+
+          %{static_bundle_path: bundle_path, static_source_map_path: bundle_path <> ".map"}
+        end
+
+      page_state = %{
+        bundle_info: page_bundle_info,
+        shared_bundle_infos: %{"key" => shared_bundle_info}
+      }
+
+      [
+        page_bundle_info: page_bundle_info,
+        page_state: page_state,
+        shared_bundle_info: shared_bundle_info,
+        static_dir: static_dir
+      ]
+    end
+
+    test "a page whose bundle and shared files are all there", context do
+      assert usable_page_bundles?(context.page_state, context.static_dir)
+    end
+
+    test "a page that shares no code", context do
+      page_state = %{context.page_state | shared_bundle_infos: %{}}
+
+      assert usable_page_bundles?(page_state, context.static_dir)
+    end
+
+    test "a page whose bundle is gone", context do
+      File.rm!(context.page_bundle_info.static_bundle_path)
+
+      refute usable_page_bundles?(context.page_state, context.static_dir)
+    end
+
+    test "a page with a shared file gone", context do
+      File.rm!(context.shared_bundle_info.static_bundle_path)
+
+      refute usable_page_bundles?(context.page_state, context.static_dir)
     end
   end
 

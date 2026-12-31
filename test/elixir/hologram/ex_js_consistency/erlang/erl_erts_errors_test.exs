@@ -2982,6 +2982,43 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang resume_process: another creation of the local node" do
+      stacktrace = [
+        {:erlang, :resume_process, [remote_pid(node(), :erlang.system_info(:creation) + 1)],
+         @error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "process is not suspended or is not alive"
+             }
+    end
+
+    test "erlang resume_process: arity instead of args" do
+      stacktrace = [{:erlang, :resume_process, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang resume_process: local PID" do
+      stacktrace = [{:erlang, :resume_process, [self()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "process is not suspended or is not alive"
+             }
+    end
+
+    test "erlang resume_process: not a PID" do
+      stacktrace = [{:erlang, :resume_process, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang resume_process: PID of another node" do
+      stacktrace = [{:erlang, :resume_process, [remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
     test "erlang round: not a number" do
       stacktrace = [{:erlang, :round, [:a], @error_info}]
 
@@ -3543,6 +3580,109 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
                3 => "invalid option in list"
              }
+    end
+
+    test "erlang suspend_process/1: another creation of the local node" do
+      stacktrace = [
+        {:erlang, :suspend_process, [remote_pid(node(), :erlang.system_info(:creation) + 1)],
+         @error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang suspend_process/1: not a PID" do
+      stacktrace = [{:erlang, :suspend_process, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang suspend_process/1: PID of another node" do
+      stacktrace = [{:erlang, :suspend_process, [remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
+    test "erlang suspend_process/1: PID of another process" do
+      stacktrace = [{:erlang, :suspend_process, [:erlang.whereis(:init)], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang suspend_process/1: PID of the caller" do
+      stacktrace = [{:erlang, :suspend_process, [self()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid refers to the current process"
+             }
+    end
+
+    test "erlang suspend_process/2: another creation of the local node" do
+      stacktrace = [
+        {:erlang, :suspend_process, [remote_pid(node(), :erlang.system_info(:creation) + 1), []],
+         @error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang suspend_process/2: bad option" do
+      stacktrace = [
+        {:erlang, :suspend_process, [:erlang.whereis(:init), [:bad]], @badopt_error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang suspend_process/2: bad option next to an invalid PID" do
+      stacktrace = [{:erlang, :suspend_process, [remote_pid(), [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a local pid",
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang suspend_process/2: not a PID" do
+      stacktrace = [{:erlang, :suspend_process, [:a, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang suspend_process/2: options not a list" do
+      stacktrace = [{:erlang, :suspend_process, [:erlang.whereis(:init), :a], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang suspend_process/2: options not a proper list" do
+      stacktrace = [
+        {:erlang, :suspend_process, [:erlang.whereis(:init), [:a | :b]], @badopt_error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
+    test "erlang suspend_process/2: PID of the caller" do
+      stacktrace = [{:erlang, :suspend_process, [self(), [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid refers to the current process"
+             }
+    end
+
+    test "erlang suspend_process: arity instead of args" do
+      stacktrace = [{:erlang, :suspend_process, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
     test "erlang system_flag: invalid flag" do

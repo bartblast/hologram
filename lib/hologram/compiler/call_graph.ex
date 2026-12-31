@@ -623,6 +623,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_parse_datetime, 2}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :_select_nodes, 1}},
     {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :md5_init, 0}},
+    {{:erl_erts_errors, :_format_erlang_error, 3}, {:erlang, :self, 0}},
     {{:erl_erts_errors, :_format_error_map, 3}, {:erl_erts_errors, :_expand_error, 1}},
     {{:erl_erts_errors, :format_error, 2}, {:erl_erts_errors, :_format_atomics_error, 4}},
     {{:erl_erts_errors, :format_error, 2}, {:erl_erts_errors, :_format_counters_error, 4}},
@@ -860,6 +861,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_has_valid_beam_tables, 1}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_spawn_options, 2}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_start_with_options, 5}},
+    {{:erts_internal, :suspend_process, 2}, {:erlang, :self, 0}},
     {{:ets, :_ms_compile, 1}, {:erlang, :*, 2}},
     {{:ets, :_ms_compile, 1}, {:erlang, :+, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :+, 2}},
@@ -1021,7 +1023,22 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate, 2}, {:zlib, :_deflate_writer, 0}},
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
     {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 2}},
-    {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}}
+    {{:zlib, :_inflate, 2}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :_inflate, 2}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :_inflate_blocks, 5}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :gunzip, 1}, {:erlang, :iolist_to_iovec, 1}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_crc32, 2}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_decompress, 4}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :gunzip, 1}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :uncompress, 1}, {:erlang, :iolist_to_iovec, 1}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_adler32, 2}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_decompress, 4}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_inflate_blocks, 5}},
+    {{:zlib, :uncompress, 1}, {:zlib, :_inflate_fail, 1}},
+    {{:zlib, :unzip, 1}, {:erlang, :iolist_to_iovec, 1}},
+    {{:zlib, :unzip, 1}, {:zlib, :_decompress, 4}},
+    {{:zlib, :unzip, 1}, {:zlib, :_inflate_blocks, 5}}
   ]
 
   # The private port that explains why a call of a function of :io that takes a format failed. The

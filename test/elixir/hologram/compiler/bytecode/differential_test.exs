@@ -725,10 +725,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
-  # garbage_collect/0,1,2, which call one. The args are made on the BEAM, so they can't name a process
-  # of the client, and garbage_collect/1,2 only raise here. receives_test.exs runs the calls that
-  # succeed. set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes
-  # the BEAM of the other tests. cpu_topology_test.exs runs it.
+  # garbage_collect/0,1,2 and suspend_process/1,2, which call one. The args are made on the BEAM, so
+  # they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
+  # here. receives_test.exs and suspended_processes_test.exs run the calls that succeed.
+  # set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes the
+  # BEAM of the other tests. cpu_topology_test.exs runs it.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -763,7 +764,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           garbage_collect: 2,
           list_to_integer: 1,
           list_to_integer: 2,
-          localtime_to_universaltime: 1
+          localtime_to_universaltime: 1,
+          suspend_process: 1,
+          suspend_process: 2
         ],
         known: known
       )
@@ -2768,7 +2771,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           {list, base} <- [{[844_848], 16}, {[?1 | ?2], 10}, {[?1, :abc], 10}] ++ lists,
           do: [list, base]
         ),
-      {:localtime_to_universaltime, 1} => localtime_to_universaltime_args()
+      {:localtime_to_universaltime, 1} => localtime_to_universaltime_args(),
+      {:suspend_process, 1} => [[:abc], [1]],
+      {:suspend_process, 2} => [
+        [1, []],
+        [1, [:asynchronous]],
+        [1, [asynchronous: 1]],
+        [1, [:unless_suspending]],
+        [1, [:abc]],
+        [1, :abc]
+      ]
     }
   end
 
