@@ -10497,6 +10497,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         {"erts/scheduler.mjs", "erlang.apply/2"},
         {"erts/scheduler.mjs", "erlang.hibernate/3"},
         {"erts/scheduler.mjs", "erlang.yield/0"},
+        {"erts/scheduler.mjs", "error_handler.undefined_function/3"},
+        {"erts/scheduler.mjs", "error_handler.undefined_lambda/3"},
         {"erts/scheduler.mjs", "file._join_line/2"},
         {"erts/scheduler.mjs", "file.format_error/1"}
       ]
@@ -12524,7 +12526,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = pausable_ported_erlang_mfas()
 
     assert Enum.sort(result) ==
-             Enum.sort([{:file, :format_error, 1} | async_ported_erlang_mfas()])
+             Enum.sort([
+               {:error_handler, :undefined_function, 3},
+               {:error_handler, :undefined_lambda, 3},
+               {:file, :format_error, 1}
+               | async_ported_erlang_mfas()
+             ])
   end
 
   describe "protocol_dispatch_dependency_vertices/4" do

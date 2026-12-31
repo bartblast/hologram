@@ -78,12 +78,13 @@ defmodule Hologram.Compiler.Bytecode do
   as the callee's entry. A tail call to one returns that block and keeps the caller's frame, as on
   the BEAM. A call to `Task.await/1`, which is ported by hand and waits for a JS promise, enters
   `$.awaitTask` the same way, but a tail call to it drops the caller's frame. So does a call to
-  `String.replace/3`, `elixir_erl_pass:no_parens_remote/2` or `file:format_error/1`, which are ported
-  by hand and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote` or
-  `$.formatFileError`. And so does a call to `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`,
-  which waits when the text goes to an output process of the app's own or the app's `String.Chars` code
-  for the label or the message waits, and the last one also when its message function waits: it enters
-  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to any other
+  `String.replace/3`, `elixir_erl_pass:no_parens_remote/2`, `file:format_error/1`,
+  `error_handler:undefined_function/3` or `error_handler:undefined_lambda/3`, which are ported by hand
+  and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote`,
+  `$.formatFileError`, `$.undefinedFunction` or `$.undefinedLambda`. And so does a call to
+  `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`, which waits when the text goes to an output
+  process of the app's own or the app's `String.Chars` code for the label or the message waits, and
+  the last one also when its message function waits: it enters `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to any other
   function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run

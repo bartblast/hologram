@@ -43,6 +43,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",
     {:erlang, :hibernate, 3} => "hibernate",
     {:erlang, :yield, 0} => "yield",
+    {:error_handler, :undefined_function, 3} => "undefinedFunction",
+    {:error_handler, :undefined_lambda, 3} => "undefinedLambda",
     {:file, :format_error, 1} => "formatFileError"
   }
 

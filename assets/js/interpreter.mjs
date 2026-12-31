@@ -1454,6 +1454,16 @@ export default class Interpreter {
     return Interpreter.matchOperator(right, left, context, false) !== false;
   }
 
+  // Whether fun is a compiled fun that can be called with the args (a term), but whose code the page
+  // doesn't hold (see canCallFun()).
+  static isMissingLambda(fun, args) {
+    return (
+      Type.isProperList(args) &&
+      Interpreter.canCallFun(fun, Type.listToArray(args)) &&
+      fun.lambda === Interpreter.PENDING_LAMBDA
+    );
+  }
+
   // Returns whether the term is a native record that code in the given module (atom text, or null
   // for code outside the record's module) may access: an exported record, or one defined in that
   // module.

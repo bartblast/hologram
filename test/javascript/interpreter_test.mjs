@@ -13240,6 +13240,40 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isMissingLambda()", () => {
+    const args = Type.list([Type.integer(1)]);
+
+    it("is true for a compiled fun whose code isn't on the page", () => {
+      const fun = pendingFunFixture("is_missing_lambda_test_pending");
+
+      assert.isTrue(Interpreter.isMissingLambda(fun, args));
+    });
+
+    it("is false for a fun whose code is there", () => {
+      assert.isFalse(Interpreter.isMissingLambda(compiledFunFixture(), args));
+    });
+
+    it("is false for a fun whose code was registered after the fun was made", () => {
+      const fun = pendingFunFixture("is_missing_lambda_test_registered");
+      defineLambdaFixture("is_missing_lambda_test_registered", 0, 12345);
+
+      assert.isFalse(Interpreter.isMissingLambda(fun, args));
+    });
+
+    it("is false for what can't be called with the args", () => {
+      const fun = pendingFunFixture("is_missing_lambda_test_bad_call");
+
+      for (const [term, badArgs] of [
+        [Type.atom("a"), args],
+        [fun, Type.list()],
+        [fun, Type.atom("a")],
+        [fun, Type.improperList([Type.integer(1), Type.integer(2)])],
+      ]) {
+        assert.isFalse(Interpreter.isMissingLambda(term, badArgs));
+      }
+    });
+  });
+
   describe("isNativeRecordAccessible()", () => {
     const isNativeRecordAccessible = Interpreter.isNativeRecordAccessible;
 

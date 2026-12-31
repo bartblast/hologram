@@ -831,6 +831,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :unregister, 1}, {:io, :put_chars, 2}},
+    {{:error_handler, :_raise_undef, 1}, {:erlang, :raise, 3}},
+    {{:error_handler, :raise_undef_exception, 3}, {:error_handler, :_raise_undef, 1}},
+    {{:error_handler, :undefined_function, 3}, {:code, :ensure_loaded, 1}},
+    {{:error_handler, :undefined_function, 3}, {:erlang, :function_exported, 3}},
+    {{:error_handler, :undefined_function, 3}, {:erlang, :length, 1}},
+    {{:error_handler, :undefined_function, 3}, {:error_handler, :raise_undef_exception, 3}},
+    {{:error_handler, :undefined_lambda, 3}, {:code, :ensure_loaded, 1}},
+    {{:error_handler, :undefined_lambda, 3}, {:erlang, :apply, 2}},
+    {{:error_handler, :undefined_lambda, 3}, {:error_handler, :_raise_undef, 1}},
     {{:erts_debug, :_term_words, 2}, {:erlang, :_fun_identity, 1}},
     {{:erts_debug, :flat_size, 1}, {:erts_debug, :_term_words, 2}},
     {{:erts_debug, :size, 1}, {:erts_debug, :_term_words, 2}},
@@ -1031,8 +1040,8 @@ defmodule Hologram.Compiler.CallGraph do
   # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
   # rendered right after the port wherever the port is. An async version calls nothing but what the
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # :file.format_error/1 calls a callback too, but has no async version (see
-  # @pausable_ported_erlang_mfas).
+  # :error_handler.undefined_function/3, :error_handler.undefined_lambda/3 and :file.format_error/1 call
+  # a callback too, but have no async version (see @pausable_ported_erlang_mfas).
   @async_ported_erlang_mfas [
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
@@ -1043,7 +1052,12 @@ defmodule Hologram.Compiler.CallGraph do
   # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback can
   # wait for a message. The ones without an async version have a block in the scheduler, which lets the
   # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
-  @pausable_ported_erlang_mfas [{:file, :format_error, 1} | @async_ported_erlang_mfas]
+  @pausable_ported_erlang_mfas [
+    {:error_handler, :undefined_function, 3},
+    {:error_handler, :undefined_lambda, 3},
+    {:file, :format_error, 1}
+    | @async_ported_erlang_mfas
+  ]
 
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
   # waiting version in its JS file, keyed "<fun>@async/<arity>", which awaits what it calls. Waiting

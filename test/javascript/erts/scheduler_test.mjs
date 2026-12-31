@@ -4901,6 +4901,241 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("undefinedFunction() and undefinedLambda()", () => {
+    const module = Type.atom("aaa_bbb");
+    const integer = Type.integer(1);
+    const args = Type.list([integer]);
+    let seenArgs;
+
+    // Starts a call of the block, with the args, in a process of its own.
+    const startCall = (block, ...blockArgs) =>
+      Scheduler.start(
+        pausable(
+          buildCaller(() => {
+            // An error handler of the process's own, which the blocks never ask.
+            Scheduler.current().flags = new Map([
+              ["error_handler", Type.atom("aaa_handler")],
+            ]);
+
+            blockArgs.forEach((arg, index) => {
+              x[index] = arg;
+            });
+
+            return block;
+          }, buildCatcher()),
+        ),
+        [],
+      );
+
+    const buildFun = (lambda) =>
+      Type.compiledFunction(
+        module,
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        lambda,
+      );
+
+    // Defines a function that waits for a promise of 42, and records the args it's called with.
+    const defineWaiting = (functionName, arity, isExported = true) =>
+      Interpreter.definePausableFunction(
+        "aaa_bbb",
+        functionName,
+        arity,
+        () => {
+          seenArgs = x.slice(0, arity);
+
+          return Scheduler.awaitPromise(Promise.resolve(42), state.stack.pop());
+        },
+        isExported,
+      );
+
+    function defineHandler(exports) {
+      defineWaiting("$handle_undefined_function", 2);
+
+      Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+        "$handle_undefined_function/2",
+        ...exports,
+      ]);
+    }
+
+    function assertUndef({caught}) {
+      assert.instanceOf(caught, HologramBoxedError);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("undef"));
+    }
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+
+      for (const functionName of ["undefined_function", "undefined_lambda"]) {
+        Interpreter.defineErlangFunction("aaa_handler", functionName, 3, () =>
+          Type.atom("asked"),
+        );
+      }
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Handler;
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("waits for an exported function that waits", async () => {
+      defineWaiting("my_fun", 1);
+
+      const result = startCall(
+        Scheduler.undefinedFunction,
+        module,
+        Type.atom("my_fun"),
+        args,
+      );
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [integer]);
+    });
+
+    it("waits for the module's handler", async () => {
+      const name = Type.atom("missing");
+      defineHandler([]);
+
+      const result = startCall(Scheduler.undefinedFunction, module, name, args);
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [name, args]);
+    });
+
+    it("calls a function that can't pause", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "plain", 1, (term) => term);
+
+      assert.deepStrictEqual(
+        startCall(
+          Scheduler.undefinedFunction,
+          module,
+          Type.atom("plain"),
+          args,
+        ),
+        {returned: integer},
+      );
+    });
+
+    it("raises undef for a function that exists only on the server", () => {
+      defineHandler(["on_server/1"]);
+
+      assertUndef(
+        startCall(
+          Scheduler.undefinedFunction,
+          module,
+          Type.atom("on_server"),
+          args,
+        ),
+      );
+    });
+
+    it("raises undef for a function of a missing module", () => {
+      assertUndef(
+        startCall(
+          Scheduler.undefinedFunction,
+          Type.atom("aaa_missing"),
+          Type.atom("my_fun"),
+          args,
+        ),
+      );
+    });
+
+    it("raises like the port for args that aren't valid", () => {
+      Interpreter.maybeInitModuleProxy("aaa_bbb", "Erlang_Aaa_Bbb", "erlang");
+
+      for (const [badArgs, errorType] of [
+        [[integer, Type.atom("my_fun"), args], "FunctionClauseError"],
+        [[module, integer, args], "ArgumentError"],
+        [[module, Type.atom("my_fun"), integer], "ArgumentError"],
+      ]) {
+        const {caught} = startCall(Scheduler.undefinedFunction, ...badArgs);
+
+        assert.instanceOf(caught, HologramBoxedError);
+        assert.include(Interpreter.inspect(caught.struct), errorType);
+      }
+    });
+
+    it("waits for a fun that waits", async () => {
+      const fun = buildFun(defineWaiting("local", 1, false));
+      defineWaiting("my_fun", 1);
+
+      const result = startCall(Scheduler.undefinedLambda, module, fun, args);
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [integer]);
+    });
+
+    it("waits for a captured function that waits", async () => {
+      defineWaiting("my_fun", 1);
+
+      const fun = Interpreter.buildFunctionCapture(
+        module,
+        Type.atom("my_fun"),
+        1,
+      );
+
+      const result = startCall(Scheduler.undefinedLambda, module, fun, args);
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [integer]);
+    });
+
+    it("asks the process's error handler about a captured function that's missing", () => {
+      defineWaiting("my_fun", 1);
+
+      const fun = Interpreter.buildFunctionCapture(
+        module,
+        Type.atom("missing"),
+        1,
+      );
+
+      assert.deepStrictEqual(
+        startCall(Scheduler.undefinedLambda, module, fun, args),
+        {returned: Type.atom("asked")},
+      );
+    });
+
+    it("calls a fun that can't pause", () => {
+      const fun = buildFun((term) => term);
+      defineWaiting("my_fun", 1);
+
+      assert.deepStrictEqual(
+        startCall(Scheduler.undefinedLambda, module, fun, args),
+        {returned: integer},
+      );
+    });
+
+    it("raises undef for a fun whose code isn't on the page", () => {
+      const fun = buildFun(Interpreter.PENDING_LAMBDA);
+      defineWaiting("my_fun", 1);
+
+      assertUndef(startCall(Scheduler.undefinedLambda, module, fun, args));
+    });
+
+    it("raises undef for a fun of a missing module", () => {
+      const fun = buildFun(defineWaiting("local", 1, false));
+
+      assertUndef(
+        startCall(
+          Scheduler.undefinedLambda,
+          Type.atom("aaa_missing"),
+          fun,
+          args,
+        ),
+      );
+    });
+  });
+
   describe("the entry blocks of the IO functions", () => {
     const term = Type.atom("my_term");
     const device = Type.atom("my_device");
@@ -7977,6 +8212,23 @@ describe("Scheduler", () => {
             [a, "x1", "x2"],
             Scheduler.formatFileError,
           );
+        }
+      });
+
+      it("gives the scheduler's blocks for the error_handler functions, with the args loaded", () => {
+        for (const [functionName, block] of [
+          ["undefined_function", Scheduler.undefinedFunction],
+          ["undefined_lambda", Scheduler.undefinedLambda],
+        ]) {
+          const errorHandlerArgs = [
+            Type.atom("error_handler"),
+            Type.atom(functionName),
+            Type.list([a, b, c]),
+          ];
+
+          for (const getEntry of [Scheduler.applyEntry, applyApplyEntry]) {
+            assertEntry(getEntry(...errorHandlerArgs), [a, b, c], block);
+          }
         }
       });
 
