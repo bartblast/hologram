@@ -9667,6 +9667,85 @@ A task gives its result once. Awaiting it a second time raises an `ArgumentError
 
 Tasks you start in the browser with `Task.async/1` aren't supported yet, and `Task.await/1` raises an `ArgumentError` for one. To run Elixir code in a process there, use `spawn/1` and get the result back with a message.
 
+#### Handling Errors
+
+When a JavaScript function you call throws, the call raises a `Hologram.JSError`. When a Promise rejects, `Task.await/1` raises it. You can use `rescue`, `catch` and `after` as with any Elixir error:
+
+```elixir
+def action(:load_user, %{id: id}, component) do
+  user =
+    :api
+    |> JS.call(:fetchUser, [id])
+    |> Task.await()
+
+  put_state(component, :user, user)
+rescue
+  error in Hologram.JSError ->
+    put_state(component, :message, "Couldn't load the user: #{error.message}")
+after
+  JS.call(:spinner, :hide, [])
+end
+```
+
+The same goes for the other `JS` functions, like a getter that throws in `JS.get/2`, a constructor that throws in `JS.new/2` or a syntax error in the code you give to `JS.eval/1`.
+
+##### Error Fields
+
+| Field | Description |
+|-------|-------------|
+| `name` | The error's name, like `"TypeError"`, or `nil` when the thrown value isn't an error |
+| `message` | The error's message, without the name |
+| `value` | The thrown value, converted like any other JavaScript value. An `Error` is an opaque native value |
+
+Use `name` to tell errors apart, and `JS.get/2` to read other properties of the original error:
+
+```elixir
+rescue
+  error in Hologram.JSError ->
+    if error.name == "TypeError" and JS.get(error.value, :code) == "ERR_OFFLINE" do
+      put_state(component, :message, "You're offline")
+    else
+      reraise error, __STACKTRACE__
+    end
+```
+
+`Exception.message/1` puts the name in front of the message, as in `TypeError: offline`. That's also the text `assert_raise/3` compares with.
+
+##### Values That Aren't Errors
+
+JavaScript can throw any value. When it isn't an error, `name` is `nil` and `message` is the value as text. After `throw "offline"`, both `message` and `value` are `"offline"`. A plain object is a map with string keys, so you read its fields with `error.value["code"]`. A Promise rejected without a reason has the message `"undefined"`.
+
+##### Using catch
+
+The kind of a `Hologram.JSError` is `:error`, as for any exception, even when JavaScript threw a string. A `catch` without a kind gets only what Elixir's `throw/1` throws, so name the kind:
+
+```elixir
+catch
+  :error, error -> put_state(component, :message, Exception.message(error))
+```
+
+##### Missing Functions and Names
+
+Calling a method that doesn't exist raises a `Hologram.JSError` with a message like `api.fetchUsr is not a function`. A `nil` receiver is JavaScript's `null`, so when `querySelector` finds nothing, calling `focus` on the result raises one with `Cannot read properties of null (reading 'focus')`.
+
+A receiver, function or class given as an atom that names neither a `js_import` binding nor a global raises a `Hologram.MisuseError` instead. To check whether the browser has an API, read it from `:window`:
+
+```elixir
+:window
+|> JS.get(:EyeDropper)
+|> JS.typeof()  # "undefined" when the browser doesn't have it
+```
+
+##### Errors in Callbacks
+
+When a callback you pass to JavaScript doesn't handle a `Hologram.JSError`, the JavaScript code that called it gets the original error, so its own `try`/`catch` works as usual.
+
+An error that JavaScript throws outside your calls, like in a timer it started itself, never reaches Elixir code. Handle it in JavaScript.
+
+##### Unhandled Errors
+
+Hologram reports a `Hologram.JSError` that nothing handles like any other uncaught Elixir error, in the browser console and in the error overlay when it's on (see Configuration). The report starts with `** (Hologram.JSError) TypeError: offline`. In Chrome, the console entry also shows the original JavaScript error with its own stack.
+
 #### Dispatching Actions from JavaScript
 
 You can dispatch Hologram actions directly from JavaScript code using `Hologram.dispatchAction()`. This is useful for integrating third-party JS libraries or handling events outside of Hologram's template system.
