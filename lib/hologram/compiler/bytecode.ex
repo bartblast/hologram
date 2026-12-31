@@ -11,7 +11,11 @@ defmodule Hologram.Compiler.Bytecode do
   a fun of with `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its
   code, and keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs
   from with `Type.compiledFunctionOf`. The functions read the definitions only when they are called,
-  and nothing calls them while the IIFE runs. When the module's `module_info/0` or `module_info/1` is
+  and nothing calls them while the IIFE runs. When the module's exported
+  `'$handle_undefined_function'/2` is among the functions, an
+  `Interpreter.defineUndefinedFunctionHandler` call follows with all the functions the module exports
+  on the server, which tell a function the module doesn't have, which the handler answers for, from
+  one that is only left out of the bundle. When the module's `module_info/0` or `module_info/1` is
   among the functions, the IIFE ends with an `Interpreter.defineModuleInfo` call that registers what
   they answer from (see "Module info"). Each function takes its arguments as the registers
   `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
@@ -215,6 +219,9 @@ defmodule Hologram.Compiler.Bytecode do
 
   @register_kinds [:x, :y, :fr]
 
+  # The function the BEAM calls in place of one that its module doesn't export.
+  @undefined_function_handler {:"$handle_undefined_function", 2}
+
   @doc """
   Returns the JS of the given module, encoding its instructions with the given families.
 
@@ -300,6 +307,7 @@ defmodule Hologram.Compiler.Bytecode do
       Enum.map(beam_file.records, &record_js/1),
       functions_js,
       lambdas_js(context),
+      undefined_function_handler_js(context, beam_file.exports),
       module_info_js(context, beam_file.info),
       "})();\n"
     ])
@@ -1056,6 +1064,22 @@ defmodule Hologram.Compiler.Bytecode do
       new_uniq ->
         {js, _context} = Context.constant(context, new_uniq)
         ", #{js}"
+    end
+  end
+
+  # The BEAM calls the handler only when the module exports it. The exports are sorted because the order
+  # of a set of atoms depends on the VM.
+  defp undefined_function_handler_js(context, exports) do
+    if Map.has_key?(context.functions, @undefined_function_handler) and
+         MapSet.member?(exports, @undefined_function_handler) do
+      exports_js =
+        exports
+        |> Enum.sort()
+        |> Enum.map_join(", ", fn {name, arity} -> JsCode.encode_as_string("#{name}/#{arity}") end)
+
+      ["Interpreter.defineUndefinedFunctionHandler(m, [", exports_js, "]);\n"]
+    else
+      []
     end
   end
 

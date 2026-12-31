@@ -1637,6 +1637,45 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert info(:lists, @erlang_js_dir).otp_callbacks == []
     end
 
+    @tag :tmp_dir
+    test "exports of a module that exports an undefined function handler", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_undefined_handler
+
+      write_beam(
+        """
+        -module(#{module}).
+        -export(['$handle_undefined_function'/2, f/1]).
+        '$handle_undefined_function'(_, _) -> ok.
+        f(X) -> priv(X).
+        priv(X) -> X.
+        """,
+        module,
+        tmp_dir
+      )
+
+      assert info(module, @erlang_js_dir).undefined_handler_exports ==
+               MapSet.new("$handle_undefined_function": 2, f: 1, module_info: 0, module_info: 1)
+    end
+
+    @tag :tmp_dir
+    test "no exports of a module whose undefined function handler is private or has another arity",
+         %{tmp_dir: tmp_dir} do
+      for {module, code} <- [
+            compiled_erlang_test_private_undefined_handler:
+              "-export([f/0]).\nf() -> '$handle_undefined_function'(a, []).\n'$handle_undefined_function'(_, _) -> ok.",
+            compiled_erlang_test_undefined_handler_1:
+              "-export(['$handle_undefined_function'/1]).\n'$handle_undefined_function'(_) -> ok."
+          ] do
+        write_beam("-module(#{module}).\n#{code}", module, tmp_dir)
+
+        assert {module, info(module, @erlang_js_dir).undefined_handler_exports} == {module, nil}
+      end
+    end
+
+    test "no exports of a module without an undefined function handler" do
+      assert info(:lists, @erlang_js_dir).undefined_handler_exports == nil
+    end
+
     @tag :skip_on_windows
     test "MD5 and stamp of an old BEAM file" do
       info = info(:lists, @erlang_js_dir)
@@ -1669,7 +1708,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                otp_callbacks: [],
                pause_targets: %{},
                records?: false,
-               skipped: MapSet.new()
+               skipped: MapSet.new(),
+               undefined_handler_exports: nil
              }
     end
   end

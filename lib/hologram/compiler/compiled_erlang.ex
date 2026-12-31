@@ -119,6 +119,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   # trusted_stamp/2).
   @stamp_min_age_s 2
 
+  # The function the BEAM calls in place of one that its module doesn't export.
+  @undefined_function_handler {:"$handle_undefined_function", 2}
+
   # The chunks of a BEAM file that hold a term Elixir and Erlang/OTP write in an order that depends on
   # the VM (see beam_md5/1).
   @term_chunks [~c"Attr", ~c"CInf", ~c"Dbgi"]
@@ -144,8 +147,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, records? says whether the module defines native records,
   # otp_callbacks lists the exported functions OTP calls when the module runs as a server, which the
-  # module doesn't have to declare (see otp_callbacks/1), and named_types lists the struct types
-  # its BEAM file names, which its digest is worked out from (see digest/4). A manually ported function
+  # module doesn't have to declare (see otp_callbacks/1), named_types lists the struct types its BEAM
+  # file names, which its digest is worked out from (see digest/4), and undefined_handler_exports holds
+  # all the functions the module exports when '$handle_undefined_function'/2, which answers for calls of
+  # any other function, is one of them, and is nil otherwise. A manually ported function
   # of an Elixir module and a function that only the server can run are in both compiled and skipped,
   # and not in pause_targets (see info/3).
   @type info :: %{
@@ -158,7 +163,8 @@ defmodule Hologram.Compiler.CompiledErlang do
           otp_callbacks: [{atom, arity}],
           pause_targets: %{{atom, arity} => PauseTargets.targets()},
           records?: boolean,
-          skipped: MapSet.t({atom, arity})
+          skipped: MapSet.t({atom, arity}),
+          undefined_handler_exports: MapSet.t({atom, arity}) | nil
         }
 
   @doc """
@@ -333,7 +339,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
   which are not, along with the functions that OTP calls when the module runs as a server (see
-  `Hologram.Compiler.OtpBehaviours`), whether the module defines native records, the struct types it
+  `Hologram.Compiler.OtpBehaviours`), the exports of a module that exports
+  `'$handle_undefined_function'/2`, whether the module defines native records, the struct types it
   names (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_named_types/1`), the module's BEAM
   path and digest (see `digest/4`), and the MD5 of its BEAM file's content and the file's stamp,
   which `list_changed/2` checks the file by.
@@ -414,7 +421,8 @@ defmodule Hologram.Compiler.CompiledErlang do
         otp_callbacks: otp_callbacks(beam_file),
         pause_targets: pause_targets,
         records?: beam_file.records != [],
-        skipped: skipped
+        skipped: skipped,
+        undefined_handler_exports: undefined_handler_exports(beam_file)
       }
     else
       nil ->
@@ -428,7 +436,8 @@ defmodule Hologram.Compiler.CompiledErlang do
           otp_callbacks: [],
           pause_targets: %{},
           records?: false,
-          skipped: MapSet.new()
+          skipped: MapSet.new(),
+          undefined_handler_exports: nil
         }
     end
   end
@@ -771,6 +780,10 @@ defmodule Hologram.Compiler.CompiledErlang do
          max(stat.ctime, stat.mtime) <= clock - @stamp_min_age_s do
       stamp(stat)
     end
+  end
+
+  defp undefined_handler_exports(%BeamFile{exports: exports}) do
+    if MapSet.member?(exports, @undefined_function_handler), do: exports
   end
 
   # The ports of the module that this build doesn't use.
