@@ -196,6 +196,16 @@ defmodule Hologram do
     System.get_env("SECRET_KEY_BASE") || dev_test_secret_key_base()
   end
 
+  # Whether code that several pages reach is built into files those pages share, instead of into each
+  # page's own bundle (see Hologram.Compiler.SharedPageCode). Off by default. Read when called, not at
+  # compile time, so that tests can change it.
+  # TODO: in #3252, turn it on.
+  @doc false
+  @spec share_page_code?() :: boolean
+  def share_page_code? do
+    Application.get_env(:hologram, :share_page_code, false)
+  end
+
   # Whether the runtime bundle ships the pool of web workers (see assets/js/erts/worker_pool.mjs), which
   # it does only with pausable execution on, as the workers run their calls on the scheduler. Off by
   # default, and only tests turn it on. Read when called, not at compile time, so that they can change it.

@@ -775,6 +775,7 @@ defmodule Hologram.CompilerTest do
     on_exit(fn ->
       Application.delete_env(:hologram, :client_stacktraces)
       Application.delete_env(:hologram, :pausable_execution)
+      Application.delete_env(:hologram, :share_page_code)
     end)
 
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
@@ -1923,6 +1924,13 @@ defmodule Hologram.CompilerTest do
 
       Application.put_env(:hologram, :pausable_execution, false)
       assert build_bundle_inputs(opts).pausable_execution? == false
+    end
+
+    test "names the page code sharing setting", %{opts: opts} do
+      assert build_bundle_inputs(opts).share_page_code? == false
+
+      Application.put_env(:hologram, :share_page_code, true)
+      assert build_bundle_inputs(opts).share_page_code? == true
     end
 
     test "names the version of esbuild", %{opts: opts} do

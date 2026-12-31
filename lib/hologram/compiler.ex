@@ -531,7 +531,8 @@ defmodule Hologram.Compiler do
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
   register module metadata and app versions), the pausable execution setting (the runtime bundle
-  ships the scheduler only with it on), the version of esbuild, the version of PCRE2 (the runtime
+  ships the scheduler only with it on), the page code sharing setting (with it on, the code several
+  pages reach goes into files they share), the version of esbuild, the version of PCRE2 (the runtime
   bundle carries it), the MD5 of `:unicode_util` (the runtime bundle carries its answers about
   graphemes), and the mtime and size of each of Hologram's JavaScript sources under the `:js_dir` opt
   (esbuild copies them into every bundle).
@@ -545,6 +546,7 @@ defmodule Hologram.Compiler do
           esbuild_version: String.t(),
           js_sources: [{String.t(), integer, non_neg_integer}],
           pcre2: String.t(),
+          share_page_code?: boolean,
           unicode_util: binary
         }
   def build_bundle_inputs(opts) do
@@ -554,6 +556,7 @@ defmodule Hologram.Compiler do
       esbuild_version: Esbuild.version(),
       js_sources: list_js_sources(opts[:js_dir]),
       pcre2: :re.version(),
+      share_page_code?: Hologram.share_page_code?(),
       unicode_util: :unicode_util.module_info(:md5)
     }
   end
@@ -577,6 +580,7 @@ defmodule Hologram.Compiler do
           js_sources: [{String.t(), integer, non_neg_integer}],
           pcre2: String.t(),
           server_only_erlang_functions: [mfa],
+          share_page_code?: boolean,
           unicode_util: binary
         }
   def build_bundle_inputs(module_info_plt, opts) do

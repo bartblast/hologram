@@ -488,6 +488,32 @@ defmodule HologramTest do
     end
   end
 
+  describe "share_page_code?/0" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :share_page_code) end)
+
+      :ok
+    end
+
+    test "defaults to false when the config key is not set" do
+      Application.delete_env(:hologram, :share_page_code)
+
+      refute share_page_code?()
+    end
+
+    test "is true when the config key is set to true" do
+      Application.put_env(:hologram, :share_page_code, true)
+
+      assert share_page_code?()
+    end
+
+    test "is false when the config key is set to false" do
+      Application.put_env(:hologram, :share_page_code, false)
+
+      refute share_page_code?()
+    end
+  end
+
   describe "worker_pool?/0" do
     setup do
       on_exit(fn -> Application.delete_env(:hologram, :worker_pool) end)

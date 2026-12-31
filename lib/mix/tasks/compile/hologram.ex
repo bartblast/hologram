@@ -2490,6 +2490,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               context.mfa_sets,
               context.waiting_graph
             ),
+          shared_bundle_infos: %{},
           waiting_mfas: waiting_mfas
         }
 
