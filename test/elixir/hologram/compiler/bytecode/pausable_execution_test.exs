@@ -912,6 +912,51 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
              ]
     end
 
+    # The String.Chars code of the label would raise my_error if it was called.
+    test "options that aren't a keyword list, before the String.Chars code of a label", %{
+      tmp_dir: tmp_dir
+    } do
+      label = {:label, %Module10{kind: :raises}}
+
+      calls =
+        for arity <- 2..3, opts <- [[label, :bad], [:bad, label], [label | :bad]] do
+          {:labelled, [arity, opts]}
+        end
+
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      for {{:labelled, [arity, _opts]}, result} <- Enum.zip(calls, expected) do
+        assert result == {:ok, {{:error, :function_clause, arity}, []}}
+      end
+    end
+
+    # The client has no frame of Keyword.pop/3, which the server calls in between.
+    test "the stacktrace of options that aren't a keyword list", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      opts = [{:label, %Module10{kind: :raises}}, :bad]
+      calls = for arity <- 2..3, do: {:labelled_trace, [arity, opts]}
+
+      traces =
+        for results <- [
+              run_beam(binary, calls),
+              run_js(binary, calls, tmp_dir, devices_opts(stacktraces: true))
+            ] do
+          for {:ok, {:function_clause, trace}} <- results do
+            trace
+            |> Enum.reject(&match?({Keyword, :pop, 3}, &1))
+            |> Enum.take(3)
+          end
+        end
+
+      expected_trace = [
+        {Keyword, :delete_key, [[:bad], :label]},
+        {IO, :inspect, 3},
+        {@devices_module, :labelled_inspect, 3}
+      ]
+
+      assert traces == List.duplicate([expected_trace, expected_trace], 2)
+    end
+
     # Only on the client, since on the BEAM it would print to the test VM's own output.
     test "a label whose String.Chars code waits, for a browser's device", %{tmp_dir: tmp_dir} do
       binary = compile_erlang(@devices_source)

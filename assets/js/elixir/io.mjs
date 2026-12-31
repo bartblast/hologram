@@ -277,12 +277,22 @@ function inspect(device, term, opts, canWait) {
     ]);
   }
 
-  const label =
-    Interpreter.accessKeywordListElement(opts, Type.atom("label")) ??
-    Type.nil();
+  // Based on: Keyword.pop/3
+  // It checks the items of the options only when they have a label, even a nil one, and before the
+  // label is turned into text.
+  const labelKey = Type.atom("label");
+  const label = Interpreter.keywordGet(opts, labelKey, null);
+
+  const inspectOpts =
+    label === null
+      ? opts
+      : Interpreter.keywordDeleteKey(opts, labelKey, {
+          function: "inspect",
+          arityOrArgs: 3,
+        });
 
   const print = (labelChardata) => {
-    const text = Type.bitstring(Inspector.inspect(term, opts, true));
+    const text = Type.bitstring(Inspector.inspect(term, inspectOpts, true));
 
     // Nested the way IO.puts/2 gives it to :io.put_chars/2, since an error carries it.
     const line = Type.list([labelChardata, text]);
@@ -295,7 +305,7 @@ function inspect(device, term, opts, canWait) {
     );
   };
 
-  return Type.isFalsy(label)
+  return label === null || Type.isFalsy(label)
     ? print(Type.list())
     : withChardata(label, canWait, (chardata) =>
         print(Type.list([chardata, Type.bitstring(": ")])),

@@ -331,6 +331,70 @@ describe("Elixir_IO", () => {
       });
     });
 
+    describe("options that aren't a keyword list", () => {
+      const labelKey = Type.atom("label");
+      const bad = Type.atom("bad");
+      const triple = Type.tuple([labelKey, Type.integer(1), Type.integer(2)]);
+
+      const assertInspectError = (opts, type, message) => {
+        assertBoxedError(
+          () => inspect(Type.atom("stdio"), Type.integer(1), opts),
+          type,
+          message,
+        );
+
+        sinon.assert.notCalled(consoleLogStub);
+      };
+
+      // A tuple has no String.Chars implementation, so turning it into text would raise another error.
+      for (const [name, label] of [
+        ["string", Type.bitstring("abc")],
+        ["nil", Type.nil()],
+        ["without a String.Chars implementation", Type.tuple()],
+      ]) {
+        it(`label: ${name}`, () => {
+          const pair = Type.tuple([labelKey, label]);
+
+          for (const [opts, rest] of [
+            [Type.list([pair, bad]), Type.list([bad])],
+            [Type.list([bad, pair]), Type.list([bad, pair])],
+            [Type.list([pair, triple]), Type.list([triple])],
+            [Type.improperList([pair, bad]), bad],
+          ]) {
+            assertInspectError(
+              opts,
+              "FunctionClauseError",
+              buildFunctionClauseErrorMsg("Keyword.delete_key/2", [
+                rest,
+                labelKey,
+              ]),
+            );
+          }
+        });
+      }
+
+      it("label that isn't in a pair", () => {
+        for (const [tuple, text] of [
+          [triple, "{:label, 1, 2}"],
+          [Type.tuple([labelKey]), "{:label}"],
+        ]) {
+          assertInspectError(
+            Type.list([tuple, bad]),
+            "CaseClauseError",
+            `no case clause matching:\n\n    ${text}\n`,
+          );
+        }
+      });
+
+      it("no label", () => {
+        assertInspectError(
+          Type.list([bad]),
+          "FunctionClauseError",
+          "no function clause matching in anonymous fn/2 in Kernel.struct/2",
+        );
+      });
+    });
+
     describe("width", () => {
       const inspectWith = (term, opts) =>
         inspect(
