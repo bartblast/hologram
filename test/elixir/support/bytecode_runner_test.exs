@@ -384,8 +384,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     loop() -> loop().
     """
 
-    # Written synchronously, since the loop blocks node's event loop before a buffered write. The
-    # timeout leaves node time to start and print it.
+    # Written synchronously, since the loop blocks node's event loop before a buffered write. On a
+    # slow machine node may be killed before it prints it.
     setup_js = """
     import {writeSync} from "node:fs";
     writeSync(1, `node pid ${process.pid}\\n`);
@@ -401,8 +401,13 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                      )
                    end
 
-    [_match, os_pid] = Regex.run(~r/node pid (\d+)/, error.message)
+    [_match, os_pid] = Regex.run(~r/^node \(OS process (\d+)\)/, error.message)
     refute os_process_alive?(os_pid)
+
+    case Regex.run(~r/^node pid (\d+)$/m, error.message) do
+      [_match, printed_os_pid] -> assert printed_os_pid == os_pid
+      nil -> :ok
+    end
   end
 
   test "run_beam/3 gives values and caught errors" do
