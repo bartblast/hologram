@@ -2173,6 +2173,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       refute_more_messages()
     end
 
+    @tag timeout: 120_000
+    test "sends an error when the system flags leave max_heap_size below min_heap_size" do
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            for options <- [[], [max_heap_size: 0]] do
+              ref = :erts_internal.spawn_request(:erlang, :is_atom, [:a], options)
+
+              receive do
+                {:spawn_reply, ^ref, :ok, pid} -> is_pid(pid)
+                {:spawn_reply, ^ref, :error, reason} -> reason
+              end
+            end
+          end
+        )
+
+      assert result == [:badopt, true]
+    end
+
     test "the reply option says which replies are sent" do
       for {value, sent_on_success?, sent_on_error?} <- [
             {:yes, true, true},

@@ -6,7 +6,8 @@ defmodule Hologram.Conformance.ERTS.MessageQueueDataSuiteTest do
       failing: [
         {"asks for details of a process that the client doesn't have yet (#2312)",
          [:total_heap_size]},
-        {"asks for system info that the client doesn't have yet (#3199)", [:basic]}
+        {"asks for details of a process that the client doesn't have yet (#2312), and past that " <>
+           "starts another node, which the client can't do", [:basic]}
       ],
       not_run: [
         {"waits for a process that uses sequential tracing, which the client doesn't have",

@@ -3778,6 +3778,21 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(takeMessages(), []);
     });
 
+    it("sends an error when the system flags leave max_heap_size below min_heap_size", () => {
+      const system_flag = Erlang["system_flag/2"];
+
+      system_flag(Type.atom("max_heap_size"), Type.integer(5000000));
+      system_flag(Type.atom("min_heap_size"), Type.integer(5000000));
+
+      const failedRef = request();
+
+      assert.deepStrictEqual(takeMessages(), [
+        errorReply(spawnReply, failedRef),
+      ]);
+
+      takeRepliedPid(request(option("max_heap_size", Type.integer(0))));
+    });
+
     it("the reply option says which replies are sent", () => {
       for (const [value, isSentOnSuccess, isSentOnError] of [
         ["yes", true, true],

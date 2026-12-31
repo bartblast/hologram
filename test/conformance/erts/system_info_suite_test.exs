@@ -10,7 +10,6 @@ defmodule Hologram.Conformance.ERTS.SystemInfoSuiteTest do
          [
            :atom_count,
            :ets_count,
-           :heap_size,
            :memory,
            :misc_smoke_tests,
            :process_count,

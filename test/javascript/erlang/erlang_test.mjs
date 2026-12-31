@@ -2107,6 +2107,25 @@ describe("Erlang", () => {
     });
   });
 
+  describe("_heap_sizes/0", () => {
+    it("gives the heap sizes, smallest first", () => {
+      const sizes = Erlang["_heap_sizes/0"]();
+
+      assert.strictEqual(sizes.length, 137);
+      assert.deepStrictEqual(sizes.slice(0, 5), [12, 38, 51, 90, 142]);
+
+      assert.deepStrictEqual(
+        sizes.slice(20, 26),
+        [318187, 514838, 833026, 999631, 1199557, 1439468],
+      );
+
+      assert.deepStrictEqual(
+        sizes.slice(-2),
+        [738139309396873, 885767171276247],
+      );
+    });
+  });
+
   describe("_next_heap_size/1", () => {
     const nextHeapSize = Erlang["_next_heap_size/1"];
 
@@ -36363,6 +36382,46 @@ describe("Erlang", () => {
       );
     });
 
+    it("takes the smallest sizes and the missing max_heap_size options from the system flags", () => {
+      const system_flag = Erlang["system_flag/2"];
+
+      system_flag(Type.atom("min_heap_size"), Type.integer(1000));
+      system_flag(Type.atom("min_bin_vheap_size"), Type.integer(50000));
+
+      system_flag(
+        Type.atom("max_heap_size"),
+        maxHeapSize(0, {error_logger: false, kill: false}),
+      );
+
+      const maxOptions = Type.map([
+        [Type.atom("size"), Type.integer(5000000)],
+        [Type.atom("kill"), Type.boolean(true)],
+      ]);
+
+      // The root process ran before the system flags changed, so its own flags still have the BEAM's
+      // defaults.
+      for (const [name, value, before, after] of [
+        [
+          "max_heap_size",
+          maxOptions,
+          maxHeapSize(0),
+          maxHeapSize(5000000, {error_logger: false}),
+        ],
+        [
+          "min_bin_vheap_size",
+          integer0,
+          Type.integer(46422),
+          Type.integer(75113),
+        ],
+        ["min_heap_size", integer0, Type.integer(233), Type.integer(1598)],
+      ]) {
+        const flag = Type.atom(name);
+
+        assert.deepStrictEqual(process_flag(flag, value), before);
+        assert.deepStrictEqual(process_flag(flag, value), after);
+      }
+    });
+
     it("counts how many times monitor_nodes was turned on", () => {
       const flag = Type.atom("monitor_nodes");
 
@@ -41221,6 +41280,64 @@ describe("Erlang", () => {
         );
       });
 
+      it("are at least the sizes of the system flags, which also fill the missing max_heap_size options", () => {
+        const system_flag = Erlang["system_flag/2"];
+
+        system_flag(Type.atom("fullsweep_after"), Type.integer(7));
+        system_flag(Type.atom("min_heap_size"), Type.integer(1000));
+        system_flag(Type.atom("min_bin_vheap_size"), Type.integer(50000));
+
+        system_flag(
+          Type.atom("max_heap_size"),
+          maxHeapSize(0, {error_logger: false, kill: false}),
+        );
+
+        const priority = option("priority", Type.atom("low"));
+
+        for (const [name, options, expected] of [
+          ["fullsweep_after", [], Type.integer(7)],
+          ["fullsweep_after", [priority], Type.integer(7)],
+          [
+            "fullsweep_after",
+            [option("fullsweep_after", Type.integer(3))],
+            Type.integer(3),
+          ],
+          [
+            "max_heap_size",
+            [],
+            maxHeapSize(0, {error_logger: false, kill: false}),
+          ],
+          [
+            "max_heap_size",
+            [option("max_heap_size", Type.integer(5000000))],
+            maxHeapSize(5000000, {error_logger: false, kill: false}),
+          ],
+          ["min_heap_size", [], Type.integer(1598)],
+          [
+            "min_heap_size",
+            [option("min_heap_size", Type.integer(300))],
+            Type.integer(1598),
+          ],
+          [
+            "min_heap_size",
+            [option("min_heap_size", Type.integer(2000))],
+            Type.integer(2586),
+          ],
+          [
+            "min_bin_vheap_size",
+            [option("min_bin_vheap_size", Type.integer(90000))],
+            Type.integer(75113),
+          ],
+          [
+            "min_bin_vheap_size",
+            [priority, option("min_bin_vheap_size", Type.integer(100))],
+            Type.integer(75113),
+          ],
+        ]) {
+          assert.deepStrictEqual(childFlag(name, options), expected, name);
+        }
+      });
+
       it("have the defaults without options, whatever the parent's flags are", () => {
         setAllProcessFlags();
 
@@ -41228,6 +41345,41 @@ describe("Erlang", () => {
           spawnOpt(erlang, functionName, args, Type.list()),
         );
       });
+    });
+
+    it("compares the system flags' sizes too", () => {
+      const system_flag = Erlang["system_flag/2"];
+      const min = (size) => option("min_heap_size", Type.integer(size));
+      const max = (size) => option("max_heap_size", Type.integer(size));
+
+      const assertSpawns = (options) =>
+        assert.isTrue(
+          Type.isPid(spawnOpt(erlang, isAtom, args, Type.list(options))),
+        );
+
+      const assertRaises = (options) =>
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list(options)),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+
+      system_flag(Type.atom("max_heap_size"), Type.integer(5000000));
+
+      assertSpawns([]);
+      assertRaises([min(5000000)]);
+      assertSpawns([min(5000000), max(0)]);
+
+      // The system flags alone don't fit together now.
+      system_flag(Type.atom("min_heap_size"), Type.integer(5000000));
+
+      assertRaises([]);
+      assertRaises([link]);
+      assertRaises([min(0)]);
+      assertSpawns([max(0)]);
+
+      // Without a list of options nothing is compared.
+      assert.isTrue(Type.isPid(Erlang["spawn_link/3"](erlang, isAtom, args)));
     });
 
     it("compares max_heap_size with the last min_heap_size, rounded up to a heap size", () => {
@@ -41997,7 +42149,19 @@ describe("Erlang", () => {
 
   describe("system_flag/2", () => {
     const system_flag = Erlang["system_flag/2"];
+    const system_info = Erlang["system_info/1"];
     const backtraceDepth = Type.atom("backtrace_depth");
+
+    const maxHeapSize = (size, options = {}) =>
+      Type.map([
+        [Type.atom("size"), Type.integer(size)],
+        ...Object.entries({
+          error_logger: true,
+          include_shared_binaries: false,
+          kill: true,
+          ...options,
+        }).map(([key, value]) => [Type.atom(key), Type.boolean(value)]),
+      ]);
 
     it("returns the previous backtrace_depth and sets the given one", () => {
       const first = system_flag(backtraceDepth, Type.integer(20));
@@ -42074,6 +42238,131 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
+    it("returns the previous heap defaults and sets the given ones", () => {
+      for (const [name, defaultValue, value] of [
+        ["fullsweep_after", Type.integer(65535), Type.integer(10)],
+        ["max_heap_size", maxHeapSize(0), maxHeapSize(5000000)],
+        ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+        ["min_heap_size", Type.integer(233), Type.integer(376)],
+      ]) {
+        const flag = Type.atom(name);
+
+        assert.deepStrictEqual(system_flag(flag, value), defaultValue);
+        assert.deepStrictEqual(system_flag(flag, defaultValue), value);
+        assert.deepStrictEqual(system_flag(flag, defaultValue), defaultValue);
+      }
+    });
+
+    it("keeps some heap defaults in another form", () => {
+      for (const [name, value, expected] of [
+        ["fullsweep_after", 0, 0],
+        ["fullsweep_after", 65536, 65535],
+        ["fullsweep_after", 70000, 65535],
+        ["fullsweep_after", 2n ** 59n - 1n, 65535],
+        ["min_bin_vheap_size", 0, 12],
+        ["min_bin_vheap_size", 100, 142],
+        ["min_bin_vheap_size", 50000, 75113],
+        ["min_heap_size", 0, 12],
+        ["min_heap_size", 12, 12],
+        ["min_heap_size", 13, 38],
+        ["min_heap_size", 1000, 1598],
+        ["min_heap_size", 6000, 6772],
+        // The largest heap size that fits in a signed 32-bit integer
+        ["min_bin_vheap_size", 2115685508, 2115685508],
+        ["min_heap_size", 2115685508, 2115685508],
+      ]) {
+        const flag = Type.atom(name);
+        system_flag(flag, Type.integer(value));
+
+        assert.deepStrictEqual(
+          system_info(flag),
+          Type.tuple([flag, Type.integer(expected)]),
+        );
+      }
+    });
+
+    it("fills the options missing from a max_heap_size with the current ones", () => {
+      const flag = Type.atom("max_heap_size");
+
+      system_flag(
+        flag,
+        Type.map([
+          [Type.atom("size"), integer0],
+          [Type.atom("kill"), Type.boolean(false)],
+          [atomA, integer1],
+        ]),
+      );
+
+      assert.deepStrictEqual(system_info(flag), maxHeapSize(0, {kill: false}));
+
+      system_flag(flag, Type.integer(5000000));
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        maxHeapSize(5000000, {kill: false}),
+      );
+    });
+
+    it("takes a max_heap_size from the current min_heap_size up, or 0", () => {
+      const maxFlag = Type.atom("max_heap_size");
+      const minFlag = Type.atom("min_heap_size");
+
+      // Rounded up to 5157867
+      system_flag(minFlag, Type.integer(5000000));
+
+      assertBoxedError(
+        () => system_flag(maxFlag, Type.integer(5157866)),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this system flag"),
+      );
+
+      system_flag(maxFlag, Type.integer(5157867));
+
+      // min_heap_size can go above the limit
+      system_flag(minFlag, Type.integer(5157868));
+
+      assert.deepStrictEqual(
+        system_flag(maxFlag, integer0),
+        maxHeapSize(5157867),
+      );
+    });
+
+    it("changes the heap defaults of the processes spawned after it", () => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+
+      try {
+        // Spawns a process that sets the flag to its default, and returns the process, whose result is
+        // the old value it had.
+        const spawnReader = (name, value) =>
+          Scheduler.lookup(
+            Erlang["spawn/3"](
+              Type.atom("erlang"),
+              Type.atom("process_flag"),
+              Type.list([Type.atom(name), value]),
+            ),
+          );
+
+        for (const [name, defaultValue, value] of [
+          ["fullsweep_after", Type.integer(65535), Type.integer(10)],
+          ["max_heap_size", maxHeapSize(0), maxHeapSize(5000000)],
+          ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+          ["min_heap_size", Type.integer(233), Type.integer(376)],
+        ]) {
+          const older = spawnReader(name, defaultValue);
+          system_flag(Type.atom(name), value);
+          const newer = spawnReader(name, defaultValue);
+          Scheduler.run();
+
+          assert.deepStrictEqual(older.result, defaultValue);
+          assert.deepStrictEqual(newer.result, value);
+        }
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
     // Client-only: the BEAM can have more schedulers.
     it("raises ArgumentError on a schedulers_online of 2", () => {
       assertBoxedError(
@@ -42132,6 +42421,57 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError on an invalid heap default", () => {
+      const negative = Type.integer(-1);
+      const pastSmall = Type.integer(2n ** 59n);
+
+      for (const [name, value] of [
+        ["fullsweep_after", atomA],
+        ["fullsweep_after", float1],
+        ["fullsweep_after", negative],
+        ["fullsweep_after", pastSmall],
+        ["max_heap_size", atomA],
+        ["max_heap_size", negative],
+        ["max_heap_size", pastSmall],
+        ["max_heap_size", Type.integer(232)],
+        ["max_heap_size", Type.map()],
+        [
+          "max_heap_size",
+          Type.map([
+            [Type.atom("size"), integer0],
+            [Type.atom("kill"), integer1],
+          ]),
+        ],
+        ["min_bin_vheap_size", atomA],
+        ["min_bin_vheap_size", negative],
+        ["min_bin_vheap_size", pastSmall],
+        ["min_heap_size", atomA],
+        ["min_heap_size", negative],
+        ["min_heap_size", pastSmall],
+      ]) {
+        assertBoxedError(
+          () => system_flag(Type.atom(name), value),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this system flag"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM keeps a wrapped number.
+    it("raises ArgumentError on a heap size that doesn't fit in a signed 32-bit integer", () => {
+      for (const name of ["min_bin_vheap_size", "min_heap_size"]) {
+        const flag = Type.atom(name);
+
+        for (const size of [2115685509, 885767171276248]) {
+          assertBoxedError(
+            () => system_flag(flag, Type.integer(size)),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "invalid value for this system flag"),
+          );
+        }
+      }
+    });
+
     it("raises ArgumentError on an unknown flag", () => {
       assertBoxedError(
         () => system_flag(Type.atom("abc"), Type.integer(1)),
@@ -42159,7 +42499,7 @@ describe("Erlang", () => {
     // Client-only
     it("raises a not yet ported error for a flag the client doesn't have", () => {
       for (const [flag, value] of [
-        ["max_heap_size", Type.integer(1)],
+        ["multi_scheduling", Type.atom("block")],
         ["time_offset", Type.atom("finalize")],
       ]) {
         assert.throw(
@@ -42245,10 +42585,68 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.list());
     });
 
+    it("returns the default fullsweep_after", () => {
+      const flag = Type.atom("fullsweep_after");
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        Type.tuple([flag, Type.integer(65535)]),
+      );
+    });
+
+    it("returns the garbage collection defaults", () => {
+      const pairs = (maxSize, minSize) =>
+        Type.list(
+          [
+            ["max_heap_size", maxSize],
+            ["min_bin_vheap_size", 46422],
+            ["min_heap_size", minSize],
+            ["fullsweep_after", 65535],
+          ].map(([key, value]) =>
+            Type.tuple([Type.atom(key), Type.integer(value)]),
+          ),
+        );
+
+      const item = Type.atom("garbage_collection");
+
+      assert.deepStrictEqual(system_info(item), pairs(0, 233));
+
+      Erlang["system_flag/2"](
+        Type.atom("max_heap_size"),
+        Type.integer(5000000),
+      );
+
+      Erlang["system_flag/2"](Type.atom("min_heap_size"), Type.integer(1000));
+
+      assert.deepStrictEqual(system_info(item), pairs(5000000, 1598));
+    });
+
+    it("returns the heap sizes", () => {
+      const sizes = Type.listToArray(system_info(Type.atom("heap_sizes")));
+
+      assert.strictEqual(sizes.length, 137);
+      assert.deepStrictEqual(sizes[0], Type.integer(12));
+      assert.deepStrictEqual(sizes[22], Type.integer(833026));
+      assert.deepStrictEqual(sizes[23], Type.integer(999631));
+      assert.deepStrictEqual(sizes[136], Type.integer(885767171276247));
+    });
+
     it("returns the heap type", () => {
       const result = system_info(Type.atom("heap_type"));
 
       assert.deepStrictEqual(result, Type.atom("private"));
+    });
+
+    it("returns the default max_heap_size", () => {
+      assert.deepStrictEqual(
+        system_info(Type.atom("max_heap_size")),
+        Type.map([
+          [Type.atom("size"), integer0],
+          [Type.atom("error_logger"), Type.boolean(true)],
+          [Type.atom("include_shared_binaries"), Type.boolean(false)],
+          [Type.atom("kill"), Type.boolean(true)],
+        ]),
+      );
     });
 
     it("returns the max integer", () => {
@@ -42256,6 +42654,30 @@ describe("Erlang", () => {
 
       // Compared outside of assert.equal(), which would print the whole integer on a failure
       assert.isTrue(result === 2n ** 4_194_240n - 1n);
+    });
+
+    it("returns the default message_queue_data", () => {
+      const result = system_info(Type.atom("message_queue_data"));
+
+      assert.deepStrictEqual(result, Type.atom("on_heap"));
+    });
+
+    it("returns the default min_bin_vheap_size", () => {
+      const flag = Type.atom("min_bin_vheap_size");
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        Type.tuple([flag, Type.integer(46422)]),
+      );
+    });
+
+    it("returns the default min_heap_size", () => {
+      const flag = Type.atom("min_heap_size");
+
+      assert.deepStrictEqual(
+        system_info(flag),
+        Type.tuple([flag, Type.integer(233)]),
+      );
     });
 
     it("returns the OS type", () => {

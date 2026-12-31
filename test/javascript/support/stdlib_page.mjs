@@ -5,8 +5,8 @@
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
 // defineApplicationControl(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
-// defineRuntimeStatistics(), defineSystemFlags(), defineTimeZoneCommand(), defineTimetrapScaleFactor(),
-// defineTraceSessions() and the replacements in start()).
+// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTimetrapScaleFactor(), defineTraceSessions()
+// and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -64,10 +64,11 @@ const TIME_ZONE = "Europe/Warsaw";
 // With it off there is nothing but the dictionary and the tables to clear, since the functions that
 // would leave anything else raise without a scheduler, and the root process is the only one.
 //
-// The depth of stacktraces is reset too. The BEAM keeps it for the whole node, so there a case that
-// changes it changes it for the cases after it.
+// The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
+// so there a case that changes one changes it for the cases after it.
 function clearProcessState() {
   ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+  ERTS.systemFlags.reset();
 
   if (ERTS.scheduler !== null) {
     ERTS.scheduler.reset();
@@ -341,25 +342,6 @@ function defineRuntimeStatistics() {
 
     return Type.tuple([Type.integer(time), Type.integer(timeSinceLastCall)]);
   });
-}
-
-// Lets max_heap_size be set to its default, no limit, which it already has. process_SUITE does that after
-// each case, and the ported erlang:system_flag/2, which gets every other call, doesn't have the flag. To be
-// removed once #3199 ports it.
-function defineSystemFlags() {
-  const maxHeapSize = Type.map([
-    [Type.atom("error_logger"), Type.boolean(true)],
-    [Type.atom("include_shared_binaries"), Type.boolean(false)],
-    [Type.atom("kill"), Type.boolean(true)],
-    [Type.atom("size"), Type.integer(0)],
-  ]);
-
-  replaceSomeCalls("erlang", "system_flag", 2, (flag, value) =>
-    Interpreter.isStrictlyEqual(flag, Type.atom("max_heap_size")) &&
-    Interpreter.isStrictlyEqual(value, maxHeapSize)
-      ? maxHeapSize
-      : null,
-  );
 }
 
 // Answers the OS command the suites ask for the time zone's name with, since the browser can't run one,
@@ -842,7 +824,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineMemoryInfo();
   defineProtocolImpls();
   defineRuntimeStatistics();
-  defineSystemFlags();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();

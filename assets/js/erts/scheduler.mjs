@@ -615,10 +615,11 @@ function canPause() {
 }
 
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
-// the current process.
+// the current process. The defaults of its flags are the ones the system flags give at this moment.
 function createProcess(entry, args) {
   const number = nextProcessNumber++;
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
+  process.flags = ERTS.systemFlags.changedProcessFlags();
   process.groupLeader = Scheduler.current().groupLeader;
   processTable.set(number, process);
   process.stack.push(exitBlock);

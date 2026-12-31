@@ -20157,6 +20157,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end)
     end
 
+    @tag timeout: 120_000
+    test "takes the smallest sizes and the missing max_heap_size options from the system flags" do
+      result =
+        eval_on_peer(
+          quote do
+            parent = self()
+
+            flags = [
+              max_heap_size: %{size: 5_000_000, kill: true},
+              min_bin_vheap_size: 0,
+              min_heap_size: 0
+            ]
+
+            # Runs before the system flags change, so its own flags still have the BEAM's defaults.
+            pid =
+              spawn(fn ->
+                receive do
+                  :go ->
+                    values =
+                      for {flag, value} <- flags do
+                        before = :erlang.process_flag(flag, value)
+                        {flag, before, :erlang.process_flag(flag, value)}
+                      end
+
+                    send(parent, {:values, values})
+                end
+              end)
+
+            :erlang.system_flag(:min_heap_size, 1_000)
+            :erlang.system_flag(:min_bin_vheap_size, 50_000)
+            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
+            send(pid, :go)
+
+            receive do
+              {:values, values} -> values
+            end
+          end
+        )
+
+      assert result == [
+               {:max_heap_size, max_heap_size(0),
+                %{max_heap_size(5_000_000) | error_logger: false}},
+               {:min_bin_vheap_size, 46_422, 75_113},
+               {:min_heap_size, 233, 1_598}
+             ]
+    end
+
     test "counts how many times monitor_nodes was turned on" do
       run_in_new_process(fn ->
         counts =
@@ -22908,8 +22955,87 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert child_flag(:priority, options) == :high
     end
 
+    @tag timeout: 120_000
+    test "the new process's flags are at least the sizes of the system flags, which also fill the missing max_heap_size options" do
+      no_limit = %{max_heap_size(0) | error_logger: false, kill: false}
+
+      cases = [
+        {:fullsweep_after, [], 7},
+        {:fullsweep_after, [priority: :low], 7},
+        {:fullsweep_after, [fullsweep_after: 3], 3},
+        {:max_heap_size, [], no_limit},
+        {:max_heap_size, [max_heap_size: 5_000_000], %{no_limit | size: 5_000_000}},
+        {:min_heap_size, [], 1_598},
+        {:min_heap_size, [min_heap_size: 300], 1_598},
+        {:min_heap_size, [min_heap_size: 2_000], 2_586},
+        {:min_bin_vheap_size, [min_bin_vheap_size: 90_000], 75_113},
+        {:min_bin_vheap_size, [priority: :low, min_bin_vheap_size: 100], 75_113}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:fullsweep_after, 7)
+            :erlang.system_flag(:min_heap_size, 1_000)
+            :erlang.system_flag(:min_bin_vheap_size, 50_000)
+            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
+
+            parent = self()
+
+            for {flag, options, _expected} <- unquote(Macro.escape(cases)) do
+              read = fn -> send(parent, {:value, :erlang.process_flag(flag, 0)}) end
+              :erlang.spawn_opt(:erlang, :apply, [read, []], options)
+
+              receive do
+                {:value, value} -> value
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, _options, expected} <- cases, do: expected)
+    end
+
     test "the new process's flags have the defaults without options, whatever the parent's flags are" do
       assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
+    end
+
+    @tag timeout: 120_000
+    test "compares the system flags' sizes too" do
+      result =
+        eval_on_peer(
+          quote do
+            spawn_with = fn options ->
+              try do
+                is_pid(:erlang.spawn_opt(:erlang, :is_atom, [:a], options))
+              rescue
+                error in ArgumentError -> error.message
+              end
+            end
+
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+
+            fitting_defaults =
+              Enum.map(
+                [[], [min_heap_size: 5_000_000], [min_heap_size: 5_000_000, max_heap_size: 0]],
+                spawn_with
+              )
+
+            # The system flags alone don't fit together now.
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            unfitting_defaults =
+              Enum.map([[], [:link], [min_heap_size: 0], [max_heap_size: 0]], spawn_with)
+
+            # Without a list of options nothing is compared.
+            {fitting_defaults, unfitting_defaults,
+             is_pid(:erlang.spawn_link(:erlang, :is_atom, [:a]))}
+          end
+        )
+
+      message = build_argument_error_msg(4, "invalid spawn option")
+
+      assert result == {[true, message, true], [message, message, message, true], true}
     end
 
     test "compares max_heap_size with the last min_heap_size, rounded up to a heap size" do
@@ -23329,7 +23455,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_flag/2" do
-    # The tests of backtrace_depth boot a node, which on a busy machine can take most of the default 60
+    # The client-only tests have no counterpart here, like "raises ArgumentError on a heap size that
+    # doesn't fit in a signed 32-bit integer", since the BEAM keeps a wrapped number there.
+
+    # The tests that change a flag boot a node, which on a busy machine can take most of the default 60
     # seconds a test has.
     @tag timeout: 120_000
     test "returns the previous backtrace_depth and sets the given one" do
@@ -23357,6 +23486,153 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       count = :erlang.system_info(:schedulers_online)
 
       assert :erlang.system_flag(:schedulers_online, count) == count
+    end
+
+    @tag timeout: 120_000
+    test "returns the previous heap defaults and sets the given ones" do
+      cases = [
+        {:fullsweep_after, 65_535, 10},
+        {:max_heap_size, max_heap_size(0), max_heap_size(5_000_000)},
+        {:min_bin_vheap_size, 46_422, 75_113},
+        {:min_heap_size, 233, 376}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, default, value} <- unquote(Macro.escape(cases)) do
+              for new_value <- [value, default, default] do
+                :erlang.system_flag(flag, new_value)
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, default, value} <- cases, do: [default, value, default])
+    end
+
+    @tag timeout: 120_000
+    test "keeps some heap defaults in another form" do
+      cases = [
+        {:fullsweep_after, 0, 0},
+        {:fullsweep_after, 65_536, 65_535},
+        {:fullsweep_after, 70_000, 65_535},
+        {:fullsweep_after, 2 ** 59 - 1, 65_535},
+        {:min_bin_vheap_size, 0, 12},
+        {:min_bin_vheap_size, 100, 142},
+        {:min_bin_vheap_size, 50_000, 75_113},
+        {:min_heap_size, 0, 12},
+        {:min_heap_size, 12, 12},
+        {:min_heap_size, 13, 38},
+        {:min_heap_size, 1_000, 1_598},
+        {:min_heap_size, 6_000, 6_772},
+        # The largest heap size that fits in a signed 32-bit integer. The min_heap_size is the last
+        # case, since a process spawned after it would ask for 17 GB.
+        {:min_bin_vheap_size, 2_115_685_508, 2_115_685_508},
+        {:min_heap_size, 2_115_685_508, 2_115_685_508}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, value, _expected} <- unquote(Macro.escape(cases)) do
+              :erlang.system_flag(flag, value)
+              :erlang.system_info(flag)
+            end
+          end
+        )
+
+      assert result == for({flag, _value, expected} <- cases, do: {flag, expected})
+    end
+
+    @tag timeout: 120_000
+    test "fills the options missing from a max_heap_size with the current ones" do
+      result =
+        eval_on_peer(
+          quote do
+            for value <- [%{size: 0, kill: false, a: 1}, 5_000_000] do
+              :erlang.system_flag(:max_heap_size, value)
+              :erlang.system_info(:max_heap_size)
+            end
+          end
+        )
+
+      assert result == [
+               %{max_heap_size(0) | kill: false},
+               %{max_heap_size(5_000_000) | kill: false}
+             ]
+    end
+
+    @tag timeout: 120_000
+    test "takes a max_heap_size from the current min_heap_size up, or 0" do
+      result =
+        eval_on_peer(
+          quote do
+            # Rounded up to 5_157_867
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            message =
+              try do
+                :erlang.system_flag(:max_heap_size, 5_157_866)
+              rescue
+                error in ArgumentError -> error.message
+              end
+
+            :erlang.system_flag(:max_heap_size, 5_157_867)
+
+            # min_heap_size can go above the limit
+            :erlang.system_flag(:min_heap_size, 5_157_868)
+
+            {message, :erlang.system_flag(:max_heap_size, 0)}
+          end
+        )
+
+      assert result ==
+               {build_argument_error_msg(2, "invalid value for this system flag"),
+                max_heap_size(5_157_867)}
+    end
+
+    @tag timeout: 120_000
+    test "changes the heap defaults of the processes spawned after it" do
+      cases = [
+        {:fullsweep_after, 65_535, 10},
+        {:max_heap_size, max_heap_size(0), max_heap_size(5_000_000)},
+        {:min_bin_vheap_size, 46_422, 75_113},
+        {:min_heap_size, 233, 376}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            parent = self()
+
+            # Spawns a process that sets the flag to its default once it's told to, and sends the old
+            # value it had.
+            spawn_reader = fn flag, default ->
+              spawn(fn ->
+                receive do
+                  :go -> send(parent, {self(), :erlang.process_flag(flag, default)})
+                end
+              end)
+            end
+
+            for {flag, default, value} <- unquote(Macro.escape(cases)) do
+              older = spawn_reader.(flag, default)
+              :erlang.system_flag(flag, value)
+              newer = spawn_reader.(flag, default)
+
+              for pid <- [older, newer] do
+                send(pid, :go)
+
+                receive do
+                  {^pid, old_value} -> old_value
+                end
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, default, value} <- cases, do: [default, value])
     end
 
     test "raises ArgumentError on a negative backtrace_depth" do
@@ -23393,6 +23669,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "invalid value for this system flag"),
                    {:erlang, :system_flag, [:schedulers_online, :abc]}
+    end
+
+    test "raises ArgumentError on an invalid heap default" do
+      for {flag, value} <- [
+            {:fullsweep_after, :a},
+            {:fullsweep_after, 1.0},
+            {:fullsweep_after, -1},
+            {:fullsweep_after, 2 ** 59},
+            {:max_heap_size, :a},
+            {:max_heap_size, -1},
+            {:max_heap_size, 2 ** 59},
+            {:max_heap_size, 232},
+            {:max_heap_size, %{}},
+            {:max_heap_size, %{size: 0, kill: 1}},
+            {:min_bin_vheap_size, :a},
+            {:min_bin_vheap_size, -1},
+            {:min_bin_vheap_size, 2 ** 59},
+            {:min_heap_size, :a},
+            {:min_heap_size, -1},
+            {:min_heap_size, 2 ** 59}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this system flag"),
+                     {:erlang, :system_flag, [flag, value]}
+      end
     end
 
     test "raises ArgumentError on an unknown flag" do
@@ -23469,8 +23770,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
     end
 
+    test "returns the default fullsweep_after" do
+      assert :erlang.system_info(:fullsweep_after) == {:fullsweep_after, 65_535}
+    end
+
+    @tag timeout: 120_000
+    test "returns the garbage collection defaults" do
+      result =
+        eval_on_peer(
+          quote do
+            before = :erlang.system_info(:garbage_collection)
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+            :erlang.system_flag(:min_heap_size, 1_000)
+
+            {before, :erlang.system_info(:garbage_collection)}
+          end
+        )
+
+      assert result ==
+               {[
+                  max_heap_size: 0,
+                  min_bin_vheap_size: 46_422,
+                  min_heap_size: 233,
+                  fullsweep_after: 65_535
+                ],
+                [
+                  max_heap_size: 5_000_000,
+                  min_bin_vheap_size: 46_422,
+                  min_heap_size: 1_598,
+                  fullsweep_after: 65_535
+                ]}
+    end
+
+    test "returns the heap sizes" do
+      sizes = :erlang.system_info(:heap_sizes)
+
+      assert length(sizes) == 137
+      assert Enum.at(sizes, 0) == 12
+      assert Enum.at(sizes, 22) == 833_026
+      assert Enum.at(sizes, 23) == 999_631
+      assert Enum.at(sizes, 136) == 885_767_171_276_247
+    end
+
     test "returns the heap type" do
       assert :erlang.system_info(:heap_type) == :private
+    end
+
+    test "returns the default max_heap_size" do
+      assert :erlang.system_info(:max_heap_size) == max_heap_size(0)
     end
 
     test "returns the max integer" do
@@ -23482,6 +23829,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       equal? = :erlang.system_info(:max_integer) == expected
 
       assert equal?
+    end
+
+    test "returns the default message_queue_data" do
+      assert :erlang.system_info(:message_queue_data) == :on_heap
+    end
+
+    test "returns the default min_bin_vheap_size" do
+      assert :erlang.system_info(:min_bin_vheap_size) == {:min_bin_vheap_size, 46_422}
+    end
+
+    test "returns the default min_heap_size" do
+      assert :erlang.system_info(:min_heap_size) == {:min_heap_size, 233}
     end
 
     # Note: JS test is named "returns the emulated OTP release"
