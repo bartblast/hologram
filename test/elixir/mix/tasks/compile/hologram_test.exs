@@ -5763,7 +5763,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # there, not even to null.
       runtime_js = File.read!(cache_state().runtime.bundle_info.static_bundle_path)
       assert runtime_js =~ "globalThis.Hologram.sync"
-      refute runtime_js =~ "Hologram.sync="
+
+      # An assignment, not a comparison.
+      refute runtime_js =~ ~r/Hologram\.sync=(?!=)/
     end
 
     # A data model edit only renders the statement anew, so a kept data layer with another statement
