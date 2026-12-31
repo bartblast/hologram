@@ -27,6 +27,10 @@ config :hologram, :sync, max_write_batch_size: 2_000_000
 # pool tests start workers.
 config :hologram, worker_pool: true
 
+# Builds the code that several pages reach into files those pages share, so the whole suite runs with
+# it.
+config :hologram, share_page_code: true
+
 config :logger, :console,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id]

@@ -1986,6 +1986,10 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       end
     end
 
+    test "refused options, raises the raw case_clause reason for an unknown base" do
+      assert catch_error(Kernel.inspect(1, base: wrap_term(:abc))) == {:case_clause, :abc}
+    end
+
     test "refused options, doesn't read the base when no integer or byte is printed" do
       base = wrap_term(:abc)
 
@@ -2010,6 +2014,10 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert_error CaseClauseError, build_case_clause_error_msg(nil), fn ->
         Kernel.inspect([1], limit: wrap_term(:abc), pretty: wrap_term(nil))
       end
+    end
+
+    test "refused options, raises the raw case_clause reason if pretty isn't a boolean" do
+      assert catch_error(Kernel.inspect(1, pretty: wrap_term(:abc))) == {:case_clause, :abc}
     end
 
     test "refused options, raises FunctionClauseError if the width isn't :infinity or a non-negative integer" do
@@ -2134,6 +2142,12 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
           Kernel.inspect(%{}, opts)
         end
       end
+    end
+
+    test "refused options, raises the raw case_clause reason if the sort_maps custom option isn't a pair" do
+      opts = [custom_options: wrap_term([{:sort_maps, 1, 2}])]
+
+      assert catch_error(Kernel.inspect(%{}, opts)) == {:case_clause, {:sort_maps, 1, 2}}
     end
 
     test "refused options, raises BadBooleanError if structs isn't a boolean and a struct is printed" do

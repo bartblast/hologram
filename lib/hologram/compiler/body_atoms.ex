@@ -22,7 +22,7 @@ defmodule Hologram.Compiler.BodyAtoms do
   # The helpers of the runtime's own JS that make the alias of the module named by their first arg.
   # Interpreter.raiseFunctionClauseError() makes it when the stacktrace is boxed.
   @alias_helper "(?:#{@type_class}(?:errorStruct|struct)" <>
-                  "|#{@interpreter}(?:raiseError|raiseFunctionClauseError|#raiseFieldBearingError)" <>
+                  "|#{@interpreter}(?:raiseError|raiseFunctionClauseError)" <>
                   "|(?<![\\w$])\\$\\.#exceptionStruct)"
 
   @missing_module "#{@interpreter}missingModule\\(\\s*"

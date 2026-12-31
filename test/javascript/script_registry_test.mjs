@@ -28,6 +28,7 @@ describe("ScriptRegistry", () => {
     ScriptRegistry.paths.clear();
     ScriptRegistry.reportedLoads.clear();
     ScriptRegistry.unsettledRequests.clear();
+    ScriptRegistry.sharedPageCodeDigests.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
     delete globalThis.Hologram.pendingScripts;
@@ -39,6 +40,7 @@ describe("ScriptRegistry", () => {
     ScriptRegistry.paths.clear();
     ScriptRegistry.reportedLoads.clear();
     ScriptRegistry.unsettledRequests.clear();
+    ScriptRegistry.sharedPageCodeDigests.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
     delete globalThis.Hologram.pendingScripts;
@@ -419,6 +421,21 @@ describe("ScriptRegistry", () => {
     it("no script given", () => {
       assert.isTrue(ScriptRegistry.isLoaded([]));
     });
+  });
+
+  it("isSharedPageCode()", () => {
+    globalThis.Hologram.pendingScripts = [
+      {define: () => null, digest: "AAAAAAAA", isSharedPageCode: true},
+      {define: () => null, digest: "BBBBBBBB"},
+    ];
+
+    assert.isFalse(ScriptRegistry.isSharedPageCode("AAAAAAAA"));
+
+    ScriptRegistry.defineLoaded(deps);
+
+    assert.isTrue(ScriptRegistry.isSharedPageCode("AAAAAAAA"));
+    assert.isFalse(ScriptRegistry.isSharedPageCode("BBBBBBBB"));
+    assert.isFalse(ScriptRegistry.isSharedPageCode("CCCCCCCC"));
   });
 
   describe("markFailed()", () => {

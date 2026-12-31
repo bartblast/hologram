@@ -20,15 +20,18 @@ defmodule Mix.Tasks.Compile.Hologram do
       pages to build now, a non-empty list of some of them, or `:stop` to leave the rest pending
       for the next compile. The runtime bundle with the error bundle and the chunk bundles, when they
       are rebuilt, and the data model bundle, when it is written anew, are built with the first batch,
-      or alone when the first answer is `:stop`. Defaults to every page in one batch.
+      or alone when the first answer is `:stop`. With the `:share_page_code` config on, any answer but
+      `:stop` builds every page left, since the files with the code that pages share depend on all
+      of their pages. Defaults to every page in one batch.
 
     * `:bundles_built` - called after each batch is on disk and named by the page digest PLT dump,
       with the page modules built, preceded by `:runtime` when the runtime bundle and the error
       bundle were built, which are always built together, by `:data_model` when the data model
       bundles on disk changed and by `:chunks` when chunk bundles were built or the app no longer
-      has one, in that order. With the first batch, the pages that no longer exist since the last
-      compile come after the ones built. Called too when a compile builds nothing but has one of
-      these to tell, and not at all when it has none. Defaults to doing nothing.
+      has one, the files with the code that pages share included, in that order. With the first
+      batch, the pages that no longer exist since the last compile come after the ones built. Called
+      too when a compile builds nothing but has one of these to tell, and not at all when it has
+      none. Defaults to doing nothing.
 
   ## Data model
 
@@ -80,15 +83,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       in line with, which the next compile diffs the beams against.
 
     * the compile state dump - the after picture: what each page, the runtime bundle, the error
-      bundle and the chunk bundles were built from, the pages still to build, the removed pages
-      still to report, what the compile derived for the bundles and what the data layer was derived
-      from. The next compile keeps the bundles the diff does not reach.
+      bundle and the chunk bundles were built from, the files with shared code each page loads, the
+      pages still to build, the removed pages still to report, what the compile derived for the
+      bundles and what the data layer was derived from. The next compile keeps the bundles the diff
+      does not reach.
 
     * the page digest dump - the digest of each page's bundle, which the router serves.
 
     * the chunk registry dump - the chunks each struct type and each exception callback needs and
-      the chunks each page preloads, which the server reads when it renders a page or encodes a
-      value.
+      the chunks each page preloads, the files with the code it shares with other pages among them,
+      which the server reads when it renders a page or encodes a value.
 
     * the compile inputs dump - what a compile with nothing to do is decided by, as the last compile
       that built every page saw it (see `Hologram.Compiler.CompileInputs`).
@@ -136,6 +140,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   require Logger
 
   alias Hologram.Auth.RoleGrant
+  alias Hologram.Commons.CryptographicUtils
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SystemUtils
@@ -147,6 +152,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.ServerOnlyFunctions
+  alias Hologram.Compiler.SharedPageCode
   alias Hologram.Compiler.Tracer
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
@@ -191,6 +197,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     first_batch?: false,
     removed_pages: []
   }
+
+  # The size in bytes, before the minifying, from which a group of functions that the same pages reach
+  # becomes a file of its own (see Hologram.Compiler.SharedPageCode.share/3).
+  @min_shared_size 20_000
 
   @ls_build_dirs [".elixir_ls", ".elixir-tools", ".expert", ".lexical"]
 
@@ -1030,6 +1040,11 @@ defmodule Mix.Tasks.Compile.Hologram do
           waiting_graph: checked_waiting_graph
         )
 
+      removed_pages = list_removed_pages(cache, page_modules)
+
+      {pages_to_rebuild, kept_pages} =
+        rebuild_sharing_pages(pages_to_rebuild, kept_pages, page_modules, removed_pages)
+
       # A compile that kept the runtime's MFAs has no pages graph yet: it lists no kept page, so it
       # needs one only for pages to rebuild, and one that rebuilds none makes none.
       call_graph_for_pages =
@@ -1039,8 +1054,6 @@ defmodule Mix.Tasks.Compile.Hologram do
           supervisor: sup
         })
 
-      removed_pages = list_removed_pages(cache, page_modules)
-
       # Pending until their bundles are built, so that the pages this compile does not get to are
       # rebuilt by the next one, whether or not its own edit reaches them. The removed ones are
       # pending until the first batch reports them (see finish_batch/5), so that the next compile
@@ -1048,6 +1061,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       Cache.put_pending_pages(pages_to_rebuild ++ removed_pages)
 
       old_page_states = list_old_page_states(pages_to_rebuild, cache.pages_plt)
+      removed_page_states = list_old_page_states(removed_pages, cache.pages_plt)
 
       recorded_pages =
         MapSet.new(old_page_states, fn {page_module, _page_state} -> page_module end)
@@ -1233,6 +1247,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         chunks
         |> Compiler.put_regex_chunks(used_regex_properties)
         |> Compiler.put_runtime_atoms_chunk(runtime_mfas)
+        |> Compiler.put_code_chunks()
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1350,8 +1365,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       # never when the compile stops before the page's batch. The chunk bundles the kept state
       # names are served too until the first batch replaces the ones to rebuild. With them, the
       # struct types the client code of each page names, as its last built state recorded them,
-      # which decide the chunks the page preloads.
+      # which decide the chunks the page preloads, and the files it loads the code it shares with
+      # other pages from.
       kept_runtime = if(runtime_bundle_kept?, do: cache.runtime)
+
+      served_page_states =
+        kept_pages ++ list_served_page_states(old_page_states, opts[:static_dir])
 
       bundles =
         %{
@@ -1367,8 +1386,15 @@ defmodule Mix.Tasks.Compile.Hologram do
             Map.new(kept_pages ++ old_page_states, fn {page_module, page_state} ->
               {page_module, page_state.chunk_types}
             end),
-          pages: initial_page_bundles_info(kept_pages, old_page_states, opts[:static_dir]),
-          runtime: kept_runtime[:bundle_info]
+          pages:
+            Map.new(served_page_states, fn {page_module, page_state} ->
+              {page_module, page_state.bundle_info}
+            end),
+          runtime: kept_runtime[:bundle_info],
+          shared_by_page:
+            Map.new(served_page_states, fn {page_module, page_state} ->
+              {page_module, page_state.shared_bundle_infos}
+            end)
         }
 
       # The links a page's last built state found, or its own listing found for a page with no
@@ -1388,6 +1414,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         chunk_analysis: chunk_analysis,
         chunks: chunks,
         client_config: client_config,
+        code_script_types: Compiler.list_code_script_types(chunks),
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
         error_impl_types: error_impl_types,
@@ -1400,6 +1427,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         listed_reach_by_page: Map.new(unrecorded_reach_by_page),
         mfa_sets: mfa_sets,
         module_info_plt: new_module_info_plt,
+        # The removed pages' too: a file only they loaded goes with them.
+        old_shared_digests_by_page:
+          Map.new(old_page_states ++ removed_page_states, fn {page_module, page_state} ->
+            {page_module, shared_digests(page_state.shared_bundle_infos)}
+          end),
         opts: opts,
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
@@ -1465,11 +1497,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
       # Whatever ended the batches, the static dir keeps the bundles the page digest PLT names, the
-      # runtime bundle, the error bundle, the data model bundle and the chunk bundles.
+      # runtime bundle, the error bundle, the data model bundle, the chunk bundles and the files with
+      # the code that those pages share.
       served_bundles_info =
         Enum.reject(
           [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
-            Map.values(bundles.chunks),
+            Map.values(bundles.chunks) ++ list_shared_bundles_info(bundles),
           &is_nil/1
         )
 
@@ -1622,13 +1655,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   # returns the bundles the page digest PLT names once the batches stop: the ones built, and for the
   # pages the batches did not get to, the ones they had. What every page shares is built even when the
   # first answer is :stop, since the pages kept and the pages built both load it. The removed pages
-  # and chunks are reported then too.
+  # and chunks are reported then too. When pages share code, any other answer builds every page left:
+  # the files with that code are made from the lists of all of them.
   defp build_page_batches(remaining_pages, shared, bundles, context) do
     case next_batch(remaining_pages, context) do
       :stop ->
         bundle_batch([], shared, bundles, context)
 
-      page_modules ->
+      asked_pages ->
+        page_modules = put_sharing_pages(asked_pages, remaining_pages)
         new_bundles = bundle_batch(page_modules, shared, bundles, context)
         new_remaining_pages = MapSet.difference(remaining_pages, MapSet.new(page_modules))
 
@@ -1754,23 +1789,38 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The chunk bundles among the given built ones, by the signature each was built for: a chunk's
-  # entry is named by its signature's digest.
+  # entry is named by its signature's digest. The files with the code that pages share are left out
+  # (see built_shared_bundles_info/2).
   defp built_chunk_bundles_info(built_bundles_info, context) do
     signatures_by_digest =
       Map.new(context.chunk_entry_files_info, fn {signature, signature_digest, _entry_file_path} ->
         {signature_digest, signature}
       end)
 
-    for %{bundle_name: "chunk", entry_name: signature_digest} = bundle_info <- built_bundles_info,
+    for %{bundle_name: "chunk", entry_name: entry_name} = bundle_info <- built_bundles_info,
+        is_map_key(signatures_by_digest, entry_name),
         into: %{} do
-      {signatures_by_digest[signature_digest], bundle_info}
+      {signatures_by_digest[entry_name], bundle_info}
+    end
+  end
+
+  # The bundles of the files with the code that pages share among the given built ones, by the files'
+  # keys.
+  defp built_shared_bundles_info(built_bundles_info, shared_files_by_key) do
+    keys_by_entry_name =
+      Map.new(shared_files_by_key, fn {key, _shared_file} -> {shared_entry_name(key), key} end)
+
+    for %{bundle_name: "chunk", entry_name: entry_name} = bundle_info <- built_bundles_info,
+        is_map_key(keys_by_entry_name, entry_name),
+        into: %{} do
+      {keys_by_entry_name[entry_name], bundle_info}
     end
   end
 
   # What the :bundles_built option is told of what every page shares: the runtime first, then the
   # data model bundle when the batch changed it, then the chunks when it built any or
-  # the app no longer has one.
-  defp built_shared_entries(shared, data_model_changed?) do
+  # the app no longer has one, the files with the code that pages share included.
+  defp built_shared_entries(shared, data_model_changed?, shared_page_code_changed?) do
     bundle_names =
       MapSet.new(shared.entry_files_info, fn {_entry_name, _entry_file_path, bundle_name} ->
         bundle_name
@@ -1779,7 +1829,9 @@ defmodule Mix.Tasks.Compile.Hologram do
     for {entry, built?} <- [
           runtime: MapSet.member?(bundle_names, "runtime"),
           data_model: data_model_changed?,
-          chunks: shared.chunks_dropped? or MapSet.member?(bundle_names, "chunk")
+          chunks:
+            shared.chunks_dropped? or shared_page_code_changed? or
+              MapSet.member?(bundle_names, "chunk")
         ],
         built? do
       entry
@@ -1802,26 +1854,53 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp bundle_batch(page_modules, shared, bundles, context) do
     batch_reach_by_page = list_batch_reach(page_modules, context)
 
+    mfas_by_page =
+      Map.new(batch_reach_by_page, fn {page_module, reach} -> {page_module, reach.mfas} end)
+
+    shared_files_by_key = share_page_code(mfas_by_page, context)
+    shared_files = Map.values(shared_files_by_key)
+
+    shared_page_entry_files_info =
+      shared_files_by_key
+      |> Compiler.create_shared_page_entry_files(
+        context.ir_plt,
+        context.mfa_sets,
+        shared_page_code_opts(context)
+      )
+      |> Enum.map(fn {key, entry_file_path} ->
+        {shared_entry_name(key), entry_file_path, "chunk"}
+      end)
+
+    # The whole reach goes along, since a page's dispatchers name implementations that a shared file
+    # can hold.
     page_entry_files_info =
       batch_reach_by_page
-      |> Enum.map(fn {page_module, reach} -> {page_module, reach.mfas} end)
+      |> Enum.map(fn {page_module, reach} ->
+        {page_module, SharedPageCode.page_mfas(page_module, reach.mfas, shared_files)}
+      end)
       |> Compiler.create_page_entry_files(
         context.ir_plt,
         context.mfa_sets,
         context.runtime_js_binding_modules,
         Keyword.merge(context.entry_file_opts,
           list_atoms?: context.list_atoms?,
+          reach_mfas_by_page: mfas_by_page,
           waiting_graph: context.waiting_graph
         )
       )
       |> Enum.map(fn {page_module, entry_file_path} -> {page_module, entry_file_path, "page"} end)
 
     built_bundles_info =
-      Compiler.bundle(shared.entry_files_info ++ page_entry_files_info, context.opts)
+      Compiler.bundle(
+        shared.entry_files_info ++ shared_page_entry_files_info ++ page_entry_files_info,
+        context.opts
+      )
 
     data_model_written? = write_data_model_bundle(shared, context)
 
     built_chunk_bundles_info = built_chunk_bundles_info(built_bundles_info, context)
+
+    shared_bundles_info = built_shared_bundles_info(built_bundles_info, shared_files_by_key)
 
     batch = %{
       chunk_types_by_page: list_batch_chunk_types(batch_reach_by_page, context),
@@ -1829,8 +1908,16 @@ defmodule Mix.Tasks.Compile.Hologram do
         Map.new(batch_reach_by_page, fn {page_module, reach} ->
           {page_module, reach.component_modules}
         end),
-      mfas_by_page:
-        Map.new(batch_reach_by_page, fn {page_module, reach} -> {page_module, reach.mfas} end)
+      mfas_by_page: mfas_by_page,
+      shared_by_page:
+        Map.new(page_modules, fn page_module ->
+          keys =
+            for {key, %{pages: pages}} <- shared_files_by_key,
+                MapSet.member?(pages, page_module),
+                do: key
+
+          {page_module, Map.take(shared_bundles_info, keys)}
+        end)
     }
 
     new_bundles =
@@ -1838,6 +1925,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> put_built_bundles_info(built_bundles_info)
       |> put_built_chunk_bundles_info(built_chunk_bundles_info, context)
       |> Map.update!(:page_chunk_types, &Map.merge(&1, batch.chunk_types_by_page))
+      |> Map.update!(:shared_by_page, &Map.merge(&1, batch.shared_by_page))
 
     dump_chunk_registry_plt(new_bundles, context)
     dump_page_digest_plt(new_bundles, context)
@@ -2039,7 +2127,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # eager code names need, the ones of the types only its error code names that have an
   # implementation, the one with the implementations of the types synced rows can hold, the regex
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
-  # the Unicode data they read, and the one with the runtime's atoms when the page looks up atoms.
+  # the Unicode data they read, the one with the runtime's atoms when the page looks up atoms, and the
+  # code table's and the code loader's when the page or every page needs them, and the files with the
+  # code the page shares with other pages.
   defp dump_chunk_registry_plt(bundles, context) do
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
@@ -2049,11 +2139,17 @@ defmodule Mix.Tasks.Compile.Hologram do
           context.runtime_analysis.types,
           context.error_impl_types,
           context.held_types,
-          context.shared_regex_scripts
+          context.shared_regex_scripts,
+          Compiler.list_code_scripts(context.runtime_analysis.mfas)
         ]),
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
+          code_script_types: context.code_script_types,
           pattern_making_types: context.pattern_making_types,
+          shared_digests_by_page:
+            Map.new(bundles.shared_by_page, fn {page_module, bundle_infos} ->
+              {page_module, shared_digests(bundle_infos)}
+            end),
           supervisor: context.supervisor
         )
       )
@@ -2375,7 +2471,11 @@ defmodule Mix.Tasks.Compile.Hologram do
     forget_dropped_chunks(shared, bundles, context)
 
     built_entries =
-      built_shared_entries(shared, data_model_written? or data_model_removed?) ++ page_modules
+      built_shared_entries(
+        shared,
+        data_model_written? or data_model_removed?,
+        shared_page_code_changed?(page_modules, shared.removed_pages, bundles, context)
+      ) ++ page_modules
 
     entries = built_entries ++ shared.removed_pages
 
@@ -2444,27 +2544,10 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The bundle of each kept page, and the bundle each page still to rebuild had, if it had one that
-  # can still be served: one whose file is gone, or that belongs to another static dir, would have
-  # the page digest PLT name a bundle this static dir does not have.
-  defp initial_page_bundles_info(kept_pages, old_page_states, static_dir) do
-    kept_page_bundles_info =
-      Map.new(kept_pages, fn {page_module, page_state} ->
-        {page_module, page_state.bundle_info}
-      end)
-
-    Enum.reduce(old_page_states, kept_page_bundles_info, fn {page_module, page_state}, acc ->
-      if Compiler.usable_bundle?(page_state.bundle_info, static_dir) do
-        Map.put(acc, page_module, page_state.bundle_info)
-      else
-        acc
-      end
-    end)
-  end
-
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
   # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle and the
-  # error bundle. The chunk bundles are recorded together (see keep_built_chunk_bundles/2).
+  # error bundle. The chunk bundles are recorded together (see keep_built_chunk_bundles/2), and the
+  # files with the code that pages share in the states of those pages.
   defp keep_built_bundles(built_bundles_info, batch, context) do
     Enum.each(built_bundles_info, fn
       %{bundle_name: "chunk"} ->
@@ -2490,6 +2573,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               context.mfa_sets,
               context.waiting_graph
             ),
+          shared_bundle_infos: batch.shared_by_page[page_module],
           waiting_mfas: waiting_mfas
         }
 
@@ -2862,6 +2946,105 @@ defmodule Mix.Tasks.Compile.Hologram do
     |> MapSet.disjoint?(reaching_modules)
   end
 
+  # The modules whose functions stay in the pages' own bundles: the protocols, whose dispatchers name
+  # only the implementations the page reaches, and the modules with JS imports, whose bindings each
+  # bundle that uses them registers itself.
+  defp list_unshared_modules(mfas_by_page, context) do
+    mfas =
+      mfas_by_page
+      |> Map.values()
+      |> Enum.concat()
+      |> Enum.uniq()
+
+    protocols =
+      mfas
+      |> MapSet.new(fn {module, _function, _arity} -> module end)
+      |> MapSet.filter(
+        &(Reflection.alias?(&1) and Reflection.protocol?(&1, context.module_info_plt))
+      )
+
+    mfas
+    |> Compiler.list_js_import_modules(context.ir_plt, context.module_info_plt)
+    |> Enum.into(protocols)
+  end
+
+  # The files with the code that the given pages share, given the functions each page reaches, by
+  # key: the functions, the pages and whether the file lists the atoms they name, which it does when
+  # one of the pages looks up atoms. The key says what the file is built from: the same functions
+  # rendered the same way. None when the pages don't share code.
+  defp share_page_code(mfas_by_page, context) do
+    if Hologram.share_page_code?() do
+      groups =
+        SharedPageCode.group(mfas_by_page, list_unshared_modules(mfas_by_page, context))
+
+      sizes =
+        groups
+        |> Map.values()
+        |> Compiler.measure_mfas(
+          context.ir_plt,
+          context.mfa_sets,
+          shared_page_code_opts(context)
+        )
+
+      atom_lookup_pages =
+        for {page_module, mfas} <- mfas_by_page,
+            Compiler.looks_up_atoms?(mfas),
+            into: MapSet.new(),
+            do: page_module
+
+      groups
+      |> SharedPageCode.share(sizes, @min_shared_size)
+      |> Map.new(fn shared_file ->
+        list_atoms? =
+          context.list_atoms? or not MapSet.disjoint?(shared_file.pages, atom_lookup_pages)
+
+        key =
+          {shared_file.mfas, list_atoms?}
+          |> :erlang.term_to_binary(minor_version: 2)
+          |> CryptographicUtils.short_digest(16)
+
+        {key, Map.put(shared_file, :list_atoms?, list_atoms?)}
+      end)
+    else
+      %{}
+    end
+  end
+
+  defp shared_digests(shared_bundle_infos) do
+    shared_bundle_infos
+    |> Map.values()
+    |> Enum.map(& &1.digest)
+  end
+
+  defp shared_entry_name(key), do: "shared-" <> key
+
+  # Whether the files with the code that pages share differ from the ones the given built and removed
+  # pages had: any that was built, and any that no page loads any more.
+  defp shared_page_code_changed?(page_modules, removed_pages, bundles, context) do
+    served_digests =
+      bundles
+      |> list_shared_bundles_info()
+      |> MapSet.new(& &1.digest)
+
+    built? = Enum.any?(page_modules, &(bundles.shared_by_page[&1] != %{}))
+
+    built? or
+      Enum.any?(page_modules ++ removed_pages, fn page_module ->
+        context.old_shared_digests_by_page
+        |> Map.get(page_module, [])
+        |> Enum.any?(&(not MapSet.member?(served_digests, &1)))
+      end)
+  end
+
+  # The options the files with the code that pages share are measured and rendered with.
+  defp shared_page_code_opts(context) do
+    Keyword.put(
+      context.entry_file_opts,
+      :runtime_js_binding_modules,
+      context.runtime_js_binding_modules
+    )
+  end
+
   # :stop when no page is left to build too, so that a runtime still to build is built alone.
   defp next_batch(remaining_pages, context) do
     if MapSet.size(remaining_pages) == 0 do
@@ -2897,7 +3080,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # A page's old bundle stays until the cleanup at the end, and the runtime's until its batch is
   # done (see remove_replaced_runtime_bundles/2). The chunk bundles are put together (see
-  # put_built_chunk_bundles_info/3).
+  # put_built_chunk_bundles_info/3), and the files with the code that pages share by page (see
+  # bundle_batch/4).
   defp put_built_bundles_info(bundles, built_bundles_info) do
     Enum.reduce(built_bundles_info, bundles, fn
       %{bundle_name: "chunk"}, acc ->
@@ -2945,6 +3129,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       sizes: chunk_sizes,
       used_regex_properties: chunk_analysis.used_regex_properties
     })
+  end
+
+  # The pages of a batch, given the ones asked for: every page left when pages share code, the ones
+  # asked for first.
+  defp put_sharing_pages(asked_pages, remaining_pages) do
+    if Hologram.share_page_code?() do
+      Enum.uniq(asked_pages ++ Enum.sort(remaining_pages))
+    else
+      asked_pages
+    end
   end
 
   # Replaces what the running app knows of the data model. The caches derived from the model cache
@@ -3313,6 +3507,20 @@ defmodule Mix.Tasks.Compile.Hologram do
     Map.delete(kept_inputs, :async_copy_mfas) == Map.delete(inputs, :async_copy_mfas)
   end
 
+  # The pages to rebuild and the kept ones, given what they'd be if no page shared code. Which
+  # functions go into the files that pages share depends on the lists of all pages, so when they share
+  # code and any page is rebuilt, added or removed, every page is rebuilt with those files.
+  # TODO: in #3252, rebuild only the shared files and the pages whose functions changed.
+  defp rebuild_sharing_pages([], kept_pages, _page_modules, []), do: {[], kept_pages}
+
+  defp rebuild_sharing_pages(pages_to_rebuild, kept_pages, page_modules, _removed_pages) do
+    if Hologram.share_page_code?() do
+      {page_modules, []}
+    else
+      {pages_to_rebuild, kept_pages}
+    end
+  end
+
   # Whether the kept pages are listed again although nothing they reach was edited: what every page is
   # listed with changed. Without a runtime state, as after a compile that failed while bundling the
   # runtime, what they were listed with is unknown, so it counts as changed.
@@ -3478,13 +3686,16 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
   # client code names, with the regex scripts its functions need (see
   # Hologram.Compiler.list_regex_scripts/2), and :runtime_atoms when they look up atoms, for the chunk
-  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2).
+  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), and the code
+  # scripts they need (see Hologram.Compiler.list_code_scripts/1).
   defp list_batch_chunk_types(batch_reach_by_page, context) do
     Map.new(batch_reach_by_page, fn {page_module, reach} ->
       regex_scripts = Compiler.list_regex_scripts(reach.mfas, context.pattern_makers)
       atom_scripts = if Compiler.looks_up_atoms?(reach.mfas), do: [:runtime_atoms], else: []
 
-      {page_module, Enum.sort(atom_scripts ++ regex_scripts ++ reach.types)}
+      scripts = atom_scripts ++ Compiler.list_code_scripts(reach.mfas) ++ regex_scripts
+
+      {page_module, Enum.sort(scripts ++ reach.types)}
     end)
   end
 
@@ -3530,6 +3741,23 @@ defmodule Mix.Tasks.Compile.Hologram do
         :error -> []
       end
     end)
+  end
+
+  # The given old states of the pages whose bundle can still be served, with the files of the code it
+  # shares with other pages: with a file gone, or in another static dir, the page digest PLT and the
+  # chunk registry would name one this static dir does not have.
+  defp list_served_page_states(old_page_states, static_dir) do
+    Enum.filter(old_page_states, fn {_page_module, page_state} ->
+      Compiler.usable_page_bundles?(page_state, static_dir)
+    end)
+  end
+
+  # The files with the code that the pages of the given bundles share, each once.
+  defp list_shared_bundles_info(bundles) do
+    bundles.shared_by_page
+    |> Map.values()
+    |> Enum.flat_map(&Map.values/1)
+    |> Enum.uniq()
   end
 
   # The MFAs of each chunk by its signature (see Hologram.Compiler.group_mfas_by_signature/1): each

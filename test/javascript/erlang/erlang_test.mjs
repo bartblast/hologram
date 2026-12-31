@@ -13,6 +13,7 @@ import {
   assertPortOnceInTrace,
   asyncFunFixture,
   clauseFunFixture,
+  loadVersion,
   waitingFunFixture,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -46,6 +47,8 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
@@ -14277,6 +14280,264 @@ describe("Erlang", () => {
     });
   });
 
+  describe("loading prepared code", () => {
+    const call_on_load_function = Erlang["call_on_load_function/1"];
+    const finish_after_on_load = Erlang["finish_after_on_load/2"];
+    const finish_loading = Erlang["finish_loading/1"];
+    const has_prepared_code_on_load = Erlang["has_prepared_code_on_load/1"];
+
+    const NAMES = ["erlang_test_loaded", "erlang_test_loaded_2"];
+    const [module, otherModule] = NAMES.map((name) => Type.atom(name));
+    const compileModule = CodeLoader.compileModule;
+
+    // Returns a reference to prepared code of the given module, whose on_load function, if it has one,
+    // gives :b.
+    const prepare = (name, hasOnLoad = false) => {
+      CodeLoader.compileModule = () => ({
+        define: (interpreter) => {
+          Interpreter.defineErlangFunction(name, "f", 0, () => atomA);
+
+          interpreter.definePausableFunction(name, "init", 0, (stack) => {
+            Scheduler.state.x[0] = atomB;
+            return stack.pop();
+          });
+        },
+        onLoad: hasOnLoad ? "init" : null,
+      });
+
+      return CodeLoader.prepare(name, Type.bitstring(""));
+    };
+
+    // Loads a version of the module.
+    const load = (name) => finish_loading(Type.list([prepare(name)]));
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      ERTS.scheduler = null;
+      CodeTable.reset();
+      CodeLoader.compileModule = compileModule;
+    });
+
+    describe("call_on_load_function/1", () => {
+      it("returns what the function gives", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        assert.deepStrictEqual(call_on_load_function(module), atomB);
+        assert.isFalse(CodeTable.isLoaded(NAMES[0]));
+      });
+
+      it("raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom", () => {
+        load(NAMES[0]);
+
+        for (const term of [module, otherModule, Type.integer(1)]) {
+          assertBoxedError(
+            () => call_on_load_function(term),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+    });
+
+    describe("finish_after_on_load/2", () => {
+      it("makes the module current when it's kept", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        assertBoxedTrue(finish_after_on_load(module, Type.boolean(true)));
+        assert.isTrue(CodeTable.isLoaded(NAMES[0]));
+        assert.isFalse(CodeLoader.hasPendingCode(NAMES[0]));
+      });
+
+      it("leaves the module as it is when it isn't kept", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        assertBoxedTrue(finish_after_on_load(module, Type.boolean(false)));
+        assert.isFalse(CodeTable.isLoaded(NAMES[0]));
+        assert.isTrue(CodeLoader.hasPendingCode(NAMES[0]));
+      });
+
+      it("raises ArgumentError if an argument is invalid", () => {
+        finish_loading(Type.list([prepare(NAMES[0], true)]));
+
+        for (const args of [
+          [otherModule, Type.boolean(true)],
+          [Type.integer(1), Type.boolean(true)],
+          [module, Type.integer(1)],
+        ]) {
+          assertBoxedError(
+            () => finish_after_on_load(...args),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+    });
+
+    describe("finish_loading/1", () => {
+      const problem = (reason, ...modules) =>
+        Type.tuple([Type.atom(reason), Type.list(modules)]);
+
+      it("loads each module", () => {
+        assert.deepStrictEqual(
+          finish_loading(Type.list(NAMES.map((name) => prepare(name)))),
+          Type.atom("ok"),
+        );
+
+        assert.isTrue(CodeTable.isLoaded(NAMES[0]));
+        assert.isTrue(CodeTable.isLoaded(NAMES[1]));
+      });
+
+      it("empty list", () => {
+        assert.deepStrictEqual(finish_loading(Type.list()), Type.atom("ok"));
+      });
+
+      it("module that's in the list twice", () => {
+        const codes = [NAMES[0], NAMES[1], NAMES[0]].map((name) =>
+          prepare(name),
+        );
+
+        assert.deepStrictEqual(
+          finish_loading(Type.list(codes)),
+          problem("duplicated", module),
+        );
+      });
+
+      it("modules with old code", () => {
+        for (const name of [...NAMES, ...NAMES]) {
+          load(name);
+        }
+
+        assert.deepStrictEqual(
+          finish_loading(Type.list(NAMES.map((name) => prepare(name)))),
+          problem("not_purged", otherModule, module),
+        );
+      });
+
+      it("module with an on_load function", () => {
+        assert.deepStrictEqual(
+          finish_loading(Type.list([prepare(NAMES[0], true)])),
+          problem("on_load", module),
+        );
+      });
+
+      it("raises ArgumentError if the argument is not a proper list of prepared code", () => {
+        const loaded = prepare(NAMES[0]);
+        finish_loading(Type.list([loaded]));
+
+        for (const term of [
+          atomA,
+          Type.list([atomA]),
+          Type.list([loaded]),
+          Type.improperList([prepare(NAMES[0]), atomA]),
+        ]) {
+          assertBoxedError(
+            () => finish_loading(term),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+
+      it("raises SystemLimitError if one of several modules has an on_load function", () => {
+        assertBoxedError(
+          () =>
+            finish_loading(
+              Type.list([prepare(NAMES[0]), prepare(NAMES[1], true)]),
+            ),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+
+        assert.isFalse(CodeTable.isLoaded(NAMES[0]));
+      });
+    });
+
+    describe("has_prepared_code_on_load/1", () => {
+      it("tells whether the module has an on_load function", () => {
+        assertBoxedFalse(has_prepared_code_on_load(prepare(NAMES[0])));
+        assertBoxedTrue(has_prepared_code_on_load(prepare(NAMES[0], true)));
+      });
+
+      it("raises ArgumentError if the argument is not prepared code", () => {
+        for (const term of [atomA, Type.reference("a@b", 0, [1])]) {
+          assertBoxedError(
+            () => has_prepared_code_on_load(term),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+      });
+    });
+  });
+
+  describe("check_old_code/1", () => {
+    const check_old_code = Erlang["check_old_code/1"];
+    const module = Type.atom("erlang_test_loaded");
+
+    const load = () =>
+      loadVersion("erlang_test_loaded", () =>
+        Interpreter.defineErlangFunction(
+          "erlang_test_loaded",
+          "f",
+          0,
+          () => atomA,
+        ),
+      );
+
+    afterEach(() => {
+      CodeTable.reset();
+    });
+
+    it("returns false for a module that isn't loaded", () => {
+      assertBoxedFalse(check_old_code(module));
+    });
+
+    it("returns false for a loaded module without old code", () => {
+      load();
+
+      assertBoxedFalse(check_old_code(module));
+    });
+
+    it("returns true for a module with current and old code", () => {
+      load();
+      load();
+
+      assertBoxedTrue(check_old_code(module));
+    });
+
+    it("returns true for a deleted module", () => {
+      load();
+      Erlang["delete_module/1"](module);
+
+      assertBoxedTrue(check_old_code(module));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => check_old_code(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        check_old_code(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("check_old_code", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("crc32/1", () => {
     const crc32 = Erlang["crc32/1"];
 
@@ -17087,6 +17348,89 @@ describe("Erlang", () => {
           "delete_element",
           Type.list([Type.atom("a"), Type.atom("b")]),
         ),
+      ]);
+    });
+  });
+
+  describe("delete_module/1", () => {
+    const delete_module = Erlang["delete_module/1"];
+    const module = Type.atom("erlang_test_loaded");
+
+    const load = () =>
+      loadVersion("erlang_test_loaded", () =>
+        Interpreter.defineErlangFunction(
+          "erlang_test_loaded",
+          "f",
+          0,
+          () => atomA,
+        ),
+      );
+
+    afterEach(() => {
+      CodeTable.reset();
+    });
+
+    it("returns undefined for a module that isn't loaded", () => {
+      assert.deepStrictEqual(delete_module(module), Type.atom("undefined"));
+    });
+
+    it("deletes the current version of a module", () => {
+      load();
+
+      assertBoxedTrue(delete_module(module));
+      assertBoxedFalse(Erlang["module_loaded/1"](module));
+    });
+
+    it("returns true for a module whose code was deleted and purged", () => {
+      load();
+      delete_module(module);
+      CodeTable.purge("erlang_test_loaded");
+
+      assertBoxedTrue(delete_module(module));
+      assertBoxedFalse(Erlang["check_old_code/1"](module));
+    });
+
+    it("raises ArgumentError if the module has old code", () => {
+      load();
+      delete_module(module);
+
+      assertBoxedError(
+        () => delete_module(module),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    // Client-only: the page's modules stay, as if the server's next call had loaded them again
+    it("returns true for a module that came with the page and leaves it", () => {
+      const lists = Type.atom("lists");
+
+      assertBoxedTrue(delete_module(lists));
+      assertBoxedTrue(delete_module(lists));
+
+      assertBoxedTrue(Erlang["module_loaded/1"](lists));
+      assertBoxedFalse(Erlang["check_old_code/1"](lists));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => delete_module(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        delete_module(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("delete_module", Type.list([integer1])),
       ]);
     });
   });
@@ -27986,6 +28330,58 @@ describe("Erlang", () => {
     });
   });
 
+  describe("loaded/0", () => {
+    const loaded = Erlang["loaded/0"];
+
+    const loadedNames = () => Type.listToArray(loaded()).map(Type.atomToString);
+
+    const load = () =>
+      loadVersion("erlang_test_loaded", () =>
+        Interpreter.defineErlangFunction(
+          "erlang_test_loaded",
+          "f",
+          0,
+          () => atomA,
+        ),
+      );
+
+    afterEach(() => {
+      CodeTable.reset();
+    });
+
+    it("lists the loaded modules", () => {
+      load();
+
+      assert.includeMembers(loadedNames(), [
+        "erlang",
+        "lists",
+        "erlang_test_loaded",
+      ]);
+    });
+
+    it("lists a module with current and old code once", () => {
+      load();
+      load();
+
+      const result = loadedNames().filter(
+        (name) => name === "erlang_test_loaded",
+      );
+
+      assert.deepStrictEqual(result, ["erlang_test_loaded"]);
+    });
+
+    it("lists a deleted module with old code", () => {
+      load();
+      Erlang["delete_module/1"](Type.atom("erlang_test_loaded"));
+
+      assert.include(loadedNames(), "erlang_test_loaded");
+    });
+
+    it("doesn't list a module that isn't loaded", () => {
+      assert.notInclude(loadedNames(), "erlang_test_loaded");
+    });
+  });
+
   describe("localtime_to_universaltime/2", () => {
     const localtime_to_universaltime = Erlang["localtime_to_universaltime/2"];
 
@@ -32203,6 +32599,40 @@ describe("Erlang", () => {
     });
   });
 
+  describe("module_loaded/1", () => {
+    const module_loaded = Erlang["module_loaded/1"];
+
+    it("returns true for a loaded module", () => {
+      assertBoxedTrue(module_loaded(Type.atom("lists")));
+    });
+
+    it("returns false for a module that isn't loaded", () => {
+      assertBoxedFalse(module_loaded(Type.atom("erlang_test_loaded")));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertBoxedError(
+        () => module_loaded(integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        module_loaded(integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("module_loaded", Type.list([integer1])),
+      ]);
+    });
+  });
+
   describe("monitor/2", () => {
     const monitor = Erlang["monitor/2"];
     const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
@@ -36308,6 +36738,24 @@ describe("Erlang", () => {
     });
   });
 
+  describe("pre_loaded/0", () => {
+    const originalNames = CodeTable.preLoadedNames;
+
+    afterEach(() => {
+      CodeTable.preLoadedNames = originalNames;
+    });
+
+    // Client-only: the server has all of them
+    it("lists the server's preloaded modules that the client has", () => {
+      CodeTable.preLoadedNames = ["erlang", "erlang_test_loaded", "zlib"];
+
+      assert.deepStrictEqual(
+        Erlang["pre_loaded/0"](),
+        Type.list([Type.atom("erlang"), Type.atom("zlib")]),
+      );
+    });
+  });
+
   describe("process_flag/2", () => {
     const process_flag = Erlang["process_flag/2"];
     const trapExit = Type.atom("trap_exit");
@@ -37195,6 +37643,33 @@ describe("Erlang", () => {
         const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
 
         assertInfo(process.pid, "status", Type.atom("runnable"));
+      });
+
+      it("a suspended process, waiting or ready to run", () => {
+        const waiting = spawnWaiting();
+        const runnable = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        for (const process of [waiting, runnable]) {
+          const status = Type.atom(process.status);
+
+          Scheduler.suspend(Scheduler.current(), process);
+          assertInfo(process.pid, "status", Type.atom("suspended"));
+
+          Scheduler.unsuspend(Scheduler.current(), process);
+          assertInfo(process.pid, "status", status);
+        }
+      });
+
+      // Client-only: only the root process can run while it's suspended.
+      it("the root process while it's suspended", () => {
+        const suspender = spawnWaiting();
+        Scheduler.suspend(suspender, Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "status", Type.atom("running"));
+
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "status", Type.atom("suspended")),
+        );
       });
 
       // Client-only
@@ -38911,6 +39386,125 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("rem", Type.list([Type.integer(5), Type.integer(0)])),
       ]);
+    });
+  });
+
+  describe("resume_process/1", () => {
+    const resume_process = Erlang["resume_process/1"];
+
+    const notSuspendedMsg = buildArgumentErrorMsg(
+      1,
+      "process is not suspended or is not alive",
+    );
+
+    const spawnWaiting = () =>
+      Scheduler.spawn(() => Scheduler.pause(() => null), []);
+
+    function assertInvalid(pid, message) {
+      assertBoxedError(() => resume_process(pid), "ArgumentError", message);
+    }
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("resumes a process that the caller suspends", () => {
+      const process = spawnWaiting();
+      Scheduler.suspend(Scheduler.current(), process);
+
+      assertBoxedTrue(resume_process(process.pid));
+      assert.isNull(process.suspendedBy);
+    });
+
+    it("takes one suspend away on each call", () => {
+      const process = spawnWaiting();
+      Scheduler.suspend(Scheduler.current(), process);
+      Scheduler.suspend(Scheduler.current(), process);
+
+      assertBoxedTrue(resume_process(process.pid));
+      assert.isNotNull(process.suspendedBy);
+
+      assertBoxedTrue(resume_process(process.pid));
+      assert.isNull(process.suspendedBy);
+
+      assertInvalid(process.pid, notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if the process is not suspended", () => {
+      assertInvalid(spawnWaiting().pid, notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if only another process suspends the process", () => {
+      const process = spawnWaiting();
+      Scheduler.suspend(spawnWaiting(), process);
+
+      assertInvalid(process.pid, notSuspendedMsg);
+      assert.isNotNull(process.suspendedBy);
+    });
+
+    it("raises ArgumentError if the PID is of the caller", () => {
+      assertInvalid(ERTS.INIT_PID, notSuspendedMsg);
+
+      let isReached = false;
+
+      Scheduler.spawn(() => {
+        assertInvalid(Scheduler.current().pid, notSuspendedMsg);
+        isReached = true;
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.isTrue(isReached);
+    });
+
+    it("raises ArgumentError if the process has ended", () => {
+      assertInvalid(endedPid(), notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if the PID is of the client's node from another creation", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        0,
+        0,
+        ERTS.nodeTable.clientCreation + 1,
+      ]);
+
+      assertInvalid(pid, notSuspendedMsg);
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      assertInvalid(pid1, buildArgumentErrorMsg(1, "not a local pid"));
+    });
+
+    it("raises ArgumentError if the argument is not a PID", () => {
+      assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    it("throws when the build doesn't ship the scheduler, after checking the argument", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => resume_process(ERTS.INIT_PID),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+
+      assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
     });
   });
 

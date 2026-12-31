@@ -84,10 +84,11 @@ export default class LiveReload {
   // Whether a page snapshot was taken with the code given by the page digest, the runtime digest,
   // the data model bundle digest and the chunks digest, which every build asks before it restores
   // one: the snapshot holds component state shaped by the code it was taken with, and component
-  // code lives in the page bundle and, for components the runtime carries, in the runtime bundle.
-  // Entity rows in that state are shaped by the data model, which has a bundle of its own, and
-  // struct values by the struct code in the build's chunks. A stamp the snapshot lacks reads as
-  // none, so a snapshot without stamps fits only code that has no digests either.
+  // code lives in the page bundle, in the chunks with code that pages share and, for components the
+  // runtime carries, in the runtime bundle. Entity rows in that state are shaped by the data model,
+  // which has a bundle of its own, and struct values by the struct code in the build's chunks. A
+  // stamp the snapshot lacks reads as none, so a snapshot without stamps fits only code that has no
+  // digests either.
   static snapshotMatches(
     snapshot,
     pageDigest,

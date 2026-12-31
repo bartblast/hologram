@@ -179,9 +179,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
-// frees the registered names and drops the aliases and the ETS tables. The counter also starts over
-// in each page load, but each has its own creation (see NodeTable.clientCreation), so the PIDs of
-// another page load or tab match no process here.
+// frees the registered and the global names and drops the aliases and the ETS tables. The counter also
+// starts over in each page load, but each has its own creation (see NodeTable.clientCreation), so the
+// PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -251,6 +251,28 @@ import WaitingCall from "./waiting_call.mjs";
 // A message timer sends a message at a given time: startTimer() sets it, and readTimer() and
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires.
+//
+// suspend() keeps another process from running until unsuspend() has taken the suspend away. A
+// process can suspend another one more than once, and several processes can suspend the same one: it
+// goes on when all of their suspends are gone. The end of a process takes the suspends it made away.
+// Only the queue and the timers know about suspends. A suspended process keeps its status, and what
+// wakes a waiting one, like a message, makes it runnable as always, but it isn't queued until its last
+// suspend is gone, and the loop skips one that was queued already. Messages wait in its mailbox, and an
+// exit signal ends it at once, or becomes a message when it traps exits. The process that is switched
+// in is never suspended, since only another process can suspend it and none runs meanwhile.
+//
+// While a process is suspended, the timeout of its receive and the message timers to it are paused.
+// They go on with the time they had left when its last suspend is gone, and a message timer set
+// meanwhile starts then, with its full time. A message timer to a name goes on, also when a suspended
+// process has the name. This is what OTP 29 does. OTP 28 pauses only the receive timeouts. But on
+// OTP 29 a paused message timer can't be found by its reference, so a cancel says it's gone and its
+// message still comes. Here readTimer() gives the time it has left, which stands still, and
+// cancelTimer() cancels it.
+//
+// The root process and the standard output devices can be suspended like any other process, but it
+// stops only the message timers to them, since the loop doesn't run their code. The root's code still
+// runs, and a device still answers a message sent to it at once. The root never ends, so its suspends
+// last until its code takes them away or reset() runs.
 //
 // A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
 // go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
@@ -364,9 +386,9 @@ let rootProcess = null;
 // before the first.
 const onDemandProcesses = new Map();
 
-// The active message timers by the map key of their reference. An entry is {timer, process, key}:
-// the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
-// in this map.
+// The active message timers, paused ones included, by the map key of their reference. An entry is
+// {timer, process, key}: the timer (erts/timer.mjs), the destination process, which is null for a
+// name, and the entry's key in this map.
 const messageTimers = new Map();
 
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
@@ -457,6 +479,23 @@ function crashStacktrace(error) {
     : Type.list();
 }
 
+// Takes a process out of the ones that suspend the target. When it was the last one, the target goes
+// on.
+function dropSuspender(target, process) {
+  target.suspendedBy.delete(process);
+
+  if (target.suspendedBy.size > 0) {
+    return;
+  }
+
+  target.suspendedBy = null;
+  resumeTimers(target);
+
+  if (target.status === "runnable") {
+    enqueue(target);
+  }
+}
+
 // Drops every timer of a process, for when it ends: the one of its current receive and the message
 // timers set to send to it.
 function dropTimers(process) {
@@ -498,6 +537,7 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+  ERTS.globalNames.releaseOwnedBy(process.pid);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -551,6 +591,22 @@ function closeProcess(process, status, reason, signals) {
     }
 
     process.monitoredBy = null;
+  }
+
+  if (process.suspending !== null) {
+    for (const target of process.suspending.keys()) {
+      dropSuspender(target, process);
+    }
+
+    process.suspending = null;
+  }
+
+  if (process.suspendedBy !== null) {
+    for (const suspender of process.suspendedBy) {
+      suspender.suspending.delete(process);
+    }
+
+    process.suspendedBy = null;
   }
 
   process.onEnd?.();
@@ -657,7 +713,14 @@ function endLoop() {
   }
 }
 
+// Puts a runnable process in the queue. Does nothing for one that is there already, and for a
+// suspended one, which dropSuspender() queues later.
 function enqueue(process) {
+  if (process.isQueued || process.suspendedBy !== null) {
+    return;
+  }
+
+  process.isQueued = true;
   queue.push(process);
 
   if (!running) {
@@ -808,6 +871,16 @@ function failureReason(error) {
 function finishPlainCall(result) {
   state.x[0] = result;
   return state.stack.pop();
+}
+
+// Takes away the running function's call stack frame when its tail call enters the given block, null
+// when the called function can't pause. Returns the block.
+function enterLast(entry) {
+  if (entry !== null) {
+    Scheduler.dropFrame();
+  }
+
+  return entry;
 }
 
 // The block tracedEntry() puts below everything a function pushes: pops the function's call stack
@@ -1121,6 +1194,20 @@ function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
 }
 
+// Pauses the timers of a process, for its first suspend: the one of its current receive and the
+// message timers set to send to it.
+function pauseTimers(process) {
+  const now = performance.now();
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.pause(now);
+    }
+  }
+
+  process.receiveTimer?.pause(now);
+}
+
 // The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
 // exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
 // catches it.
@@ -1276,6 +1363,20 @@ function runProcess(process) {
   }
 }
 
+// Lets the timers paused by pauseTimers(), and the ones set since, go on. When a message timer and the
+// receive have the same time left, the message comes first, so the receive can still take it.
+function resumeTimers(process) {
+  const now = performance.now();
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.resume(now);
+    }
+  }
+
+  process.receiveTimer?.resume(now);
+}
+
 // Schedules a run() on a microtask, unless there is one already.
 function scheduleDrain() {
   if (!drainScheduled) {
@@ -1345,13 +1446,11 @@ function startOnDemand(nameText) {
     return null;
   }
 
-  const lastProcess = onDemandProcesses.get(nameText);
-
-  if (lastProcess !== undefined && lastProcess.exitReason === null) {
+  if (onDemandProcesses.get(nameText)?.exitReason === null) {
     return null;
   }
 
-  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+  const module = Interpreter.moduleProxy("hologram_kernel");
 
   if (module === undefined || !Object.hasOwn(module, startKey)) {
     return null;
@@ -1369,6 +1468,7 @@ function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
   ++queueHead;
+  process.isQueued = false;
 
   if (queueHead === queue.length) {
     queue.length = 0;
@@ -1417,6 +1517,9 @@ export default class Scheduler {
   static inspect1 = waitingPortEntry("inspect/1", 1, INSPECT_FRAME);
   static inspect2 = waitingPortEntry("inspect/2", 2, INSPECT_FRAME);
   static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
+
+  // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
+  static processTable = processTable;
 
   static state = state;
 
@@ -1491,26 +1594,18 @@ export default class Scheduler {
 
   // For blocks: the applyFun() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyFunLast(fun, argsList) {
-    const entry = Scheduler.applyFunEntry(fun, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Erlang["apply/2"](fun, argsList));
+    return (
+      enterLast(Scheduler.applyFunEntry(fun, argsList)) ??
+      finishPlainCall(Erlang["apply/2"](fun, argsList))
+    );
   }
 
   // For blocks: the apply() of a tail call. The block calls Interpreter.markTailCall() first.
   static applyLast(module, name, argsList) {
-    const entry = Scheduler.applyEntry(module, name, argsList);
-
-    if (entry !== null) {
-      Scheduler.dropFrame();
-      return entry;
-    }
-
-    return finishPlainCall(Interpreter.applySync(module, name, argsList));
+    return (
+      enterLast(Scheduler.applyEntry(module, name, argsList)) ??
+      finishPlainCall(Interpreter.applySync(module, name, argsList))
+    );
   }
 
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
@@ -1712,10 +1807,9 @@ export default class Scheduler {
       Interpreter.raiseFunCallError(fun, args);
     }
 
-    const entry = callableFunEntry(fun, args);
+    const entry = enterLast(callableFunEntry(fun, args));
 
     if (entry !== null) {
-      Scheduler.dropFrame();
       return entry;
     }
 
@@ -1873,6 +1967,11 @@ export default class Scheduler {
   // the root process and for a process made by start().
   static isSpawnedProcessRunning() {
     return state.process !== null && state.process.onEnd === null;
+  }
+
+  // Whether the process suspends the target.
+  static isSuspending(process, target) {
+    return process.suspending !== null && process.suspending.has(target);
   }
 
   // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
@@ -2053,7 +2152,8 @@ export default class Scheduler {
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the
-  // reference has no active timer. 0 when its time has passed and its message isn't sent yet.
+  // reference has no active timer. 0 when its time has passed and its message isn't sent yet. The time
+  // of a paused timer stands still.
   static readTimer(ref) {
     const entry = messageTimers.get(Type.encodeMapKey(ref));
     return entry === undefined ? null : entry.timer.timeLeft();
@@ -2123,6 +2223,11 @@ export default class Scheduler {
     for (const process of processTable.values()) {
       dropTimers(process);
       process.awaiting = null;
+
+      // Neither may be left without the other. So the end of a process whose block called this doesn't
+      // queue one from before, and an exit signal can still end a suspended one.
+      process.suspending = null;
+      process.suspendedBy = null;
     }
 
     // The ones left are to the root process and to names.
@@ -2147,6 +2252,7 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ERTS.globalNames.reset();
     ProcessDictionary.clear();
   }
 
@@ -2207,8 +2313,8 @@ export default class Scheduler {
         const process = takeFromQueue();
 
         // A block can resume its own process and then throw or end it, which leaves a finished
-        // process in the queue.
-        if (process.status !== "runnable") {
+        // process in the queue. A suspended process is queued again when its last suspend is gone.
+        if (process.status !== "runnable" || process.suspendedBy !== null) {
           continue;
         }
 
@@ -2320,7 +2426,8 @@ export default class Scheduler {
 
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
   // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
-  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive.
+  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive. One
+  // for a suspended process starts paused.
   static startTimer(ref, dest, message, deadline) {
     const isName = Type.isAtom(dest);
     const process = isName ? null : Scheduler.lookup(dest);
@@ -2347,7 +2454,32 @@ export default class Scheduler {
     if (process !== null) {
       process.timers ??= new Set();
       process.timers.add(entry);
+
+      if (process.suspendedBy !== null) {
+        entry.timer.pause();
+      }
     }
+  }
+
+  // Makes the process suspend the target once more (see the header). The target has to be another
+  // process, which is up to the caller. Throws when one has ended, since nothing would ever take that
+  // suspend away.
+  static suspend(process, target) {
+    if (process.exitReason !== null || target.exitReason !== null) {
+      throw new HologramInterpreterError(
+        "can't suspend from or on a process that has ended",
+      );
+    }
+
+    process.suspending ??= new Map();
+    process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
+
+    if (target.suspendedBy === null) {
+      target.suspendedBy = new Set();
+      pauseTimers(target);
+    }
+
+    target.suspendedBy.add(process);
   }
 
   // Takes the first message for which matches() is true out of the live process's mailbox, like a
@@ -2410,6 +2542,25 @@ export default class Scheduler {
     }
 
     dropName(process);
+
+    return true;
+  }
+
+  // Takes away one of the process's suspends of the target, which goes on when no process suspends it
+  // any more. Returns whether there was one.
+  static unsuspend(process, target) {
+    if (!Scheduler.isSuspending(process, target)) {
+      return false;
+    }
+
+    const count = process.suspending.get(target);
+
+    if (count > 1) {
+      process.suspending.set(target, count - 1);
+    } else {
+      process.suspending.delete(target);
+      dropSuspender(target, process);
+    }
 
     return true;
   }

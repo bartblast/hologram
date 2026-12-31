@@ -12,6 +12,324 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erts_Internal = {
+  // The chunks of a BEAM file as Uint8Array views on the binary's bytes, in a Map keyed by their
+  // four-character names, or null when the binary isn't a well-formed BEAM file. The last of the
+  // chunks with the same name wins. Bytes after the end that the header gives are ignored.
+  // Start _beam_chunks/1
+  "_beam_chunks/1": (binary) => {
+    const bytes = Bitstring.toBytes(binary);
+
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+    const nameAt = (offset) =>
+      String.fromCharCode(...bytes.subarray(offset, offset + 4));
+
+    if (bytes.length < 12 || nameAt(0) !== "FOR1" || nameAt(8) !== "BEAM") {
+      return null;
+    }
+
+    const end = 8 + view.getInt32(4);
+
+    if (end > bytes.length) {
+      return null;
+    }
+
+    const chunks = new Map();
+    let offset = 12;
+
+    while (offset < end) {
+      const start = offset + 8;
+
+      if (start > end) {
+        return null;
+      }
+
+      const size = view.getInt32(offset + 4);
+      const name = nameAt(offset);
+
+      // Chunks are padded to 4 bytes, the last one too.
+      offset = start + Math.ceil(size / 4) * 4;
+
+      if (size < 0 || offset > end) {
+        return null;
+      }
+
+      chunks.set(name, bytes.subarray(start, start + size));
+    }
+
+    return chunks;
+  },
+  // End _beam_chunks/1
+  // Deps: []
+
+  // The name of the module that the given chunks of a valid BEAM file define: the first of its atoms.
+  // Start _beam_module_name/1
+  "_beam_module_name/1": (chunks) => {
+    const bytes = chunks.get("AtU8");
+
+    // After the number of atoms comes the size of the first one: in one byte, or, when the number is
+    // negative, in the compact format, which has one byte up to 15, else two, the high bits first, or
+    // a byte that says how many bytes follow.
+    const first = bytes[4];
+    let size = first;
+    let start = 5;
+
+    if (bytes[0] > 127) {
+      if ((first & 8) === 0) {
+        size = first >> 4;
+      } else if ((first & 16) === 0) {
+        size = ((first >> 5) << 8) | bytes[5];
+        start = 6;
+      } else {
+        start = 7 + (first >> 5);
+
+        size = bytes
+          .subarray(5, start)
+          .reduce((value, digit) => value * 256 + digit, 0);
+      }
+    }
+
+    return Bitstring.toText(
+      Bitstring.fromBytes(bytes.subarray(start, start + size)),
+    );
+  },
+  // End _beam_module_name/1
+  // Deps: []
+
+  // Whether the BEAM would accept the tables in the given chunks of a BEAM file. The terms in the
+  // literal table aren't decoded, and the entries of the debug and the record table aren't read,
+  // since that would bring the external term decoder and an instruction reader to the page.
+  // Start _has_valid_beam_tables/1
+  "_has_valid_beam_tables/1": (chunks) => {
+    const TAG_I = 1;
+    const TAG_A = 2;
+
+    // Reading past the end of a table throws a RangeError, like DataView does.
+    const check = (condition) => {
+      if (!condition) {
+        throw new RangeError();
+      }
+    };
+
+    const openTable = (name) => {
+      const bytes = chunks.get(name) ?? new Uint8Array(0);
+
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength,
+      );
+
+      let offset = 0;
+
+      const table = {
+        isEmpty: bytes.length === 0,
+        view,
+
+        readBytes(size) {
+          check(size >= 0 && offset + size <= bytes.length);
+          offset += size;
+
+          return bytes.subarray(offset - size, offset);
+        },
+
+        readByte: () => view.getUint8(offset++),
+
+        readInt() {
+          offset += 4;
+          return view.getInt32(offset - 4);
+        },
+
+        // A number in the compact format of the code chunk, with its tag. No table allows a negative
+        // number, or one of 2^59 or more.
+        readTagged() {
+          const first = table.readByte();
+          const tag = first & 7;
+
+          if ((first & 8) === 0) {
+            return {tag, number: first >> 4};
+          }
+
+          if ((first & 16) === 0) {
+            return {tag, number: ((first >> 5) << 8) | table.readByte()};
+          }
+
+          const size = (first >> 5) + 2;
+          const digits = table.readBytes(size);
+
+          check(
+            size < 8
+              ? tag !== TAG_I || digits[0] < 128
+              : size === 8 && digits[0] < 8,
+          );
+
+          return {
+            tag,
+            number: digits.reduce((value, digit) => value * 256 + digit, 0),
+          };
+        },
+
+        readText(size) {
+          check(Bitstring.isText(Bitstring.fromBytes(table.readBytes(size))));
+        },
+      };
+
+      return table;
+    };
+
+    const readTables = () => {
+      const code = openTable("Code");
+      const header = code.readBytes(code.readInt());
+      check(header.length >= 16 && code.view.getInt32(4) === 0);
+
+      // Unsigned, as the BEAM compares it with labels
+      const labelCount = code.view.getUint32(12);
+
+      const atoms = openTable("AtU8");
+      const signedAtomCount = atoms.readInt();
+      const atomCount = Math.abs(signedAtomCount);
+      check(atomCount > 0);
+
+      // A negative count says that the lengths are in the compact format.
+      for (let i = 0; i < atomCount; ++i) {
+        atoms.readText(
+          signedAtomCount < 0 ? atoms.readTagged().number : atoms.readByte(),
+        );
+      }
+
+      // Index 0 stands for the empty list.
+      const checkAtom = (index) => check(index >= 0 && index <= atomCount);
+      const checkArity = (arity) => check(arity >= 0 && arity <= 255);
+
+      const readEntries = (table, readEntry) => {
+        const count = table.readInt();
+        check(count >= 0);
+
+        for (let i = 0; i < count; ++i) {
+          readEntry(table);
+        }
+      };
+
+      readEntries(openTable("ImpT"), (imports) => {
+        checkAtom(imports.readInt());
+        checkAtom(imports.readInt());
+        checkArity(imports.readInt());
+      });
+
+      readEntries(openTable("ExpT"), (exports) => {
+        checkAtom(exports.readInt());
+        checkArity(exports.readInt());
+        check(exports.readInt() >= 0);
+      });
+
+      const funs = openTable("FunT");
+
+      if (!funs.isEmpty) {
+        readEntries(funs, () => {
+          checkAtom(funs.readInt());
+          funs.readInt();
+          const label = funs.readInt();
+          check(label > 0 && label < labelCount);
+          funs.readBytes(12);
+        });
+      }
+
+      const literals = openTable("LitT");
+
+      // A size other than 0 says that the table is compressed, as before OTP 28.
+      if (!literals.isEmpty && literals.readInt() === 0) {
+        readEntries(literals, () => {
+          check(literals.readBytes(literals.readInt())[0] === 131);
+        });
+      }
+
+      const lines = openTable("Line");
+
+      if (!lines.isEmpty && lines.readInt() === 0) {
+        lines.readBytes(8);
+        const itemCount = lines.readInt();
+        const nameCount = lines.readInt();
+        check(itemCount >= 0 && nameCount >= 0);
+
+        for (let i = 0; i < itemCount;) {
+          const {tag, number} = lines.readTagged();
+
+          // The BEAM lets a file's index be one too high.
+          check(tag === TAG_I || (tag === TAG_A && number <= nameCount + 1));
+
+          if (tag === TAG_I) {
+            ++i;
+          }
+        }
+
+        for (let i = 0; i < nameCount; ++i) {
+          lines.readText((lines.readByte() << 8) | lines.readByte());
+        }
+      }
+
+      const types = openTable("Type");
+      const typesVersion = types.isEmpty ? null : types.readInt();
+
+      if (typesVersion === 3 || typesVersion === 4) {
+        const typeCount = types.readInt();
+        check(typeCount > 0);
+
+        for (let i = 0; i < typeCount; ++i) {
+          let high = types.readByte();
+
+          // Version 3 has no bit for native records.
+          if (typesVersion === 3) {
+            const union = high & 0x0f;
+            high = ((high << 1) & 0xe0) | (union === 0x0f ? 0x1f : union);
+          }
+
+          const flags = (high << 8) | types.readByte();
+          const hasMin = (flags & 0x2000) !== 0;
+          const hasMax = (flags & 0x4000) !== 0;
+          const hasUnit = (flags & 0x8000) !== 0;
+
+          // Only floats and integers have bounds, and only bitstrings a unit.
+          check(
+            flags !== 0 &&
+              (!(hasMin || hasMax) || (flags & 0x28) !== 0) &&
+              (!hasUnit || (flags & 2) !== 0),
+          );
+
+          const bound = () => {
+            const high = types.readInt();
+            return (BigInt(high) << 32n) | BigInt(types.readInt() >>> 0);
+          };
+
+          const min = hasMin ? bound() : 2n ** 59n;
+          const max = hasMax ? bound() : -(2n ** 59n) - 1n;
+
+          if (hasUnit) {
+            types.readByte();
+          }
+
+          // The first type must be the one of any term.
+          check(i > 0 || ((flags & 0x1fff) === 0x1fff && min > max));
+        }
+      }
+
+      const records = openTable("Recs");
+      check(records.isEmpty || records.readInt() === 0);
+    };
+
+    try {
+      readTables();
+      return true;
+    } catch (error) {
+      if (error instanceof RangeError) {
+        return false;
+      }
+
+      throw error;
+    }
+  },
+  // End _has_valid_beam_tables/1
+  // Deps: []
+
   // Start atomics_new/2
   "atomics_new/2": (size, opts) => {
     const raise = (reason) =>
@@ -59,6 +377,96 @@ const Erlang_Erts_Internal = {
   },
   // End atomics_new/2
   // Deps: []
+
+  // Start beamfile_chunk/2
+  "beamfile_chunk/2": (binary, name) => {
+    const nameBytes =
+      Type.isProperList(name) && Type.listLength(name) === 4
+        ? Type.listToArray(name)
+        : null;
+
+    const isName =
+      nameBytes !== null &&
+      nameBytes.every(
+        (byte) => Type.isInteger(byte) && byte >= 0 && byte <= 255,
+      );
+
+    if (!isName || !Type.isBinary(binary)) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "beamfile_chunk", [
+        binary,
+        name,
+      ]);
+    }
+
+    const chunk = Erlang_Erts_Internal["_beam_chunks/1"](binary)?.get(
+      String.fromCharCode(...nameBytes),
+    );
+
+    return chunk?.length > 0
+      ? Bitstring.fromBytes(chunk)
+      : Type.atom("undefined");
+  },
+  // End beamfile_chunk/2
+  // Deps: [:erts_internal._beam_chunks/1]
+
+  // Start beamfile_module_md5/1
+  "beamfile_module_md5/1": (binary) => {
+    if (!Type.isBinary(binary)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "beamfile_module_md5",
+        [binary],
+      );
+    }
+
+    const chunks = Erlang_Erts_Internal["_beam_chunks/1"](binary);
+
+    if (
+      chunks === null ||
+      !Erlang_Erts_Internal["_has_valid_beam_tables/1"](chunks)
+    ) {
+      return Type.atom("undefined");
+    }
+
+    // The last 4 of the 24 bytes of each fun hold a part of this MD5, filled in after it was
+    // computed, so they count as zeros.
+    if (chunks.get("FunT")?.length > 0) {
+      const funs = chunks.get("FunT").slice();
+
+      if (funs.length % 24 !== 4) {
+        return Type.atom("undefined");
+      }
+
+      for (let end = 28; end <= funs.length; end += 24) {
+        funs.fill(0, end - 4, end);
+      }
+
+      chunks.set("FunT", funs);
+    }
+
+    // OTP 28 doesn't count the last two.
+    const hashedChunks = [
+      "AtU8",
+      "Code",
+      "StrT",
+      "ImpT",
+      "ExpT",
+      "FunT",
+      "LitT",
+      "Meta",
+      "Recs",
+      "DbgB",
+    ].filter((name) => chunks.has(name));
+
+    return Erlang["md5/1"](
+      Type.list(
+        hashedChunks.map((name) => Bitstring.fromBytes(chunks.get(name))),
+      ),
+    );
+  },
+  // End beamfile_module_md5/1
+  // Deps: [:erlang.md5/1, :erts_internal._beam_chunks/1, :erts_internal._has_valid_beam_tables/1]
 
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {
@@ -165,6 +573,116 @@ const Erlang_Erts_Internal = {
   },
   // End binary_to_integer/2
   // Deps: []
+
+  // Start check_process_code/1
+  "check_process_code/1": (module) => {
+    if (!Type.isAtom(module)) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "check_process_code",
+        [module],
+      );
+    }
+
+    return Type.boolean(
+      ERTS.codeTable.isInOldCode(
+        ERTS.scheduler?.current(),
+        Type.atomToString(module),
+      ),
+    );
+  },
+  // End check_process_code/1
+  // Deps: []
+
+  // The process is checked at once, also with the async option, which sends the result to the caller
+  // before the function returns. The allow_gc option changes nothing, since a check never needs
+  // garbage collection here.
+  // Start check_process_code/3
+  "check_process_code/3": (pid, module, options) => {
+    let requestId = null;
+
+    const isValidOption = (option) => {
+      if (!Type.isTupleOfSize(option, 2)) {
+        return false;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      if (Interpreter.isStrictlyEqual(key, Type.atom("async"))) {
+        requestId = value;
+        return true;
+      }
+
+      return (
+        Interpreter.isStrictlyEqual(key, Type.atom("allow_gc")) &&
+        Type.isBoolean(value)
+      );
+    };
+
+    if (
+      !Type.isProperList(options) ||
+      !Type.listToArray(options).every(isValidOption)
+    ) {
+      Interpreter.raiseBifError(
+        "bad_option",
+        "erts_internal",
+        "check_process_code",
+        [pid, module, options],
+        null,
+      );
+    }
+
+    const self = Erlang["self/0"]();
+
+    if (requestId === null && Interpreter.isStrictlyEqual(pid, self)) {
+      return Erlang_Erts_Internal["check_process_code/1"](module);
+    }
+
+    // A PID of the client's node from another creation is fine, its process has ended.
+    if (
+      !Type.isPid(pid) ||
+      pid.node !== ERTS.nodeTable.CLIENT_NODE ||
+      !Type.isAtom(module)
+    ) {
+      // The function that sends the request to the process on the BEAM.
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "request_system_task",
+        [
+          pid,
+          Type.atom("inherit"),
+          Type.tuple([
+            Type.atom("check_process_code"),
+            requestId ?? ERTS.uniqueReference(),
+            module,
+          ]),
+        ],
+      );
+    }
+
+    // No process, so false, when it has ended.
+    const result = Type.boolean(
+      ERTS.codeTable.isInOldCode(
+        ERTS.scheduler?.lookup(pid),
+        Type.atomToString(module),
+      ),
+    );
+
+    if (requestId === null) {
+      return result;
+    }
+
+    Interpreter.scheduler().send(
+      self,
+      Type.tuple([Type.atom("check_process_code"), requestId, result]),
+    );
+
+    return Type.atom("async");
+  },
+  // End check_process_code/3
+  // Deps: [:erlang.self/0, :erts_internal.check_process_code/1]
 
   // Start cmp_term/2
   "cmp_term/2": (term1, term2) => {
@@ -1063,8 +1581,48 @@ const Erlang_Erts_Internal = {
   // End process_flag/3
   // Deps: []
 
-  // The JS engine collects garbage on its own, so a garbage_collect request only gets its answer,
-  // which is a message to the caller.
+  // The binary has to be a BEAM file of the given module. The code compiled from it isn't defined before
+  // erlang:finish_loading/1 is given the returned reference.
+  // Start prepare_loading/2
+  "prepare_loading/2": (module, binary) => {
+    if (!Type.isAtom(module) || !Type.isBinary(binary)) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "prepare_loading", [
+        module,
+        binary,
+      ]);
+    }
+
+    const name = Type.atomToString(module);
+    const chunks = Erlang_Erts_Internal["_beam_chunks/1"](binary);
+
+    if (
+      chunks === null ||
+      !Erlang_Erts_Internal["_has_valid_beam_tables/1"](chunks) ||
+      Erlang_Erts_Internal["_beam_module_name/1"](chunks) !== name
+    ) {
+      return Type.tuple([Type.atom("error"), Type.atom("badfile")]);
+    }
+
+    return ERTS.codeLoader.prepare(name, binary);
+  },
+  // End prepare_loading/2
+  // Deps: [:erts_internal._beam_chunks/1, :erts_internal._beam_module_name/1, :erts_internal._has_valid_beam_tables/1]
+
+  // On the BEAM only the code purger's process can call it. The client has no such process (see
+  // erts_code_purger.mjs), so no caller can.
+  // Start purge_module/2
+  "purge_module/2": (module, operation) => {
+    Interpreter.raiseBifError("notsup", "erts_internal", "purge_module", [
+      module,
+      operation,
+    ]);
+  },
+  // End purge_module/2
+  // Deps: []
+
+  // The answer to a request is a message to the caller. The JS engine collects garbage on its own, so a
+  // garbage_collect request only gets its answer. A check_process_code request needs the code table's
+  // script only when a module has old code, which it can't have without that script.
   // Start request_system_task/3
   "request_system_task/3": (pid, priority, request) => {
     const raiseBadarg = () =>
@@ -1093,12 +1651,7 @@ const Erlang_Erts_Internal = {
       name !== undefined && Type.isAtom(name) ? Type.atomToString(name) : null;
 
     // Valid on the BEAM, but not ported.
-    // TODO: in #2318, port check_process_code.
-    if (
-      ["check_process_code", "copy_literals", "system_task_test"].includes(
-        nameText,
-      )
-    ) {
+    if (["copy_literals", "system_task_test"].includes(nameText)) {
       Interpreter.raiseNotYetPortedError(
         "erts_internal",
         "request_system_task",
@@ -1107,22 +1660,29 @@ const Erlang_Erts_Internal = {
       );
     }
 
-    // The BEAM takes a fourth element, which only other requests use.
+    const isCodeCheck = nameText === "check_process_code";
+
+    // The BEAM takes a fourth element, which only other requests use. The third one is the module for
+    // check_process_code.
     if (
-      nameText !== "garbage_collect" ||
+      !(isCodeCheck || nameText === "garbage_collect") ||
       ![3, 4].includes(Type.tupleSize(request)) ||
       !Type.isAtom(mode) ||
-      !["major", "minor"].includes(Type.atomToString(mode))
+      !(isCodeCheck || ["major", "minor"].includes(Type.atomToString(mode)))
     ) {
       raiseBadarg();
     }
 
     const scheduler = Interpreter.scheduler();
-    const isAlive = scheduler.lookup(pid) !== null;
+    const process = scheduler.lookup(pid);
+
+    const result = isCodeCheck
+      ? (ERTS.codeTable?.isInOldCode(process, Type.atomToString(mode)) ?? false)
+      : process !== null;
 
     scheduler.send(
       scheduler.current().pid,
-      Type.tuple([name, id, Type.boolean(isAlive)]),
+      Type.tuple([name, id, Type.boolean(result)]),
     );
 
     return Type.atom("ok");
@@ -1174,6 +1734,74 @@ const Erlang_Erts_Internal = {
   },
   // End spawn_request/4
   // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
+
+  // Unlike on the BEAM, it never returns a reference to wait for the answer with: the target doesn't
+  // run while the caller does, so the suspend takes effect at once.
+  // Start suspend_process/2
+  "suspend_process/2": (pid, options) => {
+    const badarg = Type.atom("badarg");
+
+    if (
+      !Type.isPid(pid) ||
+      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2]) ||
+      Interpreter.isStrictlyEqual(pid, Erlang["self/0"]())
+    ) {
+      return badarg;
+    }
+
+    if (!Type.isProperList(options)) {
+      return Type.atom("badopt");
+    }
+
+    let isAsync = false;
+    let isUnlessSuspending = false;
+    let replyTag = null;
+
+    for (const option of Type.listItems(options)) {
+      const isTagged = Type.isTuple(option) && Type.tupleSize(option) === 2;
+      const name = isTagged ? Type.tupleGet(option, 0) : option;
+      const nameText = Type.isAtom(name) ? Type.atomToString(name) : null;
+
+      if (nameText === "asynchronous") {
+        isAsync = true;
+
+        if (isTagged) {
+          replyTag = Type.tupleGet(option, 1);
+        }
+      } else if (nameText === "unless_suspending" && !isTagged) {
+        isUnlessSuspending = true;
+      } else {
+        return Type.atom("badopt");
+      }
+    }
+
+    const scheduler = Interpreter.scheduler();
+    const process = scheduler.current();
+    const target = scheduler.lookup(pid);
+
+    if (target === null && !isAsync) {
+      return badarg;
+    }
+
+    const isSuspend =
+      target !== null &&
+      !(isUnlessSuspending && scheduler.isSuspending(process, target));
+
+    if (isSuspend) {
+      scheduler.suspend(process, target);
+    }
+
+    if (replyTag !== null) {
+      const reply = target === null ? badarg : Type.atom("suspended");
+
+      scheduler.send(process.pid, Type.tuple([replyTag, reply]));
+    }
+
+    // An asynchronous call gives true for a process that has ended too.
+    return Type.boolean(isSuspend || target === null);
+  },
+  // End suspend_process/2
+  // Deps: [:erlang.self/0]
 
   // Start term_type/1
   "term_type/1": (term) => {

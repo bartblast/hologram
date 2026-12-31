@@ -8,6 +8,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -123,6 +124,31 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       const result = format_error(Type.atom("badarg"), stacktrace);
 
       assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only test: on the server the formatter names the functions of each module itself.
+    it("uses what a module registered about its functions", () => {
+      const args = Type.list([Type.integer(1)]);
+
+      const stacktrace = Type.list([
+        Type.tuple([Type.atom("some_module"), Type.atom("f"), args, errorInfo]),
+      ]);
+
+      ERTS.argErrors.set("some_module", (fun, argsOrArity) => {
+        assert.deepStrictEqual(fun, Type.atom("f"));
+        assert.deepStrictEqual(argsOrArity, args);
+
+        return ["my text"];
+      });
+
+      try {
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(1), Type.bitstring("my text")]]),
+        );
+      } finally {
+        ERTS.argErrors.delete("some_module");
+      }
     });
 
     it("os cmd: the shell is missing", () => {

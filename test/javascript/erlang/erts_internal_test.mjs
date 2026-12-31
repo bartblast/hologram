@@ -3,22 +3,27 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedFalse,
   assertBoxedTrue,
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
   drainMailbox,
+  loadVersion,
   nativeRecordFixture,
   sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
+import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -37,6 +42,51 @@ describe("Erlang_Erts_Internal", () => {
   const nonPort = Type.integer(1);
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
+
+  // The numbers as big-endian 32-bit integers.
+  const ints = (...values) =>
+    values.flatMap((value) => [
+      (value >>> 24) & 255,
+      (value >>> 16) & 255,
+      (value >>> 8) & 255,
+      value & 255,
+    ]);
+
+  // A small BEAM file made of the given chunks, as [name, bytes] pairs.
+  const beamFile = (chunks) => {
+    const body = chunks.flatMap(([name, bytes]) => [
+      ...Buffer.from(name),
+      ...ints(bytes.length),
+      ...bytes,
+      ...new Array((4 - (bytes.length % 4)) % 4).fill(0),
+    ]);
+
+    return Bitstring.fromBytes([
+      ...Buffer.from("FOR1"),
+      ...ints(body.length + 4),
+      ...Buffer.from("BEAM"),
+      ...body,
+    ]);
+  };
+
+  const beamTables = {
+    AtU8: [...ints(2), 1, 109, 1, 102],
+    Code: [...ints(16, 0, 0, 2, 1), 3],
+    ImpT: ints(1, 1, 2, 0),
+    ExpT: ints(1, 2, 0, 1),
+    FunT: ints(1, 2, 0, 1, 0, 0, 7),
+    LitT: [...ints(0, 1, 2), 131, 106],
+    Line: [...ints(0, 0, 0, 1, 1), 18, 81, 0, 1, 120],
+    Type: [...ints(3, 1), 15, 255],
+  };
+
+  // The small BEAM file with some of its chunks replaced, or left out when null is given.
+  const beamFileWith = (tables) =>
+    beamFile(
+      Object.entries({...beamTables, ...tables}).filter(
+        ([_name, bytes]) => bytes !== null,
+      ),
+    );
 
   describe("atomics_new/2", () => {
     const atomicsNew = Erlang_Erts_Internal["atomics_new/2"];
@@ -135,6 +185,506 @@ describe("Erlang_Erts_Internal", () => {
           ]),
         },
       ]);
+    });
+  });
+
+  describe("beamfile_chunk/2", () => {
+    const beamfileChunk = Erlang_Erts_Internal["beamfile_chunk/2"];
+    const undefinedAtom = Type.atom("undefined");
+
+    const file = beamFile([
+      ["Abcd", [1, 2, 3, 4, 5]],
+      ["Efgh", []],
+      ["Ijkl", [6]],
+    ]);
+
+    const bytesOf = (bitstring) => [...Bitstring.toBytes(bitstring)];
+
+    it("chunk of the file", () => {
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(file, Type.charlist("Abcd"))),
+        [1, 2, 3, 4, 5],
+      );
+    });
+
+    it("last chunk of the file", () => {
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(file, Type.charlist("Ijkl"))),
+        [6],
+      );
+    });
+
+    it("the last one of the chunks with the same name", () => {
+      const twice = beamFile([
+        ["Abcd", [1]],
+        ["Abcd", [2]],
+      ]);
+
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(twice, Type.charlist("Abcd"))),
+        [2],
+      );
+    });
+
+    it("missing chunk", () => {
+      assert.deepStrictEqual(
+        beamfileChunk(file, Type.charlist("Nope")),
+        undefinedAtom,
+      );
+    });
+
+    it("empty chunk", () => {
+      assert.deepStrictEqual(
+        beamfileChunk(file, Type.charlist("Efgh")),
+        undefinedAtom,
+      );
+    });
+
+    it("ignores bytes after the end of the file", () => {
+      const longer = Bitstring.fromBytes([...bytesOf(file), 1, 2, 3]);
+
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(longer, Type.charlist("Ijkl"))),
+        [6],
+      );
+    });
+
+    it("file whose bytes aren't aligned", () => {
+      const bits = Bitstring.fromSegments([
+        Type.bitstringSegment(Type.integer(1), {
+          type: "integer",
+          size: Type.integer(1),
+        }),
+        Type.bitstringSegment(file, {type: "binary"}),
+      ]);
+
+      const unaligned = Bitstring.takeChunk(
+        bits,
+        1,
+        Bitstring.calculateBitCount(file),
+      );
+
+      assert.deepStrictEqual(
+        bytesOf(beamfileChunk(unaligned, Type.charlist("Abcd"))),
+        [1, 2, 3, 4, 5],
+      );
+    });
+
+    it("file cut at any point", () => {
+      const bytes = bytesOf(file);
+
+      for (let size = 0; size < bytes.length; ++size) {
+        assert.deepStrictEqual(
+          beamfileChunk(
+            Bitstring.fromBytes(bytes.slice(0, size)),
+            Type.charlist("Abcd"),
+          ),
+          undefinedAtom,
+        );
+      }
+    });
+
+    it("chunk without its padding", () => {
+      const bytes = bytesOf(file).slice(0, -3);
+      bytes[7] -= 3;
+
+      assert.deepStrictEqual(
+        beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+        undefinedAtom,
+      );
+    });
+
+    it("chunk header cut by the end of the file", () => {
+      const bytes = [...bytesOf(file), 0, 0, 0, 0];
+      bytes[7] += 4;
+
+      assert.deepStrictEqual(
+        beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+        undefinedAtom,
+      );
+    });
+
+    it("chunk with a negative size", () => {
+      const bytes = bytesOf(file);
+      bytes[16] = 255;
+
+      assert.deepStrictEqual(
+        beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+        undefinedAtom,
+      );
+    });
+
+    it("file of another kind", () => {
+      for (const index of [0, 8]) {
+        const bytes = bytesOf(file);
+        bytes[index] = 88;
+
+        assert.deepStrictEqual(
+          beamfileChunk(Bitstring.fromBytes(bytes), Type.charlist("Abcd")),
+          undefinedAtom,
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not a binary", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([file]),
+      ]) {
+        assertBoxedError(
+          () => beamfileChunk(term, Type.charlist("Abcd")),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises ArgumentError if the chunk name is not a list of four bytes", () => {
+      for (const name of [
+        Type.atom("Abcd"),
+        Type.bitstring("Abcd"),
+        Type.charlist("Abc"),
+        Type.charlist("Abcde"),
+        Type.list([65, 98, 99, 256].map((byte) => Type.integer(byte))),
+        Type.list([65, 98, 99, -1].map((byte) => Type.integer(byte))),
+        Type.improperList([65, 98, 99, 100].map((byte) => Type.integer(byte))),
+      ]) {
+        assertBoxedError(
+          () => beamfileChunk(file, name),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+  });
+
+  describe("beamfile_module_md5/1", () => {
+    const beamfileModuleMd5 = Erlang_Erts_Internal["beamfile_module_md5/1"];
+
+    const md5Hex = (tables) =>
+      Buffer.from(
+        Bitstring.toBytes(beamfileModuleMd5(beamFileWith(tables))),
+      ).toString("hex");
+
+    const assertBad = (tables) =>
+      assert.deepStrictEqual(
+        beamfileModuleMd5(beamFileWith(tables)),
+        Type.atom("undefined"),
+      );
+
+    it("file with all the tables", () => {
+      assert.equal(md5Hex({}), "a1da64bb3d53c743e8bd3521b3d30698");
+    });
+
+    it("file with only the required tables", () => {
+      assert.equal(
+        md5Hex({FunT: null, LitT: null, Line: null, Type: null}),
+        "f28c2538c69269e3b7b5bf70789ff96f",
+      );
+    });
+
+    it("file with the optional tables that count", () => {
+      assert.equal(
+        md5Hex({StrT: [1, 2, 3], Meta: [131, 106]}),
+        "aff6f4d18006030627b625b58d58a509",
+      );
+    });
+
+    it("the order of the tables doesn't matter", () => {
+      const reversed = beamFile(Object.entries(beamTables).reverse());
+
+      assert.deepStrictEqual(
+        beamfileModuleMd5(reversed),
+        beamfileModuleMd5(beamFileWith({})),
+      );
+    });
+
+    it("ignores the hashes of the funs", () => {
+      assert.equal(md5Hex({FunT: ints(1, 2, 0, 1, 0, 0, 8)}), md5Hex({}));
+    });
+
+    it("ignores the lines, the types and other chunks", () => {
+      assert.equal(
+        md5Hex({Line: null, Type: null, Attr: [1], CInf: [2], Docs: [3]}),
+        md5Hex({}),
+      );
+    });
+
+    it("doesn't change the given binary", () => {
+      const file = beamFileWith({});
+      const bytes = [...Bitstring.toBytes(file)];
+      beamfileModuleMd5(file);
+
+      assert.deepStrictEqual([...Bitstring.toBytes(file)], bytes);
+    });
+
+    it("atom lengths in the compact format", () => {
+      assert.equal(
+        md5Hex({
+          AtU8: [...ints(-2), 41, 44, ...new Array(300).fill(120), 16, 109],
+        }),
+        "454b4c59d57764ecddbae7ad659e4d95",
+      );
+
+      // The same length in its own two bytes
+      assert.equal(
+        md5Hex({
+          AtU8: [...ints(-2), 25, 1, 44, ...new Array(300).fill(120), 16, 109],
+        }),
+        "a72e56a030320f499e9a9a563a842ea9",
+      );
+    });
+
+    it("indexes, arities and labels at their limits", () => {
+      assert.equal(
+        md5Hex({
+          Code: [...ints(16, 0, 0, -1, 1), 3],
+          ImpT: ints(2, 0, 0, 255, 2, 2, 0),
+          ExpT: ints(1, 0, 255, 0),
+          FunT: ints(1, 0, 0, 0x7fffffff, 0, 0, 7),
+        }),
+        "ce3d2d30f05e626a7acf9095bccb19f5",
+      );
+    });
+
+    it("compressed literals", () => {
+      assert.equal(
+        md5Hex({
+          LitT: [
+            ...ints(10),
+            120,
+            156,
+            99,
+            96,
+            96,
+            96,
+            100,
+            96,
+            96,
+            96,
+            106,
+            206,
+            2,
+            0,
+            1,
+            135,
+            0,
+            241,
+          ],
+        }),
+        "cedf0a51180580015e6b18e147f0a05f",
+      );
+    });
+
+    it("line with a file index that's one too high", () => {
+      const lines = [...ints(0, 0, 0, 1, 1), 34, 81, 0, 1, 120];
+
+      assert.equal(md5Hex({Line: lines}), md5Hex({}));
+    });
+
+    it("the highest line of two bytes", () => {
+      const lines = [...ints(0, 0, 0, 1, 0), 25, 127, 255];
+
+      assert.equal(md5Hex({Line: lines}), md5Hex({}));
+    });
+
+    it("the highest line", () => {
+      const lines = [
+        ...ints(0, 0, 0, 1, 0),
+        ...[217, 7, 255, 255, 255, 255, 255, 255, 255],
+      ];
+
+      assert.equal(md5Hex({Line: lines}), md5Hex({}));
+    });
+
+    it("first type with a bound that leaves no integers", () => {
+      const withMin = [...ints(3, 1), 0x1f, 255, ...ints(0xf8000000, 0)];
+      const withMax = [...ints(3, 1), 0x2f, 255, ...ints(0x07ffffff, -1)];
+
+      assert.equal(md5Hex({Type: withMin}), md5Hex({}));
+      assert.equal(md5Hex({Type: withMax}), md5Hex({}));
+    });
+
+    it("types of version 4", () => {
+      assert.equal(md5Hex({Type: [...ints(4, 1), 0x1f, 255]}), md5Hex({}));
+    });
+
+    it("lines and types of a version the BEAM doesn't read", () => {
+      assert.equal(md5Hex({Line: ints(1), Type: ints(2)}), md5Hex({}));
+    });
+
+    it("types with bounds and units", () => {
+      const types = [
+        ...ints(3, 4, 0x0fff1020),
+        ...new Array(8).fill(0),
+        ...[0x30, 0x28],
+        ...new Array(16).fill(0),
+        ...[0x40, 0x02, 7, 0, 1],
+      ];
+
+      assert.equal(md5Hex({Type: types}), md5Hex({}));
+    });
+
+    it("file without a required table", () => {
+      for (const name of ["AtU8", "Code", "ImpT", "ExpT"]) {
+        assertBad({[name]: null});
+        assertBad({[name]: []});
+      }
+    });
+
+    it("table cut before its end", () => {
+      for (const name of [
+        "AtU8",
+        "ImpT",
+        "ExpT",
+        "FunT",
+        "LitT",
+        "Line",
+        "Type",
+      ]) {
+        for (let size = 1; size < beamTables[name].length; ++size) {
+          assertBad({[name]: beamTables[name].slice(0, size)});
+        }
+      }
+    });
+
+    for (const [description, name, table] of [
+      [
+        "code header that ends before its numbers",
+        "Code",
+        ints(12, 0, 0, 2, 1),
+      ],
+      ["code header longer than the table", "Code", ints(100, 0, 0, 2, 1)],
+      ["code header with a negative size", "Code", ints(-1, 0, 0, 2, 1)],
+      ["code of another version", "Code", ints(16, 1, 0, 2, 1)],
+      ["no atoms", "AtU8", ints(0)],
+      ["atom that isn't valid UTF-8", "AtU8", [...ints(2), 1, 255, 1, 102]],
+      ["negative count of imports", "ImpT", ints(-1)],
+      ["import with a module index that's too high", "ImpT", ints(1, 3, 2, 0)],
+      ["import with a negative module index", "ImpT", ints(1, -1, 2, 0)],
+      [
+        "import with a function index that's too high",
+        "ImpT",
+        ints(1, 1, 3, 0),
+      ],
+      ["import with an arity that's too high", "ImpT", ints(1, 1, 2, 256)],
+      ["import with a negative arity", "ImpT", ints(1, 1, 2, -1)],
+      ["negative count of exports", "ExpT", ints(-1)],
+      [
+        "export with a function index that's too high",
+        "ExpT",
+        ints(1, 3, 0, 1),
+      ],
+      ["export with an arity that's too high", "ExpT", ints(1, 2, 256, 1)],
+      ["export with a negative label", "ExpT", ints(1, 2, 0, -1)],
+      ["negative count of funs", "FunT", ints(-1)],
+      [
+        "fun with a function index that's too high",
+        "FunT",
+        ints(1, 3, 0, 1, 0, 0, 7),
+      ],
+      ["fun without a label", "FunT", ints(1, 2, 0, 0, 0, 0, 7)],
+      ["fun with a label that's too high", "FunT", ints(1, 2, 0, 2, 0, 0, 7)],
+      ["bytes after the funs", "FunT", ints(1, 2, 0, 1, 0, 0, 7, 0)],
+      ["negative count of literals", "LitT", ints(0, -1)],
+      ["literal with a negative size", "LitT", [...ints(0, 1, -1), 131, 106]],
+      ["empty literal", "LitT", ints(0, 1, 0)],
+      [
+        "literal of another version of the format",
+        "LitT",
+        [...ints(0, 1, 2), 130, 106],
+      ],
+      ["negative count of lines", "Line", ints(0, 0, 0, -1, 0)],
+      ["negative count of files", "Line", ints(0, 0, 0, 0, -1)],
+      ["line with a wrong tag", "Line", [...ints(0, 0, 0, 1, 0), 16]],
+      ["negative line", "Line", [...ints(0, 0, 0, 1, 0), 25, 128, 0]],
+      [
+        "line that's too high",
+        "Line",
+        [...ints(0, 0, 0, 1, 0), 217, 8, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      [
+        "line of more than 8 bytes",
+        "Line",
+        [...ints(0, 0, 0, 1, 0), 249, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+      ],
+      [
+        "line with a file index that's too high",
+        "Line",
+        [...ints(0, 0, 0, 1, 1), 50, 81, 0, 1, 120],
+      ],
+      [
+        "file name that isn't valid UTF-8",
+        "Line",
+        [...ints(0, 0, 0, 0, 1), 0, 1, 255],
+      ],
+      ["no types", "Type", ints(3, 0)],
+      ["empty type", "Type", [...ints(3, 1), 0, 0]],
+      ["first type that isn't any term", "Type", [...ints(3, 1), 0, 1]],
+      [
+        "first type with a lower bound that's too low",
+        "Type",
+        [...ints(3, 1), 0x1f, 255, ...ints(0xf7ffffff, -1)],
+      ],
+      [
+        "first type with an upper bound that's too high",
+        "Type",
+        [...ints(3, 1), 0x2f, 255, ...ints(0x08000000, 0)],
+      ],
+      [
+        "first type with both bounds",
+        "Type",
+        [...ints(3, 1), 0x3f, 255, ...ints(0, 0, 0, 0)],
+      ],
+      [
+        "lower bound of a type without numbers",
+        "Type",
+        [...ints(3, 2), 15, 255, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      [
+        "upper bound of a type without numbers",
+        "Type",
+        [...ints(3, 2), 15, 255, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+      ],
+      [
+        "unit of a type without bitstrings",
+        "Type",
+        [...ints(3, 2), 15, 255, 64, 1, 0],
+      ],
+    ]) {
+      it(`bad table: ${description}`, () => {
+        assertBad({[name]: table});
+      });
+    }
+
+    it("record and debug tables", () => {
+      assert.equal(
+        md5Hex({Recs: ints(0, 0, 0), DbgB: ints(1, 0, 0)}),
+        "9c2a36596838fee604478f761fbcbcca",
+      );
+    });
+
+    it("record table of another version", () => {
+      assertBad({Recs: ints(1, 0, 0)});
+    });
+
+    it("first type of version 4 that isn't any term", () => {
+      assertBad({Type: [...ints(4, 1), 0x0f, 255]});
+    });
+
+    it("raises ArgumentError if the argument is not a binary", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.bitstring([1, 0, 1]),
+        Type.list([beamFileWith({})]),
+      ]) {
+        assertBoxedError(
+          () => beamfileModuleMd5(term),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
   });
 
@@ -332,6 +882,317 @@ describe("Erlang_Erts_Internal", () => {
 
     it("the most characters in base 2, with an invalid one", () => {
       assert.deepStrictEqual(call("x" + "1".repeat(4_194_303), 2), badarg);
+    });
+  });
+
+  describe("process code checks", () => {
+    const checkOwn = Erlang_Erts_Internal["check_process_code/1"];
+    const check = Erlang_Erts_Internal["check_process_code/3"];
+    const myRef = Type.atom("my_ref");
+    const async = (id) => Type.tuple([Type.atom("async"), id]);
+    const NAME = "erts_internal_test_module";
+    const module = Type.atom(NAME);
+    const noOptions = Type.list();
+
+    const self = () => Scheduler.current().pid;
+    const takeMessages = () => drainMailbox(Scheduler.current());
+
+    const answer = (id, result) =>
+      Type.tuple([Type.atom("check_process_code"), id, Type.boolean(result)]);
+
+    // The module's wait/0 waits, and its call/1 calls the given fun, but not as a tail call.
+    const loadModule = () =>
+      loadVersion(NAME, (interpreter) => {
+        interpreter.definePausableFunction(NAME, "wait", 0, () =>
+          Scheduler.pause((stack) => stack.pop()),
+        );
+
+        interpreter.definePausableFunction(NAME, "call", 1, (stack) => {
+          Scheduler.state.x[0]();
+          return stack.pop();
+        });
+      });
+
+    const functionEntry = (name) => Interpreter.moduleProxy(NAME)[name].entry;
+
+    // Returns the PID of a process that waits in the old code of the module.
+    const spawnInOldCode = () => {
+      loadModule();
+      const process = Scheduler.spawn(functionEntry("wait/0"), []);
+      Scheduler.run();
+      CodeTable.deleteModule(NAME);
+
+      return process.pid;
+    };
+
+    // Returns what the given function gives when old code of the module calls it.
+    const callFromOldCode = (fun) => {
+      let result = null;
+      loadModule();
+
+      Scheduler.spawn(functionEntry("call/1"), [
+        () => {
+          CodeTable.deleteModule(NAME);
+          result = fun();
+        },
+      ]);
+
+      Scheduler.run();
+
+      return result;
+    };
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      CodeTable.reset();
+    });
+
+    describe("check_process_code/1", () => {
+      it("tells whether the caller runs old code of the module", () => {
+        assertBoxedTrue(callFromOldCode(() => checkOwn(module)));
+        assertBoxedFalse(checkOwn(module));
+      });
+
+      it("module that was never loaded", () => {
+        assertBoxedFalse(checkOwn(Type.atom("nosuch_hologram")));
+      });
+
+      it("raises ArgumentError if the argument is not an atom", () => {
+        assertBoxedError(
+          () => checkOwn(Type.integer(1)),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+    });
+
+    describe("request_system_task/3 with a check_process_code request", () => {
+      const inherit = Type.atom("inherit");
+      const request = Erlang_Erts_Internal["request_system_task/3"];
+
+      const codeCheck = (...rest) =>
+        Type.tuple([Type.atom("check_process_code"), myRef, ...rest]);
+
+      it("sends the caller whether the process runs old code of the module", () => {
+        const pid = spawnInOldCode();
+        const other = Type.atom("nosuch_hologram");
+
+        for (const [checked, checkedModule, result] of [
+          [pid, module, true],
+          [pid, other, false],
+          [self(), module, false],
+        ]) {
+          assert.deepStrictEqual(
+            request(checked, inherit, codeCheck(checkedModule)),
+            Type.atom("ok"),
+          );
+
+          assert.deepStrictEqual(takeMessages(), [answer(myRef, result)]);
+        }
+      });
+
+      it("sends the caller false for a process that has ended", () => {
+        const pid = spawnInOldCode();
+        Scheduler.resume(Scheduler.lookup(pid));
+        Scheduler.run();
+
+        request(pid, inherit, codeCheck(module));
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
+      });
+
+      it("takes a fourth element", () => {
+        request(spawnInOldCode(), inherit, codeCheck(module, Type.integer(1)));
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, true)]);
+      });
+
+      it("raises ArgumentError if the request is not valid", () => {
+        const one = Type.integer(1);
+
+        for (const rest of [[], [one], [module, one, one]]) {
+          assertBoxedError(
+            () => request(self(), inherit, codeCheck(...rest)),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+
+        assert.deepStrictEqual(takeMessages(), []);
+      });
+
+      // Client-only, with no Elixir consistency twin: the BEAM always has a code table.
+      it("sends the caller false on a page without the code table", () => {
+        const codeTable = ERTS.codeTable;
+        ERTS.codeTable = null;
+
+        try {
+          request(self(), inherit, codeCheck(module));
+        } finally {
+          ERTS.codeTable = codeTable;
+        }
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
+      });
+    });
+
+    describe("check_process_code/3", () => {
+      it("process that waits in old code", () => {
+        assertBoxedTrue(check(spawnInOldCode(), module, noOptions));
+      });
+
+      it("process that doesn't run old code of the module", () => {
+        const pid = spawnInOldCode();
+        const other = Type.atom("nosuch_hologram");
+
+        assertBoxedFalse(check(pid, other, noOptions));
+      });
+
+      it("caller", () => {
+        const checkSelf = () => check(self(), module, noOptions);
+
+        assertBoxedTrue(callFromOldCode(checkSelf));
+        assertBoxedFalse(checkSelf());
+      });
+
+      it("process that has ended", () => {
+        const pid = spawnInOldCode();
+        const process = Scheduler.lookup(pid);
+        Scheduler.resume(process, []);
+        Scheduler.run();
+
+        assertBoxedFalse(check(pid, module, noOptions));
+      });
+
+      it("process of the client's node from another creation", () => {
+        const [id, serial, creation] = spawnInOldCode().segments;
+
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          id,
+          serial,
+          creation + 1,
+        ]);
+
+        assertBoxedFalse(check(pid, module, noOptions));
+
+        assert.deepStrictEqual(
+          check(pid, module, Type.list([async(myRef)])),
+          Type.atom("async"),
+        );
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
+      });
+
+      it("allow_gc option", () => {
+        const pid = spawnInOldCode();
+
+        for (const value of [true, false]) {
+          const option = Type.tuple([
+            Type.atom("allow_gc"),
+            Type.boolean(value),
+          ]);
+
+          assertBoxedTrue(check(pid, module, Type.list([option])));
+        }
+      });
+
+      it("async option sends the result", () => {
+        const pid = spawnInOldCode();
+
+        for (const [checked, result] of [
+          [pid, true],
+          [self(), false],
+        ]) {
+          assert.deepStrictEqual(
+            check(checked, module, Type.list([async(myRef)])),
+            Type.atom("async"),
+          );
+
+          assert.deepStrictEqual(takeMessages(), [answer(myRef, result)]);
+        }
+      });
+
+      it("the last of several async options counts", () => {
+        const options = Type.list([async(Type.integer(1)), async(myRef)]);
+
+        check(spawnInOldCode(), module, options);
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, true)]);
+      });
+
+      it("raises bad_option for invalid options, also when the other arguments are invalid", () => {
+        for (const options of [
+          Type.atom("abc"),
+          Type.list([Type.atom("async")]),
+          Type.list([Type.tuple([Type.atom("allow_gc"), Type.integer(1)])]),
+          Type.list([Type.tuple([Type.atom("abc"), Type.integer(1)])]),
+          Type.improperList([async(myRef), Type.integer(1)]),
+        ]) {
+          for (const pid of [self(), Type.integer(1)]) {
+            assertBoxedError(
+              () => check(pid, module, options),
+              "ErlangError",
+              "Erlang error: :bad_option",
+            );
+          }
+        }
+
+        assert.deepStrictEqual(takeMessages(), []);
+      });
+
+      it("raises ArgumentError for a PID that isn't one of a local process, and a module that is not an atom", () => {
+        const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+        for (const args of [
+          [Type.integer(1), module, noOptions],
+          [remotePid, module, noOptions],
+          [remotePid, module, Type.list([async(myRef)])],
+          [self(), Type.integer(1), noOptions],
+          [self(), Type.integer(1), Type.list([async(myRef)])],
+          [spawnInOldCode(), Type.integer(1), noOptions],
+        ]) {
+          assertBoxedError(
+            () => check(...args),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+
+        assert.deepStrictEqual(takeMessages(), []);
+      });
+
+      it("error frame carries the request to the process", () => {
+        let caught;
+
+        try {
+          check(Type.integer(1), module, Type.list([async(myRef)]));
+        } catch (e) {
+          caught = e;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [
+          {
+            module: "erts_internal",
+            function: "request_system_task",
+            arityOrArgs: Type.list([
+              Type.integer(1),
+              Type.atom("inherit"),
+              Type.tuple([Type.atom("check_process_code"), myRef, module]),
+            ]),
+            file: null,
+            line: null,
+            errorInfo: Type.map([
+              [Type.atom("module"), Type.atom("erl_erts_errors")],
+            ]),
+          },
+        ]);
+      });
     });
   });
 
@@ -3493,6 +4354,121 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("prepare_loading/2", () => {
+    const prepare_loading = Erlang_Erts_Internal["prepare_loading/2"];
+    const compileModule = CodeLoader.compileModule;
+    const module = Type.atom("m");
+    const file = beamFile(Object.entries(beamTables));
+
+    const badFile = Type.tuple([Type.atom("error"), Type.atom("badfile")]);
+
+    beforeEach(() => {
+      CodeLoader.compileModule = () => ({define: () => null, onLoad: null});
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      CodeLoader.compileModule = compileModule;
+      ERTS.scheduler = null;
+    });
+
+    it("returns a reference to the prepared code", () => {
+      const result = prepare_loading(module, file);
+
+      assert.isTrue(Type.isReference(result));
+      assert.equal(CodeLoader.preparedCode(result).name, "m");
+      assert.isFalse(CodeTable.isLoaded("m"));
+    });
+
+    it("reads the name in each format that the atom table can have", () => {
+      const longName = "n".repeat(20);
+
+      const bytesOf = (text) => [...Buffer.from(text)];
+
+      const cases = [
+        ["m", [...ints(2), 1, 109, 1, 102]],
+        [longName, [...ints(2), 20, ...bytesOf(longName), 1, 102]],
+        ["m", [...ints(-2), 0x10, 109, 0x10, 102]],
+        [longName, [...ints(-2), 0x08, 20, ...bytesOf(longName), 0x10, 102]],
+        ["żó", [...ints(-2), 0x40, ...bytesOf("żó"), 0x10, 102]],
+        ["m", [...ints(-2), 0x18, 0, 1, 109, 0x10, 102]],
+        ["m", [...ints(-2), 0x19, 0, 1, 109, 0x10, 102]],
+        ["m", [...ints(-2), 0x38, 0, 0, 1, 109, 0x10, 102]],
+      ];
+
+      for (const [name, atoms] of cases) {
+        const result = prepare_loading(
+          Type.atom(name),
+          beamFileWith({AtU8: atoms}),
+        );
+
+        assert.equal(CodeLoader.preparedCode(result)?.name, name);
+      }
+
+      // The BEAM allows names of up to 255 characters, which can take more bytes.
+      const wideName = "ż".repeat(150);
+
+      const result = prepare_loading(
+        Type.atom(wideName),
+        beamFileWith({
+          AtU8: [...ints(-2), 0x28, 44, ...bytesOf(wideName), 0x10, 102],
+        }),
+      );
+
+      assert.equal(CodeLoader.preparedCode(result)?.name, wideName);
+    });
+
+    it("returns badfile for a file of another module", () => {
+      assert.deepStrictEqual(
+        prepare_loading(Type.atom("other"), file),
+        badFile,
+      );
+    });
+
+    it("returns badfile for a binary that isn't a valid BEAM file", () => {
+      for (const binary of [
+        Type.bitstring(""),
+        Type.bitstring("abc"),
+        beamFileWith({Code: null}),
+        beamFileWith({ExpT: ints(1, 9, 0, 1)}),
+      ]) {
+        assert.deepStrictEqual(prepare_loading(module, binary), badFile);
+      }
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => prepare_loading(Type.bitstring("m"), file),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a binary", () => {
+      for (const term of [Type.atom("abc"), Type.bitstring([1, 0, 1])]) {
+        assertBoxedError(
+          () => prepare_loading(module, term),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+  });
+
+  describe("purge_module/2", () => {
+    it("raises ErlangError, since the caller isn't the code purger", () => {
+      assertBoxedError(
+        () =>
+          Erlang_Erts_Internal["purge_module/2"](
+            Type.atom("lists"),
+            Type.atom("prepare"),
+          ),
+        "ErlangError",
+        "Erlang error: :notsup",
+      );
+    });
+  });
+
   describe("request_system_task/3", () => {
     const requestSystemTask = Erlang_Erts_Internal["request_system_task/3"];
     const garbageCollect = Type.atom("garbage_collect");
@@ -3658,11 +4634,7 @@ describe("Erlang_Erts_Internal", () => {
     it("throws for a request that is not ported", () => {
       const pid = spawnIdle();
 
-      for (const name of [
-        "check_process_code",
-        "copy_literals",
-        "system_task_test",
-      ]) {
+      for (const name of ["copy_literals", "system_task_test"]) {
         const unported = Type.tuple([Type.atom(name), id, Type.atom("a")]);
 
         assert.throw(
@@ -4089,6 +5061,239 @@ describe("Erlang_Erts_Internal", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("suspend_process/2", () => {
+    const suspendProcess = Erlang_Erts_Internal["suspend_process/2"];
+    const asynchronous = Type.atom("asynchronous");
+    const badarg = Type.atom("badarg");
+    const badopt = Type.atom("badopt");
+    const suspended = Type.atom("suspended");
+    const unlessSuspending = Type.atom("unless_suspending");
+
+    const otherCreationPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      0,
+      0,
+      ERTS.nodeTable.clientCreation + 1,
+    ]);
+
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+    const tag = Type.list([Type.atom("t"), Type.float(1.5)]);
+    const tagged = Type.tuple([asynchronous, tag]);
+
+    const badOptions = [
+      Type.atom("abc"),
+      Type.tuple([asynchronous, tag]),
+      Type.list([Type.atom("abc")]),
+      Type.list([Type.integer(1)]),
+      Type.list([Type.tuple([])]),
+      Type.list([Type.tuple([asynchronous])]),
+      Type.list([Type.tuple([asynchronous, tag, tag])]),
+      Type.list([Type.tuple([unlessSuspending, tag])]),
+      Type.list([Type.tuple([Type.atom("abc"), tag])]),
+      Type.list([tagged, Type.atom("abc")]),
+      Type.improperList([asynchronous, unlessSuspending]),
+    ];
+
+    const goodOptions = [
+      [],
+      [asynchronous],
+      [tagged],
+      [unlessSuspending],
+      [unlessSuspending, tagged],
+    ].map((options) => Type.list(options));
+
+    const spawnIdle = () =>
+      Scheduler.spawn(() => Scheduler.pause(() => null), []);
+
+    const takeMessages = () => drainMailbox(Scheduler.current());
+
+    // How many times the caller suspends the process.
+    const suspendCount = (process) =>
+      Scheduler.current().suspending?.get(process) ?? 0;
+
+    function assertResult(pid, options, result, messages = []) {
+      assert.deepStrictEqual(suspendProcess(pid, options), result);
+      assert.deepStrictEqual(takeMessages(), messages);
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("suspends the process once more on each call", () => {
+      const process = spawnIdle();
+
+      assertResult(process.pid, Type.list(), Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 1);
+
+      assertResult(process.pid, Type.list(), Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 2);
+    });
+
+    it("asynchronous option", () => {
+      const process = spawnIdle();
+      const options = Type.list([asynchronous]);
+
+      assertResult(process.pid, options, Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 1);
+    });
+
+    it("asynchronous option with a tag sends the caller a reply", () => {
+      const process = spawnIdle();
+      const reply = Type.tuple([tag, suspended]);
+
+      for (const options of [
+        [tagged],
+        [asynchronous, tagged],
+        [tagged, asynchronous],
+      ]) {
+        assertResult(process.pid, Type.list(options), Type.boolean(true), [
+          reply,
+        ]);
+      }
+
+      assert.strictEqual(suspendCount(process), 3);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+    });
+
+    it("the last tag wins", () => {
+      const options = Type.list([
+        Type.tuple([asynchronous, Type.atom("a")]),
+        Type.tuple([asynchronous, Type.atom("b")]),
+      ]);
+
+      assertResult(spawnIdle().pid, options, Type.boolean(true), [
+        Type.tuple([Type.atom("b"), suspended]),
+      ]);
+    });
+
+    it("unless_suspending option, process that the caller doesn't suspend", () => {
+      const process = spawnIdle();
+      Scheduler.suspend(spawnIdle(), process);
+
+      const options = Type.list([unlessSuspending]);
+
+      assertResult(process.pid, options, Type.boolean(true));
+      assert.strictEqual(suspendCount(process), 1);
+    });
+
+    it("unless_suspending option, process that the caller suspends", () => {
+      const process = spawnIdle();
+      suspendProcess(process.pid, Type.list());
+
+      assertResult(
+        process.pid,
+        Type.list([unlessSuspending]),
+        Type.boolean(false),
+      );
+
+      assertResult(
+        process.pid,
+        Type.list([unlessSuspending, tagged]),
+        Type.boolean(false),
+        [Type.tuple([tag, suspended])],
+      );
+
+      assert.strictEqual(suspendCount(process), 1);
+    });
+
+    it("process that has ended", () => {
+      const pid = deadPid();
+
+      assertResult(pid, Type.list(), badarg);
+      assertResult(pid, Type.list([unlessSuspending]), badarg);
+      assertResult(pid, Type.list([asynchronous]), Type.boolean(true));
+
+      for (const options of [[tagged], [unlessSuspending, tagged]]) {
+        assertResult(pid, Type.list(options), Type.boolean(true), [
+          Type.tuple([tag, badarg]),
+        ]);
+      }
+
+      assert.isNull(Scheduler.current().suspending);
+    });
+
+    it("bad options", () => {
+      const process = spawnIdle();
+
+      for (const options of badOptions) {
+        assertResult(process.pid, options, badopt);
+        assertResult(deadPid(), options, badopt);
+      }
+
+      assert.strictEqual(suspendCount(process), 0);
+    });
+
+    it("PID of the caller", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(ERTS.INIT_PID, options, badarg);
+      }
+
+      let isReached = false;
+
+      Scheduler.spawn(() => {
+        for (const options of [...goodOptions, ...badOptions]) {
+          assertResult(Scheduler.current().pid, options, badarg);
+        }
+
+        isReached = true;
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.isTrue(isReached);
+    });
+
+    it("process of the client's node from another creation", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(otherCreationPid, options, badarg);
+      }
+    });
+
+    it("process of another node", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(remotePid, options, badarg);
+      }
+    });
+
+    it("not a PID", () => {
+      for (const options of [...goodOptions, ...badOptions]) {
+        assertResult(Type.atom("a"), options, badarg);
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
+      const pid = spawnIdle().pid;
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => suspendProcess(pid, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+
+      assert.deepStrictEqual(
+        suspendProcess(ERTS.INIT_PID, Type.list()),
+        badarg,
+      );
+      assert.deepStrictEqual(suspendProcess(pid, Type.atom("abc")), badopt);
     });
   });
 
