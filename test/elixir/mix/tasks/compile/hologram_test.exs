@@ -95,24 +95,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Reflection.Module7, as: ReflectionModule7
   alias Hologram.Test.IncrementalBuild
 
-  # The module is most of the lib suite's serial phase, so CI runs it in a job of its own, split
-  # across two jobs on every tier (see lib_compile_task_tests in .github/workflows/ci.yml).
+  # The module is most of the lib suite's serial phase, so CI runs it in jobs of its own, which deal
+  # its tests out by line (see lib_compile_task_tests in .github/workflows/ci.yml).
   @moduletag :compile_task
 
   @lib_js_dir Path.join([Reflection.root_dir(), "assets", "js"])
 
+  # Two processes can run the module's tests at the same time in one checkout, each with a run number
+  # of its own (see .github/scripts/compile_task_tests.sh).
   @test_dir Path.join([
               Reflection.tmp_dir(),
               "tests",
               "mix",
               "tasks",
               "compile.hologram",
-              "run_1"
+              "run_#{System.get_env("COMPILE_TASK_TEST_RUN", "1")}"
             ])
 
   @build_dir Path.join(@test_dir, "build")
   @build_lib_dir Path.join(@test_dir, "build_lib")
   @incremental_snapshot_dir Path.join(@test_dir, "incremental_snapshot")
+  @js_fixtures_dir Path.join(@test_dir, "js_fixtures")
   @legacy_bundles_dir Path.join([@test_dir, "app_static", "hologram"])
   @snapshot_build_dir Path.join(@test_dir, "snapshot_build")
   @snapshot_static_dir Path.join(@test_dir, "snapshot_static")
@@ -230,26 +233,55 @@ defmodule Mix.Tasks.Compile.HologramTest do
     UI.Link.Module3
   )
 
-  # The dependencies that are build tools, test tools or servers, whose modules no page reaches.
+  # Every library neither the test pages nor the tests use. LazyHTML stays in, since the regex chunk tests
+  # need a struct type whose code makes a regex pattern. Only the test that builds the whole test project
+  # leaves these in.
   @ignored_apps [
     :bandit,
+    :beam_file,
+    :bunt,
+    :cc_precompiler,
     :credo,
     :db_connection,
+    :decimal,
     :dialyxir,
     :doctor,
+    :ecto,
+    :ecto_sql,
+    :eex,
+    :elixir_make,
+    :erlex,
     :ex_check,
     :ex_unit,
+    :file_system,
+    :fine,
+    :hpax,
+    :html_entities,
     :httpoison,
+    :iex,
+    :interceptor,
+    :jason,
+    :logger,
+    :mime,
+    :mix,
     :mix_audit,
+    :mox,
+    :nimble_ownership,
     :phoenix,
+    :phoenix_pubsub,
+    :phoenix_template,
     :plug,
+    :plug_crypto,
     :postgrex,
     :sobelow,
     :tesla,
     :thousand_island,
+    :uuid,
     :wallaby,
     :web_driver_client,
-    :websock_adapter
+    :websock,
+    :websock_adapter,
+    :yaml_elixir
   ]
 
   # A protocol implementation's name holds its protocol's and its type's, so it can name two fixtures.
@@ -1829,6 +1861,30 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
   end
 
+  # Has the module import a copy of its JavaScript fixture, which with_edited_fixture/2 can edit, by
+  # compiling it again. A test calls it before its first run. The copies are kept out of the compile's
+  # tmp dir, whose files a bundle's record leaves out, and have the mtimes of the originals, so that no
+  # bundle records them as written during the bundling (see Hologram.Compiler.bundle/4).
+  defp import_fixture_copy(module) do
+    clean_dir(@js_fixtures_dir)
+
+    for file_name <- ["js_fixture.mjs", "js_fixture_helper.mjs", "runtime_js_fixture.mjs"] do
+      fixture_path = Path.join(@compile_fixtures_dir, file_name)
+      copy_path = Path.join(@js_fixtures_dir, file_name)
+      %File.Stat{mtime: mtime} = File.stat!(fixture_path, time: :posix)
+
+      File.cp!(fixture_path, copy_path)
+      File.touch!(copy_path, mtime)
+    end
+
+    recompile_edited(module, fn code ->
+      edited_code = String.replace(code, "__DIR__", inspect(@js_fixtures_dir))
+      assert edited_code != code
+
+      edited_code
+    end)
+  end
+
   # The bounds of Entity69's derived fields in the kept data layer: the one whose query
   # builder calls its helper and the one whose query builder captures it.
   defp kept_query_bounds do
@@ -2216,7 +2272,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   defp test_module_info_plt(opts) do
     module_info_items = load_module_info_items(opts)
 
-    assert map_size(module_info_items) > 1_000
+    assert map_size(module_info_items) > 500
 
     assert %{digest: digest, page?: true, component?: false} = module_info_items[Module1]
     assert is_integer(digest)
@@ -2440,12 +2496,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
-  # Appends a comment to one of this file's fixtures while the function runs, and restores it after:
-  # the file's content moves, its meaning does not. The file keeps its old mtime throughout, so that
-  # no bundle records it as written during the bundling (see Hologram.Compiler.bundle/4), whatever
-  # test runs next.
+  # Appends a comment to the copy of a JavaScript fixture (see import_fixture_copy/1) while the
+  # function runs, and restores it after: the file's content moves, its meaning does not. The file
+  # keeps its old mtime throughout, so that no bundle records it as written during the bundling (see
+  # Hologram.Compiler.bundle/4).
   defp with_edited_fixture(file_name, fun) do
-    path = Path.join(@compile_fixtures_dir, file_name)
+    path = Path.join(@js_fixtures_dir, file_name)
     content = File.read!(path)
     %File.Stat{mtime: mtime} = File.stat!(path, time: :posix)
 
@@ -3014,14 +3070,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
-  # Builds the fake app with a module that is an Ecto repo or not, as given, and that only the client
-  # code of the given bundle calls, a page's or the chunk's of Struct1. Then turns the module into the
-  # other one, and checks that this rebuilds the bundle and no other, and that each build has the call
-  # raise the server-only error when the module is a repo, and the module's function when it isn't.
-  defp test_repo_change(bundle, repo?, opts) do
+  # Builds the fake app with a module that isn't an Ecto repo and that only the client code of the given
+  # bundle calls, a page's or the chunk's of Struct1. Then turns the module into a repo and back, and
+  # checks that each change rebuilds the bundle and no other, and that each build has the call raise the
+  # server-only error when the module is a repo, and the module's function when it isn't.
+  defp test_repo_changes(bundle, opts) do
     on_exit(fn -> Enum.each([IncrementalBuild.RepoPage, IncrementalBuild.Repo], &unload/1) end)
 
-    edit_incremental_source(IncrementalBuild.Repo, repo_source(repo?))
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(false))
 
     call = "Hologram.Test.IncrementalBuild.Repo.all(:items)"
 
@@ -3038,16 +3094,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     opts = put_incremental_pages(opts)
 
-    initial_record = build_from_scratch(opts)
-    assert_repo_call(bundle, repo?, initial_record)
+    plain_scratch_record = build_from_scratch(opts)
+    assert_repo_call(bundle, false, plain_scratch_record)
 
-    edit_incremental_source(IncrementalBuild.Repo, repo_source(not repo?))
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(true))
 
-    record = build_incrementally(opts)
-    assert_repo_call(bundle, not repo?, record)
-    assert record.built == expected_built([bundle])
+    repo_record = build_incrementally(opts)
+    assert_repo_call(bundle, true, repo_record)
+    assert repo_record.built == expected_built([bundle])
 
-    assert_equals_scratch(record, opts)
+    repo_scratch_record = build_from_scratch(opts)
+    assert_repo_call(bundle, true, repo_scratch_record)
+    assert_equals_scratch_record(repo_record, repo_scratch_record)
+
+    edit_incremental_source(IncrementalBuild.Repo, repo_source(false))
+
+    plain_record = build_incrementally(opts)
+    assert_repo_call(bundle, false, plain_record)
+    assert plain_record.built == expected_built([bundle])
+
+    assert_equals_scratch_record(plain_record, plain_scratch_record)
   end
 
   # The graph holds the module only when client code can run its function.
@@ -3361,6 +3427,34 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> MapSet.new()
 
     assert MapSet.difference(macro_fields, fixture_fields) == MapSet.new()
+  end
+
+  # The script finds the tests by this pattern. It would run a test the pattern misses in every
+  # process, and in none the test before a line that matches but starts no test.
+  test "the pattern in compile_task_tests.sh finds the line of every test and no other line" do
+    script =
+      Reflection.root_dir()
+      |> Path.join(".github/scripts/compile_task_tests.sh")
+      |> File.read!()
+
+    [_match, pattern] = Regex.run(~r/^test_pattern='(.+)'$/m, script)
+    regex = Regex.compile!(pattern)
+
+    numbered_lines =
+      __ENV__.file
+      |> File.stream!()
+      |> Enum.with_index(1)
+
+    matched_lines = for {line, number} <- numbered_lines, line =~ regex, do: number
+
+    # The tests a loop defines share a line.
+    test_lines =
+      __MODULE__.__ex_unit__().tests
+      |> Enum.map(& &1.tags.line)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    assert matched_lines == test_lines
   end
 
   # The one test that leaves nothing of the test project out (see @kept_fixtures).
@@ -4061,7 +4155,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "isn't installed when a path is given", %{esbuild_dir: esbuild_dir, opts: opts} do
-      run(opts)
+      run_building(opts, [])
 
       refute File.exists?(esbuild_dir)
     end
@@ -4099,10 +4193,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "data layer" do
-    # CI runs these tests in a job apart from most of the module's other tests (see
-    # lib_compile_task_tests in .github/workflows/ci.yml).
-    @describetag :data_layer
-
     test "an edit of a module no page reaches writes neither data layer dump", %{opts: opts} do
       run(opts)
       fake_edit(@unreached_module)
@@ -5940,10 +6030,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   describe "kept compile state" do
-    # CI runs these tests in a job apart from most of the module's other tests (see
-    # lib_compile_task_tests in .github/workflows/ci.yml).
-    @describetag :kept_compile_state
-
     setup do
       # Reset on the way out too: a test here can leave faked entries in the cache that nothing
       # rereads, such as a library module's, which no compile checks against its beam.
@@ -6369,7 +6455,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert PLT.member?(cache_state().call_graph.erlang_info_plt, :lists)
     end
 
-    @tag :skip_on_windows
     test "a run with nothing changed reads only the BEAM files whose stamp isn't kept", %{
       opts: opts
     } do
@@ -6388,7 +6473,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({CompiledErlang, :read_beam, 2}, fn -> run(opts) end) ==
                num_not_kept
 
-      assert num_not_kept < map_size(infos)
+      # Windows keeps no stamps.
+      if not match?({:win32, _name}, :os.type()) do
+        assert num_not_kept < map_size(infos)
+      end
     end
 
     test "a run into an empty build dir holds only the reached modules in the graph", %{
@@ -7833,6 +7921,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "rebuilds the page reaching a module whose imported JavaScript changed", %{opts: opts} do
+      import_fixture_copy(Module4)
       run(opts)
       {record_built, recorded_built} = record_calls()
 
@@ -7847,6 +7936,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "a new VM rebuilds the page reaching a module whose imported JavaScript changed", %{
       opts: opts
     } do
+      import_fixture_copy(Module4)
       run(opts)
       Cache.reset()
       {record_built, recorded_built} = record_calls()
@@ -7862,6 +7952,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "rebuilds the page again once an edit of its imported JavaScript is undone", %{
       opts: opts
     } do
+      import_fixture_copy(Module4)
       run(opts)
       with_edited_fixture("js_fixture.mjs", fn -> run(opts) end)
       {record_built, recorded_built} = record_calls()
@@ -7873,6 +7964,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "rebuilds only the runtime when imported JavaScript it registers changed",
          %{opts: opts} do
+      import_fixture_copy(Module5)
       run(opts)
       assert MapSet.member?(cache_state().runtime.js_binding_modules, Module5)
       {record_built, recorded_built} = record_calls()
@@ -7887,6 +7979,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "a new VM rebuilds only the runtime when imported JavaScript it registers changed",
          %{opts: opts} do
+      import_fixture_copy(Module5)
       run(opts)
       Cache.reset()
       {record_built, recorded_built} = record_calls()
@@ -7922,6 +8015,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "rebuilds the page whose imported JavaScript imports an edited file", %{opts: opts} do
+      import_fixture_copy(Module4)
       run(opts)
       {record_built, recorded_built} = record_calls()
 
@@ -7936,8 +8030,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "rebuilds a page that read an older content of a file than another kept bundle", %{
       opts: opts
     } do
+      import_fixture_copy(Module4)
       run(opts)
-      path = Path.join(@compile_fixtures_dir, "js_fixture.mjs")
+      path = Path.join(@js_fixtures_dir, "js_fixture.mjs")
       {record_built, recorded_built} = record_calls()
 
       with_edited_fixture("js_fixture.mjs", fn ->
@@ -10991,6 +11086,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "a new VM after an edit of imported JavaScript compiles", %{opts: opts} do
+      import_fixture_copy(Module4)
+      assert run(opts) == :ok
+
+      Cache.reset()
+      assert run(opts) == :noop
+
+      # A run after a :noop in the same VM compiles without reading the record.
+      Cache.reset()
+
       with_edited_fixture("js_fixture.mjs", fn ->
         assert run(opts) == :ok
       end)
@@ -12290,29 +12394,15 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     @tag timeout: 600_000
-    test "rebuild the page whose client code calls a module that becomes an Ecto repo", %{
-      opts: opts
-    } do
-      test_repo_change({:page, IncrementalBuild.RepoPage}, false, opts)
+    test "rebuild the page whose client code calls a module that becomes an Ecto repo and stops being one",
+         %{opts: opts} do
+      test_repo_changes({:page, IncrementalBuild.RepoPage}, opts)
     end
 
     @tag timeout: 600_000
-    test "rebuild the page whose client code calls a module that stops being an Ecto repo", %{
-      opts: opts
-    } do
-      test_repo_change({:page, IncrementalBuild.RepoPage}, true, opts)
-    end
-
-    @tag timeout: 600_000
-    test "rebuild the chunk whose code calls a module that becomes an Ecto repo", %{opts: opts} do
-      test_repo_change({:chunk, [IncrementalBuild.Struct1]}, false, opts)
-    end
-
-    @tag timeout: 600_000
-    test "rebuild the chunk whose code calls a module that stops being an Ecto repo", %{
-      opts: opts
-    } do
-      test_repo_change({:chunk, [IncrementalBuild.Struct1]}, true, opts)
+    test "rebuild the chunk whose code calls a module that becomes an Ecto repo and stops being one",
+         %{opts: opts} do
+      test_repo_changes({:chunk, [IncrementalBuild.Struct1]}, opts)
     end
 
     # No page reaches the function that makes the call, but its module is in the graph.
