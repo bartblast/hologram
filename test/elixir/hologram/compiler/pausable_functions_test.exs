@@ -108,6 +108,11 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       assert list_pausable(functions) == [{:m, :a, 0}]
     end
 
+    # What a real build asks, as opposed to the runs of BytecodeRunner with every function pausable.
+    test "call of a hand port that has a block in the scheduler" do
+      assert list_pausable(%{{:m, :a, 0} => [{:file, :format_error, 1}]}) == [{:m, :a, 0}]
+    end
+
     test "call of a function of an Elixir-named module" do
       assert list_pausable(%{{:m, :a, 0} => [{Enum, :count, 1}]}) == [{:m, :a, 0}]
     end
@@ -141,8 +146,9 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       refute MapSet.member?(result, {:orddict, :new, 0})
       # Calls a callback.
       assert MapSet.member?(result, {:lists, :map, 2})
+      assert MapSet.member?(result, {:lists, :foldr, 3})
       # A hand port.
-      refute MapSet.member?(result, {:lists, :foldr, 3})
+      refute MapSet.member?(result, {:lists, :reverse, 2})
     end
 
     test "dispatcher of a consolidated protocol whose only implementation can't pause, and its caller" do

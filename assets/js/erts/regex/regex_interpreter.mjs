@@ -2,7 +2,10 @@
 
 "use strict";
 
-import RegexAnalyzer, {resolveGroupNumbers} from "./regex_analyzer.mjs";
+import RegexAnalyzer, {
+  resolveGroupNumbers,
+  walkAst,
+} from "./regex_analyzer.mjs";
 
 import {caseVariants} from "./regex_case_folding.mjs";
 
@@ -12,7 +15,7 @@ import {
   SHORTHAND_SETS,
 } from "./regex_char_sets.mjs";
 
-import {ERTS} from "./regex_deps.mjs";
+import {ERTS, Interpreter} from "./regex_deps.mjs";
 
 import {
   isInsideCrlf,
@@ -20,6 +23,17 @@ import {
   NEWLINE_SEQUENCE_SINGLES,
   NEWLINE_SINGLES,
 } from "./regex_newlines.mjs";
+
+import {
+  isEmptyNegativeLookahead,
+  isMarkedEmptyRepeat,
+  isNeverEntered,
+  lastCopyContent,
+  listItems,
+  looksBack,
+  startLetters,
+  versionHolds,
+} from "./regex_node_rules.mjs";
 
 import {
   applyOptionSetting,
@@ -62,6 +76,7 @@ const GROUP_TYPES = new Set([
 // in the same way. PCRE2 repeats them without a group.
 const SINGLE_CHARACTER_TYPES = new Set([
   "class",
+  "classOperation",
   "dot",
   "graphemeCluster",
   "literal",
@@ -86,11 +101,10 @@ let unicodeMatchersData = null;
 // The item whose characters are the word characters of \b and \B.
 const WORD_SHORTHAND = {letter: "w", negated: false, type: "shorthand"};
 
-// The signals of the backtracking control verbs that make a match fail. The call and the
-// assertion are the innermost ones open at the verb, or null.
+// The signals of the backtracking control verbs that make a match fail. The call is the
+// innermost one open at the verb, or null.
 class VerbSignal {
-  constructor(call, assertion, position) {
-    this.assertion = assertion;
+  constructor(call, position) {
     this.call = call;
     this.position = position;
   }
@@ -111,18 +125,109 @@ class PruneSignal extends VerbSignal {}
 // Thrown when a subroutine call would repeat itself forever
 class RecursionLoopSignal {}
 
+// The signal of a named (*SKIP) until it reaches the mark with its name
+class SkipArgSignal extends VerbSignal {
+  constructor(call, name) {
+    super(call);
+    this.name = name;
+  }
+}
+
 class SkipSignal extends VerbSignal {}
 
-class ThenSignal extends VerbSignal {}
+// The address tells which branches the (*THEN) is in, see #numberNodes()
+class ThenSignal extends VerbSignal {
+  constructor(call, address) {
+    super(call);
+    this.address = address;
+  }
+}
 
 // The Regional Indicators, two of which make a flag
 const isFlagHalf = (codePoint) => codePoint >= 0x1f1e6 && codePoint <= 0x1f1ff;
 
+// Returns the state inside a group.
+const applyGroupOptions = (state, node) =>
+  node.type === "optionGroup" ? applyOptionSetting(state, node) : state;
+
+// The branches of an assertion end every (*THEN), wherever it is, see #matchBranches()
+const catchAnyThen = () => isThen;
+
+// Returns how many groups PCRE2 enters at most to find what the node can start with. A group
+// repeated up to n times is compiled as n copies, with each optional one but the last in one
+// more group, and a possessive repeat can add a group around them all. PCRE2 doesn't enter
+// a conditional, except for some optional ones, see optionalConditionContent().
+const countGroups = (node) => {
+  const {branches, content, item, items, max, min, mode} = node;
+  const conditionContent = optionalConditionContent(node);
+
+  const child =
+    content ?? (conditionContent === null ? item : {content: conditionContent});
+
+  const children = branches ?? items ?? (child === undefined ? [] : [child]);
+  const count = children.reduce((sum, node) => sum + countGroups(node), 0);
+
+  if (content !== undefined) return count + 1;
+
+  if (item === undefined || count === 0) return count;
+
+  const copyCount = max ?? Math.max(min, 1);
+  const wrapperCount = Math.max(copyCount - min - 1, 0);
+
+  return count * copyCount + wrapperCount + (mode === "possessive" ? 1 : 0);
+};
+
+// Returns the items of all the classes in an extended class.
+const listOperandItems = ({items, operands}) =>
+  items ?? operands.flatMap(listOperandItems);
+
+// Returns true when the predicate holds for the node or for one inside it.
+const hasNode = (node, predicate) => {
+  let isFound = false;
+
+  walkAst(node, (child) => {
+    isFound ||= predicate(child);
+  });
+
+  return isFound;
+};
+
+// Tells the signals that decide a negative assertion or a condition at once. The one of
+// a named (*SKIP) goes on, since its mark can be outside.
+const isDeciding = (signal) => !(signal instanceof SkipArgSignal);
+
+const isPositiveLookahead = ({direction, negated, type}) =>
+  type === "lookaround" && direction === "ahead" && !negated;
+
+// PCRE2 compares the names of verbs as C strings, which end at a NUL
+const isSameVerbName = (name1, name2) =>
+  name1.split("\0", 1)[0] === name2.split("\0", 1)[0];
+
+// Returns true for an (a|b){0}, or one with a condition in place of the group.
+const isSkippedAlternation = ({item, max}) =>
+  max === 0 && (item.content?.type === "alternation" || !!item.no);
+
 const isThen = (signal) => signal instanceof ThenSignal;
+
+const isWordBoundary = ({kind}) =>
+  kind === "wordBoundary" || kind === "nonWordBoundary";
+
+// Returns the content of a conditional that PCRE2 looks into to find what a match can start with,
+// or null for any other node. It does that only for one repeated with ? or *, whose condition is
+// an assertion.
+const optionalConditionContent = (node) => {
+  const {item, max, min} = node;
+
+  return item?.type === "conditional" &&
+    min === 0 &&
+    (max === 1 || max === null)
+    ? lastCopyContent(node)
+    : null;
+};
 
 export default class RegexInterpreter {
   // Builds what matching needs to know about the whole pattern: whether it has
-  // a subroutine call or a (*THEN), how far it looks back, and the subroutine call
+  // a subroutine call, a (*THEN) or any verb, how far it looks back, and the subroutine call
   // table, group number → {flags, node}, with 0 mapping to the whole pattern. The first
   // definition wins for numbers repeated in branch reset groups.
   //
@@ -135,6 +240,9 @@ export default class RegexInterpreter {
   // and at least 1 with a \b, \B or \A. looksBehindInLookbehind tells whether
   // a lookbehind has another one, a \b or a \B inside, so that together they can look
   // back further than that. See RegexEngine.checkStart().
+  //
+  // addresses is null without a (*THEN), see #numberNodes(). assertionAccepts has the
+  // (*ACCEPT) nodes written inside an assertion, see #acceptAssertion().
   static buildPatternData(ast, opts = {}) {
     const patternFlags = {
       ascii: [],
@@ -145,8 +253,11 @@ export default class RegexInterpreter {
     };
 
     const subroutines = new Map([[0, {flags: patternFlags, node: ast}]]);
+    const assertionAccepts = new Set();
     let hasSubroutine = false;
     let hasThen = false;
+    let hasVerb = false;
+    let isInAssertion = false;
     let isInLookbehind = false;
     let looksBehindInLookbehind = false;
     let maxLookbehind = 0;
@@ -189,7 +300,10 @@ export default class RegexInterpreter {
           break;
 
         case "lookaround": {
+          const wasInAssertion = isInAssertion;
           const wasInLookbehind = isInLookbehind;
+
+          isInAssertion = true;
 
           if (node.direction === "behind") {
             looksBehindInLookbehind ||= isInLookbehind;
@@ -204,6 +318,7 @@ export default class RegexInterpreter {
           }
 
           visit(flags, node.content);
+          isInAssertion = wasInAssertion;
           isInLookbehind = wasInLookbehind;
 
           return flags;
@@ -226,6 +341,12 @@ export default class RegexInterpreter {
 
         case "verb":
           hasThen ||= node.verb === "then";
+          hasVerb = true;
+
+          if (node.verb === "accept" && isInAssertion) {
+            assertionAccepts.add(node);
+          }
+
           return flags;
       }
 
@@ -237,8 +358,14 @@ export default class RegexInterpreter {
     visit(patternFlags, ast);
 
     return {
+      addresses: hasThen ? $.#numberNodes(ast) : null,
+      assertionAccepts,
       hasSubroutine,
       hasThen,
+      hasVerb,
+      // What #findKnownStarts() gives, filled in when first needed
+      knownStarts: null,
+      letters: startLetters(opts),
       looksBehindInLookbehind,
       maxLookbehind,
       subroutines,
@@ -250,7 +377,7 @@ export default class RegexInterpreter {
   // or null. captures[n] holds {start, end} of group n, or null when the
   // group didn't participate (index 0 is unused).
   //
-  // opts.maxStartPosition bounds the scan: positions past it are not
+  // opts.firstline ends the scan at the first newline, which is still
   // attempted. notbol and noteol make the subject boundaries not count as
   // line boundaries, and notempty/notemptyAtStart reject empty matches
   // (everywhere or at the start position only) during backtracking, so a
@@ -274,10 +401,11 @@ export default class RegexInterpreter {
   // is true. A recursion loop always returns null, as PCRE has a separate
   // error for it, which Erlang reports as no match.
   //
-  // A match that starts before the start position or after its own end returns
-  // {internalError: true}, as PCRE2 fails on it. A repeat after \C can give back
-  // the start of the character it started inside of, which moves the end or a \K
-  // back, and \K can run inside a lookaround through a group call.
+  // An (*ACCEPT) written in an assertion that runs when no assertion can end returns
+  // {internalError: true}, as PCRE2 fails on it. So does a match that starts before the
+  // start position or after its own end. A repeat after \C can give back the start of the
+  // character it started inside of, which moves the end or a \K back, and \K can run inside
+  // a lookaround through a group call.
   //
   // Each node matcher gets a continuation to run at the position after itself. It
   // doesn't call it, but returns it as the next step for the loop below to run, and
@@ -295,13 +423,13 @@ export default class RegexInterpreter {
     const startPosition = opts.startPosition ?? 0;
     const checkStart = opts.checkStart ?? 0;
 
-    const maxStartPosition = Math.min(
-      subject.length,
-      opts.maxStartPosition ?? Infinity,
-    );
-
     let matchEnd = null;
     let start = startPosition;
+
+    const notempty = opts.notempty === true || settings.notempty === true;
+
+    const notemptyAtStart =
+      opts.notemptyAtStart === true || settings.notemptyAtStart === true;
 
     // An empty match is one whose reported region has zero length. The start
     // that notemptyAtStart looks at is the reported one too, so with \K an
@@ -311,8 +439,7 @@ export default class RegexInterpreter {
 
       return (
         position === reportedStart &&
-        (opts.notempty === true ||
-          (opts.notemptyAtStart === true && reportedStart === startPosition))
+        (notempty || (notemptyAtStart && reportedStart === startPosition))
       );
     };
 
@@ -331,25 +458,29 @@ export default class RegexInterpreter {
       choices: [],
       depth: 0,
       furthestPosition: 0,
-      marks: null,
+      // How many of the first named (*SKIP) verbs that run do nothing
+      ignoredSkipArgCount: 0,
+      // Whether an (*ACCEPT) had no assertion to end, see #acceptAssertion()
+      isAcceptUncaught: false,
       openGroups: null,
       position: 0,
       reportedStart: null,
       signal: null,
+      // How many named (*SKIP) verbs have run at this start
+      skipArgCount: 0,
       steps: 0,
     };
 
     const state = {
-      // Runs at an (*ACCEPT), set by the innermost open call or assertion
-      accept: (position) => {
-        if (!isRejected(position)) matchEnd = position;
-
-        return null;
-      },
+      // Runs at an (*ACCEPT) written outside of assertions, set by the innermost open call
+      accept: finish,
+      // Where each node is in PCRE2's compiled pattern, see #numberNodes()
+      addresses: patternData.addresses,
+      // How far the copies of repeated items that run now are from the first ones
+      addressShift: 0,
       // What the ASCII option letters keep from ucp, see applyOptionSetting()
       ascii: [],
-      // The innermost open assertion
-      assertion: null,
+      assertionAccepts: patternData.assertionAccepts,
       bsrAnycrlf: (settings.bsr_anycrlf ?? opts.bsr_anycrlf) === true,
       caseless: opts.caseless === true,
       checkStart: checkStart,
@@ -383,22 +514,52 @@ export default class RegexInterpreter {
       unicode: opts.unicode === true || settings.unicode === true,
     };
 
+    // A pattern that is anchored by itself can match only at the first start too
+    const isAnchored = opts.anchored === true || settings.anchored === true;
+
+    const hasLimit =
+      (opts.matchLimit ??
+        opts.matchLimitRecursion ??
+        settings.matchLimit ??
+        settings.matchLimitRecursion) !== undefined;
+
     // PCRE2 passes over the starts where no match can begin before it counts any step or
-    // runs any call. That shows only when a limit is given, or when a call at such a start
-    // would end the search with a recursion loop, like the one of (?=(a|(?1)c))a on "ba".
-    // With firstline it does that only up to the first newline, which is always tried.
+    // runs any call. That shows only when a limit is given, when a match can reach the default
+    // one, see putRiskyLength(), when a call at such a start would end the search with
+    // a recursion loop, like the one of (?=(a|(?1)c))a on "ba", or when a verb there would,
+    // like the one of (*COMMIT)a. With firstline it does that only up to the first newline,
+    // which is always tried.
     const skipsStarts =
-      (patternData.hasSubroutine ||
-        (opts.matchLimit ??
-          opts.matchLimitRecursion ??
-          settings.matchLimit ??
-          settings.matchLimitRecursion) !== undefined) &&
+      (hasLimit ||
+        patternData.hasSubroutine ||
+        patternData.hasVerb ||
+        subject.length >= settings.riskyLength) &&
       opts.no_start_optimize !== true &&
       settings.noStartOptimize !== true;
 
-    // maxStartPosition is the first newline with firstline, which anchored matching ignores
-    const skippedStartsEnd =
-      opts.anchored === true ? Infinity : (opts.maxStartPosition ?? Infinity);
+    // Returns true at a newline with firstline, which is the last start then. Anchored
+    // matching ignores the option. A (*SKIP) can go past a newline without a start at it,
+    // and then the next one counts.
+    const isLastInLine = (position) =>
+      opts.firstline === true && !isAnchored && $.#isAtNewline(state, position);
+
+    // Looking for the starts needs the letters of the options in effect, see startLetters(). They
+    // aren't in the state of the match, since keeping them up to date there would slow it down.
+    const lookupState = skipsStarts
+      ? {...state, letters: patternData.letters}
+      : null;
+
+    // It depends only on the pattern and its compile options, so all its matches share it
+    if (skipsStarts) {
+      patternData.knownStarts ??= $.#findKnownStarts(
+        ast,
+        lookupState,
+        settings,
+        patternData.hasVerb,
+      );
+    }
+
+    const {knownStarts} = patternData;
 
     const noCaptures = new Array(groupCount + 1).fill(null);
 
@@ -407,14 +568,14 @@ export default class RegexInterpreter {
 
     let neededPosition = -1;
 
-    while (start <= maxStartPosition) {
+    while (start <= subject.length) {
       // A start is inside a character when the last match ended there, when a global run stepped
       // there by a byte after an empty match, or after a (*SKIP) to there. PCRE2 skips it when
       // it knows what a match can start with, see putTornStarts().
       if (settings.skipsTornStart && isTorn(start)) {
-        if (opts.anchored === true) return null;
+        if (isAnchored) return null;
 
-        if (start < maxStartPosition) start = characterEnd(subject, start);
+        if (!isLastInLine(start)) start = characterEnd(subject, start);
       }
 
       // PCRE2 compares the least number of characters with the number of bytes left, see
@@ -429,12 +590,11 @@ export default class RegexInterpreter {
       }
 
       if (neededPosition < start) {
-        neededPosition = neededCharacterPosition(
-          settings,
-          subject,
-          start,
-          opts.anchored === true,
-        );
+        neededPosition = neededCharacterPosition(settings, subject, start, {
+          hasLimit,
+          isAnchored,
+          isUnicode: state.unicode,
+        });
 
         if (neededPosition === null) return null;
       }
@@ -443,17 +603,17 @@ export default class RegexInterpreter {
       shared.choices.length = 0;
       shared.depth = 0;
       shared.furthestPosition = start;
-      shared.marks = null;
       shared.openGroups = null;
       shared.reportedStart = null;
       shared.signal = null;
+      shared.skipArgCount = 0;
       // PCRE2 applies match_limit to each start position on its own
       shared.steps = 0;
 
       const isSkipped =
         skipsStarts &&
-        start < skippedStartsEnd &&
-        !$.#canStart(ast, state, start);
+        !isLastInLine(start) &&
+        !$.#canStart(ast, lookupState, start, knownStarts);
 
       try {
         if (!isSkipped) {
@@ -471,15 +631,11 @@ export default class RegexInterpreter {
         throw signal;
       }
 
+      if (shared.isAcceptUncaught) return {internalError: true};
+
       if (matchEnd !== null) {
         if (
-          !isFoundByServer(
-            settings,
-            subject,
-            start,
-            opts.anchored === true,
-            state.unicode,
-          )
+          !isFoundByServer(settings, subject, start, isAnchored, state.unicode)
         ) {
           return null;
         }
@@ -502,19 +658,33 @@ export default class RegexInterpreter {
       // (*COMMIT) abandons the whole match, the other verbs only this start
       if (signal instanceof CommitSignal) return null;
 
-      // Anchored matching attempts only the start position
-      if (opts.anchored === true) return null;
+      // Anchored matching attempts only the start position, and firstline none after
+      // a newline
+      if (isAnchored || isLastInLine(start)) return null;
 
-      if (signal instanceof SkipSignal && signal.position > start) {
+      let skipsLf = settings.skipsStartInsideCrlf;
+
+      if (signal instanceof SkipArgSignal) {
+        // Without a mark that has its name, a named (*SKIP) does nothing. PCRE2 finds that
+        // out only here, so it tries the same start again without the ones run so far.
+        shared.ignoredSkipArgCount = shared.skipArgCount;
+        skipsLf ||= settings.skipsLfAfterSkip;
+      } else if (signal instanceof SkipSignal && signal.position > start) {
+        // PCRE2 goes on ignoring as many named (*SKIP) verbs at the new start
         start = signal.position;
+        skipsLf ||= settings.skipsLfAfterSkip;
       } else {
+        // A start that PCRE2 passes over leaves the count as it is
+        if (!isSkipped) shared.ignoredSkipArgCount = 0;
+
         start =
           state.unicode && start < subject.length
             ? characterEnd(subject, start)
             : start + 1;
       }
 
-      if (settings.skipsStartInsideCrlf && isInsideCrlf(subject, start)) {
+      // The first start can be there, also when it's tried again
+      if (skipsLf && start > startPosition && isInsideCrlf(subject, start)) {
         start++;
       }
     }
@@ -522,21 +692,31 @@ export default class RegexInterpreter {
     return null;
   }
 
-  // Returns true when the server's PCRE2 version meets a VERSION condition
-  static versionHolds(condition) {
-    // The server's version, like "10.48 2026-08-31".
-    const [major, minor] = ERTS.pcre2Version
-      .split(".", 2)
-      .map((part) => parseInt(part, 10));
+  // Ends an assertion at an (*ACCEPT) written in one. PCRE2 decides that when it compiles the
+  // pattern, so in a group called from elsewhere the verb doesn't end the call, but goes
+  // back to the last choice of an assertion. That can be an assertion that has finished
+  // already, which then ends once more. Without any the whole match fails with an error.
+  static #acceptAssertion(state, position) {
+    const {shared} = state;
+    const {captures, choices} = shared;
 
-    if (condition.gte) {
-      return (
-        major > condition.major ||
-        (major === condition.major && minor >= condition.minor)
-      );
+    $.#lookAt(state, position);
+
+    while (choices.length > 0) {
+      const choice = choices.pop();
+
+      if (choice.accept !== null) {
+        $.#resume(state, choice);
+        // The assertion keeps the captures, also the ones set in the call
+        shared.captures = captures;
+
+        return choice.accept();
+      }
     }
 
-    return major === condition.major && minor === condition.minor;
+    shared.isAcceptUncaught = true;
+
+    return null;
   }
 
   // Returns true when multiline ^ matches at the position because of a newline
@@ -575,6 +755,77 @@ export default class RegexInterpreter {
     return ERTS.graphemeSegmenter.segment(text).containing(index).index < index;
   }
 
+  // Returns the first byte that a lookahead at the start of every branch asks for, in the form
+  // that firstByte() gives, or null when there's none. A port of find_firstassertedcu().
+  static #assertedByte(node, state, isInLookahead) {
+    switch (node.type) {
+      case "alternation": {
+        const [first, ...rest] = $.#mapBranches(
+          node,
+          state,
+          (branch, flags) => {
+            const next = $.#firstSignificantItem(branch, flags);
+
+            return {
+              byte: $.#assertedByte(branch, flags, isInLookahead),
+              isCharacter:
+                next !== null &&
+                ["class", "literal"].includes(
+                  (next.item.item ?? next.item).type,
+                ),
+            };
+          },
+        );
+
+        // For a character PCRE2 doesn't compare whether the case matters, so (?=a|(?i)a)\d
+        // asks for an "a"
+        return first.byte !== null &&
+          rest.every(
+            ({byte, isCharacter}) =>
+              byte === first.byte ||
+              (isCharacter && byte !== null && byte >> 1 === first.byte >> 1),
+          )
+          ? first.byte
+          : null;
+      }
+
+      case "class":
+      case "literal": {
+        const byte = isInLookahead ? $.#firstByte(node, state) : null;
+
+        // PCRE2 passes on a caseless byte only when it's an ASCII one, also without unicode
+        return (byte & 1) === 1 && byte >> 1 > 0x7f ? null : byte;
+      }
+
+      case "concatenation": {
+        const next = $.#firstSignificantItem(node, state);
+
+        return next === null
+          ? null
+          : $.#assertedByte(next.item, next.state, isInLookahead);
+      }
+
+      case "lookaround":
+        return isPositiveLookahead(node)
+          ? $.#assertedByte(node.content, state, true)
+          : null;
+
+      case "quantifier":
+        return node.min === 0 || isMarkedEmptyRepeat(node)
+          ? null
+          : $.#assertedByte(node.item, state, isInLookahead);
+
+      default:
+        return GROUP_TYPES.has(node.type) || node.type === "scriptRun"
+          ? $.#assertedByte(
+              node.content,
+              applyGroupOptions(state, node),
+              isInLookahead,
+            )
+          : null;
+    }
+  }
+
   // Goes back to the last choice and returns what to run from there, or null when
   // there is none left.
   static #backtrack(state) {
@@ -583,59 +834,189 @@ export default class RegexInterpreter {
     return choice === undefined ? null : $.#resume(state, choice);
   }
 
+  // Returns the byte, or its two cases, that the first byte of a match has to be, as
+  // firstByte() and assertedByte() give it.
+  static #byteCases(knownByte, state) {
+    const byte = knownByte >> 1;
+
+    return knownByte & 1
+      ? [
+          byte,
+          ...$.#caseVariantsOf(byte, state).map((variant) => variant & 0xff),
+        ]
+      : [byte];
+  }
+
   // Returns false when PCRE2 passes over the start at the position, because no match of the
   // whole pattern can begin there. A start that it tries is never passed over here, but
-  // some that it passes over are tried, like the ones of (^b) or (*COMMIT)a. That shows
-  // only with a very low limit, or when such a start ends the search, by a recursion loop
-  // like the first one of b|(?=(?R))b on "ab", or by a verb like the first one of
-  // (*COMMIT)a on "ba".
-  static #canStart(ast, state, position) {
-    const items = ast.type === "concatenation" ? ast.items : [ast];
-    let isFirst = true;
-    let needsOneCharacter = false;
+  // some that it passes over are tried. That shows only with a very low limit, or when
+  // a verb or a recursion loop at such a start ends the search.
+  static #canStart(ast, state, position, knownStarts) {
+    const {bytes, isAnchored, isComplete, isLineStart, isUnclear} = knownStarts;
 
-    for (const item of items) {
-      if (item.type === "startOption") continue;
-
-      if (item.type === "optionSetting") {
-        state = applyOptionSetting(state, item);
-        continue;
-      }
-
-      if (isFirst && $.#isStartAnchor(item, state)) {
-        // PCRE2 tries only the first start then, without checking that the anchor holds
-        // there: ^b on "ab" from offset 1 exceeds a limit of 0
-        if (position !== state.startOffset) return false;
-
-        needsOneCharacter = item.kind !== "lineStart";
-      } else if (
-        item.type === "matchStartReset" ||
-        (item.type === "lookaround" &&
-          item.direction === "ahead" &&
-          !item.negated)
-      ) {
-        needsOneCharacter = true;
-      } else {
-        // After these items PCRE2 knows what a match starts with only when it's one
-        // character: it tries \K\d on "a", but not \Kb
-        if (
-          needsOneCharacter &&
-          item.type !== "anchor" &&
-          item.type !== "lookaround" &&
-          !$.#hasKnownFirstByte(item, state)
-        ) {
-          return true;
-        }
-
-        const startState = $.#startState(item, state, position);
-
-        if (startState !== "empty") return startState === "can";
-      }
-
-      isFirst = false;
+    // PCRE2 also tries the end of the text, and checks nothing else about these starts
+    if (isLineStart) {
+      return (
+        position === state.startOffset ||
+        position === state.subject.length ||
+        $.#afterNewline(state, position)
+      );
     }
 
-    return true;
+    // PCRE2 tries only the first start then, without checking that the anchor holds
+    // there: ^b on "ab" from offset 1 exceeds a limit of 0
+    if (isAnchored && position !== state.startOffset) return false;
+
+    if (bytes.includes($.#firstByteAt(state, position))) return true;
+
+    return (
+      !isComplete &&
+      (isUnclear || $.#startState(ast, state, position) !== "cannot")
+    );
+  }
+
+  // Returns true when PCRE2 knows that no match can start with the node at the position. It
+  // knows that for most of the nodes that match one character, and in unicode mode it compares
+  // only the first byte.
+  static #cannotStartWith(node, state, position) {
+    const {caseless, ucp, unicode} = state;
+    const byte = $.#firstByteAt(state, position);
+    const characters = $.#charactersOf(node, state);
+
+    if (characters !== null) {
+      return !characters.some(
+        (codePoint) =>
+          byte ===
+          (characters.length > 2 && !unicode
+            ? Math.min(codePoint, 0xff)
+            : $.#firstByteOf(codePoint, state)),
+      );
+    }
+
+    const isWide = unicode && byte > 0x7f;
+
+    if (node.type === "newlineSequence") {
+      // The wide newlines are U+0085, U+2028 and U+2029. PCRE2 doesn't look at bsr_anycrlf here.
+      return isWide
+        ? byte !== 0xc2 && byte !== 0xe2
+        : !(byte >= 0x0a && byte <= 0x0d) && byte !== 0x85;
+    }
+
+    // PCRE2 compiles an extended class without properties to a table of the first 256 characters
+    if (node.type === "classOperation") {
+      const isTable =
+        !isWide &&
+        listOperandItems(node).every(
+          (item) =>
+            item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
+        );
+
+      if (!isTable) return false;
+
+      return byte === null
+        ? !Array.from({length: 256}).every((_item, codePoint) =>
+            $.#classOperationMatches(node, codePoint, state),
+          )
+        : $.#characterMatchEnd(node, state, position) === null;
+    }
+
+    if (node.type !== "class" && node.type !== "shorthand") return false;
+
+    const isClass = node.type === "class";
+
+    // PCRE2 compiles the blank class to \h with ucp
+    const items = (isClass ? node.items : [node]).map((item) =>
+      ucp && item.name === "blank" && isReadWithUcp(item, state)
+        ? {letter: "h", negated: item.negated, type: "shorthand"}
+        : item,
+    );
+
+    // PCRE2 gives up at a class that takes every character, like [\s\S], or every one up to
+    // U+00FF, like [^łń]. That matters only at the end of the text.
+    if (
+      isClass &&
+      byte === null &&
+      (node.negated
+        ? items.every((item) => (item.codePoint ?? item.from) > 0xff)
+        : Array.from({length: 256}).every((_item, codePoint) =>
+            $.#classMatches(node, codePoint, state),
+          ))
+    ) {
+      return false;
+    }
+
+    // PCRE2 gives up at properties, which most shorthands and POSIX classes are with ucp, at a
+    // negated class of one character, and at \H and \V
+    const isKnown =
+      items.every(
+        (item) =>
+          item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
+      ) &&
+      (isClass
+        ? !(node.negated && $.#hasOneCharacter(node))
+        : !(node.negated && ["h", "v"].includes(node.letter)));
+
+    if (!isKnown) return false;
+    if (!isWide) return $.#characterMatchEnd(node, state, position) === null;
+
+    // A class like [^\S\n] leaves out all the characters above U+007F
+    if (node.negated) {
+      return (
+        isClass &&
+        items.some((item) => item.negated && !["h", "v"].includes(item.letter))
+      );
+    }
+
+    if (isClass && caseless) {
+      // These are the only characters above U+007F with an ASCII case variant
+      const isVariantTaken = [0x17f, 0x212a].some(
+        (codePoint) =>
+          $.#firstByteOf(codePoint, state) === byte &&
+          $.#classMatches(node, codePoint, state),
+      );
+
+      if (
+        isVariantTaken ||
+        items.some((item) => (item.codePoint ?? item.to ?? 0) > 0x7f)
+      ) {
+        return false;
+      }
+    }
+
+    return items.every(
+      (item) =>
+        !item.negated &&
+        !$.#rangesOf(item, state).some(
+          ([from, to]) =>
+            $.#firstByteOf(from, state) <= byte &&
+            byte <= $.#firstByteOf(to, state),
+        ),
+    );
+  }
+
+  // Returns the case variants that the character has for PCRE2, without the character itself.
+  // Without unicode and ucp only ASCII letters have them.
+  static #caseVariantsOf(codePoint, {ucp, unicode}) {
+    const variants = caseVariants(codePoint);
+
+    return unicode || ucp
+      ? variants
+      : variants.filter((variant) => Math.max(variant, codePoint) <= 0x7f);
+  }
+
+  // Returns the characters of a node that PCRE2 compiles to a single one, along with its case
+  // variants when the case doesn't matter, or null for any other node.
+  static #charactersOf(node, state) {
+    if ($.#isLetterWithCases(node, state)) {
+      return node.items.map((item) => item.codePoint ?? item.from);
+    }
+
+    const codePoint = $.#onlyCodePoint(node);
+    if (codePoint === null) return null;
+
+    return state.caseless
+      ? [codePoint, ...$.#caseVariantsOf(codePoint, state)]
+      : [codePoint];
   }
 
   // Returns the position after one match of a SINGLE_CHARACTER_TYPES node, or null
@@ -656,6 +1037,10 @@ export default class RegexInterpreter {
           (state.caseless ||
             !isTorn(position) ||
             !$.#isOneCharacterClass(node));
+        break;
+
+      case "classOperation":
+        matches = $.#classOperationMatches(node, codePoint, state);
         break;
 
       case "dot":
@@ -817,13 +1202,7 @@ export default class RegexInterpreter {
     );
 
     const ranges = listed.flatMap((item) => {
-      if (item.type === "literal") return [[item.codePoint, item.codePoint]];
-      if (item.type === "range") return [[item.from, item.to]];
-
-      const set =
-        item.type === "shorthand"
-          ? SHORTHAND_SETS[item.letter]
-          : $.#posixRanges(item, state);
+      const set = $.#rangesOf(item, state);
 
       // A negated set covers what is before, between and after its ranges
       return item.negated
@@ -848,6 +1227,40 @@ export default class RegexInterpreter {
     }
 
     return true;
+  }
+
+  // Returns whether an operand of an extended class, a class or another operation, matches
+  // the code point. Each class applies its own negation and case folding, then the
+  // operators combine the results.
+  static #classOperandMatches(node, codePoint, state) {
+    return node.type === "class"
+      ? $.#classMatches(node, codePoint, state) !== node.negated
+      : $.#classOperationMatches(node, codePoint, state);
+  }
+
+  static #classOperationMatches({operands, operator}, codePoint, state) {
+    const matches = (operand) =>
+      $.#classOperandMatches(operand, codePoint, state);
+
+    const [first, second] = operands;
+
+    switch (operator) {
+      case "and":
+        return operands.every(matches);
+
+      case "not":
+        return !matches(first);
+
+      // An "or" can have a single operand
+      case "or":
+        return operands.some(matches);
+
+      case "subtract":
+        return matches(first) && !matches(second);
+
+      case "xor":
+        return matches(first) !== matches(second);
+    }
   }
 
   // Returns the end of the extended grapheme cluster that starts at the position,
@@ -906,7 +1319,7 @@ export default class RegexInterpreter {
       }
 
       case "version":
-        return $.versionHolds(condition);
+        return versionHolds(condition);
 
       default:
         throw new Error(
@@ -928,6 +1341,30 @@ export default class RegexInterpreter {
     $.#enterFrame(state);
 
     return $.#continueAt(state, position, continuation);
+  }
+
+  // Returns how many copies of the item PCRE2 writes out for a repeat. Without a maximum
+  // the last one loops. One that never runs is still there, since it can be called.
+  static #copyCount({item, max, min}) {
+    if (max !== null) return Math.max(max, 1);
+
+    return item.type === "lookaround" ? min + 1 : Math.max(min, 1);
+  }
+
+  // Returns the state for the copy of a repeated item that a round runs, from the number
+  // of rounds before it.
+  static #copyState(node, state, count) {
+    if (!state.hasThen) return state;
+
+    const index = Math.min(count, $.#copyCount(node) - 1);
+    if (index === 0) return state;
+
+    const {end, start} = state.addresses.get(node.item);
+
+    return {
+      ...state,
+      addressShift: state.addressShift + index * (end - start),
+    };
   }
 
   // Returns the lower of a run limit and a start limit verb's value, either
@@ -1003,16 +1440,204 @@ export default class RegexInterpreter {
     );
   }
 
-  // Returns true for an item that is one character, where PCRE2 also knows the first byte
-  // of its case variants.
-  static #hasKnownFirstByte(item, state) {
-    const codePoint = $.#onlyCodePoint(item);
+  // Returns what PCRE2 knows about the starts of a match without looking at the text: bytes are
+  // the ones that a match can start with, isAnchored tells whether only the first start is tried,
+  // isComplete whether there are no other bytes, and isUnclear whether every start has to be tried.
+  // With isLineStart, given alone, only the first start and the ones after a newline are tried.
+  static #findKnownStarts(
+    ast,
+    state,
+    {laterCharacter, neededCharacter, requiredByte = 0, skipsStartInsideLine},
+    hasVerb,
+  ) {
+    if (skipsStartInsideLine) return {isLineStart: true};
 
-    return (
-      codePoint !== null &&
-      !(state.caseless && state.unicode && codePoint > 0x7f) &&
-      !$.#isCaseSet(item, state)
-    );
+    const isAnchored = $.#startsWithAnchor(ast, state);
+
+    const firstByte = $.#firstByte(ast, state) ?? null;
+    const knownByte = firstByte ?? $.#assertedByte(ast, state, false);
+    const bytes = knownByte === null ? [] : $.#byteCases(knownByte, state);
+
+    // With a later character PCRE2 always uses the byte, see putLaterCharacter()
+    let isComplete = firstByte !== null || laterCharacter !== undefined;
+
+    // PCRE2 doesn't use the byte that a lookahead asks for when it's also the last one that every
+    // match has. The parsers give that one for a pattern with a verb. In any other pattern it's known
+    // only when there's a needed character, and without unicode only when it's below U+0080.
+    if (!isComplete && knownByte !== null) {
+      if (hasVerb) {
+        isComplete = bytes[0] !== requiredByte;
+      } else if (
+        neededCharacter !== undefined &&
+        (state.unicode || bytes[0] <= 0x7f)
+      ) {
+        neededCharacter.lastIndex = 0;
+        isComplete = !neededCharacter.test(String.fromCodePoint(bytes[0]));
+      }
+    }
+
+    // When it uses no such byte, PCRE2 looks for the first characters of a match. It gives up on
+    // them after entering 1000 groups, the copies that it makes of a repeated group included, and
+    // it passes over only the first branch of an (a|b){0}.
+    const isUnclear =
+      !isComplete &&
+      (countGroups(ast) >= 1000 || hasNode(ast, isSkippedAlternation));
+
+    return {bytes, isAnchored, isComplete, isUnclear};
+  }
+
+  // Returns the first byte that PCRE2 knows every match to start with, twice its value and one
+  // more when its case doesn't matter. Returns null when PCRE2 knows of none, and undefined for
+  // a node that leaves the first byte to what comes after it. A port of the part of
+  // compile_branch() that finds the first code unit.
+  static #firstByte(node, state) {
+    switch (node.type) {
+      case "alternation": {
+        const [first, ...rest] = $.#mapBranches(node, state, $.#firstByte);
+
+        return rest.every((byte) => byte === first) ? first : null;
+      }
+
+      case "anchor":
+        return node.kind === "lineStart" && state.multiline ? null : undefined;
+
+      case "class":
+      case "literal": {
+        const characters = $.#charactersOf(node, state);
+        if (characters === null || characters.length > 2) return null;
+
+        const isCaseless = state.caseless || characters.length > 1;
+
+        return isCaseless && state.unicode && characters[0] > 0x7f
+          ? null
+          : $.#firstByteOf(characters[0], state) * 2 + isCaseless;
+      }
+
+      case "concatenation": {
+        let first;
+
+        // PCRE2 goes back to the first byte from before an item that can be left out. Some
+        // items don't save it, so it forgets the byte there: after \Ka\1? it knows of none.
+        // Copied on purpose to match the server.
+        let saved;
+
+        for (const item of node.items) {
+          if (item.type === "optionSetting") {
+            state = applyOptionSetting(state, item);
+            continue;
+          }
+
+          const isRepeat = item.type === "quantifier";
+          const content = isRepeat ? item.item : item;
+
+          const byte =
+            first === undefined ? $.#firstByte(content, state) : undefined;
+
+          if (byte !== undefined) {
+            first = byte;
+
+            if (
+              content.type !== "verb" &&
+              !$.#isDuplicateReference(content, state)
+            ) {
+              saved = null;
+            }
+          } else if (
+            !isEmptyNegativeLookahead(item, state) &&
+            !$.#keepsSavedByte(content, state)
+          ) {
+            saved = first;
+          }
+
+          if (isRepeat && item.min === 0) first = saved;
+        }
+
+        return first;
+      }
+
+      case "conditional": {
+        const {condition, no, yes} = node;
+        if (condition.kind === "define") return undefined;
+
+        return no === null
+          ? null
+          : $.#firstByte({type: "alternation", branches: [yes, no]}, state);
+      }
+
+      case "lookaround":
+      case "matchStartReset":
+      case "optionSetting":
+      case "startOption":
+        return undefined;
+
+      case "quantifier":
+        return $.#firstByte({type: "concatenation", items: [node]}, state);
+
+      case "verb":
+        return node.verb === "accept" ? null : undefined;
+
+      default:
+        return node.content === undefined
+          ? null
+          : $.#firstByte(node.content, applyGroupOptions(state, node));
+    }
+  }
+
+  // Returns the byte that a start at the position begins with, or null at the end of the text.
+  static #firstByteAt({subject, unicode}, position) {
+    if (position >= subject.length) return null;
+
+    return unicode ? byteAt(subject, position) : subject.charCodeAt(position);
+  }
+
+  // Returns the first byte of the character. Without unicode PCRE2 keeps the low byte of a
+  // case variant above U+00FF.
+  static #firstByteOf(codePoint, {unicode}) {
+    return unicode
+      ? byteAt(String.fromCodePoint(codePoint), 0)
+      : codePoint & 0xff;
+  }
+
+  // Returns the first item of a branch that find_firstassertedcu() looks at, with the state there,
+  // or null when there's none. A port of first_significant_code().
+  static #firstSignificantItem(branch, state) {
+    for (const item of listItems(branch)) {
+      if (item.type === "optionSetting") {
+        state = applyOptionSetting(state, item);
+        continue;
+      }
+
+      // The repeat of a condition that never holds is left out, and so is the condition
+      if (isNeverEntered(item.item ?? item) || item.type === "startOption") {
+        continue;
+      }
+
+      if (item.max === 0) {
+        if (isSkippedAlternation(item)) return {item, state};
+        continue;
+      }
+
+      // A possessive repeat of a lookaround is an atomic group
+      const node =
+        item.type === "quantifier" &&
+        item.min === item.max &&
+        item.mode !== "possessive"
+          ? item.item
+          : item;
+
+      const isPassedOver =
+        isWordBoundary(node) ||
+        (node.type === "lookaround" &&
+          !isPositiveLookahead(node) &&
+          !isEmptyNegativeLookahead(item, state)) ||
+        (node.type === "verb" &&
+          node.name !== null &&
+          !["accept", "fail"].includes(node.verb));
+
+      if (!isPassedOver) return {item, state};
+    }
+
+    return null;
   }
 
   // Returns the grapheme segments of the subject from the check start on, kept per
@@ -1055,20 +1680,64 @@ export default class RegexInterpreter {
     return codePoint !== null && caseVariants(codePoint).length > 1;
   }
 
+  // Returns true for a backreference by a name that several groups have.
+  static #isDuplicateReference(node, {groupNames}) {
+    return (
+      node.type === "backreference" &&
+      resolveGroupNumbers(node, groupNames).length > 1
+    );
+  }
+
+  // Returns true for a class with the two cases of one letter, like [Aa], which PCRE2 compiles
+  // to a caseless character.
+  static #isLetterWithCases({items, negated, type}, state) {
+    if (type !== "class" || negated || items.length !== 2) return false;
+
+    const [first, second] = items.map(
+      ({codePoint, from, to}) => codePoint ?? (from === to ? from : undefined),
+    );
+
+    if (first === undefined || second === undefined) return false;
+
+    // Also without unicode PCRE2 leaves [Kk] a class, since "k" has a third case variant
+    return (
+      caseVariants(first).length === 1 &&
+      $.#caseVariantsOf(first, state)[0] === second
+    );
+  }
+
   // Returns true for a class that PCRE2 compiles like the one character in it.
   static #isOneCharacterClass(node) {
     return !node.negated && $.#hasOneCharacter(node);
   }
 
-  // Returns true for an anchor that makes PCRE2 try only the first start when the pattern
-  // begins with it.
-  static #isStartAnchor({kind, type}, state) {
+  // Returns true when a repeat can't stop at the position, because the literal that has to
+  // follow it isn't there. The literal is always below U+0080, so reading one code unit is
+  // enough, also inside a character, where it's the unit that the character starts with.
+  static #isPassedOver(nextLiteral, {subject}, position) {
     return (
-      type === "anchor" &&
-      (kind === "matchStart" ||
-        kind === "subjectStart" ||
-        (kind === "lineStart" && !state.multiline))
+      nextLiteral !== null &&
+      subject.charCodeAt(position) !== nextLiteral.codePoint
     );
+  }
+
+  // Returns true for an item that doesn't make PCRE2 save the first byte, see firstByte().
+  static #keepsSavedByte(node, state) {
+    switch (node.type) {
+      case "anchor":
+        return node.kind === "lineStart" || node.kind === "lineEnd";
+
+      case "backreference":
+      case "startOption":
+      case "verb":
+        return true;
+
+      case "conditional":
+        return node.condition.kind === "define";
+
+      default:
+        return $.#isCaseSet(node, state);
+    }
   }
 
   // Returns true for a shorthand or a POSIX class that PCRE2 compiles to a property,
@@ -1092,7 +1761,6 @@ export default class RegexInterpreter {
     const {shared} = state;
 
     shared.choices.length = entry.height;
-    shared.marks = entry.marks;
     shared.openGroups = entry.openGroups;
   }
 
@@ -1128,11 +1796,21 @@ export default class RegexInterpreter {
     if (position > shared.furthestPosition) shared.furthestPosition = position;
   }
 
+  // Returns what the function gives for each branch. An option setting in a branch also applies
+  // to the branches after it.
+  static #mapBranches({branches}, state, callback) {
+    return branches.map((branch) => {
+      const result = callback(branch, state);
+      state = $.#stateAfterBranchOptions(branch, state);
+
+      return result;
+    });
+  }
+
   // Returns what #leave() needs to go back to.
   static #markEntry({shared}) {
     return {
       height: shared.choices.length,
-      marks: shared.marks,
       openGroups: shared.openGroups,
     };
   }
@@ -1224,8 +1902,9 @@ export default class RegexInterpreter {
   }
 
   // Tries the branches of an alternation in order. The matcher receives a branch,
-  // the state it runs with and its index.
-  static #matchBranches(branches, state, position, matcher) {
+  // the state it runs with and its index. The catcher returns the function that tells
+  // which signals of a (*THEN) end at the branch it receives.
+  static #matchBranches(branches, state, position, catcher, matcher) {
     let branchState = state;
     let index = -1;
 
@@ -1238,15 +1917,22 @@ export default class RegexInterpreter {
 
       index++;
 
-      // (*THEN) skips to the next branch of the innermost alternation
+      const branch = branches[index];
+
+      // (*THEN) skips to the next branch of the innermost alternation it's in
       if (index < branches.length - 1) {
-        $.#pushChoice(state, position, matchNext, isThen);
+        $.#pushChoice(state, position, matchNext, catcher(branch));
       } else if (state.hasThen) {
         // After the last branch the alternation fails
-        $.#pushChoice(state, position, () => $.#backtrack(state), isThen);
+        $.#pushChoice(
+          state,
+          position,
+          () => $.#backtrack(state),
+          catcher(branch),
+        );
       }
 
-      return matcher(branches[index], branchState, index);
+      return matcher(branch, branchState, index);
     };
 
     return matchNext();
@@ -1315,7 +2001,17 @@ export default class RegexInterpreter {
   // give back what it took: a greedy repeat gives back whole characters, also the
   // one that it started inside of, and a lazy one takes one byte at a time, except
   // for a lazy \C at the start of a character, which takes all of it.
-  static #matchCharacterRepeat(node, state, position, continuation) {
+  //
+  // The next literal is the one that has to follow the repeat, caseful and below U+0080,
+  // or null when there's none. The repeat passes over the positions without it in a loop,
+  // which counts the same steps as trying to go on from each of them, but is faster.
+  static #matchCharacterRepeat(
+    node,
+    state,
+    position,
+    continuation,
+    nextLiteral = null,
+  ) {
     const {item, max, min, mode} = node;
     const isPossessive = mode === "possessive";
 
@@ -1352,6 +2048,22 @@ export default class RegexInterpreter {
       };
 
       const stopAt = (end) => {
+        while (
+          (max === null || count < max) &&
+          $.#isPassedOver(nextLiteral, state, end)
+        ) {
+          $.#passOver(state, end);
+
+          const nextEnd = $.#repeatEnd(item, state, end, "lazy");
+
+          if (nextEnd === null) {
+            return $.#failAtCharacter(item, state, end, "lazy");
+          }
+
+          count++;
+          end = nextEnd;
+        }
+
         if (max === null || count < max) $.#pushChoice(state, end, takeOne);
 
         return $.#continueInFrame(state, end, continuation);
@@ -1376,6 +2088,11 @@ export default class RegexInterpreter {
       stopAt($.#previousPosition(item, state, from, start));
 
     const stopAt = (end) => {
+      while (end > start && $.#isPassedOver(nextLiteral, state, end)) {
+        $.#passOver(state, end);
+        end = $.#previousPosition(item, state, end, start);
+      }
+
       if (end > start) {
         $.#pushChoice(state, end, giveBack);
 
@@ -1384,7 +2101,8 @@ export default class RegexInterpreter {
 
       // At its first position a greedy repeat goes on in the same frame, unless it
       // repeats a class
-      return item.type === "class" && !$.#hasOneCharacter(item)
+      return item.type === "classOperation" ||
+        (item.type === "class" && !$.#hasOneCharacter(item))
         ? $.#continueInFrame(state, end, continuation)
         : $.#continueAt(state, end, continuation);
     };
@@ -1421,7 +2139,8 @@ export default class RegexInterpreter {
     const {depth, reportedStart} = shared;
     const entry = $.#markEntry(state);
 
-    $.#pushChoice(state, position, () => matchBranch(negated));
+    // The choice is below the ones of the assertion, whose branches (*THEN) tries first
+    $.#pushChoice(state, position, () => matchBranch(negated), isDeciding);
 
     return $.#matchNode(assertion, state, position, () => {
       $.#leave(state, entry);
@@ -1436,13 +2155,15 @@ export default class RegexInterpreter {
 
   // Matches the content of a group, a subroutine call or the whole pattern. PCRE2
   // starts a frame for each branch, but without a (*THEN) in the pattern the last
-  // branch of a non-capturing group runs in the frame around it.
+  // branch of a non-capturing group runs in the frame around it. See #matchBranches()
+  // for the catcher.
   static #matchGroupContent(
     content,
     state,
     position,
     continuation,
     isLastFramed = true,
+    catcher = (branch) => $.#thenCatcher(content, branch, state),
   ) {
     if (content.type !== "alternation") {
       // After start options the branches of the pattern are an item of their own
@@ -1459,6 +2180,7 @@ export default class RegexInterpreter {
       branches,
       state,
       position,
+      catcher,
       (branch, branchState, index) => {
         if (isLastFramed || index < branches.length - 1) $.#enterFrame(state);
 
@@ -1483,51 +2205,58 @@ export default class RegexInterpreter {
       return $.#continueAt(state, position, continuation);
     };
 
-    // Verb signals act only within the assertion: (*ACCEPT) makes it succeed,
-    // the other verbs make it fail. In a non-atomic one the rest of the pattern
-    // runs with the choices of the assertion still there. Of its verbs only
-    // (*THEN) makes the assertion try its next branch or fail, matching PCRE2
-    // behavior.
+    // Runs when an (*ACCEPT) ends the assertion, which keeps its captures, but no \K start
+    const accept = () => {
+      if (node.negated) return fail();
+
+      shared.depth = depth;
+      shared.reportedStart = reportedStart;
+
+      return proceed();
+    };
+
+    // In PCRE2 only (*THEN) ends at a positive assertion, which then fails. The other verbs
+    // go on through it. A negative one succeeds with any verb but a named (*SKIP), also when
+    // it comes from an assertion in the negative one.
     $.#pushChoice(
       state,
       position,
       node.negated ? proceed : fail,
-      (signal) =>
-        signal.assertion === assertionState || signal instanceof ThenSignal,
+      node.negated ? isDeciding : isThen,
+      {accept},
     );
 
     // An (*ACCEPT) in the assertion captures only the groups opened in it
     shared.openGroups = null;
-
-    const assertionState = {
-      ...state,
-      // An assertion that (*ACCEPT) ends keeps its captures, but no \K start
-      accept: (endPosition) => {
-        $.#lookAt(state, endPosition);
-        $.#leave(state, entry);
-
-        if (node.negated) return fail();
-
-        shared.depth = depth;
-        shared.reportedStart = reportedStart;
-
-        return proceed();
-      },
-    };
-
-    assertionState.assertion = assertionState;
 
     const succeed = (endPosition) => {
       $.#lookAt(state, endPosition);
 
       if (node.negated || node.atomic) $.#leave(state, entry);
 
-      return node.negated ? fail() : proceed();
+      if (node.negated) return fail();
+
+      // A later (*THEN) or (*ACCEPT) still ends at an atomic assertion, unless (*ACCEPT)
+      // ended it. In a non-atomic one the choices that catch them are still there.
+      if (node.atomic && (state.hasThen || state.assertionAccepts.size > 0)) {
+        $.#pushChoice(state, position, () => $.#backtrack(state), isThen, {
+          accept,
+        });
+      }
+
+      return proceed();
     };
 
     return node.direction === "ahead"
-      ? $.#matchGroupContent(node.content, assertionState, position, succeed)
-      : $.#matchLookbehind(node, assertionState, position, succeed);
+      ? $.#matchGroupContent(
+          node.content,
+          state,
+          position,
+          succeed,
+          true,
+          catchAnyThen,
+        )
+      : $.#matchLookbehind(node, state, position, succeed);
   }
 
   // Matches the content of a lookbehind. Each of its top-level branches goes
@@ -1618,6 +2347,7 @@ export default class RegexInterpreter {
       branches,
       state,
       position,
+      catchAnyThen,
       (branch, branchState, index) => {
         $.#enterFrame(state);
 
@@ -1647,7 +2377,22 @@ export default class RegexInterpreter {
               matcherContinuation,
             ),
           state,
-          continuation,
+          (endPosition) => {
+            const {content} = node;
+
+            // The end of the last branch still catches a (*THEN) after the group has ended.
+            // That matters in a repeat, where an earlier part of the pattern can run later.
+            if (state.hasThen && content.type === "alternation") {
+              $.#pushChoice(
+                state,
+                endPosition,
+                () => $.#backtrack(state),
+                $.#thenCatcher(content, content.branches.at(-1), state),
+              );
+            }
+
+            return $.#continueAt(state, endPosition, continuation);
+          },
         );
 
       case "backreference": {
@@ -1729,8 +2474,11 @@ export default class RegexInterpreter {
       default: {
         if (!SINGLE_CHARACTER_TYPES.has(node.type)) {
           // TODO: shrink as remaining interpreter features are implemented
-          throw new Error(
-            `unsupported AST node for interpretation: ${node.type}`,
+          Interpreter.raiseNotYetPortedError(
+            "re",
+            "run",
+            3,
+            `the ${node.type} part of a pattern`,
           );
         }
 
@@ -1819,9 +2567,12 @@ export default class RegexInterpreter {
     const {item} = node;
     const {depth} = shared;
     const entry = $.#markEntry(state);
+    const itemState = $.#copyState(node, state, Infinity);
 
     const roundState =
-      item.type === "optionGroup" ? applyOptionSetting(state, item) : state;
+      item.type === "optionGroup"
+        ? applyOptionSetting(itemState, item)
+        : itemState;
 
     const matchRound = (start, canStopAtStart) => {
       if (canStopAtStart) $.#pushChoice(state, start, continuation);
@@ -1844,7 +2595,7 @@ export default class RegexInterpreter {
       if (!GROUP_TYPES.has(item.type)) {
         $.#enterFrame(state);
 
-        return $.#matchNode(item, state, start, endRound);
+        return $.#matchNode(item, itemState, start, endRound);
       }
 
       // Track the open group so (*ACCEPT) can capture it mid-content
@@ -1975,8 +2726,10 @@ export default class RegexInterpreter {
 
     if (!canContinue) return $.#continueAt(state, position, continuation);
 
-    const matchItem = () =>
-      $.#matchNode(item, state, position, (nextPosition) => {
+    const matchItem = () => {
+      const itemState = $.#copyState(node, state, count);
+
+      return $.#matchNode(item, itemState, position, (nextPosition) => {
         // Without a maximum PCRE2 loops over the last required round, or over an optional
         // one when none is required. An empty round would repeat forever there, so it ends
         // the repeat, but it counts and keeps its captures. With a maximum an empty round
@@ -1994,6 +2747,7 @@ export default class RegexInterpreter {
           continuation,
         );
       });
+    };
 
     if (!canStop) return matchItem();
 
@@ -2027,15 +2781,36 @@ export default class RegexInterpreter {
       } else if (itemIndex === items.length - 1) {
         return $.#matchNode(item, state, position, continuation);
       } else {
-        return $.#matchNode(item, state, position, (nextPosition) =>
+        const matchRest = (nextPosition) =>
           $.#matchSequence(
             items,
             itemIndex + 1,
             state,
             nextPosition,
             continuation,
-          ),
-        );
+          );
+
+        if (
+          item.type === "quantifier" &&
+          SINGLE_CHARACTER_TYPES.has(item.item.type)
+        ) {
+          const nextItem = items[itemIndex + 1];
+
+          const isKnownNext =
+            nextItem.type === "literal" &&
+            nextItem.codePoint < 0x80 &&
+            !state.caseless;
+
+          return $.#matchCharacterRepeat(
+            item,
+            state,
+            position,
+            matchRest,
+            isKnownNext ? nextItem : null,
+          );
+        }
+
+        return $.#matchNode(item, state, position, matchRest);
       }
     }
 
@@ -2074,17 +2849,29 @@ export default class RegexInterpreter {
       return $.#continueAt(state, endPosition, continuation);
     };
 
+    let {content} = target;
+
+    if (number === 0) {
+      // After start options the branches of the pattern are an item of their own
+      const lastItem = target.items?.at(-1);
+      content = lastItem?.type === "alternation" ? lastItem : target;
+    }
+
     const callState = {
       ...state,
       ...flags,
-      // (*ACCEPT) ends the call successfully at its position
+      // (*ACCEPT) ends the call successfully at its position, unless it's written in an
+      // assertion
       accept: (endPosition) => {
         $.#leave(state, entry);
         shared.depth = depth;
 
         return finishCall(endPosition);
       },
+      // PCRE2 calls the first copy of a repeated group
+      addressShift: 0,
       openCall: {
+        content: content,
         furthestPosition: furthestPosition,
         number: number,
         outerCall: state.openCall,
@@ -2124,24 +2911,24 @@ export default class RegexInterpreter {
       return $.#continueInFrame(state, position, continuation);
     };
 
-    const signalWith = (SignalClass, skipPosition) =>
-      $.#unwind(
-        state,
-        new SignalClass(state.openCall, state.assertion, skipPosition),
-      );
+    const signalWith = (SignalClass, argument) =>
+      $.#unwind(state, new SignalClass(state.openCall, argument));
 
     switch (node.verb) {
       case "accept":
-        // Groups still open at this point are captured up to here
+        // Groups still open at this point are captured up to here, but not in a call, which
+        // doesn't pass its captures out
         for (
-          let openGroup = shared.openGroups;
+          let openGroup = state.openCall === null ? shared.openGroups : null;
           openGroup !== null;
           openGroup = openGroup.outer
         ) {
           $.#setCapture(state, openGroup.number, openGroup.start, position);
         }
 
-        return state.accept(position);
+        return state.assertionAccepts.has(node)
+          ? $.#acceptAssertion(state, position)
+          : state.accept(position);
 
       case "commit":
         return matchRest(() => signalWith(CommitSignal));
@@ -2150,9 +2937,11 @@ export default class RegexInterpreter {
         return $.#failAt(state, position);
 
       case "mark":
-        // Like the frame PCRE2 has for the mark, it's gone once an atomic group or
-        // lookaround around it has ended, or a verb signal has passed it
-        shared.marks = {name: node.name, outer: shared.marks, position};
+        // Like the frame PCRE2 has for the mark, the choice is gone once an atomic group
+        // or lookaround around it has ended, or a verb signal has passed it
+        $.#pushChoice(state, position, () => $.#backtrack(state), null, {
+          markName: node.name,
+        });
 
         return matchRest();
 
@@ -2160,21 +2949,23 @@ export default class RegexInterpreter {
         return matchRest(() => signalWith(PruneSignal));
 
       case "skip":
-        return matchRest(() => {
-          if (node.name === null) return signalWith(SkipSignal, position);
+        if (node.name === null) {
+          return matchRest(() => signalWith(SkipSignal, position));
+        }
 
-          let mark = shared.marks;
+        if (++shared.skipArgCount <= shared.ignoredSkipArgCount) {
+          return $.#continueAt(state, position, continuation);
+        }
 
-          while (mark !== null && mark.name !== node.name) mark = mark.outer;
-
-          // Without a matching mark, a named (*SKIP) is ignored
-          return mark === null
-            ? $.#backtrack(state)
-            : signalWith(SkipSignal, mark.position);
-        });
+        return matchRest(() => signalWith(SkipArgSignal, node.name));
 
       case "then":
-        return matchRest(() => signalWith(ThenSignal));
+        return matchRest(() =>
+          signalWith(
+            ThenSignal,
+            state.addresses.get(node).start + state.addressShift,
+          ),
+        );
 
       default:
         throw new Error(`unsupported verb for interpretation: ${node.verb}`);
@@ -2268,6 +3059,48 @@ export default class RegexInterpreter {
     return nextPosition;
   }
 
+  // Returns the next item of a sequence from the index on that matters to where a match can
+  // start, with its index and the state there, or null when there's none. It passes over option
+  // settings, word boundaries and lookarounds. A possessive repeat of a lookaround is an atomic
+  // group.
+  static #nextItem(items, index, state) {
+    for (; index < items.length; index++) {
+      const item = items[index];
+      const node =
+        item.type === "quantifier" && item.min === item.max ? item.item : item;
+
+      if (item.type === "optionSetting") {
+        state = applyOptionSetting(state, item);
+        continue;
+      }
+
+      if (item.type === "startOption") continue;
+
+      if (item.max === 0) {
+        // PCRE2 leaves out a{0}, but it keeps (a){0}, since a call can need the group
+        if (
+          SINGLE_CHARACTER_TYPES.has(node.type) ||
+          node.type === "backreference"
+        ) {
+          continue;
+        }
+
+        return {index, item, state};
+      }
+
+      if (
+        !isWordBoundary(node) &&
+        (node.type !== "lookaround" ||
+          item.mode === "possessive" ||
+          isEmptyNegativeLookahead(item, state))
+      ) {
+        return {index, item, state};
+      }
+    }
+
+    return null;
+  }
+
   // Returns the position after the code point at the position, or after the byte
   // when the position is inside a character.
   static #nextPosition(state, position) {
@@ -2276,6 +3109,77 @@ export default class RegexInterpreter {
     return isTorn(position)
       ? nextBytePosition(state.subject, position)
       : characterEnd(state.subject, position);
+  }
+
+  // Returns a map with a start and an end for each node, which say where it is in PCRE2's
+  // compiled pattern: they are in the same order there, but they aren't PCRE2's offsets. A
+  // repeated item has room for all its copies, and what's in it holds the numbers of the
+  // first one, see #copyState().
+  static #numberNodes(ast) {
+    const addresses = new Map();
+    let next = 0;
+
+    const visit = (node) => {
+      const start = next++;
+
+      switch (node.type) {
+        case "alternation":
+          node.branches.forEach(visit);
+          break;
+
+        case "concatenation":
+          node.items.forEach(visit);
+          break;
+
+        case "conditional":
+          if (node.condition.kind === "assertion") {
+            visit(node.condition.assertion);
+          }
+
+          visit(node.yes);
+          if (node.no !== null) visit(node.no);
+          break;
+
+        case "quantifier": {
+          const itemStart = next;
+
+          visit(node.item);
+          next = itemStart + (next - itemStart) * $.#copyCount(node);
+          break;
+        }
+
+        default:
+          if (node.content !== undefined) visit(node.content);
+      }
+
+      addresses.set(node, {end: next, start});
+    };
+
+    visit(ast);
+
+    return addresses;
+  }
+
+  // Counts what trying the next literal of a repeat counts at a position without it: one
+  // step and what was looked at. The depth doesn't change, since the frame ends.
+  static #passOver(state, position) {
+    const {shared, subject, unicode} = state;
+
+    $.#enterFrame(state);
+    shared.depth--;
+
+    // Most positions of a greedy repeat were looked at already
+    if (position < shared.furthestPosition) return;
+
+    // The same as #mismatchPosition() gives for a caseful literal of one byte, but faster
+    if (position === subject.length) {
+      $.#lookAt(state, position);
+    } else {
+      $.#lookAt(
+        state,
+        unicode ? nextBytePosition(subject, position) : position + 1,
+      );
+    }
   }
 
   // Returns true when a POSIX class has the character, before any negation.
@@ -2337,18 +3241,45 @@ export default class RegexInterpreter {
 
   // Keeps a choice to go back to when what's tried first fails: the function to run
   // then and all that a match changes on its way. The catches function tells which
-  // verb signals end at the choice.
-  static #pushChoice({shared}, position, resume, catches = null) {
+  // verb signals end at the choice. The mark name is the one of a (*MARK), and accept is what
+  // an assertion runs when an (*ACCEPT) ends it.
+  static #pushChoice(
+    {shared},
+    position,
+    resume,
+    catches = null,
+    {accept = null, markName = null} = {},
+  ) {
     shared.choices.push({
+      accept,
       captures: shared.captures,
       catches,
       depth: shared.depth,
-      marks: shared.marks,
+      markName,
       openGroups: shared.openGroups,
       position,
       reportedStart: shared.reportedStart,
       resume,
     });
+  }
+
+  // Returns the code point ranges that a class member lists, without looking at its negation.
+  static #rangesOf(item, state) {
+    const {codePoint, from, letter, to, type} = item;
+
+    switch (type) {
+      case "literal":
+        return [[codePoint, codePoint]];
+
+      case "range":
+        return [[from, to]];
+
+      case "shorthand":
+        return SHORTHAND_SETS[letter];
+
+      default:
+        return $.#posixRanges(item, state);
+    }
   }
 
   // Returns the capture that a backreference refers to, or undefined when the
@@ -2403,7 +3334,6 @@ export default class RegexInterpreter {
   static #resume({shared}, choice) {
     shared.captures = choice.captures;
     shared.depth = choice.depth;
-    shared.marks = choice.marks;
     shared.openGroups = choice.openGroups;
     shared.position = choice.position;
     shared.reportedStart = choice.reportedStart;
@@ -2437,39 +3367,58 @@ export default class RegexInterpreter {
 
   // Returns "can" when a match may start with the node at the position, "cannot" when
   // PCRE2 knows that it can't, and "empty" when the node may take no character, so what
-  // follows it decides.
+  // follows it decides. Where PCRE2 gives up, it's "can". A port of set_start_bits() in
+  // pcre2_study.c.
   static #startState(node, state, position) {
     switch (node.type) {
       case "alternation": {
-        let branchState = state;
         let result = "cannot";
 
+        // This runs at every start, so it stops at the first branch that can start there
         for (const branch of node.branches) {
-          const branchResult = $.#startState(branch, branchState, position);
-
+          const branchResult = $.#startState(branch, state, position);
           if (branchResult === "can") return "can";
           if (branchResult === "empty") result = "empty";
 
-          branchState = $.#stateAfterBranchOptions(branch, branchState);
+          state = $.#stateAfterBranchOptions(branch, state);
         }
 
         return result;
       }
 
       case "anchor":
-        return node.kind === "wordBoundary" || node.kind === "nonWordBoundary"
+        return isWordBoundary(node) ||
+          (node.kind === "lineStart" && !state.multiline)
           ? "empty"
           : "can";
 
-      case "atomicGroup":
-      case "branchResetGroup":
-      case "group":
-      case "nonCapturingGroup":
-        return $.#startState(node.content, state, position);
-
       case "concatenation": {
-        for (const item of node.items) {
-          const result = $.#startState(item, state, position);
+        // The item after a lookahead, kept for the lookaheads up to it, since searching for it
+        // again for each one would make the time quadratic
+        let next;
+
+        for (const [index, item] of node.items.entries()) {
+          // PCRE2 compiles a fixed number of copies to lookaheads in a row, but it puts a
+          // possessive repeat in an atomic group
+          const copy =
+            item.type === "quantifier" &&
+            item.min === item.max &&
+            item.max > 0 &&
+            item.mode !== "possessive"
+              ? item.item
+              : item;
+
+          let result;
+
+          if (isPositiveLookahead(copy)) {
+            if (next === undefined || next?.index <= index) {
+              next = $.#nextItem(node.items, index + 1, state);
+            }
+
+            result = $.#startStateOfLookahead(copy, next, state, position);
+          } else {
+            result = $.#startState(item, state, position);
+          }
 
           if (result !== "empty") return result;
 
@@ -2482,92 +3431,102 @@ export default class RegexInterpreter {
       }
 
       case "lookaround":
-        return node.direction === "ahead" && !node.negated ? "can" : "empty";
+        if (isPositiveLookahead(node)) {
+          return $.#startState(node.content, state, position);
+        }
 
-      case "optionGroup":
-        return $.#startState(
-          node.content,
-          applyOptionSetting(state, node),
-          position,
-        );
+        return isEmptyNegativeLookahead(node, state) ? "can" : "empty";
 
       case "optionSetting":
+      case "startOption":
         return "empty";
 
       case "quantifier": {
         const {item, max, min} = node;
 
+        // PCRE2 ignores the repeat
+        if (isNeverEntered(item)) return "can";
+
         if (max === 0) return "empty";
 
-        if (
-          item.type === "lookaround" ||
-          (min === 0 && $.#isCaseSet(item, state))
-        ) {
-          return "can";
+        if (item.type === "lookaround") {
+          return $.#startStateOfRepeatedLookaround(node, state, position);
         }
 
-        const result = $.#startState(item, state, position);
+        if (min === 0 && $.#isCaseSet(item, state)) return "can";
+
+        const result = $.#startState(
+          optionalConditionContent(node) ?? item,
+          state,
+          position,
+        );
 
         return result === "cannot" && min === 0 ? "empty" : result;
       }
 
       default:
-        return $.#startsAreKnown(node, state, position) &&
-          $.#characterMatchEnd(node, state, position) === null
-          ? "cannot"
-          : "can";
+        if (GROUP_TYPES.has(node.type)) {
+          return $.#startState(
+            node.content,
+            applyGroupOptions(state, node),
+            position,
+          );
+        }
+
+        return $.#cannotStartWith(node, state, position) ? "cannot" : "can";
     }
   }
 
-  // Returns true when PCRE2 knows whether a match can start with the node at the position.
-  // It knows that for some of the nodes that match one character, and in unicode mode it
-  // compares only the first byte.
-  static #startsAreKnown(node, state, position) {
-    const codePoint = $.#subjectCodePointAt(state, position);
+  // Returns the start state of a positive lookahead, where next is what #nextItem() gives for the
+  // items after it. PCRE2 doesn't look into one before an item that it knows takes a character.
+  // It doesn't know that of a class or of a repeat like \s+, so (?=a)\s can start with a space,
+  // but (?=a)\s+ only with an "a".
+  static #startStateOfLookahead({content}, next, state, position) {
+    const isPassedOver =
+      next === null ? false : $.#takesCharacter(next.item, next.state);
 
-    if (state.unicode && codePoint > 0x7f) {
-      // Of the ASCII characters only the ones in a case set have a variant above U+007F
-      return (
-        node.type === "literal" &&
-        node.codePoint <= 0x7f &&
-        !$.#isCaseSet(node, state)
-      );
+    if (!isPassedOver) {
+      return isPassedOver === null
+        ? "can"
+        : $.#startState(content, state, position);
     }
 
-    const onlyCodePoint = $.#onlyCodePoint(node);
+    // With a multiline ^ in the lookahead PCRE2 can try all the starts after a newline
+    const hasMultilineStart =
+      hasNode(content, ({kind}) => kind === "lineStart") &&
+      (state.multiline || hasNode(content, ({set}) => set?.includes("m")));
 
-    if (onlyCodePoint !== null) {
-      // With ucp in byte mode PCRE2 also tries some starts that can't match when the
-      // character has a case variant above U+00FF, like the byte 0xff for a caseless "k"
-      return !(
-        state.caseless &&
-        state.ucp &&
-        !state.unicode &&
-        caseVariants(onlyCodePoint).some((variant) => variant > 0xff)
-      );
-    }
+    return hasMultilineStart ? "can" : "empty";
+  }
 
-    switch (node.type) {
-      case "class":
+  // Returns the start state of a repeated lookaround. PCRE2 passes over the copies of a negated
+  // lookaround or a lookbehind that have to match, and looks into an optional copy like into an
+  // optional group, where it gives up on a lookbehind.
+  static #startStateOfRepeatedLookaround({item, max, min}, state, position) {
+    const isAhead = isPositiveLookahead(item);
+
+    if (min === max && !isAhead) return "empty";
+    if (looksBack(item)) return "can";
+
+    const result = $.#startState(item.content, state, position);
+
+    return result === "cannot" && !(isAhead && min > 0) ? "empty" : result;
+  }
+
+  // Returns true when the pattern begins with an anchor that makes PCRE2 try only the first start.
+  static #startsWithAnchor(ast, state) {
+    for (const item of listItems(ast)) {
+      if (item.type === "optionSetting") {
+        state = applyOptionSetting(state, item);
+      } else if (item.type !== "startOption") {
         return (
-          !node.negated &&
-          node.items.every(
-            (item) =>
-              item.type !== "unicodeProperty" && !$.#isUcpProperty(item, state),
-          )
+          ["matchStart", "subjectStart"].includes(item.kind) ||
+          (item.kind === "lineStart" && !state.multiline)
         );
-
-      case "newlineSequence":
-        return true;
-
-      case "shorthand":
-        return ["h", "v"].includes(node.letter)
-          ? !node.negated
-          : !$.#isUcpProperty(node, state);
-
-      default:
-        return false;
+      }
     }
+
+    return false;
   }
 
   // Returns the state as updated by option settings lexically contained in
@@ -2599,6 +3558,32 @@ export default class RegexInterpreter {
       : state.subject.charCodeAt(position);
   }
 
+  // Returns whether PCRE2 knows that the item takes a character, when the item comes after a
+  // lookahead. It's null when that isn't clear from the tree.
+  static #takesCharacter(node, state) {
+    const {item, max, min, mode} =
+      node.type === "quantifier" ? node : {item: node, max: 1, min: 1};
+
+    if (min === 0) return false;
+
+    const characters = $.#charactersOf(item, state);
+    if (characters !== null && characters.length < 3) return true;
+
+    if (
+      min > 1 ||
+      max === null ||
+      (characters === null &&
+        !["newlineSequence", "shorthand"].includes(item.type))
+    ) {
+      return false;
+    }
+
+    // PCRE2 puts \d{1,3}+ in an atomic group, but only when the pattern has the + in it
+    if (max > 1 && mode === "possessive") return null;
+
+    return !$.#isUcpProperty(item, state);
+  }
+
   // Returns true for a node that matches the rest of a character from inside it.
   static #takesRestOfCharacter(node, state) {
     switch (node.type) {
@@ -2612,6 +3597,22 @@ export default class RegexInterpreter {
       default:
         return node.name === "Any";
     }
+  }
+
+  // Returns the function that tells which signals of a (*THEN) end at a branch of the
+  // content of a group. PCRE2 only looks whether the verb is in front of the branch's end.
+  // At the branches of a called group the verb also has to be in a call of that group.
+  static #thenCatcher(content, branch, state) {
+    if (!state.hasThen) return isThen;
+
+    const {addresses, addressShift, openCall} = state;
+    const end = addresses.get(branch).end + addressShift;
+    const isCalled = openCall?.content === content;
+
+    return (signal) =>
+      isThen(signal) &&
+      signal.address < end &&
+      (!isCalled || signal.call?.number === openCall.number);
   }
 
   // Returns the end of the extended grapheme cluster that starts inside a
@@ -2671,12 +3672,21 @@ export default class RegexInterpreter {
   }
 
   // Goes back to the last choice that the verb signal ends at. Without one the
-  // signal is the outcome of this start position.
+  // signal is the outcome of this start position. A mark on the way with the name of
+  // a named (*SKIP) turns its signal into the one of a (*SKIP) at the mark.
   static #unwind(state, signal) {
     const {choices} = state.shared;
 
     while (choices.length > 0) {
       const choice = choices.pop();
+
+      if (
+        signal instanceof SkipArgSignal &&
+        choice.markName !== null &&
+        isSameVerbName(choice.markName, signal.name)
+      ) {
+        signal = new SkipSignal(signal.call, choice.position);
+      }
 
       if (choice.catches?.(signal)) return $.#resume(state, choice);
     }

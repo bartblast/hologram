@@ -1,17 +1,38 @@
 defmodule Hologram.Regex.CrlfStartsTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Regex.CrlfStarts
   alias Hologram.Regex.Parser
 
   @multiline [:multiline, newline: :crlf]
 
+  # The trees are built by hand from the ones of the classes in them
+  defp operation(operator, operands) do
+    {:class_operation, operator,
+     Enum.map(operands, fn
+       source when is_binary(source) ->
+         {:ok, ast} = Parser.parse(source, [:unicode])
+         ast
+
+       node ->
+         node
+     end)}
+  end
+
   # The parser calls put/3, which puts the start option in front, but the needed character can come
   # before it.
-  defp skips?(source, opts \\ [newline: :crlf]) do
+  defp option?(name, source, opts) do
     {:ok, ast} = Parser.parse(source, opts)
 
-    match?({:concatenation, _items}, ast) and
-      {:start_option, "skipsStartInsideCrlf", nil} in elem(ast, 1)
+    match?({:concatenation, _items}, ast) and {:start_option, name, nil} in elem(ast, 1)
+  end
+
+  defp skips?(source, opts \\ [newline: :crlf]) do
+    option?("skipsStartInsideCrlf", source, opts)
+  end
+
+  defp skips_after_skip?(source, opts \\ [newline: :crlf]) do
+    option?("skipsLfAfterSkip", source, opts)
   end
 
   describe "put/3" do
@@ -47,6 +68,58 @@ defmodule Hologram.Regex.CrlfStartsTest do
       assert skips?("[^\\n]b")
       assert skips?("[^\\r]b")
       assert skips?("[^\\n-\\n]b")
+    end
+
+    test "takes it for one in an extended class" do
+      settings = %{newline: :crlf, ucp: false, unicode: false}
+
+      for {code_point, type} <- [{?\n, :class_operation}, {?a, :concatenation}] do
+        class = {:class, true, [{:literal, code_point}]}
+        operation = {:class_operation, "or", [{:class_operation, "not", [class]}]}
+
+        assert elem(CrlfStarts.put(operation, [], settings), 0) == type
+      end
+    end
+
+    test "doesn't know the first character of an extended class with only a newline" do
+      {:ok, line_start} = Parser.parse("(?=^)", [:multiline])
+      settings = %{newline: :crlf, ucp: false, unicode: false}
+
+      for {item, name} <- [
+            {{:literal, ?\n}, nil},
+            {operation("or", ["[\\n]"]), "skipsStartInsideCrlf"}
+          ] do
+        ast = {:concatenation, [line_start, item]}
+        {:concatenation, [first | _rest]} = CrlfStarts.put(ast, [:multiline], settings)
+
+        assert first == if(name, do: {:start_option, name, nil}, else: line_start)
+      end
+    end
+
+    test "knows the characters of a folded extended class" do
+      all = "[\\x{0}-\\x{10ffff}]"
+      lf = "[\\t-\\f]"
+
+      for {operation, expected} <- [
+            {operation("or", [lf]), false},
+            {operation("not", [operation("not", [lf])]), false},
+            {operation("or", [lf, "[\\x{100}]"]), false},
+            {operation("xor", ["[^\\t-\\f]", all]), false},
+            {operation("subtract", ["[\\s]", "[\\x{d}]"]), false},
+            {operation("or", [lf, "[\\x{b}-\\x{e}]"]), true},
+            {operation("subtract", [lf, "[\\t-\\x{b}]"]), true},
+            # PCRE2 gives up at these
+            {operation("or", [lf, "[\\p{L}]"]), true},
+            {operation("or", ["[\\t-\\f\\x{100}]", "[\\x{200}]"]), true},
+            {operation("or", ["[^a]", "[a]"]), true}
+          ] do
+        ast = {:concatenation, [operation, {:literal, ?b}]}
+        settings = %{newline: :crlf, ucp: false, unicode: true}
+        {:concatenation, [first | _rest]} = CrlfStarts.put(ast, [], settings)
+
+        assert {operation, first == {:start_option, "skipsStartInsideCrlf", nil}} ==
+                 {operation, expected}
+      end
     end
 
     test "doesn't take an escape or a range over a newline for an explicit one" do
@@ -387,6 +460,38 @@ defmodule Hologram.Regex.CrlfStartsTest do
     test "doesn't look at what a match can start with without start optimizations" do
       assert skips?("(*NO_START_OPT)[\\t-\\f]b")
       assert skips?("[\\t-\\f]b", [:no_start_optimize, newline: :crlf])
+    end
+
+    test "puts another option for a (*SKIP) when a match can start with LF but not with CR" do
+      for newline <- [:any, :anycrlf, :crlf] do
+        assert skips_after_skip?("[\\t-\\f](*SKIP)b", newline: newline)
+      end
+
+      assert skips_after_skip?("[\\t-\\f](*SKIP:x)b")
+      assert skips_after_skip?("[\\t-\\f](?:a|(*SKIP)b)")
+      refute skips?("[\\t-\\f](*SKIP)b")
+    end
+
+    test "puts no other option without a (*SKIP), with an explicit newline or without a CR LF newline" do
+      refute skips_after_skip?("[\\t-\\f]b")
+      refute skips_after_skip?("[\\t-\\f](*PRUNE)b")
+      refute skips_after_skip?("[\\t-\\f](*SKIP)\\n")
+      refute skips_after_skip?("\\n(*SKIP)b")
+
+      for newline <- [:cr, :lf, :nul] do
+        refute skips_after_skip?("[\\t-\\f](*SKIP)b", newline: newline)
+      end
+    end
+
+    test "puts only the first option when a match can't start inside a CRLF pair at all" do
+      for {source, opts} <- [
+            {"[^a](*SKIP)b", [newline: :crlf]},
+            {"[\\t-\\f](*SKIP)b", [:no_start_optimize, newline: :crlf]},
+            {"^[\\t-\\f](*SKIP)b", [newline: :crlf]}
+          ] do
+        assert skips?(source, opts)
+        refute skips_after_skip?(source, opts)
+      end
     end
   end
 end

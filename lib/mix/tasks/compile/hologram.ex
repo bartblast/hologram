@@ -18,16 +18,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       from each page to the `MapSet` of pages it links to, as the last compile that built the page
       found them, or as this compile finds them for a page no compile has built), returns the
       pages to build now, a non-empty list of some of them, or `:stop` to leave the rest pending
-      for the next compile. The runtime bundle and the chunk bundles, when they are rebuilt, and
-      the data model bundle, when it is written anew, are built with the first batch, or alone
-      when the first answer is `:stop`. Defaults to every page in one batch.
+      for the next compile. The runtime bundle with the error bundle and the chunk bundles, when they
+      are rebuilt, and the data model bundle, when it is written anew, are built with the first batch,
+      or alone when the first answer is `:stop`. Defaults to every page in one batch.
 
     * `:bundles_built` - called after each batch is on disk and named by the page digest PLT dump,
-      with the page modules built, preceded by `:runtime` when the runtime bundle was built, by
-      `:data_model` when the data model bundles on disk changed and by `:chunks` when the chunk
-      bundles were built, in that order. Called with `[:data_model]` alone when a compile builds
-      nothing else but changes the data model bundles, and not at all when it builds and changes
-      nothing. Defaults to doing nothing.
+      with the page modules built, preceded by `:runtime` when the runtime bundle and the error
+      bundle were built, which are always built together, by `:data_model` when the data model
+      bundles on disk changed and by `:chunks` when the chunk bundles were built, in that order.
+      Called with `[:data_model]` alone when a compile builds nothing else but changes the data
+      model bundles, and not at all when it builds and changes nothing. Defaults to doing nothing.
 
   ## Data model
 
@@ -78,10 +78,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       pages reach, with what it holds of each Erlang module, and the module infos it was brought
       in line with, which the next compile diffs the beams against.
 
-    * the compile state dump - the after picture: what each page, the runtime bundle and the
-      chunk bundles were built from, the pages still to build, what the compile derived for the
-      bundles and what the data layer was derived from. The next compile keeps the bundles the diff
-      does not reach.
+    * the compile state dump - the after picture: what each page, the runtime bundle, the error
+      bundle and the chunk bundles were built from, the pages still to build, what the compile
+      derived for the bundles and what the data layer was derived from. The next compile keeps the
+      bundles the diff does not reach.
 
     * the page digest dump - the digest of each page's bundle, which the router serves.
 
@@ -500,6 +500,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       # them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
+
+      # Taken before anything kept is forgotten below: the IR PLT stays then, their IR included.
+      kept_read_modules = derived_read_modules(cache.data_layer)
+
       cache = keep_bundle_inputs(cache, bundle_inputs)
 
       # A compile that stopped after writing the data layer dumps and before its before picture was
@@ -608,14 +612,18 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The IR of every removed and edited module is dropped, the modules that depend on a changed
       # entity type's struct among them, whether or not the graph holds the module: the IR PLT keeps
       # the templatables' IR between compiles, and an edited component no page reaches is read again
-      # by the prop usage validation. The IR this compile reads is built as it is asked for: the
-      # modules the patch rebuilds first, once their BEAM files are read, since that is what reports
-      # a module without debug info, then the ones the walk reaches, then the templatables and what
-      # the entry files read.
+      # by the prop usage validation. So is the IR of the modules the derived definitions were
+      # resolved from when an entity type changed: it can spell the type's struct, and the struct
+      # dependents are found in the graph, which doesn't hold a query builder no page reaches. The IR
+      # this compile reads is built as it is asked for: the modules the patch rebuilds first, once
+      # their BEAM files are read, since that is what reports a module without debug info, then the
+      # ones the walk reaches, then the templatables and what the entry files read.
       ir_plt =
         Compiler.delete_module_ir(
           cache.ir_plt,
-          ir_diff.removed_modules ++ ir_diff.edited_modules
+          ir_diff.removed_modules ++
+            ir_diff.edited_modules ++
+            stale_read_modules(kept_read_modules, changed_entity_types)
         )
 
       # The edited and added modules, which the patch doesn't build. Built before the walk, which
@@ -712,8 +720,19 @@ defmodule Mix.Tasks.Compile.Hologram do
           previous_infos
         )
 
-      # Whether the kept derived definitions can be out of date (see derived_stale?/3).
-      derived_stale? = derived_stale?(cache.data_layer, module_digests_diff, data_model_changed?)
+      # Listed once, from the module info PLT this compile brought in line with the beams: no beam
+      # is read and no module is asked.
+      entity_types = Reflection.list_entities(new_module_info_plt)
+
+      # The derived definitions this compile goes by, as far as they are known before the data layer
+      # is derived (see check_derived/2). Before the IR prune, which keeps the IR this builds.
+      derived_check =
+        check_derived(cache.data_layer, %{
+          changed_modules: changed_modules,
+          data_model_changed?: data_model_changed?,
+          entity_types: entity_types,
+          ir_plt: ir_plt
+        })
 
       # The shapes of the queries the code writes, which the index needs are derived from (see
       # list_query_shapes/4). Before the IR prune, which drops the IR this builds for a module no
@@ -721,15 +740,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       query_shapes =
         list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
-      # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
-      async_mfas = list_async_mfas(cache.encoding_inputs, call_graph, graph_unchanged?)
-
-      # The functions that get a waiting copy, listed on the same graph. The copy MFAs are a forward
-      # walk, so an edit can add or remove copies in modules that don't reach the edited ones: the
-      # bundles that hold those modules are rebuilt, as if they were edited (see
-      # copy_changed_modules/2).
-      async_copy_mfas =
-        list_async_copy_mfas(cache.encoding_inputs, call_graph, async_mfas, graph_unchanged?)
+      # Code that waits runs in the scheduler's blocks, so no function is compiled as an async one and
+      # none gets a waiting copy.
+      # Made with Enum.into/2, because Dialyzer reports the MapSet calls on a set it knows is empty.
+      # TODO: in #2996, remove the two sets, with all that reads them.
+      async_mfas = Enum.into([], MapSet.new())
+      async_copy_mfas = Enum.into([], MapSet.new())
 
       mfa_sets = %{
         async_mfas: async_mfas,
@@ -746,8 +762,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
       # keep checks below read. The edit's reach stops at protocol functions, so it misses the
-      # functions that start or stop waiting for a task through a protocol, and the waiting code
-      # that calls them (see async_changed_modules/3).
+      # functions that enter or leave the async set through a protocol, and the ones that call them
+      # (see async_changed_modules/3). The set is empty, so that happens only in the first build after
+      # one that had functions in it.
       bundle_reaching_modules =
         reaching_modules
         |> MapSet.union(async_changed_modules)
@@ -765,7 +782,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           cache.data_layer,
           %{
             data_model_changed?: data_model_changed?,
-            derived_stale?: derived_stale?,
+            derived_stale?: not match?({:kept, _derived}, derived_check),
             held_impls_changed?:
               held_impls_changed?(
                 cache.data_layer,
@@ -807,10 +824,6 @@ defmodule Mix.Tasks.Compile.Hologram do
           new_module_info_plt
         )
 
-      # Listed once, from the module info PLT this compile brought in line with the beams: no beam
-      # is read and no module is asked.
-      entity_types = Reflection.list_entities(new_module_info_plt)
-
       # Before the IR prune, which drops the IR this builds for a module no page reaches.
       maybe_validate_operations!(entity_types, new_module_info_plt, ir_plt, %{
         data_model_changed?: data_model_changed?,
@@ -820,14 +833,14 @@ defmodule Mix.Tasks.Compile.Hologram do
           list_new_operation_askers(new_module_info_plt, old_module_info_plt, previous_infos)
       })
 
-      # The statement the data model bundle sets the client's data layer constants with and the
-      # struct types a synced row can hold: from the derivation, or kept with the data layer it was
-      # derived with.
-      %{js: sync_constants_js, row_types: row_types} =
+      # The statement the data model bundle sets the client's data layer constants with, the struct
+      # types a synced row can hold and the derived definitions: from the derivation, or kept with
+      # the data layer it was derived with.
+      %{derived: derived, js: sync_constants_js, row_types: row_types} =
         data_layer_output(data_layer_kept?, %{
           call_graph: call_graph,
           call_graph_for_runtime: call_graph_for_runtime,
-          derived_stale?: derived_stale?,
+          derived_check: derived_check,
           entity_types: entity_types,
           impl_seeds: impl_seeds,
           ir_plt: ir_plt,
@@ -885,6 +898,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       runtime_analysis = runtime_analysis(cache.runtime, call_graph_for_runtime, runtime_kept?)
       runtime_mfas = runtime_analysis.mfas
 
+      # The types only the runtime's error code names whose implementations every page preloads: the
+      # browser makes these exceptions itself, so no server reply names their chunks.
+      error_impl_types = MapSet.intersection(runtime_analysis.error_types, impl_types)
+
       # The MFAs of each chunk, by its signature, listed while the runtime graph still holds the
       # runtime's MFAs (build_pages_graph/3 below takes them out), and kept when the analysis is.
       #
@@ -897,7 +914,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           impl_seeds: impl_seeds,
           own_types: own_types,
           page_modules: page_modules,
-          runtime_mfas: runtime_mfas
+          runtime_analysis: runtime_analysis
         })
 
       # What the runtime's dynamic calls open for every page, taken while the runtime graph still
@@ -906,7 +923,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         list_runtime_dynamic_calls(
           cache.runtime,
           call_graph_for_runtime,
-          runtime_mfas,
+          runtime_analysis,
           ir_plt,
           runtime_kept?
         )
@@ -931,13 +948,14 @@ defmodule Mix.Tasks.Compile.Hologram do
           graph_unchanged?
         )
 
-      call_graph_for_pages = build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules)
+      call_graph_for_pages =
+        build_pages_graph(call_graph_for_runtime, runtime_analysis.shared_mfas, off_rules)
 
       # Every page loads the runtime script, so the JS bindings it registers are available
       # app-wide. A page bundle registering them again would only bundle a second copy of the
       # imported JavaScript module, which the two would then take turns overwriting.
       runtime_js_binding_modules =
-        runtime_mfas
+        runtime_analysis.eager_mfas
         |> Compiler.list_js_import_modules(ir_plt, new_module_info_plt)
         |> MapSet.new()
 
@@ -948,7 +966,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
       # was built from, when a module it carries was edited or had its waiting functions or copies
       # changed, or when its file is gone. The client config it sets is one of its inputs (see
-      # Hologram.Compiler.client_config/0): the pages carry none of it.
+      # Hologram.Compiler.client_config/0): the pages carry none of it. The error bundle holds the
+      # functions of the runtime that only error reporting needs, and is kept or rebuilt with it.
       client_config = Compiler.client_config()
 
       runtime_bundle_kept? =
@@ -957,7 +976,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           client_config: client_config,
           js_binding_modules: runtime_js_binding_modules,
           js_fingerprints: js_fingerprints,
-          mfas: runtime_mfas,
+          runtime_analysis: runtime_analysis,
           static_dir: opts[:static_dir],
           subsystems: subsystems
         )
@@ -997,7 +1016,7 @@ defmodule Mix.Tasks.Compile.Hologram do
             relist_all_pages?(cache, %{
               off_rules: off_rules,
               runtime_dynamic_calls: runtime_dynamic_calls,
-              runtime_mfas: runtime_mfas
+              shared_mfas: runtime_analysis.shared_mfas
             }),
           waiting_graph: checked_waiting_graph
         )
@@ -1007,7 +1026,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       call_graph_for_pages =
         ensure_pages_graph(call_graph_for_pages, call_graph, pages_to_rebuild, %{
           off_rules: off_rules,
-          runtime_mfas: runtime_mfas,
+          shared_mfas: runtime_analysis.shared_mfas,
           supervisor: sup
         })
 
@@ -1049,9 +1068,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       # names, and the IR it reads for the first time is built with its batch. The IR of a page
       # with no state is kept too: on a build into an empty build dir the diff has just built the
       # IR of every module, which pruning it would only have the pages build again. A kept page
-      # renders no entry file this time, but its IR stays, so that a later compile that does
-      # rebuild it finds the IR it reads. The chunks' modules are kept like the runtime's: their
-      # entry files read the same IR.
+      # renders no entry file this time, but this prune leaves its IR, so that a later compile that
+      # does rebuild it finds the IR it reads. Only the IR deleted above can be missing, like that of
+      # a module the derived definitions were resolved from after an entity type changed, and it's
+      # built again when something reads it. The chunks' modules are kept like the runtime's: their
+      # entry files read the same IR. So are the modules the derived definitions were resolved from,
+      # which the next compile resolves them from again (see check_derived/2).
       #
       # A module only an old state names goes here if the graph doesn't hold it. The dependents of a
       # changed struct are looked up in the graph, so what is kept of such a module would miss the
@@ -1067,9 +1089,10 @@ defmodule Mix.Tasks.Compile.Hologram do
         end)
 
       kept_modules =
-        Compiler.list_kept_modules(
+        list_kept_modules(
           runtime_mfas ++ chunk_mfas(chunk_mfas_by_signature),
           graph_modules_by_page,
+          derived.read_modules,
           new_module_info_plt
         )
 
@@ -1106,8 +1129,9 @@ defmodule Mix.Tasks.Compile.Hologram do
           subsystems: subsystems
         )
 
-      # The runtime's entry file, none for a kept bundle, and the names of its atoms, which a chunk of
-      # their own registers (see Hologram.Compiler.build_runtime_atoms_js/1).
+      # The entry files of the runtime and the error bundle, none when they are kept, and the names of
+      # their atoms, which a chunk of their own registers (see
+      # Hologram.Compiler.build_runtime_atoms_js/1).
       {runtime_entry_files_info, runtime_body_atoms} =
         if runtime_bundle_kept? do
           {[], cache.runtime.body_atoms}
@@ -1119,17 +1143,43 @@ defmodule Mix.Tasks.Compile.Hologram do
           |> Compiler.list_ir_modules(new_module_info_plt)
           |> then(&Compiler.build_missing_module_defs!(ir_plt, &1, new_module_info_plt))
 
+          error_mfas = runtime_analysis.error_mfas
+
+          error_entry_file_path =
+            Compiler.create_error_bundle_entry_file(
+              error_mfas,
+              ir_plt,
+              mfa_sets,
+              Keyword.put(
+                entry_file_opts,
+                :runtime_js_binding_modules,
+                runtime_js_binding_modules
+              )
+            )
+
           runtime_entry_file_path =
             Compiler.create_runtime_entry_file(
-              runtime_mfas,
+              runtime_analysis.eager_mfas,
               ir_plt,
               mfa_sets,
               app_versions,
-              entry_file_opts
+              Keyword.put(entry_file_opts, :error_bundle, %{
+                js: File.read!(error_entry_file_path),
+                mfas: error_mfas
+              })
             )
 
-          {[{nil, runtime_entry_file_path, "runtime"}],
-           Compiler.list_runtime_body_atoms(runtime_entry_file_path, opts[:js_dir])}
+          runtime_body_atoms =
+            Compiler.list_runtime_body_atoms(
+              runtime_entry_file_path,
+              error_entry_file_path,
+              opts[:js_dir]
+            )
+
+          {[
+             {nil, runtime_entry_file_path, "runtime"},
+             {nil, error_entry_file_path, "runtime-errors"}
+           ], runtime_body_atoms}
         end
 
       # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
@@ -1211,7 +1261,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       }
 
       keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
-      keep_runtime_state(cache.runtime, runtime_entry_files_info, runtime_dynamic_calls)
+
+      keep_runtime_state(
+        cache.runtime,
+        runtime_entry_files_info,
+        runtime_analysis,
+        runtime_dynamic_calls
+      )
+
       keep_page_states(kept_pages, cache.pages_plt)
 
       # The after picture, for the first compile in the next VM: the bundles on disk, what they were
@@ -1280,16 +1337,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       # names are served too until the first batch replaces the ones to rebuild. With them, the
       # struct types the client code of each page names, as its last built state recorded them,
       # which decide the chunks the page preloads.
+      kept_runtime = if(runtime_bundle_kept?, do: cache.runtime)
+
       bundles =
         %{
           chunks:
             initial_chunk_bundles_info(cache.chunks, kept_chunk_bundles_info, chunks_to_build),
+          error: kept_runtime[:error_bundle_info],
           page_chunk_types:
             Map.new(kept_pages ++ old_page_states, fn {page_module, page_state} ->
               {page_module, page_state.chunk_types}
             end),
           pages: initial_page_bundles_info(kept_pages, old_page_states, opts[:static_dir]),
-          runtime: if(runtime_entry_files_info == [], do: cache.runtime.bundle_info)
+          runtime: kept_runtime[:bundle_info]
         }
 
       # The links a page's last built state found, or its own listing found for a page with no
@@ -1312,6 +1372,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         code_script_types: Compiler.list_code_script_types(chunks),
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
+        error_impl_types: error_impl_types,
         gate: gate,
         held_types: held_types,
         impl_inputs_digest: Compiler.impl_inputs_digest(gate),
@@ -1326,10 +1387,9 @@ defmodule Mix.Tasks.Compile.Hologram do
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
         read_graph: nil,
+        runtime_analysis: runtime_analysis,
         runtime_body_atoms: runtime_body_atoms,
         runtime_js_binding_modules: runtime_js_binding_modules,
-        runtime_mfas: runtime_mfas,
-        runtime_types: runtime_analysis.types,
         shared_regex_scripts:
           Compiler.list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types),
         subsystems: subsystems,
@@ -1367,6 +1427,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         module_info_plt: new_module_info_plt,
         modules_by_page: modules_by_page,
         pages_plt: cache.pages_plt,
+        read_modules: derived.read_modules,
         runtime_mfas: runtime_mfas
       }
 
@@ -1382,22 +1443,17 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
       # Whatever ended the batches, the static dir keeps the bundles the page digest PLT names, the
-      # runtime bundle, the data model bundle and the chunk bundles.
+      # runtime bundle, the error bundle, the data model bundle and the chunk bundles.
       served_bundles_info =
         Enum.reject(
-          [bundles.runtime | Map.values(bundles.pages)] ++ Map.values(bundles.chunks),
+          [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
+            Map.values(bundles.chunks),
           &is_nil/1
         )
 
       named_build_static_artifacts =
         served_bundles_info
-        |> Enum.flat_map(fn info ->
-          [
-            info.static_bundle_path,
-            Compiler.gzip_path(info.static_bundle_path),
-            info.static_source_map_path
-          ]
-        end)
+        |> Enum.flat_map(&bundle_file_paths/1)
         |> Enum.concat(data_model_bundle_artifacts(data_model_bundle))
 
       Enum.each(old_build_static_artifacts -- named_build_static_artifacts, &File.rm/1)
@@ -1585,11 +1641,11 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
   # leaves out what the runtime bundle carries, with the option rules that are off for the pages. None
   # while there is no runtime copy (see build_runtime_graph/3 and ensure_pages_graph/4).
-  defp build_pages_graph(nil, _runtime_mfas, _off_rules), do: nil
+  defp build_pages_graph(nil, _shared_mfas, _off_rules), do: nil
 
-  defp build_pages_graph(call_graph_for_runtime, runtime_mfas, off_rules) do
+  defp build_pages_graph(call_graph_for_runtime, shared_mfas, off_rules) do
     call_graph_for_runtime
-    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.remove_runtime_mfas!(shared_mfas)
     |> CallGraph.turn_off_option_rules(off_rules.pages)
   end
 
@@ -1787,6 +1843,15 @@ defmodule Mix.Tasks.Compile.Hologram do
     new_bundles
   end
 
+  # The files of a bundle in the static dir: the bundle, its gzip copy and its source map.
+  defp bundle_file_paths(bundle_info) do
+    [
+      bundle_info.static_bundle_path,
+      Compiler.gzip_path(bundle_info.static_bundle_path),
+      bundle_info.static_source_map_path
+    ]
+  end
+
   # Builds the IR the given chunks' entry files read.
   defp build_chunk_ir!(chunks, ir_plt, module_info_plt) do
     chunks
@@ -1887,9 +1952,10 @@ defmodule Mix.Tasks.Compile.Hologram do
         end)
 
       kept_modules =
-        Compiler.list_kept_modules(
+        list_kept_modules(
           reach.runtime_mfas ++ chunk_mfas(reach.chunk_mfas_by_signature),
           modules_by_page,
+          reach.read_modules,
           reach.module_info_plt
         )
 
@@ -1950,7 +2016,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
   # chunks each struct type and each exception callback needs, and the chunks each page a compile has
   # built preloads, the ones the types its client code names need, the ones the types the runtime's
-  # code names need, the one with the implementations of the types synced rows can hold, the regex
+  # eager code names need, the ones of the types only its error code names that have an
+  # implementation, the one with the implementations of the types synced rows can hold, the regex
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
   # the Unicode data they read, the one with the runtime's atoms when the page looks up atoms, and the
   # code table's and the code loader's when the page or every page needs them.
@@ -1960,10 +2027,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         bundles.chunks,
         bundles.page_chunk_types,
         Enum.concat([
-          context.runtime_types,
+          context.runtime_analysis.types,
+          context.error_impl_types,
           context.held_types,
           context.shared_regex_scripts,
-          Compiler.list_code_scripts(context.runtime_mfas)
+          Compiler.list_code_scripts(context.runtime_analysis.mfas)
         ]),
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
@@ -2082,7 +2150,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   # a dev server's VM, so a derivation that raises puts the kept ones back, which the dumps it
   # leaves in place were derived with.
   defp derive_data_layer!(context) do
-    derived = derived_definitions(context)
+    derived = settle_derived!(context)
     Derived.put_definitions(derived.definitions)
 
     try do
@@ -2217,7 +2285,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       sync_constants_js: sync_constants_js
     })
 
-    %{js: sync_constants_js, row_types: row_types}
+    %{derived: derived, js: sync_constants_js, row_types: row_types}
   end
 
   # The index needs PLT is dumped once, after the data layer is validated and before the batches,
@@ -2258,7 +2326,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp ensure_pages_graph(nil, call_graph, _pages_to_rebuild, context) do
     call_graph
     |> build_runtime_graph(false, context.supervisor)
-    |> build_pages_graph(context.runtime_mfas, context.off_rules)
+    |> build_pages_graph(context.shared_mfas, context.off_rules)
   end
 
   defp ensure_pages_graph(call_graph_for_pages, _call_graph, _pages_to_rebuild, _context) do
@@ -2325,8 +2393,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
-  # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle. The
-  # chunk bundles are recorded together (see keep_built_chunk_bundles/2).
+  # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle and the
+  # error bundle. The chunk bundles are recorded together (see keep_built_chunk_bundles/2).
   defp keep_built_bundles(built_bundles_info, batch, context) do
     Enum.each(built_bundles_info, fn
       %{bundle_name: "chunk"} ->
@@ -2359,18 +2427,23 @@ defmodule Mix.Tasks.Compile.Hologram do
 
         Cache.put_page(page_module, page_state, mfas)
 
+      # Recorded with the runtime's, below.
+      %{bundle_name: "runtime-errors"} ->
+        :ok
+
       %{bundle_name: "runtime"} = bundle_info ->
-        Cache.put_runtime(%{
+        context.runtime_analysis
+        |> Map.merge(%{
           app_versions: context.app_versions,
           body_atoms: context.runtime_body_atoms,
           bundle_info: bundle_info,
           client_config: context.client_config,
-          js_binding_modules: context.runtime_js_binding_modules,
-          mfas: context.runtime_mfas,
           dynamic_calls: context.gate.runtime,
-          subsystems: context.subsystems,
-          types: context.runtime_types
+          error_bundle_info: Enum.find(built_bundles_info, &(&1.bundle_name == "runtime-errors")),
+          js_binding_modules: context.runtime_js_binding_modules,
+          subsystems: context.subsystems
         })
+        |> Cache.put_runtime()
     end)
   end
 
@@ -2477,23 +2550,28 @@ defmodule Mix.Tasks.Compile.Hologram do
   # own (see write_data_model_bundle/2), so a data model edit leaves the runtime bundle as it is.
   # Its bundle, gzip copy and source map are all required, since nothing else in the compile would
   # recreate a missing one.
+  #
+  # All of it goes for the error bundle too, which is one unit with the runtime bundle: the runtime has
+  # a stub for each of its functions, so neither fits an older build of the other.
   defp keep_runtime_bundle?(nil, _reaching_modules, _inputs), do: false
 
   defp keep_runtime_bundle?(kept_runtime, reaching_modules, inputs) do
+    bundle_infos = [kept_runtime.bundle_info, kept_runtime.error_bundle_info]
+
     not Compiler.runtime_changed?(
       kept_runtime,
-      inputs[:mfas],
+      inputs[:runtime_analysis],
       inputs[:js_binding_modules],
       inputs[:app_versions]
     ) and
       kept_runtime.client_config == inputs[:client_config] and
       kept_runtime.subsystems == inputs[:subsystems] and
-      not Compiler.js_inputs_changed?(
-        kept_runtime.bundle_info.js_inputs,
-        inputs[:js_fingerprints]
+      not Enum.any?(
+        bundle_infos,
+        &Compiler.js_inputs_changed?(&1.js_inputs, inputs[:js_fingerprints])
       ) and
-      runtime_modules_untouched?(inputs[:mfas], reaching_modules) and
-      Compiler.usable_bundle?(kept_runtime.bundle_info, inputs[:static_dir])
+      runtime_modules_untouched?(inputs[:runtime_analysis].mfas, reaching_modules) and
+      Enum.all?(bundle_infos, &Compiler.usable_bundle?(&1, inputs[:static_dir]))
   end
 
   # The kept runtime state describes the bundle this compile replaces. A compile that fails during
@@ -2501,14 +2579,24 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the state is forgotten when the runtime is rebuilt: without it the next compile rebuilds the
   # runtime. A kept bundle keeps its state, but what the runtime's dynamic calls open is taken again
   # whenever the graph changes (the page callers of the exposed runtime functions move with the
-  # pages), and a later compile that keeps the runtime's MFAs reads it from the state.
-  defp keep_runtime_state(kept_runtime, [], runtime_dynamic_calls) do
-    if runtime_dynamic_calls != kept_runtime.dynamic_calls do
-      Cache.put_runtime(%{kept_runtime | dynamic_calls: runtime_dynamic_calls})
-    end
+  # pages), and so are the struct types its code names and the MFAs the pages leave out, which can
+  # change while the MFAs of the two bundles stay the same. A later compile that keeps the runtime's
+  # MFAs reads them all from the state.
+  defp keep_runtime_state(kept_runtime, [], runtime_analysis, runtime_dynamic_calls) do
+    new_runtime =
+      kept_runtime
+      |> Map.merge(runtime_analysis)
+      |> Map.put(:dynamic_calls, runtime_dynamic_calls)
+
+    if new_runtime != kept_runtime, do: Cache.put_runtime(new_runtime)
   end
 
-  defp keep_runtime_state(_kept_runtime, _runtime_entry_files_info, _runtime_dynamic_calls) do
+  defp keep_runtime_state(
+         _kept_runtime,
+         _runtime_entry_files_info,
+         _runtime_analysis,
+         _runtime_dynamic_calls
+       ) do
     Cache.put_runtime(nil)
   end
 
@@ -2746,6 +2834,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       %{bundle_name: "runtime"} = bundle_info, acc ->
         %{acc | runtime: bundle_info}
+
+      %{bundle_name: "runtime-errors"} = bundle_info, acc ->
+        %{acc | error: bundle_info}
     end)
   end
 
@@ -2843,6 +2934,16 @@ defmodule Mix.Tasks.Compile.Hologram do
   # here rather than in build_default_opts/0 so a run that skips compilation does not pay the sweep.
   defp list_page_modules(module_info_plt, opts) do
     opts[:page_modules] || Compiler.list_pages(module_info_plt)
+  end
+
+  # The modules whose IR the compile keeps: the ones the pages, the runtime and the chunks reach (see
+  # Hologram.Compiler.list_kept_modules/3), and the given ones the derived definitions were resolved
+  # from, so that the next compile doesn't build their IR again.
+  defp list_kept_modules(mfas, modules_by_page, read_modules, module_info_plt) do
+    mfas
+    |> Compiler.list_kept_modules(modules_by_page, module_info_plt)
+    |> Enum.concat(Enum.filter(read_modules, &PLT.member?(module_info_plt, &1)))
+    |> Enum.uniq()
   end
 
   # The shapes of the queries the code writes, by module (see
@@ -2959,46 +3060,70 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp data_model_info?(_module_info), do: false
 
-  # The derived definitions the data layer reads: the kept ones while nothing they were resolved
-  # from moved, else resolved again.
-  defp derived_definitions(%{derived_stale?: false, kept_data_layer: %{derived: derived}}),
-    do: derived
+  # What is known of the derived definitions before the data layer is derived:
+  #
+  #   * {:kept, derived} - the kept ones hold
+  #   * {:changed, derived} - resolved again, and they differ from the kept ones
+  #   * :unresolved - none kept, or a data model change moved the declarations they are resolved
+  #     from, so the derivation resolves them (see settle_derived!/1)
+  #
+  # A query builder runs its helpers for real, and what those call in turn isn't seen, so an edit of
+  # any Elixir module can change a definition. After every change of one the definitions are resolved
+  # again and compared with the kept ones. With no read module kept, no derived field calls a query
+  # builder and there is nothing to run. Compared strictly, since 1 and 1.0 are different values in a
+  # query. An edit of an Erlang module isn't seen, nor is a change of a value a helper reads at run
+  # time from the app config, a file or the database: the next change of an Elixir module picks it up.
+  defp check_derived(%{derived: _derived}, %{data_model_changed?: true}), do: :unresolved
 
-  # Resolved definitions are checked against the declarations of every type they reach, which only a
-  # resolved definition names - kept ones passed that check when they were resolved.
-  defp derived_definitions(context) do
-    derived = Compiler.resolve_derived_definitions(context.entity_types, context.ir_plt)
+  defp check_derived(%{derived: derived}, %{changed_modules: []}), do: {:kept, derived}
 
-    DerivedValidator.validate_model!(context.entity_types, derived.definitions)
+  defp check_derived(%{derived: %{read_modules: []} = derived}, _build), do: {:kept, derived}
+
+  defp check_derived(%{derived: kept_derived}, build) do
+    derived = Compiler.resolve_derived_definitions(build.entity_types, build.ir_plt)
+
+    if derived === kept_derived, do: {:kept, kept_derived}, else: {:changed, derived}
+  end
+
+  # No data layer kept, or one from before derived fields, which holds no definitions.
+  defp check_derived(_kept_data_layer, _build), do: :unresolved
+
+  # The modules the kept derived definitions were resolved from, none when there are none kept.
+  defp derived_read_modules(%{derived: %{read_modules: read_modules}}), do: read_modules
+
+  defp derived_read_modules(_kept_data_layer), do: []
+
+  # The read modules whose IR a change of an entity type can have changed: all of them, since the
+  # graph can't tell which ones spell the type's struct.
+  defp stale_read_modules(_read_modules, []), do: []
+
+  defp stale_read_modules(read_modules, _changed_entity_types), do: read_modules
+
+  # The derived definitions the data layer is derived with (see check_derived/2). Resolved ones are
+  # checked against the declarations of every type they reach, which only a resolved definition names
+  # - kept ones passed that check when they were resolved.
+  defp settle_derived!(%{derived_check: {:kept, derived}}), do: derived
+
+  defp settle_derived!(%{derived_check: {:changed, derived}, entity_types: entity_types}) do
+    DerivedValidator.validate_model!(entity_types, derived.definitions)
 
     derived
   end
 
-  # Whether the kept derived definitions can be out of date: none kept, a data model change - the
-  # declarations they read and every derived field's function live in entity types - or an edit or
-  # removal of a module a walk followed calls into when they were resolved.
-  defp derived_stale?(nil, _module_digests_diff, _data_model_changed?), do: true
+  defp settle_derived!(%{derived_check: :unresolved} = context) do
+    derived = Compiler.resolve_derived_definitions(context.entity_types, context.ir_plt)
 
-  defp derived_stale?(_kept_data_layer, _module_digests_diff, true), do: true
-
-  defp derived_stale?(kept_data_layer, module_digests_diff, false) do
-    case kept_data_layer do
-      %{derived: %{read_modules: read_modules}} ->
-        changed_modules =
-          module_digests_diff.edited_modules ++ module_digests_diff.removed_modules
-
-        Enum.any?(read_modules, &(&1 in changed_modules))
-
-      # A data layer state from before derived fields holds none.
-      _kept_without_derived ->
-        true
-    end
+    settle_derived!(%{context | derived_check: {:changed, derived}})
   end
 
-  # The data layer's statement for the data model bundle: the kept data layer's when it is kept (see
+  # What the rest of the compile reads of the data layer: the kept data layer's when it is kept (see
   # data_layer_kept?/3), else the one derived now (see derive_data_layer!/1).
   defp data_layer_output(true, %{kept_data_layer: kept_data_layer}) do
-    %{js: kept_data_layer.sync_constants_js, row_types: kept_data_layer.row_types}
+    %{
+      derived: kept_data_layer.derived,
+      js: kept_data_layer.sync_constants_js,
+      row_types: kept_data_layer.row_types
+    }
   end
 
   defp data_layer_output(false, context), do: derive_data_layer!(context)
@@ -3108,7 +3233,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp relist_all_pages?(%{runtime: nil}, _listing_inputs), do: true
 
   defp relist_all_pages?(cache, listing_inputs) do
-    runtime_mfas_changed?(cache.runtime, listing_inputs.runtime_mfas) or
+    cache.runtime.shared_mfas != listing_inputs.shared_mfas or
       runtime_dynamic_calls_changed?(cache.runtime, listing_inputs.runtime_dynamic_calls) or
       page_off_rules_changed?(cache.chunks, listing_inputs.off_rules)
   end
@@ -3126,10 +3251,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The runtime's MFAs and the struct types its code names are a walk of the graph, so a compile
+  # The runtime's MFAs and the struct types its code names are walks of the graph, so a compile
   # that kept them (see runtime_kept?/3) finds the ones the runtime bundle on disk was built from.
   defp runtime_analysis(kept_runtime, _call_graph, true) do
-    %{mfas: kept_runtime.mfas, types: kept_runtime.types}
+    Map.take(kept_runtime, [
+      :eager_mfas,
+      :error_mfas,
+      :error_types,
+      :mfas,
+      :shared_mfas,
+      :types
+    ])
   end
 
   defp runtime_analysis(_kept_runtime, call_graph, false) do
@@ -3172,10 +3304,6 @@ defmodule Mix.Tasks.Compile.Hologram do
     keys = [:exposed, :indirect_calls, :open]
 
     Map.take(kept_runtime.dynamic_calls, keys) != Map.take(runtime_dynamic_calls, keys)
-  end
-
-  defp runtime_mfas_changed?(kept_runtime, runtime_mfas) do
-    kept_runtime.mfas != runtime_mfas
   end
 
   # The optional runtime subsystems this build needs (see
@@ -3239,36 +3367,14 @@ defmodule Mix.Tasks.Compile.Hologram do
     Enum.any?(@ls_build_dirs, fn dir -> dir in path_components end)
   end
 
-  # The copy MFAs are a walk of the graph from the async MFAs, kept and listed like them.
-  defp list_async_copy_mfas(
-         %{async_copy_mfas: async_copy_mfas},
-         _call_graph,
-         _async_mfas,
-         true
-       ),
-       do: async_copy_mfas
-
-  defp list_async_copy_mfas(_kept_inputs, call_graph, async_mfas, _graph_unchanged?) do
-    CallGraph.list_async_copy_mfas(call_graph, async_mfas)
-  end
-
-  # The async MFAs are a walk of the graph, so a compile that left the graph as it was finds the ones
-  # the last finished compile kept with its encoding inputs. The first compile in a VM has none kept.
-  defp list_async_mfas(%{async_mfas: async_mfas}, _call_graph, true), do: async_mfas
-
-  defp list_async_mfas(_kept_inputs, call_graph, _graph_unchanged?) do
-    CallGraph.list_async_mfas(call_graph)
-  end
-
   # A function can enter or leave the set with no edit of its module, when an edit of a function it
-  # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
-  # call is between them, its own module and its callers' reach that edit too, so their bundles are
-  # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
-  # at protocol functions, but a protocol's dispatcher always counts as able to pause, also one with
-  # its only implementation hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so through a
-  # protocol the set changes only as functions start or stop waiting for a task, and the bundles
-  # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
-  # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # calls, directly or not, changes whether that one can pause. When no protocol call is between them,
+  # its own module and its callers' reach that edit too, so their bundles are rebuilt with the ones the
+  # edit reaches (see CallGraph.list_modules_reaching/2). That walk stops at protocol functions, but a
+  # protocol's dispatcher always counts as able to pause, also one with its only implementation
+  # hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so the set never changes through a
+  # protocol. Turning the setting on or off rebuilds every bundle (see
+  # Hologram.Compiler.build_bundle_inputs/1).
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),
@@ -3352,7 +3458,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.page_modules,
         Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
-        context.runtime_mfas
+        context.runtime_analysis
       )
 
     # The struct types any page can hold whatever its own code names. They come from the graph, the
@@ -3372,7 +3478,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         call_graph_for_runtime,
         context.page_modules,
         types,
-        context.runtime_mfas,
+        context.runtime_analysis,
         off_rules.chunks
       )
       |> Compiler.group_mfas_by_signature()
@@ -3399,11 +3505,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # What the runtime's dynamic calls open is taken from the runtime's MFAs, so a compile that kept
   # them (see runtime_kept?/3) keeps it too.
-  defp list_runtime_dynamic_calls(kept_runtime, _call_graph, _runtime_mfas, _ir_plt, true),
+  defp list_runtime_dynamic_calls(kept_runtime, _call_graph, _runtime_analysis, _ir_plt, true),
     do: kept_runtime.dynamic_calls
 
-  defp list_runtime_dynamic_calls(_kept_runtime, call_graph, runtime_mfas, ir_plt, false) do
-    CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+  defp list_runtime_dynamic_calls(_kept_runtime, call_graph, runtime_analysis, ir_plt, false) do
+    CallGraph.runtime_dynamic_calls(call_graph, runtime_analysis, ir_plt)
   end
 
   # The modules unload_replaced_modules/3 checks, with the status that makes a module stale: the
@@ -3671,21 +3777,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     Compiler.remove_data_model_bundles(context.opts[:static_dir], kept_bundle_path)
   end
 
-  # The runtime bundle is found by scanning the static dir rather than through the page digest PLT,
-  # so the ones a built runtime replaces go before the registry reloads, which could otherwise pick
-  # one over it. Found by name rather than through the kept state, which a compile that failed after
-  # bundling has forgotten while the old runtime is still on disk.
+  # The runtime bundle and the error bundle are found by scanning the static dir rather than through
+  # the page digest PLT, so the ones that built ones replace go before the registry reloads, which could
+  # otherwise pick one over them. Found by name rather than through the kept state, which a compile that
+  # failed after bundling has forgotten while the old ones are still on disk.
   defp remove_replaced_runtime_bundles(built_bundles_info, static_dir) do
-    case Enum.find(built_bundles_info, &(&1.bundle_name == "runtime")) do
-      nil ->
+    case Enum.filter(built_bundles_info, &(&1.bundle_name in ["runtime", "runtime-errors"])) do
+      [] ->
         :ok
 
-      bundle_info ->
-        kept_paths = [
-          bundle_info.static_bundle_path,
-          Compiler.gzip_path(bundle_info.static_bundle_path),
-          bundle_info.static_source_map_path
-        ]
+      bundles_info ->
+        kept_paths = Enum.flat_map(bundles_info, &bundle_file_paths/1)
 
         static_dir
         |> File.ls!()

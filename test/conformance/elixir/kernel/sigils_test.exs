@@ -5,11 +5,7 @@ defmodule Hologram.Conformance.Elixir.Kernel.SigilsTest do
     assert_suite_passes({:elixir, "kernel/sigils_test"}, tmp_dir,
       # A test expands the s and S sigils with Macro.expand/2, which calls their macros in Kernel by a
       # name known only at run time.
-      called: [Kernel],
-      failing: [
-        {"evaluate code, which the client can't do yet (#2330)",
-         [:"test sigil W", :"test sigil w"]}
-      ]
+      called: [Kernel]
     )
   end
 end

@@ -85,6 +85,37 @@ defmodule HologramSyncBenchmark.Cases.Lock do
   end
 
   @doc """
+  Raises when Postgres hasn't enough free connections for the given number of writers and what else
+  a case needs, and returns :ok.
+
+  Writers, the sampler, the listener and the server node's pool all hold connections, and Postgres
+  refuses past max_connections, counted over every database on the server.
+  """
+  @spec check_connections!(pid, pos_integer) :: :ok
+  def check_connections!(conn, writers) do
+    %{rows: [[max, reserved, open]]} =
+      Postgrex.query!(
+        conn,
+        """
+        SELECT current_setting('max_connections')::int,
+               current_setting('superuser_reserved_connections')::int,
+               (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')::int
+        """,
+        []
+      )
+
+    needed = writers + @connections_besides_writers
+    free = max - reserved - open
+
+    if needed > free do
+      raise "#{writers} writer connections need about #{needed} in all, Postgres has #{free} " <>
+              "free, so raise its max_connections"
+    end
+
+    :ok
+  end
+
+  @doc """
   Runs the given number of writers on the given cards for the given time, each updating cards
   of its own in turn, and returns how many writes went through and the milliseconds until the
   last of them finished. Runs on the server node.
@@ -103,28 +134,48 @@ defmodule HologramSyncBenchmark.Cases.Lock do
     end)
   end
 
-  # Writers, the sampler, the listener and the server node's pool all hold connections, and
-  # Postgres refuses past max_connections, counted over every database on the server.
-  defp check_connections!(conn, writers) do
-    %{rows: [[max, reserved, open]]} =
-      Postgrex.query!(
-        conn,
-        """
-        SELECT current_setting('max_connections')::int,
-               current_setting('superuser_reserved_connections')::int,
-               (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend')::int
-        """,
-        []
-      )
+  @doc """
+  Runs the given function while a sampler on a connection of its own reads the notify lock, and
+  returns the function's result with the shares of samples the lock was held in and held by another
+  database, and the writers waiting for it on average.
 
-    needed = writers + @connections_besides_writers
-    free = max - reserved - open
+  The function starts once the sampler is connected, so its first writes are sampled too, and a run
+  with no samples raises, since its shares would read as a lock never held.
+  """
+  @spec with_sampler((-> result)) ::
+          {result, %{foreign: float, held: float, queued: float}}
+        when result: term
+  def with_sampler(fun) do
+    owner = self()
+    totals = %{foreign: 0, held: 0, queued: 0, samples: 0}
 
-    if needed > free do
-      raise "#{writers} writers need about #{needed} connections, Postgres has #{free} free"
+    sampler =
+      spawn_link(fn ->
+        conn = DB.connect!()
+        send(owner, {:sampling, self()})
+        sample(owner, conn, totals)
+      end)
+
+    receive do
+      {:sampling, ^sampler} -> :ok
     end
 
-    :ok
+    result = fun.()
+    send(sampler, {:stop, owner})
+
+    receive do
+      {:lock, ^sampler, %{samples: 0}} ->
+        raise "the lock was never sampled, so a run needs more than #{@sample_ms} ms"
+
+      {:lock, ^sampler, totals} ->
+        lock = %{
+          foreign: totals.foreign / totals.samples,
+          held: totals.held / totals.samples,
+          queued: totals.queued / totals.samples
+        }
+
+        {result, lock}
+    end
   end
 
   defp columns do
@@ -364,44 +415,6 @@ defmodule HologramSyncBenchmark.Cases.Lock do
       "#{percent(queued_share(result))} of writers queued" <>
       if(result.lock.foreign > 0, do: ", OTHER DATABASES HELD IT", else: "") <>
       if(result[:autovacuum_ran], do: ", AUTOVACUUM RAN", else: "")
-  end
-
-  # A sampler on a connection of its own, reading the lock while the given function runs, then
-  # the shares of samples it was held in and held by another database, and the writers waiting
-  # for it on average. The function starts once the sampler is connected, so its first writes are
-  # sampled too, and a run with no samples raises, since its shares would read as a lock never
-  # held.
-  defp with_sampler(fun) do
-    owner = self()
-    totals = %{foreign: 0, held: 0, queued: 0, samples: 0}
-
-    sampler =
-      spawn_link(fn ->
-        conn = DB.connect!()
-        send(owner, {:sampling, self()})
-        sample(owner, conn, totals)
-      end)
-
-    receive do
-      {:sampling, ^sampler} -> :ok
-    end
-
-    result = fun.()
-    send(sampler, {:stop, owner})
-
-    receive do
-      {:lock, ^sampler, %{samples: 0}} ->
-        raise "the lock was never sampled, so a run needs more than #{@sample_ms} ms"
-
-      {:lock, ^sampler, totals} ->
-        lock = %{
-          foreign: totals.foreign / totals.samples,
-          held: totals.held / totals.samples,
-          queued: totals.queued / totals.samples
-        }
-
-        {result, lock}
-    end
   end
 
   # The lock caps a kind of writer when some writer count held it nearly all the time, since it can

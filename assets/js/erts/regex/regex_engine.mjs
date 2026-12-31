@@ -15,6 +15,18 @@ import {
   NEWLINE_VERBS,
 } from "./regex_newlines.mjs";
 
+import {
+  isEmptyNegativeLookahead,
+  isMarkedEmptyRepeat,
+  isNeverEntered,
+  lastCopyContent,
+  listBranches,
+  listItems,
+  looksBack,
+  mustConsume,
+  startLetters,
+} from "./regex_node_rules.mjs";
+
 import RegexOffsetMap from "./regex_offset_map.mjs";
 import {
   applyOptionSetting,
@@ -22,6 +34,7 @@ import {
   neededCharacterPosition,
   startOptionSettings,
 } from "./regex_options.mjs";
+import {inspectImplResult} from "./regex_printer.mjs";
 import {runSteps} from "./regex_steps.mjs";
 import {
   byteAt,
@@ -80,8 +93,8 @@ export default class RegexEngine {
   static runSteps = runSteps;
 
   // The compiler's auto-possessifier and parser read the character sets, the
-  // sources of the Unicode properties, the option letters and the version
-  // conditions here, for the same reason.
+  // sources of the Unicode properties and the option letters here, for the same
+  // reason.
   static applyOptionSetting = applyOptionSetting;
   static caseVariants = caseVariants;
   static isReadWithUcp = isReadWithUcp;
@@ -91,11 +104,25 @@ export default class RegexEngine {
   static UCP_SHORTHAND_CLASSES = UCP_SHORTHAND_CLASSES;
   static unicodePropertySource = unicodePropertySource;
   static unicodeSetSource = unicodeSetSource;
-  static versionHolds = RegexInterpreter.versionHolds;
+
+  // The rules about the tree's nodes that the compiler's files share with the
+  // interpreter, for the same reason.
+  static isEmptyNegativeLookahead = isEmptyNegativeLookahead;
+  static isMarkedEmptyRepeat = isMarkedEmptyRepeat;
+  static isNeverEntered = isNeverEntered;
+  static lastCopyContent = lastCopyContent;
+  static listBranches = listBranches;
+  static listItems = listItems;
+  static looksBack = looksBack;
+  static mustConsume = mustConsume;
+  static startLetters = startLetters;
 
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
   // binary holds the same text itself. Each text lives as long as its binary.
   static #latin1Texts = new WeakMap();
+
+  // Prints a regex, see Inspect.Regex in assets/js/elixir/inspect/regex.mjs.
+  static inspectImplResult = inspectImplResult;
 
   // Offset maps of the unicode mode texts of binary subjects, by binary.
   // Each map lives as long as its binary.
@@ -338,39 +365,39 @@ export default class RegexEngine {
   // matches (everywhere or at the start position only). matchLimit and
   // matchLimitRecursion bound the matching work - a limit verb in the
   // pattern wins when lower. An exceeded limit returns null, or {limitError}
-  // with the limit's name when reportErrors is true. The native route doesn't
-  // count towards the limits, but a match that JS engines give up on goes on to
-  // the interpreter, which can exceed them. V8 and SpiderMonkey throw when they
-  // give up, while Safari's engine returns null, see #mayHaveGivenUp(). A match
-  // that PCRE2 fails on returns {internalError: true}, see
-  // RegexInterpreter.match().
+  // with the limit's name when reportErrors is true. Without them the default
+  // match limit of PCRE2 applies. The native route doesn't count towards the
+  // limits, so a subject long enough for the pattern to exceed the default one
+  // takes the interpreter route, see putRiskyLength(). The whole subject counts,
+  // not only the part after the start position, since a lookbehind can walk the
+  // text before it. A match that JS engines give up on also goes on to the
+  // interpreter. V8 and SpiderMonkey throw when they give up, while Safari's
+  // engine returns null, see #mayHaveGivenUp(). A match that PCRE2 fails on
+  // returns {internalError: true}, see RegexInterpreter.match().
   //
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
   // none), already looked up by matchGlobal() so its attempts don't each
-  // scan for it again. runOpts.subjectCache goes to the interpreter, which
+  // scan for it again. Only the native route needs it, the interpreter finds
+  // newlines itself. runOpts.subjectCache goes to the interpreter, which
   // keeps data derived from the subject in it, so matchGlobal() passes one
   // cache to all its attempts.
   //
   // runOpts.skipsUtfCheck is set for the attempts that Erlang runs without the UTF-8
   // check, which can look back to the subject's start, see checkStart().
   static match(compiled, subject, runOpts = {}) {
-    const anchored = runOpts.anchored === true;
+    const anchored = $.#isAnchored(compiled, runOpts);
     const startPosition = runOpts.startPosition ?? 0;
-
-    const maxStartPosition =
-      runOpts.firstline === true
-        ? (runOpts.firstNewlinePosition ??
-          $.#firstNewlinePosition(compiled.newlineType, subject, startPosition))
-        : Infinity;
 
     const checkStart = $.#effectiveCheckStart(compiled, subject, runOpts);
 
     // The scan flags and limits need match-time decisions a JS regexp can't
     // express, so runs with them take the interpreter route. A JS regexp also
-    // can't be kept from looking back past a position.
+    // can't be kept from looking back past a position. Without a risky length the
+    // comparison is false.
     const needsInterpreter =
       checkStart > 0 ||
+      subject.length >= compiled.startOptionSettings.riskyLength ||
       runOpts.matchLimit !== undefined ||
       runOpts.matchLimitRecursion !== undefined ||
       runOpts.notbol === true ||
@@ -387,11 +414,24 @@ export default class RegexEngine {
       const settings = compiled.startOptionSettings;
 
       if (
-        neededCharacterPosition(settings, subject, startPosition, anchored) ===
-        null
+        neededCharacterPosition(settings, subject, startPosition, {
+          hasLimit: false,
+          isAnchored: anchored,
+          isUnicode: compiled.opts.unicode === true,
+        }) === null
       ) {
         return null;
       }
+
+      const maxStartPosition =
+        runOpts.firstline === true
+          ? (runOpts.firstNewlinePosition ??
+            $.#firstNewlinePosition(
+              compiled.newlineType,
+              subject,
+              startPosition,
+            ))
+          : Infinity;
 
       const regexp = anchored ? $.#stickyRegexp(compiled) : compiled.regexp;
 
@@ -433,13 +473,7 @@ export default class RegexEngine {
       }
     }
 
-    return $.#interpret(
-      compiled,
-      subject,
-      maxStartPosition,
-      runOpts,
-      checkStart,
-    );
+    return $.#interpret(compiled, subject, runOpts, checkStart);
   }
 
   // Matches a compiled entry repeatedly with PCRE global scan semantics:
@@ -458,7 +492,8 @@ export default class RegexEngine {
   // returns for a match result. Without it all of them are compared.
   // Only the first attempt can't look back past the check start, see checkStart().
   // Returns an array of match results, empty when there is no match, or
-  // {limitError} or {internalError} when an attempt returns one.
+  // {limitError} or {internalError} when an attempt returns one. An attempt can
+  // exceed the default match limit too, see match().
   // Scan flags in runOpts apply to every attempt.
   static matchGlobal(compiled, subject, runOpts = {}) {
     const results = [];
@@ -507,7 +542,8 @@ export default class RegexEngine {
     };
 
     // Without \K, \G and notemptyAtStart a search from the start of an empty
-    // match finds the same match again. A native pattern has no \K or \G.
+    // match finds the same match again. A native pattern has no \K, \G or
+    // (*NOTEMPTY_ATSTART).
     const findsSameMatchAgain =
       compiled.strategy === "native" && runOpts.notemptyAtStart !== true;
 
@@ -892,21 +928,15 @@ export default class RegexEngine {
     return Infinity;
   }
 
-  static #interpret(
-    compiled,
-    subject,
-    maxStartPosition,
-    runOpts,
-    checkStart = 0,
-  ) {
+  static #interpret(compiled, subject, runOpts, checkStart = 0) {
     return RegexInterpreter.match(compiled.ast, subject, {
       ...compiled.opts,
       anchored: runOpts.anchored === true,
       checkStart: checkStart,
+      firstline: runOpts.firstline === true,
       groupMap: compiled.groupMap,
       matchLimit: runOpts.matchLimit,
       matchLimitRecursion: runOpts.matchLimitRecursion,
-      maxStartPosition: maxStartPosition,
       notbol: runOpts.notbol === true,
       notempty: runOpts.notempty === true,
       notemptyAtStart: runOpts.notemptyAtStart === true,
@@ -917,6 +947,17 @@ export default class RegexEngine {
       startPosition: runOpts.startPosition ?? 0,
       subjectCache: runOpts.subjectCache,
     });
+  }
+
+  // A pattern that is anchored by itself can match only at the first start too, but the
+  // native engine doesn't know it for one like (?:x|^){0}a(?:a|a)*b. Only a risky
+  // pattern with a needed character and one with a verb have the mark, see
+  // putNeededCharacter().
+  static #isAnchored(compiled, runOpts) {
+    return (
+      runOpts.anchored === true ||
+      compiled.startOptionSettings.anchored === true
+    );
   }
 
   static #isError(result) {
@@ -1005,7 +1046,7 @@ export default class RegexEngine {
     maxStartPosition,
     runOpts,
   ) {
-    const anchored = runOpts.anchored === true;
+    const anchored = $.#isAnchored(compiled, runOpts);
     const regexp = $.#startRegexp(compiled);
     const startPosition = runOpts.startPosition ?? 0;
 
@@ -1031,7 +1072,7 @@ export default class RegexEngine {
           : null;
       }
 
-      const result = $.#interpret(compiled, subject, maxStartPosition, {
+      const result = $.#interpret(compiled, subject, {
         ...runOpts,
         anchored: true,
         reportErrors: true,

@@ -11,8 +11,8 @@ defmodule Hologram.Regex.CrlfStarts do
 
   Another one makes an exception. PCRE2 jumps to the first character that a match can start with, so
   when that can be LF but not CR, it jumps over the CR and does start at the LF: `[\\t-\\f]b` matches
-  in `"a\\r\\nb"`. Copied on purpose too. One case isn't: after a `(*SKIP)` to the LF, PCRE2 moves the
-  start past it anyway.
+  in `"a\\r\\nb"`. Copied on purpose too. But after a `(*SKIP)` to the LF, or when it tries the LF again
+  after a named one without its mark, PCRE2 moves the start past it anyway.
 
   WARNING: must give the same tree as the client's `putCrlfStarts()` in `regex_crlf_starts.mjs`.
   """
@@ -63,6 +63,15 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   @doc """
+  Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an opcode
+  of its own for `++`.
+  """
+  @spec atomic_repeat?(tuple) :: boolean
+  def atomic_repeat?({:quantifier, 1, nil, "possessive", _item}), do: false
+
+  def atomic_repeat?({:quantifier, _min, _max, mode, _item}), do: mode == "possessive"
+
+  @doc """
   Returns the item that PCRE2 compiles the given one to, where it matters for what a match can start
   with, or `nil` for a character repeated zero times, which it leaves out.
 
@@ -90,6 +99,18 @@ defmodule Hologram.Regex.CrlfStarts do
 
   def compiled_item(node, options) do
     if empty_negative_lookahead?(node, options), do: {:verb, "fail", nil}, else: node
+  end
+
+  @doc """
+  Returns whether PCRE2 looks at a `.*` that a branch of the pattern starts with to tell where a match
+  can start, and the bits of the groups that a backreference points to, in which it doesn't. See
+  `referenced?/2`.
+  """
+  @spec dot_star_rules(tuple) :: {boolean, MapSet.t(integer)}
+  def dot_star_rules(ast) do
+    ast
+    |> scan_pattern()
+    |> list_dot_star_rules()
   end
 
   @doc """
@@ -208,6 +229,34 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   @doc """
+  Returns the branches of a group, or an empty list for any other item. An atomic script run has one
+  branch, since PCRE2 puts its branches in an atomic group inside it.
+  """
+  @spec list_branches(tuple) :: list(tuple)
+  def list_branches({:conditional, _condition, yes, no}), do: [yes | List.wrap(no)]
+
+  def list_branches({:group, _number, _name, content}), do: list_content_branches(content)
+
+  def list_branches({:lookaround, _direction, _negated?, _atomic?, content, _lengths}) do
+    list_content_branches(content)
+  end
+
+  def list_branches({:option_group, _reset?, _set, _unset, content}) do
+    list_content_branches(content)
+  end
+
+  def list_branches({:script_run, true, content}), do: [content]
+
+  def list_branches({:script_run, false, content}), do: list_content_branches(content)
+
+  def list_branches({type, content})
+      when type in [:atomic_group, :branch_reset_group, :non_capturing_group] do
+    list_content_branches(content)
+  end
+
+  def list_branches(_item), do: []
+
+  @doc """
   Returns the items of a concatenation, or the node itself in a list.
   """
   @spec list_items(tuple) :: list(tuple)
@@ -223,6 +272,19 @@ defmodule Hologram.Regex.CrlfStarts do
   def lookaround?({:quantifier, count, count, _mode, item}) when count > 0, do: lookaround?(item)
 
   def lookaround?(node), do: elem(node, 0) == :lookaround
+
+  @doc """
+  Returns the options in effect after the given branch or item. An option setting in a branch also
+  applies to the branches after it.
+  """
+  @spec next_branch_options(tuple, AutoPossessifier.item_options()) ::
+          AutoPossessifier.item_options()
+  def next_branch_options(branch, options) do
+    branch
+    |> list_items()
+    |> Enum.filter(&(elem(&1, 0) == :option_setting))
+    |> Enum.reduce(options, &AutoPossessifier.apply_option_setting(&2, &1))
+  end
 
   @doc """
   Returns true for an item that PCRE2 compiles to nothing, or passes over when it looks for the first
@@ -248,22 +310,31 @@ defmodule Hologram.Regex.CrlfStarts do
   def passed_over?(_node), do: false
 
   @doc """
-  Returns the given tree, with a start option in front when a match can't start inside a CRLF pair.
+  Returns the given tree, with a start option in front when a match can't start inside a CRLF pair, or
+  another one when it can't only after a `(*SKIP)`.
 
-  No verb has the option's name, which is the setting that the client's engine reads it into. Reads
-  the `:no_start_optimize` option and the ones that an option setting can change, like `:caseless`,
-  and ignores the others. The newline, ucp and unicode settings are the ones in effect, after the
-  pattern's start options.
+  No verb has the options' names, which are the settings that the client's engine reads them into.
+  Reads the `:no_start_optimize` option and the ones that an option setting can change, like
+  `:caseless`, and ignores the others. The newline, ucp and unicode settings are the ones in effect,
+  after the pattern's start options.
   """
   @spec put(tuple, list, %{newline: atom, ucp: boolean, unicode: boolean}) :: tuple
   def put(ast, opts, settings) do
-    if settings.newline in @newline_pair_conventions and
-         skips_start_inside_crlf?(ast, opts, settings) do
-      {:concatenation, [{:start_option, "skipsStartInsideCrlf", nil} | list_items(ast)]}
-    else
-      ast
-    end
+    name =
+      if settings.newline in @newline_pair_conventions,
+        do: crlf_start_option(ast, opts, settings)
+
+    if name,
+      do: {:concatenation, [{:start_option, name, nil} | list_items(ast)]},
+      else: ast
   end
+
+  @doc """
+  Returns whether PCRE2 takes the group for one that a backreference points to. The bits come from
+  `dot_star_rules/1`.
+  """
+  @spec referenced?(integer, MapSet.t(integer)) :: boolean
+  def referenced?(number, bits), do: group_bit(number) in bits
 
   @doc """
   Returns whether PCRE2 skips starts that can't match. The items are the pattern's.
@@ -302,6 +373,24 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   @doc """
+  Returns true when every branch of the pattern starts with `^` or `.*` the way PCRE2 sees it, so that a
+  match can start only at the start of the run or of a line.
+  """
+  @spec starts_lines?(tuple, list) :: boolean
+  def starts_lines?(ast, opts) do
+    {dot_star_counts?, bits} = dot_star_rules(ast)
+    flags = %{dot_star_counts?: dot_star_counts?, dotall?: :dotall in opts}
+
+    starts_at_line_start?(ast, flags, bits)
+  end
+
+  @doc """
+  Returns whether the pattern has a verb like `(*COMMIT)` anywhere, start options not included.
+  """
+  @spec verb?(tuple) :: boolean
+  def verb?(ast), do: scan_pattern(ast).verb?
+
+  @doc """
   Returns true for `\\b` and `\\B`.
   """
   @spec word_boundary?(tuple) :: boolean
@@ -332,12 +421,6 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   defp atomic_character_repeat?(_node, _options), do: false
-
-  # Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
-  # opcode of its own for ++.
-  defp atomic_repeat?({:quantifier, 1, nil, "possessive", _item}), do: false
-
-  defp atomic_repeat?({:quantifier, _min, _max, mode, _item}), do: mode == "possessive"
 
   # Only the dotall flag matters here.
   defp apply_option_setting(flags, reset?, set, unset) do
@@ -372,6 +455,10 @@ defmodule Hologram.Regex.CrlfStarts do
     %{state | newline?: state.newline? or explicit_newline?(class)}
   end
 
+  defp collect({:class_operation, _operator, operands}, state) do
+    %{state | newline?: state.newline? or Enum.any?(operands, &explicit_newline_operand?/1)}
+  end
+
   defp collect({:group, number, name, content}, state) when name != nil do
     group_numbers = Map.update(state.group_numbers, name, [number], &[number | &1])
 
@@ -382,8 +469,12 @@ defmodule Hologram.Regex.CrlfStarts do
     %{state | newline?: true}
   end
 
-  defp collect({type, name, _value}, state) when type in [:start_option, :verb] do
+  defp collect({:start_option, name, _value}, state) do
     %{state | names: MapSet.put(state.names, name)}
+  end
+
+  defp collect({:verb, verb, _name}, state) do
+    %{state | names: MapSet.put(state.names, verb), verb?: true}
   end
 
   defp collect(node, state) when is_tuple(node) do
@@ -427,6 +518,17 @@ defmodule Hologram.Regex.CrlfStarts do
   defp count_group(%{visited_groups: @max_visited_groups} = state), do: {nil, state}
 
   defp count_group(state), do: {false, %{state | visited_groups: state.visited_groups + 1}}
+
+  # Returns the name of the start option for the pattern, or nil for none.
+  defp crlf_start_option(ast, opts, settings) do
+    state = scan_pattern(ast)
+
+    cond do
+      skips_start_inside_crlf?(ast, opts, settings, state) -> "skipsStartInsideCrlf"
+      not state.newline? and "skip" in state.names -> "skipsLfAfterSkip"
+      true -> nil
+    end
+  end
 
   # A step of drop_lookaheads_before_character/1. The accumulator is the kept steps, the next item that
   # counts and whether it takes a character, which is worked out only when there's a lookaround before
@@ -485,12 +587,14 @@ defmodule Hologram.Regex.CrlfStarts do
 
   defp explicit_newline?({:class, true, [{:range, code_point, code_point}]}), do: false
 
-  defp explicit_newline?({:class, _negated?, items}) do
-    Enum.any?(items, fn
-      {:literal, code_point} -> is_newline_code_point(code_point)
-      {:range, from, to} -> is_newline_code_point(from) or is_newline_code_point(to)
-      _item -> false
-    end)
+  defp explicit_newline?({:class, _negated?, items}), do: lists_newline?(items)
+
+  # Returns true for an operand of an extended class with a CR or LF that PCRE2 takes for an explicit
+  # one. A negated class of one character counts here.
+  defp explicit_newline_operand?({:class, _negated?, items}), do: lists_newline?(items)
+
+  defp explicit_newline_operand?({:class_operation, _operator, operands}) do
+    Enum.any?(operands, &explicit_newline_operand?/1)
   end
 
   # Past ASCII, characters in Unicode mode have case forms with other first bytes
@@ -530,34 +634,15 @@ defmodule Hologram.Regex.CrlfStarts do
 
   defp group_bit(number), do: number
 
-  # Returns the branches of a group, or an empty list for any other item. An atomic script run has one
-  # branch, since PCRE2 puts its branches in an atomic group inside it.
-  defp list_branches({:conditional, _condition, yes, no}), do: [yes | List.wrap(no)]
-
-  defp list_branches({:group, _number, _name, content}), do: list_content_branches(content)
-
-  defp list_branches({:lookaround, _direction, _negated?, _atomic?, content, _lengths}) do
-    list_content_branches(content)
-  end
-
-  defp list_branches({:option_group, _reset?, _set, _unset, content}) do
-    list_content_branches(content)
-  end
-
-  defp list_branches({:script_run, true, content}), do: [content]
-
-  defp list_branches({:script_run, false, content}), do: list_content_branches(content)
-
-  defp list_branches({type, content})
-       when type in [:atomic_group, :branch_reset_group, :non_capturing_group] do
-    list_content_branches(content)
-  end
-
-  defp list_branches(_item), do: []
-
   defp list_content_branches({:alternation, branches}), do: branches
 
   defp list_content_branches(content), do: [content]
+
+  defp list_dot_star_rules(state) do
+    counts? = not Enum.any?(["NO_DOTSTAR_ANCHOR", "prune", "skip"], &(&1 in state.names))
+
+    {counts?, referenced_bits(state)}
+  end
 
   defp list_option_letters(part) do
     ~r/a[DPSTW]?|xx|./
@@ -567,6 +652,14 @@ defmodule Hologram.Regex.CrlfStarts do
       ["aP"] -> ~w(aP aT)
       ["xx"] -> ~w(x xx)
       [letter] -> [letter]
+    end)
+  end
+
+  defp lists_newline?(items) do
+    Enum.any?(items, fn
+      {:literal, code_point} -> is_newline_code_point(code_point)
+      {:range, from, to} -> is_newline_code_point(from) or is_newline_code_point(to)
+      _item -> false
     end)
   end
 
@@ -589,14 +682,6 @@ defmodule Hologram.Regex.CrlfStarts do
     end)
   end
 
-  # The same for the options that a character is read with.
-  defp next_branch_options(branch, options) do
-    branch
-    |> list_items()
-    |> Enum.filter(&(elem(&1, 0) == :option_setting))
-    |> Enum.reduce(options, &AutoPossessifier.apply_option_setting(&2, &1))
-  end
-
   defp referenced_bits(state) do
     state.references
     |> Enum.flat_map(fn
@@ -606,10 +691,17 @@ defmodule Hologram.Regex.CrlfStarts do
     |> MapSet.new(&group_bit/1)
   end
 
-  defp skips_start_inside_crlf?(ast, opts, settings) do
-    state =
-      collect(ast, %{group_numbers: %{}, names: MapSet.new(), newline?: false, references: []})
+  defp scan_pattern(ast) do
+    collect(ast, %{
+      group_numbers: %{},
+      names: MapSet.new(),
+      newline?: false,
+      references: [],
+      verb?: false
+    })
+  end
 
+  defp skips_start_inside_crlf?(ast, opts, settings, state) do
     cond do
       :no_start_optimize in opts or "NO_START_OPT" in state.names ->
         not state.newline?
@@ -625,13 +717,7 @@ defmodule Hologram.Regex.CrlfStarts do
         true
 
       true ->
-        flags = %{
-          dot_star_counts?:
-            not Enum.any?(["NO_DOTSTAR_ANCHOR", "prune", "skip"], &(&1 in state.names)),
-          dotall?: :dotall in opts
-        }
-
-        starts_at_line_start?(ast, flags, referenced_bits(state))
+        starts_lines?(ast, opts)
     end
   end
 
@@ -685,7 +771,7 @@ defmodule Hologram.Regex.CrlfStarts do
   end
 
   defp starts_at_line_start?({:group, number, _name, content}, flags, bits) do
-    flags = if group_bit(number) in bits, do: without_dot_star(flags), else: flags
+    flags = if referenced?(number, bits), do: without_dot_star(flags), else: flags
 
     starts_at_line_start?(content, flags, bits)
   end

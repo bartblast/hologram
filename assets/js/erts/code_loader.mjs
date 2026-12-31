@@ -288,7 +288,7 @@ function preparedCodesOf(references) {
 //
 // As in OTP's server, the function runs in a process of its own, which ends with the function's result.
 // The scheduler doesn't run that process: it stands in for the caller during the function.
-// TODO: in #2995, let the scheduler run it, so that the function can wait. Until then what the function
+// TODO: in #2330, let the scheduler run it, so that the function can wait. Until then what the function
 // puts in the process dictionary stays with the caller, and process_info/2 gives the caller's dictionary
 // and stacktrace for the function's process. A function called from the root process also stops when it
 // ends the root process, and its module isn't loaded, where on the BEAM it goes on and can still load it.
@@ -296,7 +296,7 @@ function runOnLoad(name, file) {
   const {scheduler} = ERTS;
   const {state} = scheduler;
   const loader = scheduler.current();
-  const loaderStack = loader.stack;
+  const {stack: loaderStack, switchIn, switchOut} = loader;
   const formerProcess = state.process;
 
   // The scheduler's loop skips a process that isn't runnable.
@@ -369,6 +369,8 @@ function runOnLoad(name, file) {
         exitReason: null,
         stack: loaderStack,
         status: "running",
+        switchIn,
+        switchOut,
         trapExit: false,
       });
     }

@@ -25,6 +25,7 @@ defmodule HologramFeatureTests.Helpers do
   alias HologramFeatureTests.Entities.Trip
   alias HologramFeatureTests.Entities.User
   alias HologramFeatureTestsWeb.Endpoint
+  alias HologramFeatureTestsWeb.Plugs.MissingErrorBundle
   alias HologramFeatureTestsWeb.Plugs.SlowPageBundle
   alias HologramFeatureTestsWeb.Plugs.SlowRuntime
   alias Wallaby.Browser
@@ -335,6 +336,27 @@ defmodule HologramFeatureTests.Helpers do
   @spec await_held_all_marker(Wallaby.Session.t()) :: Wallaby.Session.t()
   def await_held_all_marker(session) do
     await_held(session, ~s|event.type === "synced" && JSON.parse(event.data).scope === "all"|)
+  end
+
+  @doc """
+  Blocks until the gate `hold_receipt_events_on_load/1` armed holds an event that drops receipts, then
+  returns the `session`.
+  """
+  @spec await_held_receipt_drop(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_receipt_drop(session) do
+    await_script(session, """
+    return globalThis.__hologramReceiptGate.held.some(
+      ([_listener, event]) => event.type === "drop_sub_receipts"
+    );
+    """)
+  end
+
+  @doc """
+  Blocks until the write held by `hold_next_store_write/1` is under way, then returns the `session`.
+  """
+  @spec await_held_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def await_held_store_write(session) do
+    await_script(session, "return globalThis.__hologramStoreWriteHold.active;")
   end
 
   @doc """
@@ -1072,6 +1094,43 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Has the document on screen count the pages it fetches from here on, in
+  `globalThis.__pageFetches`: a fetch goes into `sent` when it is sent, and into `answered` once the
+  whole response is in.
+
+  A page fetch is a request to the page's own address, so it is told from the others by its header.
+  A new document starts with no counts.
+  """
+  @spec count_page_fetches(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def count_page_fetches(session) do
+    Browser.execute_script(session, """
+    const send = window.fetch;
+    const counts = {answered: 0, sent: 0};
+
+    globalThis.__pageFetches = counts;
+
+    window.fetch = async (resource, options) => {
+      if (!new Headers(options?.headers).has("hologram-page-request")) {
+        return send(resource, options);
+      }
+
+      counts.sent += 1;
+
+      const response = await send(resource, options);
+
+      response
+        .clone()
+        .text()
+        .then(() => {
+          counts.answered += 1;
+        });
+
+      return response;
+    };
+    """)
+  end
+
+  @doc """
   Spoils the token of the replica identity this page presents, where the local store keeps it, and
   returns the `session`.
 
@@ -1260,6 +1319,17 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Fails the write held by `hold_next_store_write/1`, blocks until its transaction has aborted, then
+  returns the `session`.
+  """
+  @spec fail_held_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def fail_held_store_write(session) do
+    session
+    |> Browser.execute_script("globalThis.__hologramStoreWriteHold.released = true;")
+    |> await_script("return globalThis.__hologramStoreWriteHold.aborted;")
+  end
+
+  @doc """
   Makes every later read of the whole `queue` object store of this tab's local store fail, until
   the page goes away, then returns the `session`.
 
@@ -1392,6 +1462,153 @@ defmodule HologramFeatureTests.Helpers do
       {:error, false} ->
         false
     end
+  end
+
+  @doc """
+  Makes the server answer this browser's requests for the error bundle as if its file was gone, then
+  returns the `session`.
+
+  Scoped by cookie, so concurrently running test files are unaffected. Navigates to a blank page
+  first, since a cookie cannot be set before the browser holds a document.
+  """
+  @spec hide_error_bundle(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hide_error_bundle(session) do
+    session
+    |> visit("/external")
+    |> Browser.set_cookie(MissingErrorBundle.cookie(), "true")
+  end
+
+  @doc """
+  Keeps the script of the error bundle out of every document this tab loads from now on, as if it
+  was still on its way, then returns the `session`. A blocking request for the bundle goes through.
+
+  `globalThis.__heldErrorScript` holds the script's `async` and `fetchPriority`, and the
+  `mountedPage` at the time the runtime added it, which is set right after the first render.
+
+  Held in the page and not on the server, because a script added before the document's load event
+  delays that event, which the driver waits for, and because the browser makes a second request for
+  the same URL wait for the first.
+  """
+  @spec hold_error_script_on_load(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_error_script_on_load(session) do
+    script = """
+    (() => {
+      const original = Node.prototype.appendChild;
+
+      Node.prototype.appendChild = function (node) {
+        if (
+          node instanceof HTMLScriptElement &&
+          node.src.includes("/hologram/runtime-errors-")
+        ) {
+          globalThis.__heldErrorScript = {
+            async: node.async,
+            fetchPriority: node.fetchPriority,
+            mountedPage: globalThis.Hologram.mountedPage ?? null,
+          };
+
+          return node;
+        }
+
+        return original.call(this, node);
+      };
+    })();
+    """
+
+    run_on_load(session, script)
+  end
+
+  @doc """
+  Holds this tab's next `put` to the `queue` object store of its local store open, until
+  `fail_held_store_write/1` fails it, then returns the `session`. Only that one write is held and
+  fails, the later ones work.
+
+  The store's connection is private to the page, so this wraps the browser's own `put`. The write's
+  transaction is kept open with a chain of reads, so every transaction over the same object stores
+  created after it waits, across tabs.
+
+  What it buys a test: a write that fails after something else has happened, like a change of user.
+  """
+  @spec hold_next_store_write(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_next_store_write(session) do
+    script = """
+    const hold = {aborted: false, active: false, released: false};
+    const put = IDBObjectStore.prototype.put;
+
+    globalThis.__hologramStoreWriteHold = hold;
+
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+
+      if (this.name !== "queue") {
+        return request;
+      }
+
+      IDBObjectStore.prototype.put = put;
+
+      this.transaction.addEventListener("abort", () => {
+        hold.aborted = true;
+      });
+
+      // A transaction commits once it has no request left, so the next read is asked for in the
+      // callback of the last one, until the test lets the write fail.
+      const keepOpen = () => {
+        hold.active = true;
+
+        if (hold.released) {
+          this.transaction.abort();
+          return;
+        }
+
+        this.get(0).addEventListener("success", keepOpen);
+      };
+
+      request.addEventListener("success", keepOpen);
+
+      return request;
+    };
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Arms, for every document this tab loads from now on, a gate on the stream's events that drop or
+  refresh subscription receipts, then returns the `session`. `release_receipt_events/1` opens the gate
+  of the document shown. Every other event goes through.
+
+  What it buys a test: a tab that hears late that a subscription was removed, after it has subscribed
+  again.
+  """
+  @spec hold_receipt_events_on_load(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def hold_receipt_events_on_load(session) do
+    script = """
+    (() => {
+      const gate = {held: [], open: false};
+
+      globalThis.__hologramReceiptGate = gate;
+
+      globalThis.EventSource = class extends globalThis.EventSource {
+        addEventListener(type, listener, ...rest) {
+          const isReceiptEvent =
+            type === "drop_sub_receipts" || type === "refresh_sub_receipts";
+
+          const wrapped = isReceiptEvent
+            ? (event) => {
+                if (gate.open) {
+                  listener(event);
+                } else {
+                  gate.held.push([listener, event]);
+                }
+              }
+            : listener;
+
+          return super.addEventListener(type, wrapped, ...rest);
+        }
+      };
+    })();
+    """
+
+    run_on_load(session, script)
   end
 
   @doc """
@@ -1849,6 +2066,25 @@ defmodule HologramFeatureTests.Helpers do
         return value;
       },
     });
+    """
+
+    Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Hands the page the events `hold_receipt_events_on_load/1` holds, in the order they came, and holds
+  none from here on, then returns the `session`.
+  """
+  @spec release_receipt_events(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def release_receipt_events(session) do
+    script = """
+    const gate = globalThis.__hologramReceiptGate;
+
+    gate.open = true;
+
+    for (const [listener, event] of gate.held.splice(0)) {
+      listener(event);
+    }
     """
 
     Browser.execute_script(session, script)

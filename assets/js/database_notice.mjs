@@ -257,14 +257,24 @@ export default class DatabaseNotice {
     // pressed while typing in the page doesn't start a run. Elements the page adds to the body
     // while the notice shows, like ones a delayed action renders, are made inert too. The live
     // reload compilation error overlay isn't: the dev reads the error in it to fix the code.
-    const makeInert = (elements) => {
-      for (const element of elements) {
+    //
+    // A form's fields can hide its nodeType and setAttribute, so both are taken from the prototypes.
+    // Dom.wrap() would need an import.
+    const {Element, Node} = doc.defaultView;
+
+    const {get: getNodeType} = Object.getOwnPropertyDescriptor(
+      Node.prototype,
+      "nodeType",
+    );
+
+    const makeInert = (nodes) => {
+      for (const node of nodes) {
         if (
-          element !== notice &&
-          element.nodeType === 1 &&
-          element.id !== COMPILATION_ERROR_OVERLAY_ID
+          node !== notice &&
+          getNodeType.call(node) === 1 &&
+          node.id !== COMPILATION_ERROR_OVERLAY_ID
         ) {
-          element.setAttribute("inert", "");
+          Element.prototype.setAttribute.call(node, "inert", "");
         }
       }
     };

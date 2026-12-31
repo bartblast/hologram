@@ -1092,6 +1092,14 @@ defmodule Hologram.Test.DifferentialTest do
     refute js =~ "stub"
     assert {:differential_test_prepared, :stub, 0} in prepared.removed_exports
     refute {:differential_test_prepared, :answer, 0} in prepared.removed_exports
+
+    ported = [{:differential_test_prepared, :answer, 0}]
+    with_ported = prepare_other_modules([binary], ported: ported)
+
+    assert [ported_js] = with_ported.js
+    refute ported_js =~ ~s'(m, "answer", 0,'
+    assert js =~ ~s'(m, "answer", 0,'
+    assert with_ported.removed_exports == prepared.removed_exports
   end
 
   # grow/1 builds a list of 2 M words in under 100 ms, so it's dropped by the heap limit, not the time

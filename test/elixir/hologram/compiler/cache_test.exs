@@ -88,6 +88,10 @@ defmodule Hologram.Compiler.CacheTest do
     put_runtime(%{
       app_versions: [hologram: "1.0.0"],
       bundle_info: %{digest: "b", js_inputs: %{"/app/assets/js/runtime.mjs" => {:digest, 2}}},
+      error_bundle_info: %{
+        digest: "d",
+        js_inputs: %{"/app/assets/js/runtime_errors.mjs" => {:digest, 4}}
+      },
       js_binding_modules: MapSet.new(),
       mfas: [{Module1, :fun_1, 0}],
       dynamic_calls: %{open: MapSet.new([{:__struct__, 0}])}
@@ -111,6 +115,7 @@ defmodule Hologram.Compiler.CacheTest do
         put_runtime(%{
           app_versions: [],
           bundle_info: %{js_inputs: %{}},
+          error_bundle_info: %{js_inputs: %{}},
           js_binding_modules: MapSet.new(),
           mfas: []
         })
@@ -126,10 +131,11 @@ defmodule Hologram.Compiler.CacheTest do
     |> SerializationUtils.deserialize(true)
   end
 
-  defp runtime_state_reading(js_inputs) do
+  defp runtime_state_reading(js_inputs, error_js_inputs \\ %{}) do
     %{
       app_versions: [],
       bundle_info: %{digest: "b", js_inputs: js_inputs},
+      error_bundle_info: %{digest: "d", js_inputs: error_js_inputs},
       js_binding_modules: MapSet.new(),
       mfas: []
     }
@@ -271,6 +277,18 @@ defmodule Hologram.Compiler.CacheTest do
       end)
     end
 
+    # 1 and 1.0 are different values in a derived field's definition.
+    test "is set by a put of a value that differs only in a number's type, which replaces the kept one",
+         %{path: path} do
+      put_data_layer(%{derived: %{definitions: %{{Module1, :a} => {:value, 1}}}})
+      dump_compile_state(path, false)
+
+      put_data_layer(%{derived: %{definitions: %{{Module1, :a} => {:value, 1.0}}}})
+
+      assert get().compile_state_changed?
+      assert get().data_layer.derived.definitions[{Module1, :a}] === {:value, 1.0}
+    end
+
     test "is left clear by a put of the value already kept", %{path: path} do
       Enum.each(put_new_values(), fn put -> put.() end)
       dump_compile_state(path, false)
@@ -395,7 +413,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert dump_compile_state(path, false) == :written
 
       assert read_compile_state_dump(path) ==
-               {8,
+               {10,
                 %{
                   app_versions: [hologram: "1.0.0"],
                   bundle_inputs: %{client_stacktraces?: true},
@@ -417,7 +435,8 @@ defmodule Hologram.Compiler.CacheTest do
                     MapSet.new([
                       "/app/assets/js/chunk.mjs",
                       "/app/assets/js/page.mjs",
-                      "/app/assets/js/runtime.mjs"
+                      "/app/assets/js/runtime.mjs",
+                      "/app/assets/js/runtime_errors.mjs"
                     ]),
                   module_metadata: %{Module1 => %{app: :hologram}},
                   pages: %{
@@ -436,6 +455,10 @@ defmodule Hologram.Compiler.CacheTest do
                       digest: "b",
                       js_inputs: %{"/app/assets/js/runtime.mjs" => {:digest, 2}}
                     },
+                    error_bundle_info: %{
+                      digest: "d",
+                      js_inputs: %{"/app/assets/js/runtime_errors.mjs" => {:digest, 4}}
+                    },
                     js_binding_modules: MapSet.new(),
                     mfas: [{Module1, :fun_1, 0}],
                     dynamic_calls: %{open: MapSet.new([{:__struct__, 0}])}
@@ -450,7 +473,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       dump_compile_state(path, false)
 
-      {8, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
       refute Map.has_key?(compile_state, :page_mfas)
     end
 
@@ -478,7 +501,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert dump_compile_state(path, false) == :written
 
-      {8, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
       assert compile_state.pending_pages == MapSet.new([Module3])
     end
 
@@ -488,7 +511,7 @@ defmodule Hologram.Compiler.CacheTest do
       File.write!(path, "stale")
 
       assert dump_compile_state(path, true) == :written
-      assert {8, _compile_state} = read_compile_state_dump(path)
+      assert {10, _compile_state} = read_compile_state_dump(path)
     end
 
     test "creates the path's directory", %{path: path} do
@@ -508,7 +531,7 @@ defmodule Hologram.Compiler.CacheTest do
              |> Path.dirname()
              |> File.ls!() == ["compile_state.bin"]
 
-      assert {8, _compile_state} = read_compile_state_dump(path)
+      assert {10, _compile_state} = read_compile_state_dump(path)
     end
   end
 
@@ -538,6 +561,7 @@ defmodule Hologram.Compiler.CacheTest do
       put_runtime(%{
         app_versions: [],
         bundle_info: %{js_inputs: %{}},
+        error_bundle_info: %{js_inputs: %{}},
         js_binding_modules: MapSet.new(),
         mfas: []
       })
@@ -714,6 +738,12 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().js_input_paths == MapSet.new(["/app/runtime.mjs"])
     end
 
+    test "gets the paths of the files the kept error bundle read" do
+      put_runtime(runtime_state_reading(%{}, %{"/app/errors.mjs" => {:digest, 3}}))
+
+      assert get().js_input_paths == MapSet.new(["/app/errors.mjs"])
+    end
+
     test "holds a path two bundles read once" do
       put_page(Module1, page_state_reading(%{"/app/a.mjs" => {:digest, 1}}), [])
       put_page(Module2, page_state_reading(%{"/app/a.mjs" => {:digest, 2}}), [])
@@ -824,7 +854,8 @@ defmodule Hologram.Compiler.CacheTest do
                MapSet.new([
                  "/app/assets/js/chunk.mjs",
                  "/app/assets/js/page.mjs",
-                 "/app/assets/js/runtime.mjs"
+                 "/app/assets/js/runtime.mjs",
+                 "/app/assets/js/runtime_errors.mjs"
                ])
 
       assert js_binding_modules == MapSet.new()
@@ -878,11 +909,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {8, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({8, Map.delete(compile_state, :chunks)})
+        SerializationUtils.serialize({10, Map.delete(compile_state, :chunks)})
       )
 
       stop_cache()
@@ -898,11 +929,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {8, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({8, Map.delete(compile_state, :data_layer)})
+        SerializationUtils.serialize({10, Map.delete(compile_state, :data_layer)})
       )
 
       stop_cache()
@@ -918,11 +949,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {8, compile_state} = read_compile_state_dump(path)
+      {10, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({8, Map.delete(compile_state, :template_refs)})
+        SerializationUtils.serialize({10, Map.delete(compile_state, :template_refs)})
       )
 
       stop_cache()
@@ -1080,6 +1111,7 @@ defmodule Hologram.Compiler.CacheTest do
     runtime_state = %{
       app_versions: [hologram: "1.0.0"],
       bundle_info: %{digest: "a", js_inputs: %{}},
+      error_bundle_info: %{digest: "b", js_inputs: %{}},
       js_binding_modules: MapSet.new([Module1]),
       mfas: [{Module1, :fun_1, 0}]
     }
@@ -1193,6 +1225,7 @@ defmodule Hologram.Compiler.CacheTest do
       put_runtime(%{
         app_versions: [],
         bundle_info: %{js_inputs: %{}},
+        error_bundle_info: %{js_inputs: %{}},
         js_binding_modules: MapSet.new(),
         mfas: []
       })

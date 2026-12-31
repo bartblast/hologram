@@ -2,8 +2,8 @@
 
 "use strict";
 
-import {mustConsume} from "./regex_auto_possessifier.mjs";
-import {isGroup, isStartOptimized, listItems} from "./regex_crlf_starts.mjs";
+import {isGroup, isStartOptimized} from "./regex_crlf_starts.mjs";
+import {ERTS} from "./regex_deps.mjs";
 
 // PCRE2 works out no minimum length with a backreference to a group above this number.
 const MAX_BACKREFERENCE = 128;
@@ -30,15 +30,22 @@ const MAX_VISITED_GROUPS = 1001;
 // group: (?2)(x|(bbbb|c(?1))) has 5 characters at least and doesn't match "cxx", since the first
 // call ignores the branch with the c. Copied on purpose to match the server.
 //
+// A risky pattern, see putRiskyLength(), gets the number in any case. On a text that is too short
+// PCRE2 gives no match at once, where the engine could reach the match limit first.
+//
 // WARNING: must give the same tree as Hologram.Regex.MinimumLength.put/3.
-export function putMinimumLength(ast, opts, {hasTornStarts, unicode}) {
-  const items = listItems(ast);
+export function putMinimumLength(ast, opts, {hasTornStarts, isRisky, unicode}) {
+  const items = ERTS.regex.listItems(ast);
   if (!isStartOptimized(items, opts)) return ast;
 
   const {canBeTooLong, length} = measureMinimumLength(ast, unicode);
 
   // Any start but the one at the end has a byte left
-  return length > 1 && (canBeTooLong || hasTornStarts)
+  const isNeeded = isRisky
+    ? length > 0
+    : length > 1 && (canBeTooLong || hasTornStarts);
+
+  return isNeeded
     ? {
         type: "concatenation",
         items: [
@@ -122,7 +129,9 @@ function collectGroups(ast) {
 }
 
 function listBranches(content) {
-  const items = listItems(content).filter(({type}) => type !== "startOption");
+  const items = ERTS.regex
+    .listItems(content)
+    .filter(({type}) => type !== "startOption");
 
   return items.length === 1 && items[0].type === "alternation"
     ? items[0].branches
@@ -136,7 +145,7 @@ function marksUnlimitedCopy({item, max, mode}) {
   return (
     max === null &&
     isGroup(item) &&
-    !mustConsume(item) &&
+    !ERTS.regex.mustConsume(item) &&
     item.type !== "scriptRun" &&
     (item.type !== "atomicGroup" || mode === "possessive")
   );
@@ -154,7 +163,7 @@ function measureMinimumLength(ast, isUnicode) {
 
   if (
     hasAccept ||
-    !mustConsume(ast) ||
+    !ERTS.regex.mustConsume(ast) ||
     references.flatMap(numbersOf).some((number) => number > MAX_BACKREFERENCE)
   ) {
     return {canBeTooLong: false, length: 0};
@@ -182,7 +191,7 @@ function measureMinimumLength(ast, isUnicode) {
       let branchLength = 0;
       let isRecursive = false;
 
-      for (const item of listItems(branch)) {
+      for (const item of ERTS.regex.listItems(branch)) {
         const result = itemLength(item, scope);
         if (result === null) return null;
 
@@ -250,7 +259,7 @@ function measureMinimumLength(ast, isUnicode) {
         return callLength(node, scope);
     }
 
-    if (node.content === undefined) return mustConsume(node) ? 1 : 0;
+    if (node.content === undefined) return ERTS.regex.mustConsume(node) ? 1 : 0;
 
     // PCRE2 looks at a call that is alone in a group as if there were no group
     const call = onlyCall(node);
@@ -276,7 +285,7 @@ function measureMinimumLength(ast, isUnicode) {
     if (item.type === "singleByte" && isUnicode)
       return min === 1 && max !== null ? null : min;
 
-    if (!isGroup(item)) return mustConsume(item) ? min : 0;
+    if (!isGroup(item)) return ERTS.regex.mustConsume(item) ? min : 0;
 
     // PCRE2 copies a repeated call without a group around the copies, except for the last one of
     // (?1)+ and for the atomic group of a possessive repeat with a limit
@@ -424,11 +433,13 @@ function measureMinimumLength(ast, isUnicode) {
 function onlyCall({content, type}) {
   if (["atomicGroup", "scriptRun"].includes(type)) return undefined;
 
-  const [first, ...rest] = listItems(content).filter(
-    ({item, max, type}) =>
-      type !== "optionSetting" &&
-      !(type === "quantifier" && max === 0 && !isGroup(item)),
-  );
+  const [first, ...rest] = ERTS.regex
+    .listItems(content)
+    .filter(
+      ({item, max, type}) =>
+        type !== "optionSetting" &&
+        !(type === "quantifier" && max === 0 && !isGroup(item)),
+    );
 
   if (rest.length > 0 || first === undefined) return undefined;
 

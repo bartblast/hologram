@@ -971,6 +971,76 @@ describe("Erlang_Erts_Internal", () => {
       });
     });
 
+    describe("request_system_task/3 with a check_process_code request", () => {
+      const inherit = Type.atom("inherit");
+      const request = Erlang_Erts_Internal["request_system_task/3"];
+
+      const codeCheck = (...rest) =>
+        Type.tuple([Type.atom("check_process_code"), myRef, ...rest]);
+
+      it("sends the caller whether the process runs old code of the module", () => {
+        const pid = spawnInOldCode();
+        const other = Type.atom("nosuch_hologram");
+
+        for (const [checked, checkedModule, result] of [
+          [pid, module, true],
+          [pid, other, false],
+          [self(), module, false],
+        ]) {
+          assert.deepStrictEqual(
+            request(checked, inherit, codeCheck(checkedModule)),
+            Type.atom("ok"),
+          );
+
+          assert.deepStrictEqual(takeMessages(), [answer(myRef, result)]);
+        }
+      });
+
+      it("sends the caller false for a process that has ended", () => {
+        const pid = spawnInOldCode();
+        Scheduler.resume(Scheduler.lookup(pid));
+        Scheduler.run();
+
+        request(pid, inherit, codeCheck(module));
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
+      });
+
+      it("takes a fourth element", () => {
+        request(spawnInOldCode(), inherit, codeCheck(module, Type.integer(1)));
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, true)]);
+      });
+
+      it("raises ArgumentError if the request is not valid", () => {
+        const one = Type.integer(1);
+
+        for (const rest of [[], [one], [module, one, one]]) {
+          assertBoxedError(
+            () => request(self(), inherit, codeCheck(...rest)),
+            "ArgumentError",
+            "argument error",
+          );
+        }
+
+        assert.deepStrictEqual(takeMessages(), []);
+      });
+
+      // Client-only, with no Elixir consistency twin: the BEAM always has a code table.
+      it("sends the caller false on a page without the code table", () => {
+        const codeTable = ERTS.codeTable;
+        ERTS.codeTable = null;
+
+        try {
+          request(self(), inherit, codeCheck(module));
+        } finally {
+          ERTS.codeTable = codeTable;
+        }
+
+        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
+      });
+    });
+
     describe("check_process_code/3", () => {
       it("process that waits in old code", () => {
         assertBoxedTrue(check(spawnInOldCode(), module, noOptions));
@@ -4375,6 +4445,203 @@ describe("Erlang_Erts_Internal", () => {
           ),
         "ErlangError",
         "Erlang error: :notsup",
+      );
+    });
+  });
+
+  describe("request_system_task/3", () => {
+    const requestSystemTask = Erlang_Erts_Internal["request_system_task/3"];
+    const garbageCollect = Type.atom("garbage_collect");
+    const id = Type.integer(1);
+    const inherit = Type.atom("inherit");
+    const major = Type.atom("major");
+    const minor = Type.atom("minor");
+    const ok = Type.atom("ok");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+    const request = Type.tuple([garbageCollect, id, major]);
+
+    const answer = (id, isCollected) =>
+      Type.tuple([garbageCollect, id, Type.boolean(isCollected)]);
+
+    const spawnIdle = () =>
+      Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
+
+    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    function assertBadarg(...args) {
+      assertBoxedError(
+        () => requestSystemTask(...args),
+        "ArgumentError",
+        "argument error",
+      );
+
+      assert.deepStrictEqual(takeMessages(), []);
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends the caller true for another process", () => {
+      const pid = spawnIdle();
+
+      assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
+      assert.deepStrictEqual(takeMessages(), [answer(id, true)]);
+      assert.deepStrictEqual(Scheduler.lookup(pid).mailbox, []);
+    });
+
+    it("sends the caller true for the caller itself", () => {
+      const pid = Scheduler.current().pid;
+
+      assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
+      assert.deepStrictEqual(takeMessages(), [answer(id, true)]);
+    });
+
+    it("sends the caller false for a process that has ended", () => {
+      const pid = deadPid();
+
+      assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
+      assert.deepStrictEqual(takeMessages(), [answer(id, false)]);
+    });
+
+    it("sends the caller false for a process of the client's node from another creation", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        0,
+        0,
+        ERTS.nodeTable.clientCreation + 1,
+      ]);
+
+      assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
+      assert.deepStrictEqual(takeMessages(), [answer(id, false)]);
+    });
+
+    it("takes every priority", () => {
+      const pid = spawnIdle();
+
+      for (const priority of ["inherit", "low", "normal", "high", "max"]) {
+        const result = requestSystemTask(pid, Type.atom(priority), request);
+
+        assert.deepStrictEqual(result, ok);
+        assert.deepStrictEqual(takeMessages(), [answer(id, true)]);
+      }
+    });
+
+    it("takes a minor collection, any term as the ID and a fourth element", () => {
+      const pid = spawnIdle();
+      const listId = Type.list([Type.atom("a"), Type.float(1.5)]);
+
+      for (const elements of [
+        [garbageCollect, listId, minor],
+        [garbageCollect, listId, major, Type.atom("x")],
+      ]) {
+        const result = requestSystemTask(pid, inherit, Type.tuple(elements));
+
+        assert.deepStrictEqual(result, ok);
+        assert.deepStrictEqual(takeMessages(), [answer(listId, true)]);
+      }
+    });
+
+    it("raises ArgumentError if the target is not a local PID", () => {
+      for (const target of [remotePid, Type.atom("a"), id]) {
+        assertBadarg(target, inherit, request);
+      }
+    });
+
+    it("raises ArgumentError if the priority is not valid", () => {
+      for (const priority of [Type.atom("abc"), id, Type.bitstring("low")]) {
+        assertBadarg(spawnIdle(), priority, request);
+        assertBadarg(deadPid(), priority, request);
+      }
+    });
+
+    it("raises ArgumentError if the request is not valid", () => {
+      for (const badRequest of [
+        garbageCollect,
+        Type.list([garbageCollect, id, major]),
+        Type.tuple([]),
+        Type.tuple([garbageCollect]),
+        Type.tuple([garbageCollect, id]),
+        Type.tuple([garbageCollect, id, major, id, id]),
+        Type.tuple([garbageCollect, id, major, id, id, id]),
+        Type.tuple([garbageCollect, id, Type.atom("abc")]),
+        Type.tuple([garbageCollect, id, id]),
+        Type.tuple([Type.atom("abc"), id, major]),
+        Type.tuple([id, id, major]),
+      ]) {
+        assertBadarg(spawnIdle(), inherit, badRequest);
+        assertBadarg(deadPid(), inherit, badRequest);
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [id, inherit, request];
+      let caught;
+
+      try {
+        requestSystemTask(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "request_system_task",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM has these requests.
+    it("throws for a request that is not ported", () => {
+      const pid = spawnIdle();
+
+      for (const name of ["copy_literals", "system_task_test"]) {
+        const unported = Type.tuple([Type.atom(name), id, Type.atom("a")]);
+
+        assert.throw(
+          () => requestSystemTask(pid, inherit, unported),
+          HologramInterpreterError,
+          `Function :erts_internal.request_system_task/3 is not yet ported for the ${name} request.`,
+        );
+
+        assertBadarg(remotePid, inherit, unported);
+        assertBadarg(pid, Type.atom("abc"), unported);
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => requestSystemTask(ERTS.INIT_PID, inherit, request),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+
+      assertBoxedError(
+        () => requestSystemTask(remotePid, inherit, request),
+        "ArgumentError",
+        "argument error",
       );
     });
   });

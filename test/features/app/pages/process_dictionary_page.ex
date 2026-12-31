@@ -31,6 +31,8 @@ defmodule HologramFeatureTests.ProcessDictionaryPage do
   end
 
   def action(:delete_value, _params, component) do
+    Process.put(:my_key, "my_value")
+
     put_state(component, :result, {:deleted, Process.delete(:my_key), Process.get(:my_key)})
   end
 

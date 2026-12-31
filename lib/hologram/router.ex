@@ -35,6 +35,12 @@ defmodule Hologram.Router do
     gzip: true,
     only_matching: ~w(chunk- data-model- page- runtime-)
 
+  # Answers a request for a bundle a live reload replaced. It reloads only while the document loads,
+  # since a script missing then can keep the page from mounting. Once it has loaded, only the runtime
+  # adds scripts, and it takes one that ran without announcing itself as failed (see
+  # ScriptRegistry.markFailedUnlessAnnounced in assets/js/script_registry.mjs), as it does a 404.
+  @reload_script ~s|if (document.readyState !== "complete") location.reload();|
+
   plug :match
   plug :dispatch
 
@@ -84,22 +90,11 @@ defmodule Hologram.Router do
     Controller.handle_identity_tag_request(conn)
   end
 
-  post "/hologram/page/:module_str" do
-    page_module = Module.safe_concat([module_str])
-
-    # An error page is rendered only in place of an error response, never requested on its own.
-    if error_page?(page_module) do
-      not_found(conn)
-    else
-      maybe_await_model()
-
-      # The notice document isn't a page, so the client loads it as a new document.
-      if DevNotice.paused?() do
-        DevNotice.send_document(conn)
-      else
-        Controller.handle_subsequent_page_request(conn, page_module)
-      end
-    end
+  # Where the client of an earlier release asks for a page, by its module. Refused, since the page run
+  # here might not be the one the router gives the visited address to. The client then loads that
+  # address as a new document.
+  post "/hologram/page/:_module_str" do
+    refuse_page_request(conn, 409)
   end
 
   get "/hologram/ping" do
@@ -145,27 +140,48 @@ defmodule Hologram.Router do
   end
 
   # A request for a path that is no page goes on to the app's own routes, which can read the data
-  # model too. A page waits behind the notice while the dev database isn't in step.
+  # model too. A page waits behind the notice while the dev database isn't in step, and the notice
+  # document isn't a page, so the client that asked for one loads it as a new document.
+  #
+  # The client's own request for a page is a POST to the page's address, told from others by a header,
+  # which another site's form can't send. For a path that is no page it stops here, since the app can
+  # have a POST route there, which following a link must not run.
   #
   # The digested copy of a file at the root of the app's static dir, such as favicon-<md5>.ico, is
   # served here: asset_path/1 links it, but the app's Plug.Static lists the root files by their plain
   # names and passes a request for the copy on. A copy gone from the disk is handled as any other path.
+  #
+  # In dev, a script of a page that asks for a bundle a live reload replaced is answered here too (see
+  # maybe_reload_replaced_bundle/1). It reads no data model, so it doesn't wait for one.
   match _ do
-    conn = maybe_serve_root_copy(conn)
+    conn =
+      conn
+      |> maybe_serve_root_copy()
+      |> maybe_reload_replaced_bundle()
 
     if conn.halted do
       conn
     else
       maybe_await_model()
 
-      if page_module = PageModuleResolver.resolve(conn.request_path) do
-        if DevNotice.paused?() do
+      page_module = PageModuleResolver.resolve(conn.request_path)
+      client_page_request? = client_page_request?(conn)
+
+      cond do
+        !page_module and client_page_request? ->
+          refuse_page_request(conn, 404)
+
+        !page_module ->
+          conn
+
+        DevNotice.paused?() ->
           DevNotice.send_document(conn)
-        else
+
+        client_page_request? ->
+          Controller.handle_subsequent_page_request(conn, page_module)
+
+        true ->
           Controller.handle_initial_page_request(conn, page_module)
-        end
-      else
-        conn
       end
     end
   end
@@ -174,9 +190,9 @@ defmodule Hologram.Router do
     if Store.running?(), do: Request.bind(conn), else: {:ok, conn}
   end
 
-  defp error_page?(page_module) do
-    Code.ensure_loaded?(page_module) and
-      function_exported?(page_module, :__error_statuses__, 0)
+  defp client_page_request?(conn) do
+    conn.method == "POST" and
+      Plug.Conn.get_req_header(conn, "hologram-page-request") == ["true"]
   end
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see
@@ -188,6 +204,21 @@ defmodule Hologram.Router do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 
     :ok
+  end
+
+  # In dev, a live reload deletes the bundles it replaced, and a document rendered before that can ask
+  # for one afterwards. A document missing one of its scripts never mounts, so it opens no stream to be
+  # told to reload through. The script it gets in place of the bundle reloads it instead.
+  defp maybe_reload_replaced_bundle(conn) do
+    if not conn.halted and Hologram.env() == :dev and replaced_bundle_request?(conn) do
+      conn
+      |> put_resp_content_type("text/javascript")
+      |> put_resp_header("cache-control", "no-store")
+      |> send_resp(200, @reload_script)
+      |> halt()
+    else
+      conn
+    end
   end
 
   defp maybe_serve_root_copy(conn) do
@@ -206,6 +237,23 @@ defmodule Hologram.Router do
     |> send_resp(503, "The test this request was made for has ended")
     |> halt()
   end
+
+  # Answers a client's page request with no page. Never cached, since the address can be a page's later.
+  defp refuse_page_request(conn, status) do
+    conn
+    |> put_resp_header("cache-control", "no-store")
+    |> send_resp(status, "")
+    |> halt()
+  end
+
+  # The file name is decoded, since a page module's name can hold non-ASCII letters.
+  defp replaced_bundle_request?(%{method: "GET", path_info: ["hologram", segment]}) do
+    segment
+    |> URI.decode()
+    |> LiveReload.replaced_bundle?()
+  end
+
+  defp replaced_bundle_request?(_conn), do: false
 
   # The path is decoded to match a file name. The router has decoded it once to match the route, so
   # a malformed percent-encoding was already refused.

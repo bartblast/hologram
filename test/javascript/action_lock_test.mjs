@@ -14,7 +14,6 @@ import ActionLock from "../../assets/js/action_lock.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import Erlang_Elixir_Erl_Pass from "../../assets/js/erlang/elixir_erl_pass.mjs";
-import Erlang_Lists from "../../assets/js/erlang/lists.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -51,6 +50,15 @@ const pendingPromise = () => {
 };
 
 describe("ActionLock", () => {
+  // Actions no longer take the lock, so nothing else gives it the slot of the batch.
+  before(() => {
+    ActionLock.configure({
+      putBatch: (batch) => Hologram.dataLayer?.resumeBatch(batch),
+      takeBatch: () => Hologram.dataLayer?.suspendBatch(),
+      wake: () => {},
+    });
+  });
+
   beforeEach(() => {
     ActionLock.reset();
     Batches.reset();
@@ -390,8 +398,6 @@ describe("ActionLock", () => {
   // port of any module added without an entry here fails the coverage tests.
   describe("the waiting code it is held across", () => {
     const one = Type.integer(1);
-    const two = Type.integer(2);
-    const list = Type.list([one, two]);
 
     // A callback whose body waits, as a closure in waiting code does, and answers at once.
     const callback = (paramNames, body) =>
@@ -410,8 +416,6 @@ describe("ActionLock", () => {
 
     const first = (names) =>
       callback(names, (context) => context.vars[names[0]]);
-    const last = (names) =>
-      callback(names, (context) => context.vars[names.at(-1)]);
 
     const ports = {
       Erlang: {
@@ -423,15 +427,11 @@ describe("ActionLock", () => {
           Type.atom("my_fun"),
         ],
       },
-      Erlang_Lists: {
-        "foldr@async/3": () => [last(["x", "acc"]), one, list],
-      },
     };
 
     const portModules = {
       Erlang,
       Erlang_Elixir_Erl_Pass,
-      Erlang_Lists,
     };
 
     const helpers = {

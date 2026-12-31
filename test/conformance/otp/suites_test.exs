@@ -10,22 +10,15 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
   # The suites that can't tell anything about the client, by the reason.
   @left_out [
     {"compiles an example parse transform and runs it on the BEAM files on the disk, and tests " <>
-       "no module of stdlib", ["id_transform_SUITE"]}
+       "no module of stdlib", ["id_transform_SUITE"]},
+    {"writes files in its only case, which the client can't do yet (#1532)", ["ets_tough_SUITE"]},
+    {"makes a directory in the setup of every case, which the client can't do yet (#1532). " <>
+       "fixbag and other_process_deletes use only ETS, but are lost to that setup too",
+     ["fixtable_SUITE"]}
   ]
 
   # The suites that later issues add or leave out, by the issue.
   @to_add [
-    {"#2807, ETS, digraph and QLC",
-     [
-       "digraph_SUITE",
-       "digraph_utils_SUITE",
-       "ets_SUITE",
-       "ets_tough_SUITE",
-       "fixtable_SUITE",
-       "ms_transform_SUITE",
-       "qlc_SUITE",
-       "select_SUITE"
-     ]},
     {"#2808, processes",
      [
        "dict_SUITE",

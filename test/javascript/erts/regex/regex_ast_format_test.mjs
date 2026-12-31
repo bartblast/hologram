@@ -285,6 +285,28 @@ describe("RegexAstFormat", () => {
         '[23,[32,1,10,4],"a"]',
       );
     });
+
+    it("classOperation", () => {
+      assertFormat(
+        {
+          type: "classOperation",
+          operator: "subtract",
+          operands: [
+            {
+              type: "class",
+              negated: false,
+              items: [{type: "range", from: 97, to: 122}],
+            },
+            {
+              type: "classOperation",
+              operator: "not",
+              operands: [{type: "class", negated: true, items: [lit("m")]}],
+            },
+          ],
+        },
+        '[33,2,[[3,0,[[4,97,122]]],[33,4,[[3,1,["m"]]]]]]',
+      );
+    });
   });
 
   describe("literals", () => {
@@ -463,6 +485,19 @@ describe("RegexAstFormat", () => {
         });
       },
     );
+
+    ["and", "or", "subtract", "xor", "not"].forEach((operator, index) => {
+      it(`class operator ${operator}`, () => {
+        assertFormat(
+          {
+            type: "classOperation",
+            operator: operator,
+            operands: [{type: "class", negated: false, items: [lit("a")]}],
+          },
+          `[33,${index},[[3,0,["a"]]]]`,
+        );
+      });
+    });
   });
 
   describe("string escaping", () => {

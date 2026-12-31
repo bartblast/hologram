@@ -35,7 +35,7 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
            "a module, which the client can't do yet (#2330)",
          [:"test warnings warns on bad record update input"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
-           "evaluates code that defines a module, which the client can't do yet (#2330)",
+           "evaluates code that defines a module (#2330), which the client can't do yet",
          [:"test warnings defrecord warns with duplicate keys"]}
       ]
     )

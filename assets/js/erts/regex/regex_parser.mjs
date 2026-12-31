@@ -3,6 +3,7 @@
 "use strict";
 
 import {autoPossessify} from "./regex_auto_possessifier.mjs";
+import {foldClassOperations} from "./regex_class_folding.mjs";
 import {putCrlfStarts} from "./regex_crlf_starts.mjs";
 import {ERTS} from "./regex_deps.mjs";
 import {putLaterCharacter} from "./regex_later_character.mjs";
@@ -11,6 +12,7 @@ import {putMinimumLength} from "./regex_minimum_length.mjs";
 import {putNeededCharacter} from "./regex_needed_character.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 import {canonicalPropertyName} from "./regex_property_names.mjs";
+import {putRiskyLength} from "./regex_risky_length.mjs";
 import {putTornStarts} from "./regex_torn_starts.mjs";
 
 // Alpha assertion names accepted in the (*name:...) form, each mapped to
@@ -108,6 +110,15 @@ const ESCAPE_ANCHOR_KINDS = {
   z: "subjectEnd",
 };
 
+// The binary operators of extended character classes, without & (intersection), which
+// binds tighter than these.
+const EXTENDED_CLASS_OPERATORS = {
+  "+": "or",
+  "-": "subtract",
+  "^": "xor",
+  "|": "or",
+};
+
 // Whitespace chars ignored in extended mode outside character classes, which
 // are the ones with the Unicode Pattern_White_Space property.
 const EXTENDED_WHITESPACE = new Set([
@@ -127,6 +138,10 @@ const EXTENDED_WHITESPACE = new Set([
 // Escape letters valid only outside character classes that PCRE2 rejects in
 // a class with a shared message. \N has its own one.
 const INVALID_CLASS_ESCAPES = new Set([..."ABCGKRXZz"]);
+
+// How deep an extended character class can nest, itself included, matching PCRE2
+// behavior.
+const MAX_EXTENDED_CLASS_DEPTH = 15;
 
 // Max number of a capture group, matching PCRE2 behavior.
 const MAX_GROUP_NUMBER = 65535;
@@ -220,6 +235,10 @@ export const START_OPTION_VERBS = new Set([
   "UTF8",
 ]);
 
+// PCRE2 reads the value of a LIMIT_ verb into 32 bits, and stops before a digit
+// when the number so far is greater than this.
+const MAX_LIMIT_PREFIX = 429_496_728;
+
 // Escape letters PCRE2 rejects with a dedicated message.
 const UNSUPPORTED_BY_PCRE2_ESCAPES = new Set(["F", "L", "U", "l", "u"]);
 
@@ -235,9 +254,14 @@ const VERB_KINDS = {
   THEN: "then",
 };
 
+// The most code units that PCRE2 takes for the name of a verb, which are bytes on the BEAM.
+const MAX_VERB_NAME_LENGTH = 255;
+
 // Scans the (*VERB) option settings at the start of a pattern without a
 // full parse, yielding {name, value, endPosition} for each valid one and
 // stopping at the first construct that isn't a valid start option.
+// A LIMIT_ verb with a wrong value is an error on its own in PCRE2, before it
+// looks at the rest of the pattern. It's yielded last, as {name, errorPosition}.
 export function* scanStartOptions(source) {
   const isWordChar = (char) =>
     (char >= "a" && char <= "z") ||
@@ -262,21 +286,30 @@ export function* scanStartOptions(source) {
     if (source[scanPosition] === "=") {
       scanPosition++;
 
-      const digitsStart = scanPosition;
+      // The other verbs don't take a value
+      if (!word.startsWith("LIMIT_")) return;
 
-      while (source[scanPosition] >= "0" && source[scanPosition] <= "9") {
+      const digitsStart = scanPosition;
+      value = 0;
+
+      while (
+        source[scanPosition] >= "0" &&
+        source[scanPosition] <= "9" &&
+        value <= MAX_LIMIT_PREFIX
+      ) {
+        value = value * 10 + Number(source[scanPosition]);
         scanPosition++;
       }
 
-      if (scanPosition === digitsStart) return;
-
-      value = Number(source.slice(digitsStart, scanPosition));
+      if (scanPosition === digitsStart || source[scanPosition] !== ")") {
+        yield {name: word, errorPosition: scanPosition};
+        return;
+      }
+    } else if (word.startsWith("LIMIT_")) {
+      return;
     }
 
     if (source[scanPosition] !== ")") return;
-
-    // The LIMIT_ verbs require a value, the other verbs don't take one
-    if (word.startsWith("LIMIT_") !== (value !== null)) return;
 
     position = scanPosition + 1;
 
@@ -357,6 +390,7 @@ export default class RegexParser {
       hasTornStarts || hasReference
         ? putMinimumLength(crlfAst, opts, {
             hasTornStarts,
+            isRisky: false,
             unicode: parser.#unicode,
           })
         : crlfAst;
@@ -364,21 +398,43 @@ export default class RegexParser {
     // With a UTF verb a global run can step into a character also without \C, see
     // RegexEngine.matchGlobal(). The parser can't tell whether the unicode option is given too,
     // when no step does that, and then the setting has no effect.
-    const ast =
+    const tornAst =
       hasTornStarts || parser.#hasUtfVerb
         ? putTornStarts(measuredAst, opts, settings)
         : measuredAst;
 
+    // Comes after putCrlfStarts(), which reads the newlines in an extended class
+    const ast = source.includes("(?[")
+      ? foldClassOperations(tornAst, opts, settings)
+      : tornAst;
+
     parser.#autoPossessify(ast, opts);
 
-    // Comes after autoPossessify(), since a possessive repeat counts here
+    // This one and putRiskyLength() come after autoPossessify(), since a possessive repeat
+    // counts there
     const markedAst =
       parser.#lookbehindPositions.size > 0
         ? putLookbehindCaptures(ast, opts)
         : ast;
 
+    const riskyAst = putRiskyLength(markedAst, opts, settings);
+
+    // autoPossessify() changes only the modes of repeats that the minimum length doesn't
+    // depend on, so it can be worked out after it too
+    const boundedAst =
+      riskyAst !== markedAst &&
+      !riskyAst.items.some(
+        ({name, type}) => type === "startOption" && name === "minLength",
+      )
+        ? putMinimumLength(riskyAst, opts, {
+            hasTornStarts,
+            isRisky: true,
+            unicode: parser.#unicode,
+          })
+        : riskyAst;
+
     return putLaterCharacter(
-      putNeededCharacter(markedAst, opts),
+      putNeededCharacter(boundedAst, opts, settings),
       opts,
       settings,
     );
@@ -853,6 +909,12 @@ export default class RegexParser {
     this.#requireWorkspace(
       size + CLOSED_GROUP_SIZE + (this.#isAtomicScriptRun(node) ? 3 : 0),
     );
+  }
+
+  // Returns how many code units PCRE2 has for the text of the pattern: its UTF-8 bytes in
+  // unicode mode, and otherwise one for each char.
+  #codeUnitCount(text) {
+    return this.#unicode ? ERTS.utf8Encoder.encode(text).length : text.length;
   }
 
   // Adds the length range of an item repeated the given number of times to the
@@ -1421,15 +1483,10 @@ export default class RegexParser {
         continue;
       }
 
-      if (char === "\\" && SHORTHAND_CLASS_LETTERS.has(nextChar)) {
-        this.#position += 2;
-        addSet(this.#buildShorthand(nextChar));
-        continue;
-      }
+      const set = this.#tryParseClassSetEscape();
 
-      if (char === "\\" && (nextChar === "p" || nextChar === "P")) {
-        this.#position++;
-        addSet(this.#parseUnicodeProperty(nextChar));
+      if (set !== null) {
+        addSet(set);
         continue;
       }
 
@@ -1885,6 +1942,222 @@ export default class RegexParser {
     this.#raiseEscapeError();
   }
 
+  // Parses an extended character class (?[...]), with the position at the [. It's an
+  // ordinary class when it's a single operand without brackets, like (?[ \d ]), and
+  // otherwise a classOperation node, also for (?[ [a] ]), which PCRE2 never compiles
+  // as the character itself.
+  //
+  // The functions in it recurse without yielding, since brackets nest at most
+  // MAX_EXTENDED_CLASS_DEPTH deep.
+  #parseExtendedClass() {
+    let hasBrackets = false;
+
+    const raise = (message, position = this.#position) => {
+      throw new RegexParseError(message, position);
+    };
+
+    const raiseAfterChar = (message) => {
+      this.#takeCodePoint();
+      raise(message);
+    };
+
+    const raiseUnexpectedCharacter = () =>
+      raiseAfterChar(
+        "unexpected character in (?[...]) extended character class",
+      );
+
+    // Returns the next char that isn't ignored, without consuming it
+    const nextChar = () => {
+      while (true) {
+        this.#skipSpacesAndTabs();
+
+        if (this.#atEnd()) {
+          raise("missing terminating ] for character class");
+        }
+
+        if (this.#source.startsWith("\\E", this.#position)) {
+          this.#position += 2;
+        } else if (this.#source.startsWith("\\Q", this.#position)) {
+          this.#position += 2;
+
+          // Only an empty quote is valid
+          if (
+            !this.#atEnd() &&
+            !this.#source.startsWith("\\E", this.#position)
+          ) {
+            raiseUnexpectedCharacter();
+          }
+        } else {
+          return this.#peek();
+        }
+      }
+    };
+
+    // Raises when the ] or ) at the position isn't the one that closes the given depth
+    const checkCloser = (closer, depth) => {
+      if (closer === "]" && depth > 1) raise("missing closing parenthesis");
+
+      if (closer === ")" && depth === 1) {
+        raiseAfterChar("unmatched closing parenthesis");
+      }
+    };
+
+    // PCRE2 reports an operand without an operator before it only when it has read the
+    // [ or (, or the whole POSIX class or escape
+    const raiseIfAfterOperand = (isAfterOperand) => {
+      if (isAfterOperand) {
+        raise(
+          "unexpected expression in extended character class (no preceding operator)",
+        );
+      }
+    };
+
+    const parseOperand = (char, depth, isAfterOperand) => {
+      if (char === "\\") {
+        const item = this.#tryParseClassSetEscape() ?? {
+          type: "literal",
+          codePoint: this.#parseClassSingleCodePoint(),
+        };
+
+        raiseIfAfterOperand(isAfterOperand);
+
+        return {type: "class", negated: false, items: [item]};
+      }
+
+      if (char !== "[" && char !== "(") raiseUnexpectedCharacter();
+
+      const start = this.#position;
+      const posixEnd =
+        char === "[" ? this.#findPosixSyntaxEnd(start + 1) : null;
+
+      this.#position = posixEnd ?? start + 1;
+      raiseIfAfterOperand(isAfterOperand);
+
+      if (posixEnd !== null) {
+        const item = this.#buildPosixClass(start);
+
+        return {type: "class", negated: false, items: [item]};
+      }
+
+      if (depth === MAX_EXTENDED_CLASS_DEPTH) {
+        raise("extended character class nesting is too deep", start);
+      }
+
+      hasBrackets = true;
+
+      if (char === "[") {
+        this.#position = start;
+        return this.#parseCharacterClass();
+      }
+
+      if (this.#atEnd()) raise("missing closing parenthesis");
+
+      return parseExpression(depth + 1);
+    };
+
+    // Parses an operand with the ! operators before it
+    const parseNegatable = (depth, isAfterOperator) => {
+      let char = nextChar();
+      let notCount = 0;
+
+      while (char === "!") {
+        this.#position++;
+        notCount++;
+        char = nextChar();
+      }
+
+      if (char === "&" || Object.hasOwn(EXTENDED_CLASS_OPERATORS, char)) {
+        raiseAfterChar(
+          "unexpected operator in extended character class (no preceding operand)",
+        );
+      }
+
+      if (char === "]" || char === ")") {
+        checkCloser(char, depth);
+
+        raiseAfterChar(
+          isAfterOperator || notCount > 0
+            ? "expected operand after operator in extended character class"
+            : "empty expression in extended character class",
+        );
+      }
+
+      let node = parseOperand(char, depth, false);
+
+      // Pairs of ! cancel out, so one or two are enough, and a long run would nest
+      // too deep
+      const keptNotCount = Math.min(notCount, 2 - (notCount % 2));
+
+      for (let i = 0; i < keptNotCount; i++) {
+        node = {type: "classOperation", operator: "not", operands: [node]};
+      }
+
+      return node;
+    };
+
+    const parseIntersection = (depth, isAfterOperator) => {
+      let node = parseNegatable(depth, isAfterOperator);
+
+      while (nextChar() === "&") {
+        this.#position++;
+
+        node = {
+          type: "classOperation",
+          operator: "and",
+          operands: [node, parseNegatable(depth, true)],
+        };
+      }
+
+      return node;
+    };
+
+    // Parses what's in the brackets of the given depth, and the closing one
+    const parseExpression = (depth) => {
+      let node = parseIntersection(depth, false);
+
+      while (true) {
+        const char = nextChar();
+
+        if (Object.hasOwn(EXTENDED_CLASS_OPERATORS, char)) {
+          this.#position++;
+
+          node = {
+            type: "classOperation",
+            operator: EXTENDED_CLASS_OPERATORS[char],
+            operands: [node, parseIntersection(depth, true)],
+          };
+        } else if (char === "]" || char === ")") {
+          checkCloser(char, depth);
+          this.#position++;
+
+          return node;
+        } else if (char === "!") {
+          this.#position++;
+          raiseIfAfterOperand(true);
+        } else {
+          parseOperand(char, depth, true);
+        }
+      }
+    };
+
+    // The bracketed classes in it ignore spaces and tabs whatever the options are.
+    // #parseInOptionScope() restores the option.
+    this.#extendedMore = true;
+    this.#position++;
+
+    const node = parseExpression(1);
+
+    if (this.#peek() !== ")") {
+      raise("terminating ] with no following closing parenthesis in (?[...]");
+    }
+
+    this.#position++;
+
+    return node.type === "class" && hasBrackets
+      ? {type: "classOperation", operator: "or", operands: [node]}
+      : node;
+  }
+
   // Parses a \g reference, with the position at the g: a backreference (\gn,
   // \g{n} or \g{name}) or a subroutine call (\g<n>, \g'n', \g<name> or
   // \g'name'). A number can have a + or - sign, which makes it relative.
@@ -2108,9 +2381,11 @@ export default class RegexParser {
 
     if (char === "(") return yield this.#parseConditional();
 
+    if (char === "[") return this.#parseExtendedClass();
+
     // PCRE2 takes anything else for an option setting before it reads the letters,
-    // except for (?C callouts and (?[ classes, which the client doesn't have
-    if (char !== undefined && char !== "C" && char !== "[") {
+    // except for (?C callouts, which the client doesn't have
+    if (char !== undefined && char !== "C") {
       this.#openOptionBlock();
     }
 
@@ -2445,13 +2720,23 @@ export default class RegexParser {
 
   // Parses (*VERB) option settings at the start of the pattern.
   // A (* sequence that doesn't form a valid start option is left for the
-  // regular verb parsing, which raises the error PCRE2 produces.
+  // regular verb parsing, which raises the error PCRE2 produces, except for a
+  // LIMIT_ verb with a wrong value.
   // PCRE2 reads all the settings before it rejects UTF mode, so that error
   // points past the last one, whether a verb or an option enabled the mode.
   #parseStartOptions() {
     const options = [];
 
-    for (const {name, value, endPosition} of scanStartOptions(this.#source)) {
+    for (const {name, value, endPosition, errorPosition} of scanStartOptions(
+      this.#source,
+    )) {
+      if (errorPosition !== undefined) {
+        throw new RegexParseError(
+          "(*VERB) not recognized or malformed",
+          errorPosition,
+        );
+      }
+
       this.#position = endPosition;
 
       if (name === "UTF" || name === "UTF8") {
@@ -2608,6 +2893,13 @@ export default class RegexParser {
       while (!this.#atEnd() && this.#peek() !== ")") this.#position++;
 
       name = this.#source.slice(nameStart, this.#position);
+
+      if (!this.#atEnd() && this.#codeUnitCount(name) > MAX_VERB_NAME_LENGTH) {
+        throw new RegexParseError(
+          "name is too long in (*MARK), (*PRUNE), (*SKIP), or (*THEN)",
+          this.#position,
+        );
+      }
     }
 
     if (kind === "mark" && (name === null || name === "")) {
@@ -3153,9 +3445,7 @@ export default class RegexParser {
 
     const rest = this.#source.slice(this.#position, this.#position + 10);
 
-    return (
-      (this.#unicode ? ERTS.utf8Encoder.encode(rest).length : rest.length) >= 10
-    );
+    return this.#codeUnitCount(rest) >= 10;
   }
 
   // Reads the code point at the position and advances past it.
@@ -3296,6 +3586,26 @@ export default class RegexParser {
     }
 
     if (!this.#isAlphanumeric(char)) return this.#takeCodePoint();
+
+    return null;
+  }
+
+  // Parses a shorthand or property escape of a character class. Returns null (without
+  // consuming) when there's none at the position.
+  #tryParseClassSetEscape() {
+    if (this.#peek() !== "\\") return null;
+
+    const letter = this.#source[this.#position + 1];
+
+    if (SHORTHAND_CLASS_LETTERS.has(letter)) {
+      this.#position += 2;
+      return this.#buildShorthand(letter);
+    }
+
+    if (letter === "p" || letter === "P") {
+      this.#position++;
+      return this.#parseUnicodeProperty(letter);
+    }
 
     return null;
   }

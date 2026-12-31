@@ -1581,6 +1581,63 @@ describe("Type", () => {
     assert.strictEqual(Type.existingAtom(name), atom);
   });
 
+  describe("flattenedListToArray()", () => {
+    const [one, two, three, four] = [1, 2, 3, 4].map((value) =>
+      Type.integer(value),
+    );
+
+    it("empty list", () => {
+      assert.deepStrictEqual(Type.flattenedListToArray(Type.list()), []);
+    });
+
+    it("flat list", () => {
+      const list = Type.list([one, two, three]);
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [
+        one,
+        two,
+        three,
+      ]);
+    });
+
+    it("nested lists", () => {
+      const list = Type.list([one, Type.list([two, Type.list([three])]), four]);
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [
+        one,
+        two,
+        three,
+        four,
+      ]);
+    });
+
+    it("empty nested lists", () => {
+      const list = Type.list([
+        Type.list(),
+        one,
+        Type.list([Type.list(), Type.list()]),
+      ]);
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [one]);
+    });
+
+    it("improper list", () => {
+      assert.isNull(Type.flattenedListToArray(Type.improperList([one, two])));
+    });
+
+    it("improper nested list", () => {
+      const list = Type.list([one, Type.improperList([two, three]), four]);
+
+      assert.isNull(Type.flattenedListToArray(list));
+    });
+
+    it("list nested deeper than the JS stack", () => {
+      const list = deepTermFixture("list");
+
+      assert.deepStrictEqual(Type.flattenedListToArray(list), [one]);
+    });
+  });
+
   describe("float()", () => {
     it("returns a float term", () => {
       const result = Type.float(1.23);
@@ -2911,6 +2968,44 @@ describe("Type", () => {
 
     it("not a list", () => {
       assert.isFalse(Type.isEmptyList(Type.atom("abc")));
+    });
+  });
+
+  describe("isException()", () => {
+    const exceptionKey = Type.atom("__exception__");
+    const structKey = Type.atom("__struct__");
+
+    it("exception struct", () => {
+      assert.isTrue(Type.isException(Type.errorStruct("MyError", "abc")));
+    });
+
+    it("exception struct whose marker isn't true", () => {
+      const term = Type.struct("MyError", [[exceptionKey, Type.nil()]]);
+
+      assert.isTrue(Type.isException(term));
+    });
+
+    it("struct that isn't an exception", () => {
+      assert.isFalse(Type.isException(Type.struct("MyStruct", [])));
+    });
+
+    it("map with the marker that isn't a struct", () => {
+      const term = Type.map([[exceptionKey, Type.boolean(true)]]);
+
+      assert.isFalse(Type.isException(term));
+    });
+
+    it("map with the marker whose struct key doesn't hold an atom", () => {
+      const term = Type.map([
+        [exceptionKey, Type.boolean(true)],
+        [structKey, Type.integer(1)],
+      ]);
+
+      assert.isFalse(Type.isException(term));
+    });
+
+    it("not a map", () => {
+      assert.isFalse(Type.isException(Type.atom("abc")));
     });
   });
 

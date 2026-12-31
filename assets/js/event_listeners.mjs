@@ -1,5 +1,6 @@
 "use strict";
 
+import Dom from "./dom.mjs";
 import ScrollOrigin from "./scroll_origin.mjs";
 
 // Factories for the {key, attach} half of an EventListenerRegistry binding. Each returns a key
@@ -17,8 +18,12 @@ export default class EventListeners {
     return {
       key: `${capture ? "capture" : "bubble"}:${eventName}`,
       attach: (dispatcher) => {
-        target.addEventListener(eventName, dispatcher, capture);
-        return () => target.removeEventListener(eventName, dispatcher, capture);
+        const wrappedTarget = Dom.wrap(target);
+
+        wrappedTarget.addEventListener(eventName, dispatcher, capture);
+
+        return () =>
+          wrappedTarget.removeEventListener(eventName, dispatcher, capture);
       },
     };
   }
@@ -83,6 +88,8 @@ export default class EventListeners {
       // default (100%) is normalized in, so an omitted within and an explicit within(100%) share a key.
       key: `scroll-edge:${edge}:${within ?? "100%"}`,
       attach: (dispatcher) => {
+        const wrappedElement = Dom.wrap(element);
+
         let wasWithin = false;
         let maxFiredSize = 0;
         let maxFiredCount = 0;
@@ -91,13 +98,17 @@ export default class EventListeners {
 
         const contentMetrics = () => {
           const vertical = edge === "top" || edge === "bottom";
-          const size = vertical ? element.scrollHeight : element.scrollWidth;
+
+          const size = vertical
+            ? wrappedElement.scrollHeight
+            : wrappedElement.scrollWidth;
+
           const clientSize = vertical
-            ? element.clientHeight
-            : element.clientWidth;
+            ? wrappedElement.clientHeight
+            : wrappedElement.clientWidth;
 
           return {
-            count: element.getElementsByTagName("*").length,
+            count: wrappedElement.getElementsByTagName("*").length,
             overflows: size > clientSize,
             size,
           };
@@ -145,7 +156,7 @@ export default class EventListeners {
 
         // Watch each child so an item resizing rechecks; re-sync to the live children on recheck.
         const syncChildren = () => {
-          const children = new Set(element.children);
+          const children = new Set(wrappedElement.children);
 
           observed.forEach((child) => {
             if (!children.has(child)) {
@@ -167,7 +178,7 @@ export default class EventListeners {
           schedule();
         };
 
-        element.addEventListener("scroll", schedule, {passive: true});
+        wrappedElement.addEventListener("scroll", schedule, {passive: true});
         observer.observe(element);
         syncChildren();
         $.#scrollEdgeRechecks.add(recheck);
@@ -180,7 +191,10 @@ export default class EventListeners {
 
         return () => {
           $.#scrollEdgeRechecks.delete(recheck);
-          element.removeEventListener("scroll", schedule, {passive: true});
+          wrappedElement.removeEventListener("scroll", schedule, {
+            passive: true,
+          });
+
           observer.disconnect();
 
           if (frame !== null) {
@@ -199,11 +213,15 @@ export default class EventListeners {
     const vertical = edge === "top" || edge === "bottom";
     const origin = ScrollOrigin.of(element);
     const originSide = vertical ? origin.vertical : origin.horizontal;
-    const position = vertical ? element.scrollTop : element.scrollLeft;
+    const wrappedElement = Dom.wrap(element);
+
+    const position = vertical
+      ? wrappedElement.scrollTop
+      : wrappedElement.scrollLeft;
 
     const range = vertical
-      ? element.scrollHeight - element.clientHeight
-      : element.scrollWidth - element.clientWidth;
+      ? wrappedElement.scrollHeight - wrappedElement.clientHeight
+      : wrappedElement.scrollWidth - wrappedElement.clientWidth;
 
     const fromOrigin = Math.abs(position);
 
@@ -215,7 +233,11 @@ export default class EventListeners {
   // pixels. Default is 100%.
   static #isWithinEdge(element, edge, within = "100%") {
     const vertical = edge === "top" || edge === "bottom";
-    const clientSize = vertical ? element.clientHeight : element.clientWidth;
+    const wrappedElement = Dom.wrap(element);
+
+    const clientSize = vertical
+      ? wrappedElement.clientHeight
+      : wrappedElement.clientWidth;
 
     const threshold = within.endsWith("%")
       ? (parseFloat(within) / 100) * clientSize

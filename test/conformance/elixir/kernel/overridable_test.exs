@@ -13,7 +13,7 @@ defmodule Hologram.Conformance.Elixir.Kernel.OverridableTest do
            :"test overrides with behaviour"
          ]},
         {"call ExUnit's capture server, which the page doesn't start, and past that evaluate " <>
-           "code that defines a module, which the client can't do yet (#2330)",
+           "code that defines a module (#2330), which the client can't do yet",
          [
            :"test does not allow to override a function as a macro",
            :"test does not allow to override a macro as a function",
@@ -21,7 +21,8 @@ defmodule Hologram.Conformance.Elixir.Kernel.OverridableTest do
            :"test invalid super call with different arity",
            :"test invalid super capture with different arity"
          ]},
-        {"evaluate code that defines a module, which the client can't do yet (#2330)",
+        {"evaluate code that defines a module, which the client can't do yet (#2330), and which waits " <>
+           "for a message first, and a case can't do that until it runs in its own process (#2996)",
          [
            :"test atom which is not a module can't be passed as argument to defoverridable",
            :"test module with no callbacks can't be passed as argument to defoverridable",

@@ -15,8 +15,8 @@ import TrustedTypes from "./trusted_types.mjs";
 // can run before the runtime does. The registry defines them when it is asked to.
 //
 // The registry holds the statuses, the promises waiting for them (see whenLoaded) and the paths
-// a failure is reported with (see markFailed), and nothing else. It knows no page, no epoch and
-// no action: Hologram decides what waits for which script.
+// a script is reported with (see loadHandler and markFailed), and nothing else. It knows no page,
+// no epoch and no action: Hologram decides what waits for which script.
 export default class ScriptRegistry {
   // Made public to make tests easier
   static statuses = new Map();
@@ -30,9 +30,15 @@ export default class ScriptRegistry {
   // failure is then not raised.
   static failureHandler = null;
 
+  // The function that hears of every requested script whose functions were defined, given as
+  // {digest, path}, in the order they were defined and before the promises waiting for it resolve. Set
+  // once by the runtime of a page with a worker pool, and null otherwise. A script is reported once,
+  // also when it runs again.
+  static loadHandler = null;
+
   // Made public to make tests easier
   // The scripts requested and not loaded or failed yet, each with the path it was requested from
-  // (see markRequested and request), which a failure is reported with.
+  // (see markRequested and request), which a load or a failure is reported with.
   static paths = new Map();
 
   // Defines the functions of every script that ran since the last call, with the given deps, and
@@ -57,7 +63,7 @@ export default class ScriptRegistry {
       try {
         define(deps);
         $.statuses.set(digest, "loaded");
-        $.paths.delete(digest);
+        $.#reportLoad(digest);
       } catch (error) {
         errors.push(error);
 
@@ -237,6 +243,19 @@ export default class ScriptRegistry {
     queueMicrotask(() => {
       throw error;
     });
+  }
+
+  // Reports the script with the given digest to the load handler, and forgets the script's path, so that
+  // a script that runs again isn't reported again.
+  static #reportLoad(digest) {
+    const path = $.paths.get(digest);
+
+    if (path === undefined) {
+      return;
+    }
+
+    $.paths.delete(digest);
+    $.loadHandler?.({digest: digest, path: path});
   }
 
   // Resolves the promises whose scripts are all loaded, and forgets them.

@@ -2,7 +2,15 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   # Not async, since the pausable execution setting is global.
   use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.Bytecode
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
+  import Hologram.Test.BytecodeRunner,
+    only: [
+      compile_erlang: 1,
+      frames_js: 1,
+      ported_functions_js: 0,
+      run_beam: 2,
+      run_js: 4
+    ]
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
@@ -452,6 +460,347 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert js =~ ~s'definePausableFunction(m, "execute_request", 3,'
       refute js =~ "ERTS.standardDevices.request("
+    end
+  end
+
+  describe "a callback of a hand port that waits for a message" do
+    @describetag :tmp_dir
+
+    @callbacks_module :pausable_execution_test_callbacks
+
+    # Each function takes what calls the port, and calls something after it where it can, so a value
+    # the caller keeps is there after the wait. The callbacks get their message from another process.
+    @callbacks_source """
+    -module(pausable_execution_test_callbacks).
+    -export([replace/4, format/2, format_error/1, frames/1, trace/1]).
+
+    replace(direct, S, P, X) -> R = 'Elixir.String':replace(S, P, waits(X)), {R, S, X};
+    replace(tail, S, P, X) -> 'Elixir.String':replace(S, P, waits(X));
+    replace(apply, S, P, X) -> R = apply(id('Elixir.String'), replace, [S, P, waits(X)]), {R, S, X};
+    replace(apply_tail, S, P, X) -> apply(id('Elixir.String'), replace, [S, P, waits(X)]);
+    replace(capture, S, P, X) -> F = id(fun 'Elixir.String':replace/3), R = F(S, P, waits(X)), {R, S, X};
+    replace(capture_tail, S, P, X) -> F = id(fun 'Elixir.String':replace/3), F(S, P, waits(X));
+    replace(caught, S, P, X) ->
+      try 'Elixir.String':replace(S, P, fun(_) -> wait(X), error(X) end)
+      catch error:E -> {caught, E, S}
+      end;
+    replace(plain, S, P, X) -> R = 'Elixir.String':replace(S, P, X), {R, S};
+    replace(plain_tail, S, P, X) -> 'Elixir.String':replace(S, P, X).
+
+    format(direct, X) -> R = file:format_error(X), {R, X};
+    format(tail, X) -> file:format_error(X);
+    format(apply, X) -> R = apply(id(file), format_error, [X]), {R, X};
+    format(apply_tail, X) -> apply(id(file), format_error, [X]);
+    format(capture, X) -> F = id(fun file:format_error/1), R = F(X), {R, X};
+    format(capture_tail, X) -> F = id(fun file:format_error/1), F(X);
+    format(caught, X) -> try file:format_error(X) catch C:E -> {caught, C, E, X} end.
+
+    format_error({text, X}) -> wait(X);
+    format_error({raise, X}) -> error(wait(X)).
+
+    waits(X) -> fun(Match) -> <<Match/binary, (wait(X))/binary>> end.
+
+    wait(X) ->
+      Parent = self(),
+      Ref = make_ref(),
+      spawn(fun() -> erlang:yield(), Parent ! {Ref, X} end),
+      receive {Ref, Y} -> Y end.
+
+    id(X) -> X.
+
+    frames(Kind) ->
+      put(kind, Kind),
+      R = frames_of(Kind),
+      {R, bytecode_runner_js:frames()}.
+
+    frames_of(replace) -> R = 'Elixir.String':replace(<<"ab">>, <<"b">>, waits(<<"x">>)), {R};
+    frames_of(replace_tail) -> 'Elixir.String':replace(<<"ab">>, <<"b">>, waits(<<"x">>));
+    frames_of(format) -> R = file:format_error({1, pausable_execution_test_callbacks, {text, "x"}}), {R};
+    frames_of(format_tail) -> file:format_error({1, pausable_execution_test_callbacks, {text, "x"}}).
+
+    trace(Kind) ->
+      try traced(Kind)
+      catch error:oops:St ->
+        [{M, F, A} || {M, F, A, _} <- St, lists:member(M, ['Elixir.String', file, pausable_execution_test_callbacks])]
+      end.
+
+    traced(Kind) -> R = traced_in(Kind), {R}.
+
+    traced_in(replace) -> R = 'Elixir.String':replace(<<"ab">>, <<"b">>, raises()), {R};
+    traced_in(replace_tail) -> 'Elixir.String':replace(<<"ab">>, <<"b">>, raises());
+    traced_in(replace_apply_tail) -> apply(id('Elixir.String'), replace, [<<"ab">>, <<"b">>, raises()]);
+    traced_in(format) -> R = file:format_error({1, pausable_execution_test_callbacks, {raise, oops}}), {R};
+    traced_in(format_tail) -> file:format_error({1, pausable_execution_test_callbacks, {raise, oops}});
+    traced_in(format_apply_tail) -> apply(id(file), format_error, [{1, pausable_execution_test_callbacks, {raise, oops}}]).
+
+    raises() -> fun(_) -> error(wait(oops)) end.
+    """
+
+    @forms [:direct, :tail, :apply, :apply_tail, :capture, :capture_tail]
+
+    defp callbacks_opts(extra_opts) do
+      other_modules =
+        for module <- [
+              :erl_posix_msg,
+              :erlang,
+              :file,
+              :lists,
+              :unicode,
+              :unicode_util,
+              Enum,
+              Keyword,
+              Regex,
+              String
+            ] do
+          {^module, binary, _file} = :code.get_object_code(module)
+          binary
+        end
+
+      erlang_ports =
+        for module <- [:erl_posix_msg, :erlang, :file, :lists, :unicode, :unicode_util],
+            {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
+            do: {module, name, arity}
+
+      Keyword.merge(
+        [
+          other_modules: other_modules,
+          pausable: :all,
+          ported: CallGraph.manually_ported_elixir_mfas() ++ erlang_ports,
+          setup_js: ported_functions_js()
+        ],
+        extra_opts
+      )
+    end
+
+    defp assert_waits_like_beam(calls, tmp_dir) do
+      binary = compile_erlang(@callbacks_source)
+      expected = run_beam(binary, calls)
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, callbacks_opts(stacktraces: stacktraces?)) ==
+                 expected
+      end
+
+      expected
+    end
+
+    test "String.replace/3", %{tmp_dir: tmp_dir} do
+      calls =
+        for form <- @forms, pattern <- ["b", "", ["b", "c"]] do
+          {:replace, [form, "abcb", pattern, "x"]}
+        end
+
+      expected = assert_waits_like_beam(calls, tmp_dir)
+
+      assert hd(expected) == {:ok, {"abxcbx", "abcb", "x"}}
+    end
+
+    test "String.replace/3, when the callback raises", %{tmp_dir: tmp_dir} do
+      assert assert_waits_like_beam([replace: [:caught, "abc", "b", :oops]], tmp_dir) == [
+               {:ok, {:caught, :oops, "abc"}}
+             ]
+    end
+
+    test "String.replace/3 without a callback", %{tmp_dir: tmp_dir} do
+      calls =
+        for form <- [:plain, :plain_tail],
+            {subject, pattern} <- [{"abc", "b"}, {"abc", ["b", "c"]}, {:abc, "b"}],
+            do: {:replace, [form, subject, pattern, "x"]}
+
+      assert_waits_like_beam(calls, tmp_dir)
+    end
+
+    test ":file.format_error/1", %{tmp_dir: tmp_dir} do
+      calls = for form <- @forms, do: {:format, [form, {1, @callbacks_module, {:text, ~c"x"}}]}
+      expected = assert_waits_like_beam(calls, tmp_dir)
+
+      assert Enum.at(expected, 1) == {:ok, [~c"1", ?:, ?\s, ~c"x"]}
+    end
+
+    test ":file.format_error/1, when the callback raises or gives no text", %{tmp_dir: tmp_dir} do
+      calls = [
+        format: [:caught, {1, @callbacks_module, {:raise, :oops}}],
+        format: [:caught, {1, @callbacks_module, {:text, 5}}],
+        format: [:caught, {1, @callbacks_module, {:text, :atom}}],
+        format: [:caught, {1, :no_such_module, 2}],
+        format: [:caught, {1, 2, 3}]
+      ]
+
+      assert_waits_like_beam(calls, tmp_dir)
+    end
+
+    test ":file.format_error/1 without a callback", %{tmp_dir: tmp_dir} do
+      reasons = [:enoent, :badarg, {1, 2}, {1, :file, :undefined_script}, {1, :file, :enoent}]
+      calls = for form <- [:direct, :tail], reason <- reasons, do: {:format, [form, reason]}
+
+      assert_waits_like_beam(calls, tmp_dir)
+    end
+
+    test "the stacktrace of an error of the callback", %{tmp_dir: tmp_dir} do
+      kinds = [
+        :replace,
+        :replace_tail,
+        :replace_apply_tail,
+        :format,
+        :format_tail,
+        :format_apply_tail
+      ]
+
+      binary = compile_erlang(@callbacks_source)
+      calls = for kind <- kinds, do: {:trace, [kind]}
+      expected = run_beam(binary, calls)
+
+      assert {:ok, trace} = Enum.at(expected, 4)
+      assert {:file, :format_error, 1} in trace
+      refute {@callbacks_module, :traced_in, 1} in trace
+
+      assert run_js(binary, calls, tmp_dir, callbacks_opts(stacktraces: true)) == expected
+    end
+
+    # The frames of the module after the call: one the port's block forgot to take away would be
+    # there too, and one it took away by mistake would be missing.
+    test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
+      calls = for kind <- [:replace, :replace_tail, :format, :format_tail], do: {:frames, [kind]}
+
+      setup_js = ported_functions_js() <> frames_js(@callbacks_module)
+      opts = callbacks_opts(setup_js: setup_js, stacktraces: true)
+
+      results = run_js(compile_erlang(@callbacks_source), calls, tmp_dir, opts)
+
+      for result <- results do
+        assert {:ok, {_result, [frames: _line]}} = result
+      end
+    end
+  end
+
+  # Only on the client, since the BEAM has no JS promises. Each function starts its own task, so the
+  # promise is still pending at the await. What a function returns besides the awaited value shows that
+  # it kept its variables. In made_fun/1 only the fun awaits, not awaiter/1, which makes it.
+  describe "awaiting a JS task" do
+    @describetag :tmp_dir
+
+    @await_source """
+    -module(pausable_execution_test_await).
+    -export([apply_nontail/1, apply_tail/1, direct/1, in_try/1, made_fun/1, map/1, module_var_nontail/1, module_var_tail/1, recursive/1, tail/1]).
+
+    direct(S) -> R = 'Elixir.Task':await(tasks_js:start(S)), {R, S}.
+
+    tail(S) -> 'Elixir.Task':await(tasks_js:start(S)).
+
+    recursive([]) -> [];
+    recursive([S | Ss]) -> R = 'Elixir.Task':await(tasks_js:start(S)), [{R, S} | recursive(Ss)].
+
+    map(Ss) -> R = 'Elixir.Enum':map(Ss, fun(S) -> {'Elixir.Task':await(tasks_js:start(S)), S} end), {R}.
+
+    apply_nontail(S) -> R = erlang:apply(id('Elixir.Task'), id(await), id([tasks_js:start(S)])), {R, S}.
+
+    apply_tail(S) -> erlang:apply(id('Elixir.Task'), id(await), id([tasks_js:start(S)])).
+
+    module_var_nontail(S) -> M = id('Elixir.Task'), R = M:await(tasks_js:start(S)), {R, S}.
+
+    module_var_tail(S) -> M = id('Elixir.Task'), M:await(tasks_js:start(S)).
+
+    in_try(S) ->
+      R =
+        try {ok, 'Elixir.Task':await(tasks_js:start(S))}
+        catch error:E -> {caught, E, S}
+        after put(after_ran, true)
+        end,
+      {R, get(after_ran)}.
+
+    made_fun(S) -> F = awaiter(S), R = F(), {R, S}.
+
+    awaiter(S) -> fun() -> 'Elixir.Task':await(tasks_js:start(S)) end.
+
+    id(X) -> X.
+    """
+
+    # The promise of {resolve, V} settles in a later microtask, the one of {delay, V} after a timeout.
+    @tasks_js """
+    Interpreter.defineErlangFunction("tasks_js", "start", 1, (spec) => {
+      const [kind, value] = Type.tupleToArray(spec);
+
+      const settle = async () => {
+        await null;
+
+        switch (Type.atomToString(kind)) {
+          case "delay":
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return value;
+
+          case "reject":
+            return Interpreter.raiseArgumentError(Bitstring.toText(value));
+
+          case "resolve":
+            return value;
+        }
+      };
+
+      return ERTS.registerPromise(settle());
+    });
+    """
+
+    defp run_awaits(calls, tmp_dir, stacktraces?) do
+      {Enum, enum_binary, _enum_file} = :code.get_object_code(Enum)
+      {:lists, lists_binary, _lists_file} = :code.get_object_code(:lists)
+
+      run_js(compile_erlang(@await_source), calls, tmp_dir,
+        other_modules: [enum_binary, lists_binary],
+        pausable: :listed,
+        ported: CallGraph.manually_ported_elixir_mfas(),
+        setup_js: @tasks_js <> ported_functions_js(),
+        stacktraces: stacktraces?
+      )
+    end
+
+    for stacktraces? <- [false, true] do
+      test "gives the value of the promise, with stacktraces: #{stacktraces?}", %{
+        tmp_dir: tmp_dir
+      } do
+        spec = {:resolve, 42}
+        specs = [{:resolve, 1}, {:delay, 2}, {:resolve, 3}]
+        results = [{1, {:resolve, 1}}, {2, {:delay, 2}}, {3, {:resolve, 3}}]
+
+        calls = [
+          direct: [spec],
+          direct: [{:delay, 42}],
+          tail: [spec],
+          recursive: [specs],
+          map: [specs],
+          apply_nontail: [spec],
+          apply_tail: [spec],
+          module_var_nontail: [spec],
+          module_var_tail: [spec],
+          in_try: [spec],
+          made_fun: [spec]
+        ]
+
+        assert run_awaits(calls, tmp_dir, unquote(stacktraces?)) == [
+                 {:ok, {42, spec}},
+                 {:ok, {42, {:delay, 42}}},
+                 {:ok, 42},
+                 {:ok, results},
+                 {:ok, {results}},
+                 {:ok, {42, spec}},
+                 {:ok, 42},
+                 {:ok, {42, spec}},
+                 {:ok, 42},
+                 {:ok, {{:ok, 42}, true}},
+                 {:ok, {42, spec}}
+               ]
+      end
+
+      test "raises the boxed error of a rejection, with stacktraces: #{stacktraces?}", %{
+        tmp_dir: tmp_dir
+      } do
+        spec = {:reject, "my message"}
+        error = %ArgumentError{message: "my message"}
+
+        assert run_awaits([in_try: [spec], tail: [spec]], tmp_dir, unquote(stacktraces?)) == [
+                 {:ok, {{:caught, error, spec}, true}},
+                 {:error, :error, error}
+               ]
+      end
     end
   end
 end

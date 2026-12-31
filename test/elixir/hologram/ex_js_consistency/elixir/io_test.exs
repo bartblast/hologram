@@ -221,7 +221,15 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
           assert IO.inspect(:stderr, 123, []) == 123
         end)
 
-      assert output == "123\n"
+      # Tests that run at the same time can print warnings to the same device
+      assert output =~ "123\n"
+    end
+
+    test "colors the text" do
+      output = inspect_output([1, 2], syntax_colors: [list: :red, number: :blue])
+
+      assert output ==
+               "\e[31m[\e[0m\e[34m1\e[0m\e[31m,\e[0m \e[34m2\e[0m\e[31m]\e[0m\n"
     end
 
     for {name, label, expected} <- [
@@ -243,6 +251,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
         IO.inspect(:user, 1, label: [:x])
       end
+    end
+
+    test "prints a struct with its implementation" do
+      assert inspect_output(10..20, base: :hex) == "0xA..0x14\n"
     end
 
     test "width: defaults to 80" do

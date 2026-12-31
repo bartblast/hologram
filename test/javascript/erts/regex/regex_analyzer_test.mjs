@@ -317,8 +317,36 @@ describe("RegexAnalyzer", () => {
       assert.equal(route("[\\p{L}]"), "interpreted");
     });
 
+    it("routes extended class to interpreted", () => {
+      const ast = {
+        type: "quantifier",
+        min: 1,
+        max: null,
+        mode: "greedy",
+        item: {
+          type: "classOperation",
+          operator: "subtract",
+          operands: [RegexParser.parse("[a-z]"), RegexParser.parse("[m]")],
+        },
+      };
+
+      const groupMap = RegexAnalyzer.buildGroupMap(ast);
+
+      assert.equal(RegexAnalyzer.route(ast, groupMap), "interpreted");
+
+      assert.equal(
+        RegexAnalyzer.route(ast, groupMap, {unicode: true}),
+        "interpreted",
+      );
+    });
+
     it("routes match limit start option to interpreted", () => {
       assert.equal(route("(*LIMIT_MATCH=100)a"), "interpreted");
+    });
+
+    it("routes start options that reject empty matches to interpreted", () => {
+      assert.equal(route("(*NOTEMPTY)a"), "interpreted");
+      assert.equal(route("(*NOTEMPTY_ATSTART)a"), "interpreted");
     });
 
     it("routes option setting leaking across alternation branches to interpreted", () => {

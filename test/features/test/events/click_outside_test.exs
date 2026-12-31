@@ -2,7 +2,18 @@ defmodule HologramFeatureTests.Events.ClickOutsideTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.Events.ClickOutsideMenuPage
+  alias HologramFeatureTests.Events.ClickOutsideModifiersPage
   alias HologramFeatureTests.Events.ClickOutsidePage
+
+  # The clicks are made in one script, so they fall in one debounce or throttle window however slow
+  # the machine is.
+  @click_button_three_times """
+  const button = document.getElementById("button");
+
+  button.click();
+  button.click();
+  button.click();
+  """
 
   feature "opening the element does not immediately close it", %{session: session} do
     session
@@ -130,5 +141,43 @@ defmodule HologramFeatureTests.Events.ClickOutsideTest do
     |> visit(ClickOutsideMenuPage)
     |> click(css("#outside_label"))
     |> assert_text(css("#log"), "[:close, :change]")
+  end
+
+  feature "debounce runs the action once for a burst of outside clicks, after the clicked element's actions",
+          %{session: session} do
+    session
+    |> visit(ClickOutsideModifiersPage, modifier: :debounce)
+    |> execute_script(@click_button_three_times)
+    |> assert_text(css("#log"), "[:button, :button, :button, :close]")
+  end
+
+  feature "throttle caps a burst of outside clicks to a leading and a trailing action", %{
+    session: session
+  } do
+    session
+    |> visit(ClickOutsideModifiersPage, modifier: :throttle)
+    |> execute_script(@click_button_three_times)
+    |> assert_text(css("#log"), "[:close, :button, :button, :button, :close]")
+  end
+
+  # The click that the browser makes on the label's checkbox must not wait for the trailing edge of
+  # the throttle window, so the log is read again once the window has passed.
+  feature "a click on a label outside an element with throttle runs its action once", %{
+    session: session
+  } do
+    session
+    |> visit(ClickOutsideModifiersPage, modifier: :throttle)
+    |> click(css("#label"))
+    |> assert_text(css("#log"), "[:close, :change]")
+    |> sleep(1_000)
+    |> assert_text(css("#log"), "[:close, :change]")
+  end
+
+  feature "prevent_default blocks the native default of an outside click", %{session: session} do
+    session
+    |> visit(ClickOutsideModifiersPage, modifier: :prevent_default)
+    |> click(css("#checkbox"))
+    |> assert_text(css("#log"), "[:close]")
+    |> assert_has(css("#checkbox", selected: false))
   end
 end

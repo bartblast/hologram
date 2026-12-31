@@ -2,16 +2,34 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {putCrlfStarts} from "../../../../assets/js/erts/regex/regex_crlf_starts.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
 
 // The parser calls putCrlfStarts(), which puts the start option in front.
-const skips = (source, opts = {}) => {
+const hasOption = (option, source, opts) => {
   const {items = []} = RegexParser.parse(source, {newline: "crlf", ...opts});
 
-  return items.some(({name}) => name === "skipsStartInsideCrlf");
+  return items.some(({name}) => name === option);
 };
+
+const skips = (source, opts = {}) =>
+  hasOption("skipsStartInsideCrlf", source, opts);
+
+const skipsAfterSkip = (source, opts = {}) =>
+  hasOption("skipsLfAfterSkip", source, opts);
+
+// The trees are built by hand from the ones of the classes in them
+const operation = (operator, ...operands) => ({
+  type: "classOperation",
+  operator,
+  operands: operands.map((operand) =>
+    typeof operand === "string"
+      ? RegexParser.parse(operand, {unicode: true})
+      : operand,
+  ),
+});
 
 describe("RegexCrlfStarts", () => {
   describe("putCrlfStarts()", () => {
@@ -47,6 +65,70 @@ describe("RegexCrlfStarts", () => {
       assert.isTrue(skips("[^\\n]b"));
       assert.isTrue(skips("[^\\r]b"));
       assert.isTrue(skips("[^\\n-\\n]b"));
+    });
+
+    it("takes it for one in an extended class", () => {
+      const typeWith = (leaf) => {
+        const operands = [RegexParser.parse(leaf, {})];
+        const inner = {type: "classOperation", operator: "not", operands};
+        const ast = {type: "classOperation", operator: "or", operands: [inner]};
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return putCrlfStarts(ast, {}, {newlineType: "crlf"}).type;
+      };
+
+      assert.equal(typeWith("[^\\n]"), "classOperation");
+      assert.equal(typeWith("[^a]"), "concatenation");
+    });
+
+    it("doesn't know the first character of an extended class with only a newline", () => {
+      const nameWith = (item) => {
+        const lineStart = RegexParser.parse("(?=^)", {multiline: true});
+
+        return putCrlfStarts(
+          {type: "concatenation", items: [lineStart, item]},
+          {multiline: true},
+          {newlineType: "crlf"},
+        ).items[0].name;
+      };
+
+      assert.isUndefined(nameWith({type: "literal", codePoint: 0x0a}));
+      assert.equal(nameWith(operation("or", "[\\n]")), "skipsStartInsideCrlf");
+    });
+
+    it("knows the characters of a folded extended class", () => {
+      const all = "[\\x{0}-\\x{10ffff}]";
+      const lf = "[\\t-\\f]";
+
+      const cases = [
+        [operation("or", lf), false],
+        [operation("not", operation("not", lf)), false],
+        [operation("or", lf, "[\\x{100}]"), false],
+        [operation("xor", "[^\\t-\\f]", all), false],
+        [operation("subtract", "[\\s]", "[\\x{d}]"), false],
+        [operation("or", lf, "[\\x{b}-\\x{e}]"), true],
+        [operation("subtract", lf, "[\\t-\\x{b}]"), true],
+        // PCRE2 gives up at these
+        [operation("or", lf, "[\\p{L}]"), true],
+        [operation("or", "[\\t-\\f\\x{100}]", "[\\x{200}]"), true],
+        [operation("or", "[^a]", "[a]"), true],
+      ];
+
+      for (const [item, expected] of cases) {
+        const items = [item, {type: "literal", codePoint: 0x62}];
+
+        const {items: newItems} = putCrlfStarts(
+          {type: "concatenation", items},
+          {},
+          {newlineType: "crlf", ucp: false, unicode: true},
+        );
+
+        assert.equal(
+          newItems[0].name === "skipsStartInsideCrlf",
+          expected,
+          JSON.stringify(item),
+        );
+      }
     });
 
     it("doesn't take an escape or a range over a newline for an explicit one", () => {
@@ -406,6 +488,40 @@ describe("RegexCrlfStarts", () => {
     it("doesn't look at what a match can start with without start optimizations", () => {
       assert.isTrue(skips("(*NO_START_OPT)[\\t-\\f]b"));
       assert.isTrue(skips("[\\t-\\f]b", {no_start_optimize: true}));
+    });
+
+    it("puts another option for a (*SKIP) when a match can start with LF but not with CR", () => {
+      for (const newline of ["any", "anycrlf", "crlf"]) {
+        assert.isTrue(skipsAfterSkip("[\\t-\\f](*SKIP)b", {newline}));
+      }
+
+      assert.isTrue(skipsAfterSkip("[\\t-\\f](*SKIP:x)b"));
+      assert.isTrue(skipsAfterSkip("[\\t-\\f](?:a|(*SKIP)b)"));
+      assert.isFalse(skips("[\\t-\\f](*SKIP)b"));
+    });
+
+    it("puts no other option without a (*SKIP), with an explicit newline or without a CR LF newline", () => {
+      assert.isFalse(skipsAfterSkip("[\\t-\\f]b"));
+      assert.isFalse(skipsAfterSkip("[\\t-\\f](*PRUNE)b"));
+      assert.isFalse(skipsAfterSkip("[\\t-\\f](*SKIP)\\n"));
+      assert.isFalse(skipsAfterSkip("\\n(*SKIP)b"));
+
+      for (const newline of ["cr", "lf", "nul"]) {
+        assert.isFalse(skipsAfterSkip("[\\t-\\f](*SKIP)b", {newline}));
+      }
+    });
+
+    it("puts only the first option when a match can't start inside a CRLF pair at all", () => {
+      const cases = [
+        ["[^a](*SKIP)b", {}],
+        ["[\\t-\\f](*SKIP)b", {no_start_optimize: true}],
+        ["^[\\t-\\f](*SKIP)b", {}],
+      ];
+
+      for (const [source, opts] of cases) {
+        assert.isTrue(skips(source, opts), source);
+        assert.isFalse(skipsAfterSkip(source, opts), source);
+      }
     });
   });
 });

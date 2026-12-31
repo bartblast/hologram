@@ -1619,6 +1619,76 @@ const Erlang_Erts_Internal = {
   // End purge_module/2
   // Deps: []
 
+  // The answer to a request is a message to the caller. The JS engine collects garbage on its own, so a
+  // garbage_collect request only gets its answer. A check_process_code request needs the code table's
+  // script only when a module has old code, which it can't have without that script.
+  // Start request_system_task/3
+  "request_system_task/3": (pid, priority, request) => {
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erts_internal",
+        "request_system_task",
+        [pid, priority, request],
+      );
+
+    // A PID of the client's node from another creation is fine, its process has ended.
+    if (
+      !Type.isPid(pid) ||
+      pid.node !== ERTS.nodeTable.CLIENT_NODE ||
+      !Type.isAtom(priority) ||
+      !["high", "inherit", "low", "max", "normal"].includes(
+        Type.atomToString(priority),
+      ) ||
+      !Type.isTuple(request)
+    ) {
+      raiseBadarg();
+    }
+
+    const [name, id, mode] = Type.tupleToArray(request);
+    const nameText =
+      name !== undefined && Type.isAtom(name) ? Type.atomToString(name) : null;
+
+    // Valid on the BEAM, but not ported.
+    if (["copy_literals", "system_task_test"].includes(nameText)) {
+      Interpreter.raiseNotYetPortedError(
+        "erts_internal",
+        "request_system_task",
+        3,
+        `the ${nameText} request`,
+      );
+    }
+
+    const isCodeCheck = nameText === "check_process_code";
+
+    // The BEAM takes a fourth element, which only other requests use. The third one is the module for
+    // check_process_code.
+    if (
+      !(isCodeCheck || nameText === "garbage_collect") ||
+      ![3, 4].includes(Type.tupleSize(request)) ||
+      !Type.isAtom(mode) ||
+      !(isCodeCheck || ["major", "minor"].includes(Type.atomToString(mode)))
+    ) {
+      raiseBadarg();
+    }
+
+    const scheduler = Interpreter.scheduler();
+    const process = scheduler.lookup(pid);
+
+    const result = isCodeCheck
+      ? (ERTS.codeTable?.isInOldCode(process, Type.atomToString(mode)) ?? false)
+      : process !== null;
+
+    scheduler.send(
+      scheduler.current().pid,
+      Type.tuple([name, id, Type.boolean(result)]),
+    );
+
+    return Type.atom("ok");
+  },
+  // End request_system_task/3
+  // Deps: []
+
   // The answer is a message to the caller. It's sent before the function returns, and before the new
   // process runs, so it comes ahead of the process's EXIT and DOWN messages.
   // Start spawn_request/4

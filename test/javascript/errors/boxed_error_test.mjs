@@ -1,15 +1,21 @@
 "use strict";
 
+import inspector from "node:inspector";
+
 import {
   assert,
   boxedErrorMessage,
   clauseFunFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
@@ -24,6 +30,31 @@ const myModuleFrame = {
   file: "lib/my_module.ex",
   line: 11,
   errorInfo: null,
+};
+
+// The names of the properties in V8's preview of the given object.
+const previewedProperties = (object) => {
+  const session = new inspector.Session();
+  session.connect();
+  globalThis.previewedObject = object;
+
+  try {
+    let names;
+
+    // The callback runs before post() returns.
+    session.post(
+      "Runtime.evaluate",
+      {expression: "globalThis.previewedObject", generatePreview: true},
+      (_error, {result}) => {
+        names = result.preview.properties.map(({name}) => name);
+      },
+    );
+
+    return names;
+  } finally {
+    delete globalThis.previewedObject;
+    session.disconnect();
+  }
 };
 
 describe("HologramBoxedError", () => {
@@ -279,11 +310,11 @@ describe("HologramBoxedError", () => {
 
       assert.equal(
         boxedErrorMessage(caught),
-        '(MyRaisedType) %{__struct__: MyRaisedType, __exception__: true, message: "my raised message"}',
+        "(MyRaisedType) my raised message",
       );
     });
 
-    it("names no struct for a bare reason raised while deriving", () => {
+    it("names the exception of a bare reason raised while deriving", () => {
       deriveByRaising(Type.atom("badarg"));
 
       let caught;
@@ -294,9 +325,11 @@ describe("HologramBoxedError", () => {
         caught = error;
       }
 
-      assert.isNull(caught.struct);
-      assert.isNull(caught.blamedStruct);
-      assert.equal(boxedErrorMessage(caught), "(error) :badarg");
+      const struct = Type.errorStruct("ArgumentError", "argument error");
+
+      assert.deepStrictEqual(caught.struct, struct);
+      assert.deepStrictEqual(caught.blamedStruct, struct);
+      assert.equal(boxedErrorMessage(caught), "(ArgumentError) argument error");
     });
 
     it("carries the raw form parts of a bare reason raised while deriving", () => {
@@ -311,9 +344,9 @@ describe("HologramBoxedError", () => {
       }
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(caught.type, "error");
+      assert.equal(caught.type, "ArgumentError");
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(caught.text, ":badarg");
+      assert.equal(caught.text, "argument error");
     });
 
     // These reasons were raised as structs before, which rescue caught even while a message was
@@ -522,9 +555,37 @@ describe("HologramBoxedError", () => {
 
       assert.equal(
         boxedErrorMessage(error),
-        '(MyType) %{__struct__: MyType, __exception__: true, message: "my message"} ' +
-          "(message derivation failed: my fault)",
+        "(MyType) my message (message derivation failed: my fault)",
       );
+    });
+
+    it("names a fault that isn't a JS error", () => {
+      for (const [fault, text] of [
+        ["my fault", "my fault"],
+        [null, "null"],
+        [undefined, "undefined"],
+        [Object.create(null), "unprintable JavaScript value"],
+      ]) {
+        const normalizeError = Interpreter.normalizeError;
+
+        // Not a sinon stub, which returns instead of throwing undefined
+        Interpreter.normalizeError = () => {
+          throw fault;
+        };
+
+        try {
+          const error = new HologramBoxedError(
+            Type.errorStruct("MyType", "my message"),
+          );
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(MyType) my message (message derivation failed: ${text})`,
+          );
+        } finally {
+          Interpreter.normalizeError = normalizeError;
+        }
+      }
     });
 
     it("carries the raw form parts, the fault among them", () => {
@@ -540,9 +601,38 @@ describe("HologramBoxedError", () => {
       assert.equal(
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         error.text,
-        '%{__struct__: MyType, __exception__: true, message: "my message"} ' +
-          "(message derivation failed: my fault)",
+        "my message (message derivation failed: my fault)",
       );
+    });
+
+    it("prints structs as maps when an Inspect implementation faults", () => {
+      const undefineInspectFixture = defineInspectFixture({
+        implementations: {
+          "MyApp.Faulty": () => {
+            throw new TypeError("my fault");
+          },
+        },
+        structFields: {"MyApp.Faulty": ["a"]},
+      });
+
+      try {
+        const struct = Type.struct("MyApp.Faulty", [
+          [Type.atom("a"), Type.integer(1)],
+        ]);
+
+        // Normalized to a CaseClauseError with the struct as its term. Its other keys print in the same
+        // order with every Elixir version, unlike the ones of a KeyError.
+        const error = new HologramBoxedError(
+          Type.tuple([Type.atom("case_clause"), struct]),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          "(CaseClauseError) %{__struct__: CaseClauseError, __exception__: true, term: %{__struct__: MyApp.Faulty, a: 1}} (message derivation failed: my fault)",
+        );
+      } finally {
+        undefineInspectFixture();
+      }
     });
 
     it("derives the next error normally", () => {
@@ -604,6 +694,359 @@ describe("HologramBoxedError", () => {
       );
 
       assert.equal(boxedErrorMessage(error), "(MyType) my message");
+    });
+  });
+
+  describe("fault after the struct is worked out", () => {
+    afterEach(() => sinon.restore());
+
+    for (const functionName of ["blameError", "resolveErrorMessage"]) {
+      it(`keeps the details of the struct when ${functionName} faults`, () => {
+        sinon.stub(Interpreter, functionName).throws(new TypeError("my fault"));
+
+        let caught;
+
+        try {
+          Erlang["atom_to_binary/2"](Type.integer(1), Type.atom("utf8"));
+        } catch (error) {
+          caught = error;
+        }
+
+        const text =
+          "errors were found at the given arguments:\n\n  * 1st argument: not an atom\n";
+
+        assert.deepStrictEqual(
+          caught.struct,
+          Type.errorStruct("ArgumentError", text),
+        );
+
+        assert.strictEqual(caught.blamedStruct, caught.struct);
+
+        assert.equal(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          caught.text,
+          `${text} (message derivation failed: my fault)`,
+        );
+      });
+    }
+  });
+
+  describe("rawMessage()", () => {
+    it("gives the message field", () => {
+      const struct = Type.errorStruct("MyType", "my message");
+
+      assert.equal(HologramBoxedError.rawMessage(struct), "my message");
+    });
+
+    it("gives U+FFFD for the invalid bytes of the message field", () => {
+      const struct = Type.struct("MyType", [
+        [Type.atom("message"), Bitstring.fromBytes([97, 255])],
+      ]);
+
+      assert.equal(HologramBoxedError.rawMessage(struct), "a\uFFFD");
+    });
+
+    for (const [name, fields] of [
+      ["isn't a binary", [[Type.atom("message"), Type.nil()]]],
+      ["isn't there", [[Type.atom("term"), Type.integer(1)]]],
+    ]) {
+      it(`inspects the struct when the message field ${name}`, () => {
+        const struct = Type.struct("MyType", fields);
+
+        assert.equal(
+          HologramBoxedError.rawMessage(struct),
+          Interpreter.inspect(struct),
+        );
+      });
+    }
+
+    describe("custom default inspect_fun", () => {
+      const key = Type.tuple([
+        Type.alias("Inspect.Opts"),
+        Type.atom("inspect_fun"),
+      ]);
+
+      const struct = Type.struct("MyType", [
+        [Type.atom("term"), Type.integer(1)],
+      ]);
+
+      const putDefaultFun = (jsFun) =>
+        Erlang_Persistent_Term["put/2"](
+          key,
+          Type.compiledFunction(
+            Type.atom("my_module"),
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            12345,
+            [],
+            jsFun,
+          ),
+        );
+
+      afterEach(() => {
+        Erlang_Persistent_Term["erase/1"](key);
+      });
+
+      it("prints with the function", () => {
+        putDefaultFun(() => Bitstring.fromText("hidden"));
+
+        assert.equal(
+          HologramBoxedError.rawMessage(struct),
+          "%{__struct__: hidden, term: hidden}",
+        );
+      });
+
+      it("prints without the function when it raises", () => {
+        const expected = Interpreter.inspect(struct);
+
+        putDefaultFun(() => {
+          throw new HologramBoxedError(Type.atom("my_error"));
+        });
+
+        assert.equal(HologramBoxedError.rawMessage(struct), expected);
+        assert.isFalse(HologramBoxedError.isRawForm);
+      });
+    });
+  });
+
+  // The reasons whose struct depends on the raising frame are covered in "raw reason rescued while
+  // deriving" too.
+  describe("rawStruct()", () => {
+    const one = Type.integer(1);
+    const two = Type.integer(2);
+    const nil = Type.nil();
+
+    const exception = (aliasStr, fields = {}) =>
+      Type.struct(aliasStr, [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        ...Object.entries(fields).map(([name, value]) => [
+          Type.atom(name),
+          value,
+        ]),
+      ]);
+
+    const tagged = (tag, ...terms) => Type.tuple([Type.atom(tag), ...terms]);
+
+    const erlangError = (reason) =>
+      exception("ErlangError", {original: reason, reason: nil});
+
+    const frame = Type.tuple([
+      Type.alias("MyModule"),
+      Type.atom("my_fun"),
+      Type.list([one, two]),
+      Type.list(),
+    ]);
+
+    // Each is what ErlangError.normalize/2 gives for the reason too.
+    const cases = [
+      [
+        Type.atom("badarg"),
+        Type.errorStruct("ArgumentError", "argument error"),
+      ],
+      [
+        Type.atom("badarith"),
+        Type.errorStruct(
+          "ArithmeticError",
+          "bad argument in arithmetic expression",
+        ),
+      ],
+      [Type.atom("cond_clause"), exception("CondClauseError")],
+      [
+        Type.atom("function_clause"),
+        exception("FunctionClauseError", {
+          args: nil,
+          arity: two,
+          clauses: nil,
+          function: Type.atom("my_fun"),
+          kind: nil,
+          module: Type.alias("MyModule"),
+        }),
+      ],
+      [
+        Type.atom("system_limit"),
+        Type.errorStruct("SystemLimitError", "a system limit has been reached"),
+      ],
+      [
+        Type.atom("undef"),
+        exception("UndefinedFunctionError", {
+          arity: two,
+          function: Type.atom("my_fun"),
+          message: nil,
+          module: Type.alias("MyModule"),
+          reason: nil,
+        }),
+      ],
+      [
+        tagged("badarg", one),
+        Type.errorStruct("ArgumentError", "argument error: 1"),
+      ],
+      [
+        tagged("badarity", Type.tuple([one, Type.list([two])])),
+        exception("BadArityError", {args: Type.list([two]), function: one}),
+      ],
+      [
+        tagged("badbool", Type.atom("and"), one),
+        exception("BadBooleanError", {operator: Type.atom("and"), term: one}),
+      ],
+      [tagged("badfun", one), exception("BadFunctionError", {term: one})],
+      [
+        tagged("badkey", one),
+        exception("KeyError", {key: one, message: nil, term: nil}),
+      ],
+      [
+        tagged("badkey", one, Type.map()),
+        exception("KeyError", {key: one, message: nil, term: Type.map()}),
+      ],
+      [tagged("badmap", one), exception("BadMapError", {term: one})],
+      [tagged("badmatch", one), exception("MatchError", {term: one})],
+      [tagged("case_clause", one), exception("CaseClauseError", {term: one})],
+      [tagged("else_clause", one), exception("WithClauseError", {term: one})],
+      [tagged("try_clause", one), exception("TryClauseError", {term: one})],
+
+      // Reasons without an exception of their own
+      ...[
+        Type.atom("my_reason"),
+        Type.atom("constructor"),
+        one,
+        Type.tuple([]),
+        Type.tuple([one, two]),
+        tagged("badarity", one),
+        tagged("badmatch"),
+        tagged("badmatch", one, two),
+        tagged("badbool", one),
+        tagged("constructor", one),
+        Type.struct("MyStruct", []),
+      ].map((reason) => [reason, erlangError(reason)]),
+    ];
+
+    for (const [reason, expected] of cases) {
+      it(Interpreter.inspect(reason), () => {
+        const stacktrace = Type.list([frame]);
+        const result = HologramBoxedError.rawStruct(reason, stacktrace);
+
+        assert.deepStrictEqual(result, expected);
+
+        assert.isTrue(
+          Interpreter.isStrictlyEqual(
+            result,
+            Elixir_ErlangError["normalize/2"](reason, stacktrace),
+          ),
+        );
+      });
+    }
+
+    describe("{:badstruct, struct, term}", () => {
+      const reason = tagged("badstruct", Type.alias("MyStruct"), one);
+
+      afterEach(() => {
+        delete globalThis.Elixir_BadStructError;
+      });
+
+      it("with an Elixir that has BadStructError", () => {
+        globalThis.Elixir_BadStructError = {};
+
+        const result = HologramBoxedError.rawStruct(reason, Type.list());
+
+        assert.deepStrictEqual(
+          result,
+          exception("BadStructError", {
+            struct: Type.alias("MyStruct"),
+            term: one,
+          }),
+        );
+
+        assert.isTrue(
+          Interpreter.isStrictlyEqual(
+            result,
+            Elixir_ErlangError["normalize/2"](reason, Type.list()),
+          ),
+        );
+      });
+
+      it("with an Elixir that doesn't have it", () => {
+        assert.deepStrictEqual(
+          HologramBoxedError.rawStruct(reason, Type.list()),
+          erlangError(reason),
+        );
+      });
+    });
+
+    it("leaves out the message about a key read from a term that isn't a map", () => {
+      const result = HologramBoxedError.rawStruct(
+        tagged("badkey", one, two),
+        Type.list(),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        exception("KeyError", {key: one, message: nil, term: two}),
+      );
+    });
+
+    it("takes the map a key is missing from out of the raising frame", () => {
+      const map = Type.map([[two, one]]);
+
+      const buildFrame = (module, functionName, args) =>
+        Type.tuple([
+          module,
+          Type.atom(functionName),
+          Type.list(args),
+          Type.list(),
+        ]);
+
+      const frames = [
+        buildFrame(Type.atom("erlang"), "map_get", [one, map]),
+        buildFrame(Type.atom("maps"), "get", [one, map]),
+        buildFrame(Type.atom("maps"), "update", [one, two, map]),
+        buildFrame(Type.alias("Map"), "update!", [map, one, two]),
+        buildFrame(Type.alias("Map"), "get_and_update!", [map, one, two]),
+      ];
+
+      for (const mapFrame of frames) {
+        assert.deepStrictEqual(
+          HologramBoxedError.rawStruct(
+            tagged("badkey", one),
+            Type.list([mapFrame]),
+          ),
+          exception("KeyError", {key: one, message: nil, term: map}),
+        );
+      }
+    });
+
+    it("gives back an exception struct", () => {
+      const struct = Type.errorStruct("MyType", "my message");
+
+      assert.strictEqual(
+        HologramBoxedError.rawStruct(struct, Type.list()),
+        struct,
+      );
+    });
+
+    describe("a struct whose __exception__ isn't true", () => {
+      const struct = Type.struct("MyError", [
+        [Type.atom("__exception__"), Type.boolean(false)],
+      ]);
+
+      afterEach(() => {
+        delete globalThis.Elixir_BadStructError;
+      });
+
+      it("is wrapped with an Elixir that has BadStructError", () => {
+        globalThis.Elixir_BadStructError = {};
+
+        assert.deepStrictEqual(
+          HologramBoxedError.rawStruct(struct, Type.list()),
+          erlangError(struct),
+        );
+      });
+
+      it("is given back with an Elixir that doesn't have it", () => {
+        assert.strictEqual(
+          HologramBoxedError.rawStruct(struct, Type.list()),
+          struct,
+        );
+      });
     });
   });
 
@@ -767,21 +1210,144 @@ describe("HologramBoxedError", () => {
       }
     });
 
-    it("carries out what inspecting the value raises", () => {
-      const fault = new RangeError("my fault");
+    it("names the JS error that inspecting the value throws", () => {
       const inspectStub = sinon.stub(Interpreter, "inspect");
-      inspectStub.onFirstCall().throws(fault);
+      inspectStub.onFirstCall().throws(new RangeError("my fault"));
       inspectStub.returns("42");
 
       try {
-        assert.throws(
-          () => new HologramBoxedError(Type.integer(42), Type.atom("throw")),
-          RangeError,
-          "my fault",
+        const error = new HologramBoxedError(
+          Type.integer(42),
+          Type.atom("throw"),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          "(throw) 42 (message derivation failed: my fault)",
         );
       } finally {
         inspectStub.restore();
       }
+    });
+
+    it("carries out a boxed error and an exit signal that inspecting the value throws", () => {
+      for (const fault of [
+        new HologramBoxedError(Type.atom("badarg")),
+        new ProcessExit(Type.atom("my_reason")),
+      ]) {
+        const inspectStub = sinon.stub(Interpreter, "inspect");
+        inspectStub.onFirstCall().throws(fault);
+        inspectStub.returns("42");
+
+        let thrown;
+
+        try {
+          new HologramBoxedError(Type.integer(42), Type.atom("throw"));
+        } catch (error) {
+          thrown = error;
+        } finally {
+          inspectStub.restore();
+        }
+
+        assert.strictEqual(thrown, fault);
+      }
+    });
+
+    describe("Inspect implementation that throws a JS error", () => {
+      const fault = new TypeError("my fault");
+
+      const struct = Type.struct("MyApp.Faulty", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
+
+      let undefineInspectFixture;
+
+      beforeEach(() => {
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            "MyApp.Faulty": () => {
+              throw fault;
+            },
+          },
+          structFields: {"MyApp.Faulty": ["a"]},
+        });
+      });
+
+      afterEach(() => undefineInspectFixture());
+
+      for (const kind of ["throw", "exit"]) {
+        it(`prints structs as maps for the ${kind} kind`, () => {
+          const error = new HologramBoxedError(
+            Type.list([struct]),
+            Type.atom(kind),
+          );
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(${kind}) [%{__struct__: MyApp.Faulty, a: 1}] (message derivation failed: my fault)`,
+          );
+        });
+      }
+
+      describe("custom default inspect_fun", () => {
+        const key = Type.tuple([
+          Type.alias("Inspect.Opts"),
+          Type.atom("inspect_fun"),
+        ]);
+
+        const defaultFun = Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          2,
+          0,
+          12345,
+          [],
+          (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+        );
+
+        beforeEach(() => {
+          Erlang_Persistent_Term["put/2"](key, defaultFun);
+        });
+
+        afterEach(() => {
+          Erlang_Persistent_Term["erase/1"](key);
+        });
+
+        const thrownBy = (fun) => {
+          try {
+            fun();
+          } catch (error) {
+            return error;
+          }
+
+          return null;
+        };
+
+        it("carries out the JS error", () => {
+          const thrown = thrownBy(
+            () => new HologramBoxedError(struct, Type.atom("throw")),
+          );
+
+          assert.strictEqual(thrown, fault);
+        });
+
+        for (const kind of ["throw", "exit"]) {
+          it(`carries out the JS error at each read for the ${kind} kind`, () => {
+            const error = HologramBoxedError.underived(struct, Type.atom(kind));
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            const readText = () => error.text;
+
+            for (let i = 0; i < 2; ++i) {
+              assert.strictEqual(thrownBy(readText), fault);
+              assert.strictEqual(
+                thrownBy(() => error.message),
+                fault,
+              );
+            }
+          });
+        }
+      });
     });
 
     it("carries the kind and the inspected value as the message parts", () => {
@@ -881,9 +1447,6 @@ describe("HologramBoxedError", () => {
     const partNames = ["struct", "blamedStruct", "type", "text", "message"];
     const struct = Type.errorStruct("MyType", "my message");
     const throwKind = Type.atom("throw");
-
-    const rawText =
-      '%{__struct__: MyType, __exception__: true, message: "my message"}';
 
     const kinds = [
       ["error", badarg],
@@ -1068,7 +1631,7 @@ describe("HologramBoxedError", () => {
 
         assert.deepStrictEqual(raised.struct, struct);
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        assert.equal(raised.text, rawText);
+        assert.equal(raised.text, "my message");
         assert.isFalse(spies.normalizeError.called);
         assert.isFalse(spies.blameError.called);
       });
@@ -1086,7 +1649,7 @@ describe("HologramBoxedError", () => {
         assert.notStrictEqual(raised, error);
 
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        assert.equal(error.text, rawText);
+        assert.equal(error.text, "my message");
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(error.type, "MyType");
         assert.isTrue(stub.calledOnce);
@@ -1105,7 +1668,7 @@ describe("HologramBoxedError", () => {
 
         assert.deepStrictEqual(error.struct, struct);
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        assert.equal(error.text, rawText);
+        assert.equal(error.text, "my message");
       });
 
       for (const functionName of ["blameError", "resolveErrorMessage"]) {
@@ -1121,11 +1684,11 @@ describe("HologramBoxedError", () => {
 
           assert.equal(
             boxedErrorMessage(error),
-            "(error) :badarg (message derivation failed: my fault)",
+            "(ArgumentError) argument error (message derivation failed: my fault)",
           );
 
           assert.strictEqual(error.struct, readStruct);
-          assert.isNull(error.blamedStruct);
+          assert.deepStrictEqual(error.blamedStruct, readStruct);
         });
       }
 
@@ -1134,7 +1697,11 @@ describe("HologramBoxedError", () => {
           .stub(Interpreter, "normalizeError")
           .throws(new TypeError("my fault"));
 
-        assert.isNull(new HologramBoxedError(badarg).struct);
+        assert.deepStrictEqual(
+          new HologramBoxedError(badarg).struct,
+          Type.errorStruct("ArgumentError", "argument error"),
+        );
+
         stub.restore();
 
         assert.equal(
@@ -1162,12 +1729,13 @@ describe("HologramBoxedError", () => {
         );
       });
 
-      // ChromeDriver reads the message from a preview of the first five own properties.
-      it("leaves the message among the first five own properties", () => {
+      // ChromeDriver reads the message from this preview, which holds only the first five properties and
+      // counts private fields among them.
+      it("leaves the message in the preview that the browser's debugger gives", () => {
         const error = new HologramBoxedError(struct);
         HologramBoxedError.settle(error, false);
 
-        const names = Object.getOwnPropertyNames(error);
+        const names = previewedProperties(error);
 
         assert.isAtMost(names.length, 5);
         assert.include(names, "message");

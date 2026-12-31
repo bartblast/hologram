@@ -9,6 +9,7 @@ import ClickHold from "./click_hold.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
 import Dispatch from "./dispatch.mjs";
+import Dom from "./dom.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EventListeners from "./event_listeners.mjs";
 import FocusEvent from "./events/focus_event.mjs";
@@ -20,7 +21,6 @@ import Interpreter from "./interpreter.mjs";
 import KeyboardEvent from "./events/keyboard_event.mjs";
 import Nesting from "./nesting.mjs";
 import Once from "./once.mjs";
-import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -31,7 +31,8 @@ import Vdom, {
   TRUSTED_HTML_SEL,
 } from "./vdom.mjs";
 
-import {h as vnode} from "./vendor/snabbdom/build/index.js";
+// Not from build/index.js, which reads window when it loads (see vdom.mjs).
+import {h as vnode} from "./vendor/snabbdom/build/h.js";
 
 // The drop effects a $data_transfer drop_effect takes.
 //
@@ -484,6 +485,12 @@ export default class Renderer {
   // a page load however the diff reused its nodes, so every element it declares focused is a
   // candidate, not only one whose declaration changed. settleFocus() clears it.
   static isPageArrival = false;
+
+  // Set around the render of the state the document was served with, which PageRender does only to
+  // build the old side of the first patch, against a registry it drops afterwards. What an init/2
+  // puts there isn't queued: the component may not be on the mounted page, and when it is, the
+  // mounted state's render that follows runs its init/2 if it still has to.
+  static isServedStateRender = false;
 
   // The dragstart events a drag source has been applied for, so the other sources on the path
   // leave them alone.
@@ -1390,13 +1397,17 @@ export default class Renderer {
   // modifiers, dispatches through UiEvents.handle, and runs the dispatch under the binding's
   // debounce/throttle window. slotKey scopes that window within getThrottleTarget(event) - the
   // object whose timers the window lives on. A DOM event reads its currentTarget there (the default);
-  // a ResizeObserverEntry has none, so the observer path passes a getter reading the entry's target.
+  // a ResizeObserverEntry has none, so the observer path passes a getter reading the entry's target,
+  // and click_outside listens on the document, so it passes one reading the bound element. holdsClick
+  // makes a dispatch that runs during the event, a click, hold what else the click dispatches (see
+  // ClickHold.hold). Only click_outside sets it.
   static #buildEventHandler(
     attrDom,
     slotKey,
     effectiveDomEventName,
     defaultTarget,
     getThrottleTarget = (event) => event.currentTarget,
+    holdsClick = false,
   ) {
     const modifiersDom = $.#modifiersDom(attrDom);
     const allowDefault = $.#allowDefaultFromModifiers(modifiersDom);
@@ -1431,8 +1442,8 @@ export default class Renderer {
 
       // The throttle target is read synchronously here - a DOM event nulls its currentTarget after
       // dispatch. Debounce and throttle are mutually exclusive (enforced at compile time), so at
-      // most one applies. It doubles as the once key: the bound element for DOM and window/document,
-      // the observed element or reach container for the observer transports.
+      // most one applies. It doubles as the once key: the bound element for DOM, click_outside and
+      // window/document, the observed element or reach container for the observer transports.
       const throttleTarget = getThrottleTarget(event);
 
       // A spent once binding has already run preventDefault / stop_propagation above, so it only
@@ -1441,15 +1452,38 @@ export default class Renderer {
         return;
       }
 
-      // Mark fired when the dispatch actually runs, not when the event arrives, so once is spent on
-      // the real fire: a debounce coalesces the burst into one trailing fire that spends it, and a
-      // throttle leading edge spends it before the next event so the trailing edge never fires.
-      const finalDispatch = once
-        ? () => {
-            Once.markFired(throttleTarget, slotKey);
-            dispatch();
-          }
-        : dispatch;
+      // A click on a label comes with a second click on its input. The check comes before the
+      // throttle, which would keep the second click for its trailing edge.
+      if (holdsClick && ClickHold.hasDispatched(throttleTarget, slotKey)) {
+        return;
+      }
+
+      // Whether the dispatch has been handed on, so that one that runs now comes from a timer or a
+      // flush.
+      let isRouted = false;
+
+      const finalDispatch = () => {
+        // Mark fired when the dispatch actually runs, not when the event arrives, so once is spent
+        // on the real fire: a debounce coalesces the burst into one trailing fire that spends it,
+        // and a throttle leading edge spends it before the next event so the trailing edge never
+        // fires.
+        if (once) {
+          Once.markFired(throttleTarget, slotKey);
+        }
+
+        // The click hasn't reached its target yet, and the action's render can remove the target,
+        // so the dispatch waits until the click is over. One that runs from a timer has no click to
+        // wait for, and a hold would only delay it and what else is dispatched then. One that a
+        // submit flushes waits until the form's fields are read, since the render can remove them.
+        if (holdsClick && !isRouted) {
+          ClickHold.hold(event, throttleTarget, slotKey);
+          dispatch();
+        } else if (holdsClick && ClickHold.isFlushingForm()) {
+          ClickHold.dispatchPastSubmit(event, dispatch);
+        } else {
+          dispatch();
+        }
+      };
 
       if (debounceMs !== null) {
         Debouncer.run(throttleTarget, slotKey, debounceMs, finalDispatch);
@@ -1458,6 +1492,8 @@ export default class Renderer {
       } else {
         finalDispatch();
       }
+
+      isRouted = true;
     };
   }
 
@@ -1547,13 +1583,15 @@ export default class Renderer {
 
   // Records each $click_outside attribute on the element as a document-level "click" binding: it
   // listens on the document (the dismissing click lands on another element) and dispatches only when
-  // the click target is outside the bound element's subtree. The element is read from the vnode's
-  // live `.elm` at dispatch - Snabbdom sets it during patch, and the binding is only reconciled into
-  // a real listener after that. The Hologram event type is the synthetic "click_outside" - the DSL
-  // name unchanged, deliberately not run through #normalizeEventName, since there is no DOM event to
-  // map to. A once modifier keys on the bound element (re-arming when it is re-created) and stays
-  // inert until then, like a DOM-element once binding - click_outside does not go through
-  // #buildEventHandler, so its once is wired here rather than inheriting the shared dispatch path.
+  // the click target is outside the bound element's subtree, so an inside click runs no modifier
+  // either, not even prevent_default. The element is read from the vnode's live `.elm` at dispatch -
+  // Snabbdom sets it during patch, and the binding is only reconciled into a real listener after
+  // that. The Hologram event type is the synthetic "click_outside" - the DSL name unchanged,
+  // deliberately not run through #normalizeEventName, since there is no DOM event to map to.
+  //
+  // The handler keys its once state and its debounce/throttle window on the bound element, as
+  // the event's currentTarget is the document. So a once binding re-arms when the element is
+  // re-created and stays inert until then, like a DOM-element once binding.
   static #collectClickOutsideBindings(attrsDom, elementVnode, defaultTarget) {
     let nextIndex = 0;
 
@@ -1564,40 +1602,18 @@ export default class Renderer {
         continue;
       }
 
-      const dispatchSpecDom = Type.tupleGet(attrDom, 1);
-      const once = $.#onceFromModifiers($.#modifiersDom(attrDom));
+      const dispatchOutsideClick = $.#buildEventHandler(
+        attrDom,
+        attrIndex,
+        "click_outside",
+        defaultTarget,
+        () => elementVnode.elm,
+        true,
+      );
 
       const handler = (event) => {
-        if (elementVnode.elm.contains(event.target)) {
-          return;
-        }
-
-        const dispatch = UiEvents.handle(
-          event,
-          "click_outside",
-          dispatchSpecDom,
-          defaultTarget,
-        );
-
-        if (dispatch === null) {
-          return;
-        }
-
-        // once keys on the bound element and its attribute index, so it re-arms only when the
-        // element is re-created (a new node, a fresh fired-state) and stays spent across re-renders.
-        if (once && Once.hasFired(elementVnode.elm, attrIndex)) {
-          return;
-        }
-
-        if (once) {
-          Once.markFired(elementVnode.elm, attrIndex);
-        }
-
-        // The click hasn't reached its target yet, and the action's render can remove the target, so
-        // the dispatch waits until the click is over, and is made once by then (see
-        // ClickHold.hold).
-        if (ClickHold.hold(event, elementVnode.elm, attrIndex)) {
-          dispatch();
+        if (!Dom.wrap(elementVnode.elm).contains(event.target)) {
+          dispatchOutsideClick(event);
         }
       };
 
@@ -1955,7 +1971,11 @@ export default class Renderer {
       );
 
       const mark = ActionLock.mark();
-      const result = Interpreter.callAnonymousFunction(entry.function, args);
+
+      const result = Interpreter.withNoWaitPlace(
+        () => `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
+        () => Interpreter.callAnonymousFunction(entry.function, args),
+      );
 
       // A field's function that calls one that awaits a task returns a promise.
       if (result instanceof Promise) {
@@ -2693,15 +2713,14 @@ export default class Renderer {
   }
 
   // Based on expand_slots/3 (list case)
-  // Deps: [:lists.flatten/1]
   static #expandSlotsInNodes(nodes, slots, supplier) {
-    return Erlang_Lists["flatten/1"](
-      Type.list(
-        Array.from(Type.listItems(nodes), (node) =>
-          Renderer.#expandSlots(node, slots, supplier),
-        ),
+    const expandedNodes = Type.list(
+      Array.from(Type.listItems(nodes), (node) =>
+        Renderer.#expandSlots(node, slots, supplier),
       ),
     );
+
+    return Type.list(Type.flattenedListToArray(expandedNodes));
   }
 
   // Based on expand_spread_attribute/2
@@ -2790,13 +2809,18 @@ export default class Renderer {
     let dom;
 
     try {
-      dom = Interpreter.callAnonymousFunction(
-        Renderer.#notWaitingTemplate(
-          moduleProxy["template/0"](),
-          moduleProxy,
-          mark,
-        ),
-        [markedVars],
+      dom = Interpreter.withNoWaitPlace(
+        () =>
+          `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
+        () =>
+          Interpreter.callAnonymousFunction(
+            Renderer.#notWaitingTemplate(
+              moduleProxy["template/0"](),
+              moduleProxy,
+              mark,
+            ),
+            [markedVars],
+          ),
       );
 
       Renderer.#notWaitingTemplate(dom, moduleProxy, mark);
@@ -2815,6 +2839,7 @@ export default class Renderer {
       );
 
       misuseError.stacktrace = error.stacktrace;
+      misuseError.maxTraceDepth = error.maxTraceDepth;
       misuseError.rederive();
 
       throw misuseError;
@@ -3489,13 +3514,11 @@ export default class Renderer {
   }
 
   // Tells apart the KeyError a template raises for a var it doesn't have, see #evaluateTemplate.
-  // A struct is null when its derivation was skipped or faulted.
   // Deps: [:maps.get/2]
   static #isUndefinedVarError(error) {
     if (
       !(error instanceof HologramBoxedError) ||
-      Type.atomToString(error.kind) !== "error" ||
-      error.struct === null
+      Type.atomToString(error.kind) !== "error"
     ) {
       return false;
     }
@@ -3771,9 +3794,9 @@ export default class Renderer {
 
       const mark = ActionLock.mark();
 
-      let componentStruct = moduleProxy["init/2"](
-        props,
-        initialComponentStruct,
+      let componentStruct = Interpreter.withNoWaitPlace(
+        () => `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
+        () => moduleProxy["init/2"](props, initialComponentStruct),
       );
 
       // An init/2 that calls a function that awaits a task returns a promise.
@@ -3842,46 +3865,18 @@ export default class Renderer {
         componentStruct,
       );
 
-      Renderer.#maybeQueueActionFromClientInit(componentStruct, cid);
+      // The render on the stack holds the queue, so what init/2 put takes effect once this render
+      // is done, with the page it rendered into. The served state's render shows nothing, so
+      // nothing is queued from it (see isServedStateRender).
+      if (!$.isServedStateRender) {
+        ActionScheduler.queueInitResult(cid, componentStruct);
+      }
     } else {
       componentEmittedContext =
         ComponentRegistry.getComponentEmittedContext(cid);
     }
 
     return [componentState, componentEmittedContext, derived];
-  }
-
-  // Deps: [:maps.get/2, :maps.put/3]
-  static #maybeQueueActionFromClientInit(componentStruct, cid) {
-    const nextAction = Erlang_Maps["get/2"](
-      Type.atom("next_action"),
-      componentStruct,
-    );
-
-    if (!Type.isNil(nextAction)) {
-      ComponentRegistry.clearNextAction(cid);
-
-      let actionWithTarget = nextAction;
-
-      // For an action that isn't a map, maps.put/3 raises the badmap error.
-      if (
-        !Type.isMap(nextAction) ||
-        Type.isNil(Type.mapGet(nextAction, Type.atom("target")) ?? Type.nil())
-      ) {
-        actionWithTarget = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          cid,
-          nextAction,
-        );
-      }
-
-      // The render on the stack holds the queue, so the action runs once this render is done, with
-      // the page it rendered into - or once its delay has elapsed, when it has one.
-      ActionScheduler.enqueueAfterDelay(
-        actionWithTarget,
-        PageEpochs.registryEpoch,
-      );
-    }
   }
 
   // WARNING: must match merge_neighbouring_text_nodes/1 on the server: adjacent text nodes join
@@ -3920,7 +3915,7 @@ export default class Renderer {
   static #moveFocus(focusCandidates, blurCandidates, isPageArrival) {
     for (const element of blurCandidates) {
       if (document.activeElement === element) {
-        element.blur();
+        Dom.wrap(element).blur();
       }
     }
 
@@ -3930,13 +3925,14 @@ export default class Renderer {
     // may pass focus on to a field inside it, and a candidate in a shadow root shows up as its
     // host.
     const candidates = focusCandidates
-      .filter((element) => element.isConnected)
+      .filter((element) => Dom.wrap(element).isConnected)
       .sort((a, b) => {
         if (a === b) {
           return 0;
         }
 
-        return a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+        return Dom.wrap(a).compareDocumentPosition(b) &
+          Node.DOCUMENT_POSITION_FOLLOWING
           ? -1
           : 1;
       });
@@ -3944,7 +3940,7 @@ export default class Renderer {
     for (const element of candidates) {
       const previousActiveElement = document.activeElement;
 
-      element.focus();
+      Dom.wrap(element).focus();
 
       if (
         document.activeElement === element ||
@@ -3955,7 +3951,7 @@ export default class Renderer {
     }
 
     if (isPageArrival) {
-      document.activeElement?.blur();
+      Dom.wrap(document.activeElement)?.blur();
     }
   }
 
@@ -6677,9 +6673,11 @@ export default class Renderer {
 
   // Based on validate_trusted_html_node/4
   static #validateTrustedHtmlNode(node, ancestors, innerCount, module) {
+    const wrappedNode = Dom.wrap(node);
+
     if (
-      node.nodeType === Node.TEXT_NODE ||
-      node.nodeType === Node.CDATA_SECTION_NODE
+      wrappedNode.nodeType === Node.TEXT_NODE ||
+      wrappedNode.nodeType === Node.CDATA_SECTION_NODE
     ) {
       $.#raiseTrustedHtmlNestingError(
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -6693,13 +6691,13 @@ export default class Renderer {
       return;
     }
 
-    if (node.nodeType !== Node.ELEMENT_NODE) {
+    if (wrappedNode.nodeType !== Node.ELEMENT_NODE) {
       return;
     }
 
-    const tagName = node.localName;
+    const tagName = wrappedNode.localName;
 
-    const attrs = Array.from(node.attributes).map((attribute) => [
+    const attrs = Array.from(wrappedNode.attributes).map((attribute) => [
       attribute.name,
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       attribute.value,
@@ -6726,7 +6724,7 @@ export default class Renderer {
     const children =
       tagName === "template" && namespace === "html"
         ? node.content.childNodes
-        : node.childNodes;
+        : wrappedNode.childNodes;
 
     $.#validateTrustedHtmlNodes(
       children,

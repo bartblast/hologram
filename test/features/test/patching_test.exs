@@ -24,6 +24,7 @@ defmodule HologramFeatureTests.PatchingTest do
   alias HologramFeatureTests.Patching.Page23
   alias HologramFeatureTests.Patching.Page24
   alias HologramFeatureTests.Patching.Page25
+  alias HologramFeatureTests.Patching.Page26
   alias HologramFeatureTests.Patching.Page3
   alias HologramFeatureTests.Patching.Page4
   alias HologramFeatureTests.Patching.Page5
@@ -1646,6 +1647,127 @@ defmodule HologramFeatureTests.PatchingTest do
       |> click(button("Load Other Countries And Pick"))
       |> assert_text(css("#result"), "3")
       |> assert_input_value("#select", "IT")
+    end
+  end
+
+  describe "a form whose fields hide its own properties" do
+    @field_names ~w(
+      tagName nodeType childNodes attributes parentNode nextSibling insertBefore appendChild
+      removeChild setAttribute removeAttribute addEventListener removeEventListener contains
+    )
+
+    # Chromedriver looks for an element's parents through parentNode before it clicks or types, and
+    # never ends when the form's own is hidden. So what's inside the form is clicked and filled in
+    # by these scripts, which find it by id.
+    @click_script "document.getElementById(arguments[0]).click();"
+
+    @fill_in_script """
+    const field = document.getElementById(arguments[0]);
+
+    field.value = arguments[1];
+    field.dispatchEvent(new Event("input", {bubbles: true}));
+    """
+
+    # The form and its fields as the page holds them. The form is read through the browser's own
+    # methods, since its fields hide the form's.
+    @form_script """
+    const form = document.getElementById("form");
+    const attribute = (name) => Element.prototype.getAttribute.call(form, name);
+
+    return {
+      class: attribute("class"),
+      initial: attribute("data-initial"),
+      updated: attribute("data-updated"),
+      fields: Array.from(document.querySelectorAll("#form input"), (field) => field.name)
+    };
+    """
+
+    @initial_form %{
+      "class" => "initial",
+      "initial" => "yes",
+      "updated" => nil,
+      "fields" => @field_names
+    }
+
+    @updated_form %{
+      "class" => "updated",
+      "initial" => nil,
+      "updated" => "yes",
+      "fields" => List.flatten(["first_added", @field_names, "last_added"])
+    }
+
+    feature "is patched in place and keeps the typed text", %{session: session} do
+      mark = """
+      document.getElementById("form").__probe = "form";
+      document.getElementById("field_tagName").__probe = "field";
+      """
+
+      probes = """
+      return [
+        document.getElementById("form").__probe ?? null,
+        document.getElementById("field_tagName").__probe ?? null
+      ];
+      """
+
+      session = visit(session, Page26)
+
+      script_result(session, mark)
+
+      session
+      |> execute_script(@fill_in_script, ["field_tagName", "my text"])
+      |> assert_script_result(@form_script, @initial_form)
+      |> execute_script(@click_script, ["update"])
+      |> assert_text(css("#updated"), "true")
+      |> assert_script_result(@form_script, @updated_form)
+      |> assert_input_value("#field_tagName", "my text")
+      |> execute_script(@click_script, ["update"])
+      |> assert_text(css("#updated"), "false")
+      |> assert_script_result(@form_script, @initial_form)
+      |> assert_input_value("#field_tagName", "my text")
+      |> assert_script_result(probes, ["form", "field"])
+    end
+
+    feature "submits all its fields", %{session: session} do
+      session = visit(session, Page26)
+
+      Enum.each(
+        @field_names,
+        &execute_script(session, @fill_in_script, ["field_#{&1}", "my #{&1}"])
+      )
+
+      expected_result = Map.new(@field_names, &{&1, "my #{&1}"})
+
+      session
+      |> execute_script(@click_script, ["submit"])
+      |> assert_text(css("#result"), inspect(expected_result))
+    end
+
+    feature "tells a click outside it from a click inside it", %{session: session} do
+      session
+      |> visit(Page26)
+      # An inside click's own outside click action would be queued during that same click, so once
+      # the second click's update shows, a zero count is reliable.
+      |> execute_script(@click_script, ["update"])
+      |> assert_text(css("#updated"), "true")
+      |> execute_script(@click_script, ["update"])
+      |> assert_text(css("#updated"), "false")
+      |> assert_text(css("#outside_click_count"), "0")
+      |> click(css("#outside"))
+      |> assert_text(css("#outside_click_count"), "1")
+    end
+
+    feature "is removed and rendered again", %{session: session} do
+      session
+      |> visit(Page26)
+      |> click(css("#toggle_form"))
+      |> assert_text(css("#shown"), "false")
+      |> assert_count("#form", 0)
+      |> click(css("#toggle_form"))
+      |> assert_text(css("#shown"), "true")
+      |> assert_script_result(@form_script, @initial_form)
+      |> execute_script(@fill_in_script, ["field_tagName", "my text"])
+      |> execute_script(@click_script, ["submit"])
+      |> assert_text(css("#result"), ~s'"tagName" => "my text"')
     end
   end
 end

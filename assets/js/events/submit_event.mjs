@@ -2,6 +2,7 @@
 
 "use strict";
 
+import Dom from "../dom.mjs";
 import Type from "../type.mjs";
 
 const textDecoder = new TextDecoder("utf-8", {ignoreBOM: true});
@@ -64,17 +65,11 @@ export default class SubmitEvent {
 
   // The value of each checkbox that adds an entry and shares its name with no other control of the
   // form, by name. A checkbox adds an entry when it's named, checked, enabled (a disabled fieldset
-  // disables it too) and outside a datalist. The controls are read through the prototype's getter,
-  // since a control named "elements" shadows form.elements.
+  // disables it too) and outside a datalist.
   static #loneCheckboxEntryValues(form) {
-    const elements = Object.getOwnPropertyDescriptor(
-      HTMLFormElement.prototype,
-      "elements",
-    ).get.call(form);
-
     const elementsByName = new Map();
 
-    for (const element of elements) {
+    for (const element of Dom.wrap(form).elements) {
       const nameAttr = element.getAttribute("name");
       const name = nameAttr === null ? null : $.#toUSVString(nameAttr);
 

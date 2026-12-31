@@ -36,6 +36,8 @@ defmodule Hologram.Regex.AstFormat do
 
   @verbs ["accept", "commit", "fail", "mark", "prune", "skip", "then"]
 
+  @class_operators ["and", "or", "subtract", "xor", "not"]
+
   # A node's tag is its index here. Field kinds: :node is a node or nil, :list a list of nodes,
   # :bool a boolean written 0 or 1, :value a value written as is, which can be a list, and a list of
   # enumerated strings is written as the value's index in it.
@@ -72,7 +74,8 @@ defmodule Hologram.Regex.AstFormat do
     group_condition: [:value, :value],
     define_condition: [],
     recursion_condition: [:value, :value],
-    version_condition: [:bool, :value, :value]
+    version_condition: [:bool, :value, :value],
+    class_operation: [@class_operators, :list]
   ]
 
   @specs @node_specs

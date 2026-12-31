@@ -17,20 +17,18 @@ defmodule HologramFeatureTests.ProcessDictionaryTest do
     |> assert_text(css("#result"), "{nil, :my_default}")
   end
 
-  feature "a value put in one action is there in a later one", %{session: session} do
+  feature "a value put in one action isn't there in a later one", %{session: session} do
     session
     |> visit(ProcessDictionaryPage)
     |> click(button("Store value"))
     |> assert_text(css("#result"), "{:stored, nil}")
     |> click(button("Read value"))
-    |> assert_text(css("#result"), ~s({:read, "my_value"}))
+    |> assert_text(css("#result"), "{:read, nil}")
   end
 
   feature "Process.delete/1 returns the value and removes it", %{session: session} do
     session
     |> visit(ProcessDictionaryPage)
-    |> click(button("Store value"))
-    |> assert_text(css("#result"), "{:stored, nil}")
     |> click(button("Delete value"))
     |> assert_text(css("#result"), ~s({:deleted, "my_value", nil}))
   end

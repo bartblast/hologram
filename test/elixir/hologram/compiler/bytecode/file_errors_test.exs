@@ -61,20 +61,15 @@ defmodule Hologram.Compiler.Bytecode.FileErrorsTest do
     end
   end
 
-  # The BEAM waits, but a function that a port calls can't.
-  # TODO: in #2995, expect the result of the BEAM.
   test "file:format_error/1 with a module whose format_error/1 waits for a message", %{
     binary: binary,
     opts: opts,
     tmp_dir: tmp_dir
   } do
     calls = [{:text, [{1, :file_errors_test_calls, :waits}]}]
+    expected = [{:ok, [~c"1", ?:, ?\s, ~c"waited"]}]
 
-    assert run_beam(binary, calls) == [{:ok, [~c"1", ?:, ?\s, ~c"waited"]}]
-
-    assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts]) == [
-             {:crash,
-              "HologramInterpreterError: a function JS code calls can't wait for a message"}
-           ]
+    assert run_beam(binary, calls) == expected
+    assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts]) == expected
   end
 end

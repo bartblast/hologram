@@ -14,7 +14,7 @@ defmodule Hologram.Test.StdlibPageTest do
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
-  describe "build!/2" do
+  describe "build!/3" do
     test "defines an OTP suite's cases, its callbacks and what they call", %{tmp_dir: tmp_dir} do
       suite =
         @fixtures_dir
@@ -98,6 +98,20 @@ defmodule Hologram.Test.StdlibPageTest do
                "code_table",
                "runner"
              ]
+    end
+
+    test "tells the page whether each case has a process of its own", %{tmp_dir: tmp_dir} do
+      suite = compile_case!("ok", tmp_dir)
+
+      for {opts, expected} <- [{[], false}, {[own_process: true], true}] do
+        {"runner", runner_js} =
+          suite
+          |> build_and_read_scripts(Path.join(tmp_dir, "#{expected}"), opts)
+          |> List.last()
+
+        # The minifier writes the booleans as !0 and !1.
+        assert runner_js =~ if(expected, do: "ownProcess:!0", else: "ownProcess:!1")
+      end
     end
 
     test "loads the regex scripts before the runner when a case makes a pattern",
@@ -457,9 +471,9 @@ defmodule Hologram.Test.StdlibPageTest do
 
   # Returns the names and the sources of the page's scripts, in the order it loads them. Checks that
   # the page sets up the list the scripts announce themselves in before it loads them.
-  defp build_and_read_scripts(suite, tmp_dir) do
+  defp build_and_read_scripts(suite, tmp_dir, opts \\ []) do
     static_dir = Path.join(tmp_dir, "static")
-    page = build!(suite, static_dir)
+    page = build!(suite, static_dir, opts)
 
     html =
       static_dir

@@ -42,7 +42,13 @@ defmodule Hologram.Test.StdlibRunnerTest do
         @fixtures_dir
         |> Path.join("stdlib/runner_SUITE.erl")
         |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
-        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, not_run: [:not_run])
+        |> run_suite(tmp_dir,
+          case_timeout: 1_000,
+          log_dir: tmp_dir,
+          not_run: [:not_run],
+          # never_settles/1 awaits a task, which the root process can't do.
+          own_process: true
+        )
 
       assert [
                passes: :passed,
@@ -612,7 +618,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
         |> run_suite(tmp_dir, [])
 
       cant_wait =
-        {:failed, "HologramInterpreterError: the root process can't wait for a message"}
+        {:failed,
+         "** (Hologram.MisuseError) can't wait for a message here, because it was called from code that can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."}
 
       assert statuses == [
                recurses_deep: :passed,
@@ -627,6 +634,38 @@ defmodule Hologram.Test.StdlibRunnerTest do
                leaves_name: :passed,
                finds_no_name: :passed,
                calls_replaced_functions: :passed
+             ]
+    end
+
+    test "runs each case of an OTP suite and its callbacks in processes of their own", %{
+      tmp_dir: tmp_dir
+    } do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/own_process_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, own_process: true)
+
+      assert statuses == [
+               has_own_process: :passed,
+               has_own_process_without_wait: :passed,
+               waits_for_message: :passed,
+               waits_with_timeout: :passed,
+               raises: {:failed, "** (ArgumentError) argument error"},
+               gets_exit_signal: {:failed, "** (exit) :my_reason"},
+               waits_forever: {:failed, {:timeout, 1_000}},
+               passes_after_wait: :passed,
+               not_exported: {:failed, ":own_process_SUITE.not_exported/1 isn't on the client"},
+               leaves_process_and_message: :passed,
+               finds_no_process_or_message: :passed,
+               gets_process_status: :passed,
+               sets_backtrace_depth: :passed,
+               finds_default_backtrace_depth: :passed,
+               gets_no_allocator_info: :passed,
+               gets_no_blocks_size: :passed,
+               gets_no_memory: :passed,
+               doesnt_force_ets_traps: :passed,
+               gets_time_zone: :passed
              ]
     end
 
@@ -702,9 +741,10 @@ defmodule Hologram.Test.StdlibRunnerTest do
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
-    page = StdlibPage.build!(suite, static_dir)
+    {page_opts, runner_opts} = Keyword.split(opts, [:own_process])
+    page = StdlibPage.build!(suite, static_dir, page_opts)
 
-    run(suite, page, static_dir, opts)
+    run(suite, page, static_dir, runner_opts)
   end
 
   # Runs an ExUnit suite with a hand-written page. Returns the results, each as

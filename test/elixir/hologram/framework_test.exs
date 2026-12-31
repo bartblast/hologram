@@ -148,16 +148,11 @@ defmodule Hologram.FrameworkTest do
       assert not_done_macros == []
     end
 
-    test "uses the hand-written labels", %{client_runtime_status: {status, _warnings}} do
-      # Without the override it would be done, as macros have no Erlang dependencies.
-      assert %{status: :todo, progress: 0, dependencies: []} =
-               status.elixir_funs_info[{Kernel.SpecialForms, :receive, 1}]
-    end
-
     test "a function that waits for a message is done", %{
       client_runtime_status: {status, _warnings}
     } do
       for mfa <- [
+            {Kernel.SpecialForms, :receive, 1},
             {Process, :hibernate, 3},
             {Process, :sleep, 1}
           ] do
@@ -1638,7 +1633,7 @@ defmodule Hologram.FrameworkTest do
                stdlib_status_opts()
 
       assert in_progress_erlang_funs == []
-      assert overrides == %{{Kernel.SpecialForms, :receive, 1} => {:todo, 0}}
+      assert overrides == %{}
     end
   end
 

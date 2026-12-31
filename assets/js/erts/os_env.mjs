@@ -1,4 +1,4 @@
-/* eslint-disable hologram/no-term-field-access -- the class's own Map and iterator results, not terms */
+/* eslint-disable hologram/no-term-field-access -- the class's own Map, not terms */
 
 "use strict";
 
@@ -21,7 +21,7 @@ export default class OsEnv {
       return {error: "not_list"};
     }
 
-    const items = $.#flatten(term);
+    const items = Type.flattenedListToArray(term);
 
     if (items === null) {
       return {error: "not_proper_list"};
@@ -115,35 +115,6 @@ export default class OsEnv {
     }
 
     return codePoints1.length - codePoints2.length;
-  }
-
-  // Returns the items of a deep list in order, or null when any list in it is improper. Walks
-  // nested lists with an explicit stack, so deep nesting can't overflow the call stack.
-  static #flatten(list) {
-    if (!Type.isProperList(list)) {
-      return null;
-    }
-
-    const items = [];
-    const stack = [Type.listItems(list)];
-
-    while (stack.length > 0) {
-      const {value: item, done} = stack[stack.length - 1].next();
-
-      if (done) {
-        stack.pop();
-      } else if (Type.isList(item)) {
-        if (!Type.isProperList(item)) {
-          return null;
-        }
-
-        stack.push(Type.listItems(item));
-      } else {
-        items.push(item);
-      }
-    }
-
-    return items;
   }
 }
 

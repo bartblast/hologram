@@ -6,6 +6,7 @@ import {
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
   contextFixture,
+  defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -238,6 +239,49 @@ describe("Elixir_IO", () => {
       assert.deepStrictEqual(result, term);
 
       sinon.assert.calledOnceWithExactly(consoleErrorStub, "123");
+    });
+
+    it("colors the text", () => {
+      inspect(
+        Type.atom("stdio"),
+        Type.list([Type.integer(1), Type.integer(2)]),
+        Type.keywordList([
+          [
+            Type.atom("syntax_colors"),
+            Type.keywordList([
+              [Type.atom("list"), Type.atom("red")],
+              [Type.atom("number"), Type.atom("blue")],
+            ]),
+          ],
+        ]),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        consoleLogStub,
+        "%c[%c1%c,%c %c2%c]",
+        "color: #cd3131",
+        "color: #2472c8",
+        "color: #cd3131",
+        "",
+        "color: #2472c8",
+        "color: #cd3131",
+      );
+    });
+
+    it("prints a struct with its implementation", () => {
+      const undefineInspectFixture = defineInspectFixture();
+
+      try {
+        inspect(
+          Type.atom("stdio"),
+          Type.range(10, 20, 1),
+          Type.keywordList([[Type.atom("base"), Type.atom("hex")]]),
+        );
+      } finally {
+        undefineInspectFixture();
+      }
+
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "0xA..0x14");
     });
 
     describe("label", () => {

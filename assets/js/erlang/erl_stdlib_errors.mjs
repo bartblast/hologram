@@ -1236,7 +1236,7 @@ const Erlang_Erl_Stdlib_Errors = {
   // for this function (see Hologram.Compiler.CallGraph.add_non_discoverable_edges/1), since only a
   // device process the app wrote answers with such an error. In other builds only a page whose code
   // reaches it has it, like one that can raise a file error, through file:format_error/1. It's no dep
-  // of this function, because every app's runtime has this function.
+  // of this function, because every app's error bundle has this function.
   // Start _format_io_error/3
   "_format_io_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isProperList(argsOrArity)

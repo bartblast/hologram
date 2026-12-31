@@ -164,12 +164,17 @@ export default class Durability {
   // starts, which is what stops two batches stored in the same turn from both asking.
   static #persistenceAsked = false;
 
-  // How this tab's latest filing ended, once it has (see fileBatch).
+  // How this tab's latest filing ended, once it has, for the one right behind it (see fileBatch).
   static #lastFiling = null;
 
-  // Filings aborted on purpose, behind a failed one of the same user (see fileBatch). The store
-  // didn't fail them.
+  // Filings aborted on purpose, behind a batch of the same user that isn't stored yet (see
+  // fileBatch). The store didn't fail them, and they're made again.
   static #heldBack = new WeakSet();
+
+  // Batches whose filing aborted and that aren't stored since, in the order they were made: one
+  // whose filing aborts again keeps its place. A later batch of the same user waits for them (see
+  // fileBatch).
+  static #unsaved = new Set();
 
   // The last identity write started, for a send to wait on (see replicaWritten).
   static #replicaWrite = Promise.resolve();
@@ -449,7 +454,8 @@ export default class Durability {
   // and no transaction to order it against.
   //
   // Answers whether the batch is stored. One that isn't gives back the number it read here: that
-  // was spent only in a transaction that didn't commit, so another tab can file under it.
+  // was spent only in a transaction that didn't commit, so another tab can file under it. While the
+  // store still works, such a batch is to be filed again (see Batches.#number).
   static async fileBatch(batch) {
     if (Durability.mode === "memory") {
       return false;
@@ -480,22 +486,18 @@ export default class Durability {
     // this one.
     //
     // Unless it's a batch of the same user: an action can close in the new visit with a batch for
-    // the user it started under, and name a row the failed batch created. Carried down the line,
-    // since filings of another user can come in between. Held back like that, it is no failure of
-    // the store, and the filings of the new visit's user behind it still go in. Unless the tab is
-    // back with the user it held back.
-    const owner = batch.actorKey ?? null;
-
+    // the user it started under, and name a row the failed batch created. It's held back until
+    // every earlier batch of its user is stored, however many filings of another user come in
+    // between. That is no failure of the store, and the filings of the new visit's user behind it
+    // still go in. Both batches are filed again, the earlier one first, since its filing aborted
+    // first, so their numbers follow the order they were made in.
     const stored = await Durability.#write([META, QUEUE], (transaction) => {
       const earlier = Durability.#lastFiling;
 
       const filing = {
         aborted: false,
         done: false,
-        earlier,
-        failedOwners: null,
         heldBack: false,
-        owner,
         visit: Tabs.visit,
       };
 
@@ -504,10 +506,12 @@ export default class Durability {
       transaction.addEventListener("abort", () => {
         filing.aborted = true;
         filing.done = true;
+        Durability.#unsaved.add(batch);
       });
 
       transaction.addEventListener("complete", () => {
         filing.done = true;
+        Durability.#unsaved.delete(batch);
       });
 
       const meta = transaction.objectStore(META);
@@ -528,16 +532,8 @@ export default class Durability {
             !earlier.heldBack &&
             earlier.visit === filing.visit;
 
-          if (followsFailure || Durability.#failedBefore(filing).has(owner)) {
-            // A batch of the user the tab is back to fails the store, as a filing behind a failure
-            // of the same visit does: every batch of that user would be held back for good, and
-            // none would say why. One of a visit already over can't, and a later filing of its
-            // user does it instead.
-            if (
-              !followsFailure &&
-              ((filing.visit !== null && !Tabs.isVisit(filing.visit)) ||
-                owner !== (LocalDatabase.actorKey ?? null))
-            ) {
+          if (followsFailure || Durability.#isBehindUnsaved(batch)) {
+            if (!followsFailure) {
               filing.heldBack = true;
               Durability.#heldBack.add(transaction);
             }
@@ -577,26 +573,22 @@ export default class Durability {
     return stored;
   }
 
-  // The users whose filing aborted anywhere before this one in line. Worked out once the filing
-  // needs it, or a later one does: a filing that aborted before reading the counter never did, and
-  // still passes on what it inherited.
-  static #failedBefore(filing) {
-    if (filing.failedOwners === null) {
-      const earlier = filing.earlier;
+  // Whether an earlier batch of the same user still isn't stored. A batch that is itself waiting to
+  // be filed again looks only at the ones before it, so two never wait for each other.
+  static #isBehindUnsaved(batch) {
+    const owner = batch.actorKey ?? null;
 
-      filing.failedOwners =
-        earlier === null
-          ? new Set()
-          : new Set(Durability.#failedBefore(earlier));
-
-      if (earlier?.aborted) {
-        filing.failedOwners.add(earlier.owner);
+    for (const unsaved of Durability.#unsaved) {
+      if (unsaved === batch) {
+        return false;
       }
 
-      filing.earlier = null;
+      if ((unsaved.actorKey ?? null) === owner) {
+        return true;
+      }
     }
 
-    return filing.failedOwners;
+    return false;
   }
 
   // A batch the server has ruled on, gone from the queue. Confirmed or refused alike: either way
@@ -1664,6 +1656,7 @@ export default class Durability {
     Durability.#listingMissingLogged = false;
     Durability.#loaded = null;
     Durability.#lastFiling = null;
+    Durability.#unsaved.clear();
     Durability.#persistenceAsked = false;
     Durability.#queueAtRestore = null;
     Durability.#restored = false;

@@ -1,6 +1,7 @@
 defmodule HologramFeatureTests.CommandsTest do
   use HologramFeatureTests.TestCase, async: true
   alias HologramFeatureTests.Commands.BigCommandPage
+  alias HologramFeatureTests.Commands.InitCommandPage
   alias HologramFeatureTests.Commands.LateReplyDestinationPage
   alias HologramFeatureTests.Commands.LateReplyPage
   alias HologramFeatureTests.CommandsPage
@@ -112,6 +113,38 @@ defmodule HologramFeatureTests.CommandsTest do
         css("#component_2_result"),
         ~r/\{:component_2_command_3, %\{a: 1, b: 2, event: %\{.*page_x: [0-9]+\.[0-9]+.*\}\}\}/
       )
+    end
+  end
+
+  describe "command put in init" do
+    # A command sent again by the later action would come back within the wait.
+    feature "of a page runs once the page is mounted, and only once", %{session: session} do
+      session
+      |> visit(InitCommandPage)
+      |> assert_text(css("#page_results"), ~r/^page got page$/)
+      |> click(button("Show client component"))
+      |> assert_text("Client component result:")
+      |> sleep(500)
+      |> assert_text(css("#page_results"), ~r/^page got page$/)
+    end
+
+    feature "of a component on the server goes to that component", %{session: session} do
+      session
+      |> visit(InitCommandPage)
+      |> assert_text(css("#component_result"), ~r/^component got component$/)
+    end
+
+    feature "of a layout goes to the layout", %{session: session} do
+      session
+      |> visit(InitCommandPage)
+      |> assert_text(css("#layout_result"), ~r/^layout got layout$/)
+    end
+
+    feature "of a component on the client runs when the component is shown", %{session: session} do
+      session
+      |> visit(InitCommandPage)
+      |> click(button("Show client component"))
+      |> assert_text(css("#client_component_result"), ~r/^client component got client component$/)
     end
   end
 

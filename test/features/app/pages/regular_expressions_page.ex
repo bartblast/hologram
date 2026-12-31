@@ -23,6 +23,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def template do
     ~HOLO"""
     <p>
+      <button id="backtracking verbs" $click="backtracking verbs"> backtracking verbs </button>
       <button id="character classes" $click="character classes"> character classes </button>
       <button id="client run options" $click="client run options"> client run options </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
@@ -30,11 +31,13 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="empty matches inside a character" $click="empty matches inside a character"> empty matches inside a character </button>
       <button id="escapes and group references" $click="escapes and group references"> escapes and group references </button>
+      <button id="extended character classes" $click="extended character classes"> extended character classes </button>
       <button id="import of another version" $click="import of another version"> import of another version </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="inline case changes" $click="inline case changes"> inline case changes </button>
       <button id="long texts" $click="long texts"> long texts </button>
       <button id="lookbehind with an offset" $click="lookbehind with an offset"> lookbehind with an offset </button>
+      <button id="match limit" $click="match limit"> match limit </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
       <button id="nested groups far over limit" $click="nested groups far over limit"> nested groups far over limit </button>
@@ -56,6 +59,60 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     """
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime. A
+  # literal with a limit that's too large would fail the build.
+  def action(:"backtracking verbs", _params, component) do
+    runtime_skip_without_mark =
+      "(*:x)a(*SKIP:x)(*SKIP:y)b|ac"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_commit_in_assertion =
+      "(?!(?=a(*COMMIT)b)|a)ac"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_then_after_group =
+      "(?:a|ab)(*THEN)c|ab"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_notempty =
+      "(*NOTEMPTY)a*?"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_skipped_start =
+      "(*COMMIT)a"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_skipped_start_inside_line =
+      ".*?(*THEN)b"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    too_large_limit = wrap_term("(*LIMIT_MATCH=4294967296)a")
+
+    result = [
+      Regex.run(~r/(*:x)a(*SKIP:x)(*SKIP:y)b|ac/, "ac"),
+      Regex.run(runtime_skip_without_mark, "ac"),
+      Regex.run(~r/(?!(?=a(*COMMIT)b)|a)ac/, "ac"),
+      Regex.run(runtime_commit_in_assertion, "ac"),
+      Regex.run(~r/(?:a|ab)(*THEN)c|ab/, "abc"),
+      Regex.run(runtime_then_after_group, "abc"),
+      Regex.run(~r/(*NOTEMPTY)a*?/, "a"),
+      Regex.run(runtime_notempty, "a"),
+      Regex.run(~r/(*COMMIT)a/, "ba"),
+      Regex.run(runtime_skipped_start, "ba"),
+      Regex.run(~r/.*?(*THEN)b/, "ab"),
+      Regex.run(runtime_skipped_start_inside_line, "ab"),
+      Regex.compile(too_large_limit)
+    ]
+
+    put_state(component, :result, result)
   end
 
   # The page's compiler parses the literals, the client parses the patterns made at runtime.
@@ -188,6 +245,25 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     put_state(component, :result, result)
   end
 
+  # The page's compiler parses the literal, the client parses the pattern made at runtime.
+  def action(:"extended character classes", _params, component) do
+    literal_regex = ~r/(?[ [a-z] - [m] ])/
+
+    runtime_regex =
+      "(?[ [a-z] - [m] ])"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      Regex.run(literal_regex, "a"),
+      Regex.run(literal_regex, "m"),
+      Regex.run(runtime_regex, "a"),
+      Regex.run(runtime_regex, "m")
+    ]
+
+    put_state(component, :result, result)
+  end
+
   # The code has another version than the client reads, so the client compiles the source.
   def action(:"import of another version", _params, component) do
     {:ok, exported} =
@@ -257,6 +333,24 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Regex.run(runtime_nested_lookbehind, nested_lookbehind_subject, offset: 3, return: :index),
       Regex.run(~r/(?<=\bc)d/u, word_boundary_subject, offset: 2, return: :index),
       Regex.run(~r/b/u, invalid_start_subject, offset: 1, return: :index)
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  # The page's compiler parses the literal, the client parses the pattern made at runtime.
+  def action(:"match limit", _params, component) do
+    subject = wrap_term(String.duplicate("a", 25) <> "b")
+
+    runtime_regex =
+      "(a+)+$"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      match_or_limit_error(~r/(a+)+$/, subject),
+      match_or_limit_error(runtime_regex, subject),
+      :re.run(subject, "(a+)+$", [:report_errors])
     ]
 
     put_state(component, :result, result)
@@ -383,6 +477,12 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     closing = String.duplicate(")", count)
 
     Regex.compile(opening <> "a" <> closing)
+  end
+
+  defp match_or_limit_error(regex, subject) do
+    Regex.match?(regex, subject)
+  rescue
+    SystemLimitError -> :limit_error
   end
 
   # The major and minor version, like "10.48" for "10.48 2026-08-31".

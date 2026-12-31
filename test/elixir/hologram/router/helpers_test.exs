@@ -179,6 +179,11 @@ defmodule Hologram.Router.HelpersTest do
                "/hologram-test-fixtures-router-helpers-module3/hello%20world/foo%2Fbar"
     end
 
+    test "escapes a route param that browsers would drop from the path" do
+      assert page_path(Module2, param_1: "..", param_2: 123) ==
+               "/hologram-test-fixtures-router-helpers-module2/~../123"
+    end
+
     test "route param whose name starts with another route param's name" do
       assert page_path(Module6, id: 1, id_slug: "journey") ==
                "/hologram-test-fixtures-router-helpers-module6/1/journey"
@@ -298,6 +303,11 @@ defmodule Hologram.Router.HelpersTest do
     test "URL encodes query params" do
       assert page_path(Module5, id: 7, q: "a b&c=d") ==
                "/hologram-test-fixtures-router-helpers-module5/7?q=a%20b%26c%3Dd"
+    end
+
+    test "doesn't escape a query param of two dots" do
+      assert page_path(Module5, id: 7, q: "..") ==
+               "/hologram-test-fixtures-router-helpers-module5/7?q=.."
     end
 
     test "missing required query param" do

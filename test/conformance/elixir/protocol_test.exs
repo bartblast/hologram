@@ -34,8 +34,6 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            "in its own process (#2996), and past that compiles them (#2330), writes them to " <>
            "files (#3180) and reads their docs from there (#1532), which the client can't do " <>
            "yet either", [:"test protocol documentation and deprecated"]},
-        {"evaluates code, which the client can't do yet (#2330)",
-         [:"test defimpl without :for option when outside a module"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
            "module, which the client can't do yet (#2330)",
          [

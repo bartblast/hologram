@@ -24,6 +24,7 @@ describe("ScriptRegistry", () => {
 
   beforeEach(() => {
     ScriptRegistry.failureHandler = null;
+    ScriptRegistry.loadHandler = null;
     ScriptRegistry.paths.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
@@ -32,6 +33,7 @@ describe("ScriptRegistry", () => {
 
   afterEach(() => {
     ScriptRegistry.failureHandler = null;
+    ScriptRegistry.loadHandler = null;
     ScriptRegistry.paths.clear();
     ScriptRegistry.statuses.clear();
     ScriptRegistry.waiters = [];
@@ -214,6 +216,98 @@ describe("ScriptRegistry", () => {
       assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
         ["AAAAAAAA", "loaded"],
       ]);
+    });
+
+    describe("with a load handler", () => {
+      const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
+      const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
+
+      const failingDefine = () => {
+        throw new Error("my error");
+      };
+
+      let loadHandler;
+
+      beforeEach(() => {
+        loadHandler = sinon.spy();
+        ScriptRegistry.loadHandler = loadHandler;
+      });
+
+      it("reports each requested script to it, in the order the scripts ran", () => {
+        ScriptRegistry.markRequested([scriptA, scriptB]);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "BBBBBBBB"},
+          {define: () => null, digest: "AAAAAAAA"},
+        ];
+
+        ScriptRegistry.defineLoaded(deps);
+
+        assert.deepStrictEqual(loadHandler.args, [[scriptB], [scriptA]]);
+      });
+
+      it("reports a script once it's defined and marked loaded, before the promises waiting for it resolve", () => {
+        const define = sinon.spy();
+        let statusWhenReported = null;
+        let waiterCountWhenReported = null;
+
+        ScriptRegistry.loadHandler = () => {
+          sinon.assert.calledOnce(define);
+          statusWhenReported = ScriptRegistry.statuses.get("AAAAAAAA");
+          waiterCountWhenReported = ScriptRegistry.waiters.length;
+        };
+
+        ScriptRegistry.markRequested([scriptA]);
+        ScriptRegistry.whenLoaded(["AAAAAAAA"]);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: define, digest: "AAAAAAAA"},
+        ];
+
+        ScriptRegistry.defineLoaded(deps);
+
+        assert.equal(statusWhenReported, "loaded");
+        assert.equal(waiterCountWhenReported, 1);
+        assert.deepStrictEqual(ScriptRegistry.waiters, []);
+      });
+
+      it("doesn't report a script without a path", () => {
+        globalThis.Hologram.pendingScripts = [
+          {define: () => null, digest: "AAAAAAAA"},
+        ];
+
+        ScriptRegistry.defineLoaded(deps);
+
+        sinon.assert.notCalled(loadHandler);
+      });
+
+      it("doesn't report a second run of a script", () => {
+        ScriptRegistry.markRequested([scriptA]);
+
+        for (let run = 0; run < 2; ++run) {
+          globalThis.Hologram.pendingScripts = [
+            {define: () => null, digest: "AAAAAAAA"},
+          ];
+
+          ScriptRegistry.defineLoaded(deps);
+        }
+
+        sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+      });
+
+      it("doesn't report a script whose definitions raise, and reports the ones after it", () => {
+        ScriptRegistry.failureHandler = () => true;
+        ScriptRegistry.markRequested([scriptA, scriptB]);
+
+        globalThis.Hologram.pendingScripts = [
+          {define: failingDefine, digest: "AAAAAAAA"},
+          {define: () => null, digest: "BBBBBBBB"},
+        ];
+
+        assert.throws(() => ScriptRegistry.defineLoaded(deps), "my error");
+
+        sinon.assert.calledOnceWithExactly(loadHandler, scriptB);
+      });
     });
   });
 

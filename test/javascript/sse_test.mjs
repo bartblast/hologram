@@ -142,6 +142,7 @@ describe("Sse", () => {
     Sse.reconnectTimer = null;
     Sse.reloadDeferrals = 0;
     Sse.runId = 0;
+    Sse.sendsSeal = true;
     Sse.stabilityTimer = null;
 
     SubscriptionReceiptRegistry.entries.clear();
@@ -2132,6 +2133,177 @@ describe("Sse", () => {
 
       sinon.assert.calledWithMatch(fetchStub, "/hologram/sse/handshake", {
         method: "POST",
+      });
+    });
+
+    describe("the seal of the page's user", () => {
+      const sentSeals = () =>
+        fetchStub.args.map(
+          ([_url, {headers}]) => headers["X-Hologram-User-Seal"],
+        );
+
+      let originalPageUserSeal;
+
+      beforeEach(() => {
+        originalPageUserSeal = globalThis.Hologram.pageUserSeal;
+        globalThis.Hologram.pageUserSeal = "page-seal";
+      });
+
+      afterEach(() => {
+        globalThis.Hologram.pageUserSeal = originalPageUserSeal;
+      });
+
+      it("goes out with the handshake", async () => {
+        stubHandshakeResponse();
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
+          "Content-Type": "application/json",
+          "X-Hologram-User-Seal": "page-seal",
+        });
+      });
+
+      it("is left out when the page has none", async () => {
+        globalThis.Hologram.pageUserSeal = null;
+        stubHandshakeResponse();
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(fetchStub.firstCall.args[1].headers, {
+          "Content-Type": "application/json",
+        });
+      });
+
+      it("goes out again after a handshake that was refused", async () => {
+        stubHandshakeResponse({ok: false, status: 401});
+
+        await Sse.connect();
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), ["page-seal", "page-seal"]);
+      });
+
+      it("goes out again after a handshake that failed", async () => {
+        fetchStub.rejects(new Error("network"));
+
+        await Sse.connect();
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), ["page-seal", "page-seal"]);
+      });
+
+      it("is left out by a tab that followed a sign-in on a visitor's page", async () => {
+        setDataLayer();
+        sinon
+          .stub(Hologram.dataLayer, "holdsOtherUser")
+          .withArgs(null)
+          .returns(true);
+        stubHandshakeResponse({ok: false, status: 401});
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), [undefined]);
+      });
+
+      it("goes out again after a handshake that started no session", async () => {
+        stubHandshakeResponse({sessionStarted: false});
+
+        await Sse.connect();
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), ["page-seal", "page-seal"]);
+      });
+
+      // A browser that refuses cookies would get a new session every time.
+      it("doesn't go out again after a handshake that started a session whose stream never opened", async () => {
+        stubHandshakeResponse({sessionStarted: true});
+        await Sse.connect();
+
+        stubHandshakeResponse({ok: false, status: 401});
+        await Sse.connect();
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), [
+          "page-seal",
+          undefined,
+          undefined,
+        ]);
+      });
+
+      it("doesn't go out again after a handshake that started a session and that another connect overtook", async () => {
+        stubHandshakeResponse({sessionStarted: true});
+
+        const connecting = Sse.connect();
+        Sse.runId++;
+        await connecting;
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), ["page-seal", undefined]);
+      });
+
+      it("goes out again when an overtaken handshake that started a session is answered after a stream opened", async () => {
+        const streams = stubDistinctStreams();
+
+        stubHandshakeResponse({sessionStarted: false});
+        const answer = await fetchStub();
+        fetchStub.resetHistory();
+
+        let answerOvertaken;
+
+        fetchStub.onFirstCall().returns(
+          new Promise((resolve) => {
+            answerOvertaken = resolve;
+          }),
+        );
+
+        const overtaken = Sse.connect();
+        Sse.runId++;
+
+        await Sse.connect();
+        openStream(streams[0]);
+
+        answerOvertaken({
+          ...answer,
+          json: async () => ({...(await answer.json()), sessionStarted: true}),
+        });
+        await overtaken;
+
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), [
+          "page-seal",
+          "page-seal",
+          "page-seal",
+        ]);
+
+        Sse.suspend();
+      });
+
+      it("goes out again once a stream opened", async () => {
+        stubHandshakeResponse({sessionStarted: true});
+
+        await Sse.connect();
+        Sse.eventSource.onopen({});
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), ["page-seal", "page-seal"]);
+      });
+
+      it("goes out again once a handshake was answered for a session the browser sent", async () => {
+        stubHandshakeResponse({sessionStarted: true});
+        await Sse.connect();
+
+        stubHandshakeResponse({sessionStarted: false});
+        await Sse.connect();
+        await Sse.connect();
+
+        assert.deepStrictEqual(sentSeals(), [
+          "page-seal",
+          undefined,
+          "page-seal",
+        ]);
       });
     });
 

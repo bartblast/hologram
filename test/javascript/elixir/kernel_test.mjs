@@ -2,6 +2,7 @@ import {
   assert,
   assertBoxedError,
   buildFunctionClauseErrorMsg,
+  defineInspectFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -45,6 +46,42 @@ describe("Elixir_Kernel", () => {
       const expected = Type.bitstring("%{a: 1, b: 2}");
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("colors the text", () => {
+      const opts = Type.keywordList([
+        [
+          Type.atom("syntax_colors"),
+          Type.keywordList([
+            [Type.atom("number"), Type.atom("blue")],
+            [Type.atom("tuple"), Type.atom("red")],
+          ]),
+        ],
+      ]);
+
+      const result = inspect(
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        opts,
+      );
+
+      const expected = Type.bitstring(
+        "\x1b[31m{\x1b[0m:a\x1b[31m,\x1b[0m \x1b[34m1\x1b[0m\x1b[31m}\x1b[0m",
+      );
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("prints a struct with its implementation", () => {
+      const undefineInspectFixture = defineInspectFixture();
+
+      try {
+        const opts = Type.keywordList([[Type.atom("base"), Type.atom("hex")]]);
+        const result = inspect(Type.range(10, 20, 1), opts);
+
+        assert.deepStrictEqual(result, Type.bitstring("0xA..0x14"));
+      } finally {
+        undefineInspectFixture();
+      }
     });
 
     it("raises FunctionClauseError if the options aren't a list", () => {

@@ -737,6 +737,7 @@ const Erlang = {
         default:
           throw new HologramInterpreterError(
             `encoding ${Interpreter.inspect(term)} in the external term format is not yet implemented in Hologram`,
+            {isUnported: true},
           );
       }
     };
@@ -1010,7 +1011,8 @@ const Erlang = {
   // Deps: []
 
   // Shared by the functions that take an iolist apart. Returns the bitstrings the given iolist is made
-  // of, in order, as an array, or null when the term isn't an iolist. isChunk tells which terms count
+  // of, in order, as an array, or null when the term isn't an iolist. The bytes between two bitstrings
+  // make one chunk, since a bitstring per byte is slow for a long list. isChunk tells which terms count
   // as a bitstring in it, as only list_to_bitstring/1 takes the ones with leftover bits.
   // Start _iolist_chunks/2
   "_iolist_chunks/2": (ioList, isChunk) => {
@@ -1019,6 +1021,16 @@ const Erlang = {
     }
 
     const chunks = [];
+
+    // The bytes that came after the last chunk
+    let bytes = [];
+
+    const flushBytes = () => {
+      if (bytes.length > 0) {
+        chunks.push(Bitstring.fromBytes(bytes));
+        bytes = [];
+      }
+    };
 
     // What's left of the lists that are still open, the innermost last. The walk
     // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
@@ -1032,21 +1044,15 @@ const Erlang = {
         rest = Type.listTail(rest);
 
         if (Type.isInteger(item)) {
-          const value = Type.integerToBigInt(item);
+          const value = Type.integerToNumber(item);
 
-          if (value < 0n || value > 255n) {
+          if (value < 0 || value > 255) {
             return null;
           }
 
-          const segment = Type.bitstringSegment(item, {
-            type: "integer",
-            size: Type.integer(8),
-            unit: 1n,
-            endianness: "big",
-          });
-
-          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
+          bytes.push(value);
         } else if (isChunk(item)) {
+          flushBytes();
           chunks.push(item);
         } else if (Type.isList(item)) {
           pending.push(rest);
@@ -1058,11 +1064,14 @@ const Erlang = {
 
       // An improper list's tail is never a list, so only a bitstring is allowed there.
       if (isChunk(rest)) {
+        flushBytes();
         chunks.push(rest);
       } else if (!Type.isList(rest)) {
         return null;
       }
     }
+
+    flushBytes();
 
     return chunks;
   },
@@ -3265,7 +3274,7 @@ const Erlang = {
 
     // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
     // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
-    // is performance.now() here.
+    // is performance.now() plus ERTS.clockOffset here.
     const endTime = 9_223_372_035_000;
 
     if (!Type.isInteger(time)) {
@@ -3279,9 +3288,11 @@ const Erlang = {
       raiseBadarg("time");
     }
 
-    const deadline = (isAbsolute ? 0 : performance.now()) + Number(timeValue);
+    // The scheduler's deadlines are in performance.now() milliseconds.
+    const deadline =
+      (isAbsolute ? -ERTS.clockOffset : performance.now()) + Number(timeValue);
 
-    if (deadline > endTime) {
+    if (deadline + ERTS.clockOffset > endTime) {
       raiseBadarg("time");
     }
 
@@ -4026,9 +4037,14 @@ const Erlang = {
     // The BEAM shows no frame of apply's own once it has called the fun, but
     // keeps the caller's when apply fails, even after a tail call, and with it
     // the frame the caller returns to, like a failed tail fun call.
-    if (!Type.isProperList(args)) {
+    const errorReason = Interpreter.applyArgsError(
+      args,
+      Interpreter.MAX_APPLY2_ARGS,
+    );
+
+    if (errorReason !== null) {
       ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
     }
 
     if (!Type.isAnonymousFunction(fun)) {
@@ -4054,9 +4070,14 @@ const Erlang = {
 
   // Start async apply/2
   "apply@async/2": async (fun, args) => {
-    if (!Type.isProperList(args)) {
+    const errorReason = Interpreter.applyArgsError(
+      args,
+      Interpreter.MAX_APPLY2_ARGS,
+    );
+
+    if (errorReason !== null) {
       ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError("badarg", "erlang", "apply", [fun, args]);
+      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
     }
 
     if (!Type.isAnonymousFunction(fun)) {
@@ -4172,7 +4193,9 @@ const Erlang = {
   // Deps: []
 
   // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
-  // big. The OTP code combines the digits with a recursion too deep for the JS stack.
+  // big. The erts_internal port parses every integer that fits the size limit and returns big only
+  // past it, so the OTP code could only return system_limit too. Compiling it would add about 2 KB
+  // gzipped to every page that turns a text into an integer.
   // Start big_binary_to_int/2
   "big_binary_to_int/2": (binary, base) => {
     const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
@@ -5050,6 +5073,11 @@ const Erlang = {
 
       creation = nodeCreation(nodeResult, creation);
 
+      const isOwn = ERTS.nodeTable.isLocal(nodeResult.name, creation);
+
+      // OTP limits the first ID word of the node's own references to 18 bits in every format.
+      if (isOwn && idWords[0] > 0x3ffff) raiseInvalid();
+
       // OTP gives the node's own references 3 ID words: zeros fill up a shorter
       // one, and the words past the third are dropped.
       const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
@@ -5058,9 +5086,7 @@ const Erlang = {
         term: ERTS.copiedReference(
           nodeResult.name,
           creation,
-          ERTS.nodeTable.isLocal(nodeResult.name, creation)
-            ? ownIdWords
-            : idWords,
+          isOwn ? ownIdWords : idWords,
         ),
         newOffset: currentOffset,
       };
@@ -5092,8 +5118,9 @@ const Erlang = {
     // NEW_PORT_EXT creation == 0 is "reserved"). Empirically OTP does not
     // validate any of these - it accepts the full 32-bit / 64-bit values as
     // written and accepts creation == 0 - so we deliberately do not validate
-    // either. What OTP does validate is the 2-bit creation of the old formats and
-    // the size of the node's own ids, see below.
+    // either. What OTP does validate is the 2-bit creation of the old formats, the
+    // first ID word of a reference, see above, and the size of the node's own ids,
+    // see below.
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
@@ -5601,6 +5628,26 @@ const Erlang = {
     return result;
   },
   // End bsr/2
+  // Deps: []
+
+  // TODO: in #2311, make this use up the given number of the calling process's reductions. Until then
+  // it's a placeholder that checks its argument and counts nothing.
+  // Start bump_reductions/1
+  "bump_reductions/1": (reductions) => {
+    // The BEAM takes only small integers.
+    if (
+      !Type.isInteger(reductions) ||
+      reductions < 0 ||
+      reductions >= 2n ** 59n
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "bump_reductions", [
+        reductions,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End bump_reductions/1
   // Deps: []
 
   // Start bxor/2
@@ -7047,18 +7094,33 @@ const Erlang = {
   // Deps: []
 
   // Start hibernate/3
-  // For code that can't pause, where the process can't sleep. It throws also when a message is
+  // For code that can't pause, where the process can't sleep. It raises also when a message is
   // waiting, since the port can't drop the JS calls above it, as running the function would need.
   "hibernate/3": (module, fun, args) => {
-    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
-      Interpreter.raiseBifError("badarg", "erlang", "hibernate", [
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "erlang", "hibernate", [
         module,
         fun,
         args,
       ]);
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun)) {
+      raise("badarg");
     }
 
-    Interpreter.raiseHibernateWouldWait();
+    // The BEAM counts the args as it walks the list, so a list that is too long raises this also
+    // when it's improper.
+    if (Interpreter.hasTooManyArgs(args, Interpreter.MAX_HIBERNATE_ARGS)) {
+      raise("system_limit");
+    }
+
+    if (!Type.isProperList(args)) {
+      raise("badarg");
+    }
+
+    Interpreter.raiseCantWaitHereError(
+      "make the process sleep with :erlang.hibernate/3",
+    );
   },
   // End hibernate/3
   // Deps: []
@@ -7834,9 +7896,6 @@ const Erlang = {
       .split(".")
       .map((digits) => Number(BigInt.asUintN(64, BigInt(digits))));
 
-    // For its own references the BEAM also limits the last number to 18 bits, and the low 16 bits
-    // of the one before it to its scheduler count. The browser's own references use all 32 bits of
-    // both, so those limits would refuse the text ref_to_list/1 gives for them.
     if (numbers.some((number) => number > 0xffffffff)) {
       raiseBadarg();
     }
@@ -7858,6 +7917,12 @@ const Erlang = {
     // first 3 of them when there's no such alias. The client's aliases have 3 words, like its other
     // references.
     if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
+      raiseBadarg();
+    }
+
+    // The BEAM limits the first ID word of its own references to 18 bits, and the low 16 bits of the
+    // second one, a scheduler ID, to its scheduler count, which is 1 on the client.
+    if (isOwn && (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > 1)) {
       raiseBadarg();
     }
 
@@ -8233,6 +8298,7 @@ const Erlang = {
 
       throw new HologramInterpreterError(
         "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+        {isUnported: true},
       );
     }
 
@@ -8548,7 +8614,7 @@ const Erlang = {
     //
     // Fast path: direct multiplication when safely within bounds.
     // Safe path: split whole/fractional parts to avoid large float multiplication.
-    const ms = performance.now();
+    const ms = performance.now() + ERTS.clockOffset;
 
     if (ms < 9_007_199_254) {
       return Type.integer(BigInt(Math.round(ms * 1_000_000)));
@@ -8665,6 +8731,31 @@ const Erlang = {
   },
   // End not/1
   // Deps: []
+
+  // Start now/0
+  // See: docs/erlang_time_functions_porting_strategy.md
+  "now/0": () => {
+    // The OS system time is never negative here, so BigInt division
+    // (truncating) equals floor division.
+    const systemMicroseconds =
+      Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
+
+    // Each value must be above the one before, also when the clock stands still or goes back.
+    const microseconds =
+      systemMicroseconds > ERTS.lastNowMicroseconds
+        ? systemMicroseconds
+        : ERTS.lastNowMicroseconds + 1n;
+
+    ERTS.lastNowMicroseconds = microseconds;
+
+    return Type.tuple([
+      Type.integer(microseconds / 1_000_000_000_000n),
+      Type.integer((microseconds / 1_000_000n) % 1_000_000n),
+      Type.integer(microseconds % 1_000_000n),
+    ]);
+  },
+  // End now/0
+  // Deps: [:os.system_time/0]
 
   // OTP's Erlang code waits for the new port with a receive. The client can't open a port, so there's
   // never one to wait for.
@@ -9368,7 +9459,7 @@ const Erlang = {
           "erlang",
           "process_info",
           2,
-          `the ${Interpreter.inspect(item)} item`,
+          `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} item`,
         );
       }
 
@@ -9455,7 +9546,7 @@ const Erlang = {
     // depth limit but with equal entries kept, matching the BEAM - this is what
     // makes reraise preserve traces. The struct and message derive against
     // it, since they may read its top frame and the message shows it.
-    const maxDepth = ERTS.callStack.MAX_TRACE_DEPTH;
+    const maxDepth = ERTS.callStack.maxTraceDepth();
 
     error.stacktrace =
       entries.length > maxDepth ||
@@ -9882,6 +9973,89 @@ const Erlang = {
   // End start_timer/4
   // Deps: [:erlang._start_timer/5]
 
+  // Start system_flag/2
+  // TODO: support the remaining system flags.
+  "system_flag/2": (flag, value) => {
+    // The highest backtrace_depth. The BEAM takes a higher one, but sets this one.
+    const MAX_BACKTRACE_DEPTH = 64n;
+
+    // The largest small integer on a 64-bit BEAM
+    const MAX_SMALL = 2n ** 59n - 1n;
+
+    // The flags the BEAM has and the client doesn't
+    const UNPORTED_FLAGS = [
+      "cpu_topology",
+      "debug_flags",
+      "dirty_cpu_schedulers_online",
+      "erts_alloc",
+      "fullsweep_after",
+      "internal_cpu_topology",
+      "max_heap_size",
+      "microstate_accounting",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "multi_scheduling",
+      "outstanding_system_requests_limit",
+      "reset_seq_trace",
+      "scheduler_bind_type",
+      "scheduler_wall_time",
+      "scheduling_statistics",
+      "sequential_tracer",
+      "system_logger",
+      "trace_control_word",
+    ];
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "system_flag",
+        [flag, value],
+        undefined,
+        cause,
+      );
+
+    const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
+
+    if (name === "backtrace_depth") {
+      const depth = Type.isInteger(value) ? Type.integerToBigInt(value) : -1n;
+
+      if (depth < 0n || depth > MAX_SMALL) {
+        raiseBadarg();
+      }
+
+      const previousDepth = ERTS.callStack.backtraceDepth;
+
+      ERTS.callStack.backtraceDepth = Number(
+        depth > MAX_BACKTRACE_DEPTH ? MAX_BACKTRACE_DEPTH : depth,
+      );
+
+      return Type.integer(previousDepth);
+    }
+
+    // All Elixir code runs on the main thread, so the count can only be set to the 1 it already is.
+    if (name === "schedulers_online") {
+      if (!Interpreter.isStrictlyEqual(value, Type.integer(1))) {
+        raiseBadarg();
+      }
+
+      return Type.integer(1);
+    }
+
+    // The BEAM knows time_offset only with the value finalize.
+    if (
+      UNPORTED_FLAGS.includes(name) ||
+      (name === "time_offset" &&
+        Interpreter.isStrictlyEqual(value, Type.atom("finalize")))
+    ) {
+      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
+    }
+
+    raiseBadarg("badopt");
+  },
+  // End system_flag/2
+  // Deps: []
+
   // Start system_info/1
   // TODO: support the remaining system info items.
   "system_info/1": (item) => {
@@ -9895,13 +10069,33 @@ const Erlang = {
         case "context_reductions":
           return Type.integer(4000);
 
+        // The creation the client's own PIDs, ports and references carry. A BEAM without
+        // distribution gives 0, which is the one its own identifiers carry.
+        case "creation":
+          return Type.integer(ERTS.nodeTable.clientCreation);
+
+        case "debug_compiled":
+          return Type.boolean(false);
+
+        // The BEAM's regular emulator, not a debug one
+        case "emu_type":
+          return Type.atom("opt");
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
 
+        // The BEAM's default. ETS tables are compressed only when they ask for it.
+        case "ets_always_compress":
+          return Type.boolean(false);
+
         // The client has no thread library to describe.
         case "ethread_info":
           return Type.list();
+
+        // The BEAM's only heap type, where each process has a heap of its own
+        case "heap_type":
+          return Type.atom("private");
 
         case "max_integer":
           return Type.maxInteger();
@@ -9928,13 +10122,22 @@ const Erlang = {
         case "schedulers_online":
           return Type.integer(1);
 
+        // Always true on the BEAM, even with one scheduler
+        case "smp_support":
+          return Type.boolean(true);
+
+        // The client's time offset can change at any time, as the system clock does.
+        case "time_warp_mode":
+          return Type.atom("multi_time_warp");
+
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
           return Type.integer(8);
       }
 
       throw new HologramInterpreterError(
-        `the ${Interpreter.inspect(item)} system info item is not yet implemented in Hologram`,
+        `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} system info item is not yet implemented in Hologram`,
+        {isUnported: true},
       );
     }
 
@@ -10085,9 +10288,20 @@ const Erlang = {
 
     const monotonicTime = Erlang["monotonic_time/0"]();
 
-    return Type.integer(
-      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime),
-    );
+    const currentOffset =
+      Type.integerToBigInt(systemTime) - Type.integerToBigInt(monotonicTime);
+
+    const drift =
+      ERTS.keptTimeOffset === null ? null : currentOffset - ERTS.keptTimeOffset;
+
+    // The clocks are read one after the other, and the system one moves in whole milliseconds, so their
+    // difference is never quite the same. A change of more than 10 ms is a real one, like after sleep
+    // or when the OS clock was set.
+    if (drift === null || drift > 10_000_000n || drift < -10_000_000n) {
+      ERTS.keptTimeOffset = currentOffset;
+    }
+
+    return Type.integer(ERTS.keptTimeOffset);
   },
   // End time_offset/0
   // Deps: [:erlang.monotonic_time/0, :os.system_time/0]

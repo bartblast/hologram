@@ -82,6 +82,11 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
+  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
+  // start of its own page or worker. 0 in a page. In a worker, how far its performance.now() is behind
+  // the page's, so that both give the same monotonic time.
+  static clockOffset = 0;
+
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;
@@ -181,6 +186,14 @@ export default class ERTS {
     owner.groupLeader = pid;
   }
 
+  // The offset :erlang.time_offset/0 gives, in nanoseconds, or null before its first call. Kept because
+  // the difference between the two clocks it comes from changes a bit from one reading to the next.
+  static keptTimeOffset = null;
+
+  // The last value :erlang.now/0 gave, in microseconds. Never reset, since its values are unique for the
+  // whole page load.
+  static lastNowMicroseconds = 0n;
+
   // Ties what term_to_binary/2 writes with the local option to this page load, see
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();
@@ -200,7 +213,15 @@ export default class ERTS {
   // Assigned by the runtime bundle.
   static pcre2Version = null;
 
-  static referenceSequence = new Sequence();
+  // The 64-bit counter behind uniqueReference(), as two 32-bit halves, since a number can't hold it
+  // and a BigInt is slower. It starts at a random value, because the creation, 32 random bits, isn't
+  // enough to keep the references of different page loads apart on the server, and a worker has the
+  // page's creation.
+  // Made public to make tests easier
+  static referenceCounter = {
+    high: Utils.randomUint32(),
+    low: Utils.randomUint32(),
+  };
 
   // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
   // pausable execution on and null otherwise. Public because the entry file sets it. Ported Erlang
@@ -242,6 +263,11 @@ export default class ERTS {
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();
+
+  // The class of the pool of web workers (see erts/worker_pool.mjs), set by the runtime entry file of a
+  // build with the pool and null otherwise. Public because the entry file sets it. Not imported in this
+  // file, which would put it in every build.
+  static workerPool = null;
 
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS
@@ -320,6 +346,18 @@ export default class ERTS {
     return result;
   }
 
+  // Whether the Task struct is one that registerPromise() made for a JS promise, also when its promise
+  // was taken already. Any other task was made in Elixir, like with Task.async/1, and never had one.
+  static isPromiseTask(taskStruct) {
+    const mfa = Type.mapGet(taskStruct, Type.atom("mfa")) ?? Type.nil();
+
+    return Type.encodeMapKey(mfa) === Type.encodeMapKey($.#TASK_MFA);
+  }
+
+  static isRegexLoaded() {
+    return $.#regex !== null;
+  }
+
   // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the
   // engine and the data of every Unicode property too, whose scripts can come after the compiler's.
   static isRegexCompilerLoaded() {
@@ -396,15 +434,25 @@ export default class ERTS {
     return promise;
   }
 
+  // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the
+  // next 14 on top of the middle word, over a scheduler ID in the low bits, which is always 0 here,
+  // and its high 32 bits in the last word. Comparison starts at the last word, so a later reference
+  // is greater.
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
     const creation = $.nodeTable.clientCreation;
+    const counter = $.referenceCounter;
 
-    // TODO: implement ID words similarly to how it's done in Erlang
+    counter.low = (counter.low + 1) >>> 0;
+
+    if (counter.low === 0) {
+      counter.high = (counter.high + 1) >>> 0;
+    }
+
     const idWords = [
-      Utils.randomUint32(),
-      Utils.randomUint32(),
-      $.referenceSequence.next(),
+      counter.low & 0x3ffff,
+      (counter.low & 0xfffc0000) >>> 0,
+      counter.high,
     ];
 
     return Type.reference(node, creation, idWords);

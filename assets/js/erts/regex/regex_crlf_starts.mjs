@@ -2,31 +2,12 @@
 
 "use strict";
 
-import {
-  describeItem,
-  isNeverEntered,
-  mustConsume,
-} from "./regex_auto_possessifier.mjs";
+import {describeItem} from "./regex_auto_possessifier.mjs";
 import {ERTS} from "./regex_deps.mjs";
 
 // PCRE2 stops looking for what a match can start with after this many groups, where each
 // copy of a repeated group counts. The limit also keeps nested repeats fast here.
 const MAX_VISITED_GROUPS = 1000;
-
-// The options that an option letter stands for, when it's not only the one with its name.
-const OPTIONS_OF_LETTERS = {
-  a: ["aD", "aP", "aS", "aT", "aW"],
-  aP: ["aP", "aT"],
-  xx: ["x", "xx"],
-};
-
-// Returns a copy of the flags updated by an option setting, see startFlags().
-export function applyAllOptions(flags, node) {
-  return {
-    ...ERTS.regex.applyOptionSetting(flags, node),
-    letters: applyOptionLetters(flags.letters, node),
-  };
-}
 
 // Returns the item that PCRE2 compiles the given one to, where it matters for what a match
 // can start with, or null for a character repeated zero times, which it leaves out.
@@ -34,7 +15,7 @@ export function applyAllOptions(flags, node) {
 // PCRE2 also makes (?!) a (*FAIL), unless it's repeated.
 export function compiledItem(node, flags) {
   if (node.type !== "quantifier") {
-    return isEmptyNegativeLookahead(node, flags)
+    return ERTS.regex.isEmptyNegativeLookahead(node, flags)
       ? {type: "verb", verb: "fail", name: null}
       : node;
   }
@@ -49,7 +30,7 @@ export function compiledItem(node, flags) {
       : node;
   }
 
-  if (isNeverEntered(item)) return item;
+  if (ERTS.regex.isNeverEntered(item)) return item;
   if (node.max === 0) return node;
 
   const max =
@@ -61,6 +42,13 @@ export function compiledItem(node, flags) {
   return node.mode === "possessive" && (max !== null || min > 1)
     ? atomicGreedyRepeat(repeat)
     : repeat;
+}
+
+// Returns whether PCRE2 looks at a .* that a branch of the pattern starts with to tell where
+// a match can start, and the bits of the groups that a backreference points to, in which it
+// doesn't. See isReferenced().
+export function dotStarRules(ast) {
+  return listDotStarRules(scanPattern(ast));
 }
 
 // Returns the first byte that PCRE2 knows every match to start with, twice its value and one
@@ -159,6 +147,17 @@ export function firstCodeUnit(node, flags) {
   }
 }
 
+// Returns whether the pattern has a verb like (*COMMIT) anywhere, start options not included.
+export function hasVerb(ast) {
+  return scanPattern(ast).hasVerb;
+}
+
+// Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
+// opcode of its own for ++.
+export function isAtomicRepeat({max, min, mode}) {
+  return mode === "possessive" && !(min === 1 && max === null);
+}
+
 // Returns true for an item that PCRE2 repeats as a group.
 export function isGroup({content, type}) {
   return (
@@ -180,7 +179,7 @@ export function isLookaround({item, max, min, type}) {
 export function isPassedOver(node) {
   switch (node.type) {
     case "conditional":
-      return isNeverEntered(node);
+      return ERTS.regex.isNeverEntered(node);
 
     case "optionSetting":
     case "startOption":
@@ -188,8 +187,8 @@ export function isPassedOver(node) {
 
     case "quantifier":
       return (
-        isNeverEntered(node.item) ||
-        (node.max === 0 && listBranches(node.item).length === 1)
+        ERTS.regex.isNeverEntered(node.item) ||
+        (node.max === 0 && ERTS.regex.listBranches(node.item).length === 1)
       );
 
     // One with a name starts with an item that holds the name, except for these
@@ -199,6 +198,12 @@ export function isPassedOver(node) {
     default:
       return false;
   }
+}
+
+// Returns whether PCRE2 takes the group for one that a backreference points to. The bits come
+// from dotStarRules().
+export function isReferenced({number}, referencedBits) {
+  return referencedBits.has(groupBit(number));
 }
 
 // Returns whether PCRE2 skips starts that can't match. The items are the pattern's.
@@ -246,9 +251,9 @@ export function knownStarts(ast, startFlags) {
       const steps = [];
 
       // An option setting in a branch also applies to the branches after it
-      for (const item of listItems(branch)) {
+      for (const item of ERTS.regex.listItems(branch)) {
         if (item.type === "optionSetting") {
-          flags = applyAllOptions(flags, item);
+          flags = ERTS.regex.applyOptionSetting(flags, item);
         } else if (item.type !== "startOption") {
           const node = compiledItem(item, flags);
           if (node !== null) steps.push({node, flags});
@@ -294,7 +299,7 @@ export function knownStarts(ast, startFlags) {
           : false;
 
       case "optionGroup":
-        return visit(node.content, applyAllOptions(flags, node));
+        return visit(node.content, ERTS.regex.applyOptionSetting(flags, node));
 
       case "quantifier":
         if (node.max === 0) return false;
@@ -369,9 +374,11 @@ export function knownStarts(ast, startFlags) {
 
   // PCRE2 looks into the group itself, so into a negative lookahead and a condition too.
   // It gives up at a lookbehind.
-  const visitOptionalGroup = ({item, max, mode}, flags) => {
+  const visitOptionalGroup = (node, flags) => {
+    const {item} = node;
+
     if (item.type !== "conditional") {
-      return item.content === undefined || looksBack(item)
+      return item.content === undefined || ERTS.regex.looksBack(item)
         ? null
         : visitItem(
             item.type === "lookaround"
@@ -381,40 +388,20 @@ export function knownStarts(ast, startFlags) {
           );
     }
 
-    const {assertion} = item.condition;
+    const content = ERTS.regex.lastCopyContent(node);
 
-    // PCRE2 puts a condition repeated with *+ in another group
-    if (assertion === undefined || (max === null && mode === "possessive")) {
-      return null;
-    }
-
-    const [yes, ...rest] = listBranches(item);
-
-    return visit(
-      {
-        type: "alternation",
-        branches: [
-          {type: "concatenation", items: [assertion, ...listItems(yes)]},
-          ...rest,
-        ],
-      },
-      flags,
-    );
+    return content === null ? null : visit(content, flags);
   };
 
   return visit(ast, startFlags) === true ? {hasCr, hasLf} : null;
 }
 
-export function listItems(node) {
-  return node.type === "concatenation" ? node.items : [node];
-}
-
 // Returns the given tree, with a start option in front when a match can't start
 // between the CR and LF of a CRLF pair, except at the position where the run
-// starts. It's worked out here so that the engine, which more pages download, only
-// reads it. No verb has the option's name, which is the setting that
-// startOptionSettings() reads it into. The settings are the ones in effect, after the
-// pattern's start options.
+// starts, or another one when it can't only after a (*SKIP). It's worked out here so
+// that the engine, which more pages download, only reads it. No verb has the options'
+// names, which are the settings that startOptionSettings() reads them into. The settings
+// are the ones in effect, after the pattern's start options.
 //
 // WARNING: must give the same tree as Hologram.Regex.CrlfStarts.put/3.
 export function putCrlfStarts(ast, opts, settings) {
@@ -422,13 +409,14 @@ export function putCrlfStarts(ast, opts, settings) {
     ERTS.regex.newlineLengthAt(settings.newlineType, "\r\n", 0) ===
     "\r\n".length;
 
-  if (!canBeCrlf || !skipsStartInsideCrlf(ast, opts, settings)) return ast;
+  const name = canBeCrlf ? crlfStartOption(ast, opts, settings) : null;
+  if (name === null) return ast;
 
   return {
     type: "concatenation",
     items: [
-      {type: "startOption", name: "skipsStartInsideCrlf", value: null},
-      ...listItems(ast),
+      {type: "startOption", name, value: null},
+      ...ERTS.regex.listItems(ast),
     ],
   };
 }
@@ -439,46 +427,69 @@ export function startFlags(opts, {ucp, unicode}) {
   return {
     ascii: [],
     caseless: opts.caseless === true,
-    letters: Object.entries({
-      i: opts.caseless,
-      J: opts.dupnames,
-      m: opts.multiline,
-      n: opts.no_auto_capture,
-      s: opts.dotall,
-      U: opts.ungreedy,
-      x: opts.extended,
-    }).flatMap(([letter, isSet]) => (isSet === true ? letter : [])),
+    letters: ERTS.regex.startLetters(opts),
     multiline: opts.multiline === true,
     ucp,
     unicode,
   };
 }
 
-// Returns the letters of the options in effect after an option setting. Setting or unsetting
-// x also unsets xx.
-function applyOptionLetters(letters, {reset, set, unset}) {
-  const [added, removed] = [set, unset].map((part) =>
-    (part.match(/a[DPSTW]?|xx|./g) ?? []).flatMap(
-      (letter) => OPTIONS_OF_LETTERS[letter] ?? letter,
-    ),
-  );
+// Returns true when every branch of the pattern starts with ^ or .* the way PCRE2 sees it, so
+// that a match can start only at the start of the run or of a line.
+export function startsLines(ast, opts) {
+  const {dotStarCounts, referencedBits} = dotStarRules(ast);
 
-  if (added.includes("x") !== added.includes("xx") || removed.includes("x")) {
-    removed.push("xx");
-  }
-
-  const kept = reset
-    ? letters.filter((letter) => !"imnsxx".includes(letter))
-    : letters;
-
-  return [...new Set([...kept, ...added])].filter(
-    (letter) => !removed.includes(letter),
+  return startsAtLineStart(
+    ast,
+    {dotall: opts.dotall === true, dotStarCounts},
+    referencedBits,
   );
 }
 
 // PCRE2 puts some possessive repeats in an atomic group, as an ordinary repeat.
 function atomicGreedyRepeat(node) {
   return {type: "atomicGroup", content: {...node, mode: "greedy"}};
+}
+
+// Returns the name of the start option for the pattern, or null for none.
+//
+// When the newline can be CR LF, PCRE2 moves a start inside a pair past the LF,
+// unless the pattern has an explicit CR or LF. A pattern whose every branch starts
+// with ^ or .* is tried only after a newline and never inside a pair, so with
+// multiline ^\n finds nothing in "a\r\nb", also when the newline is any and ^ itself
+// matches between CR and LF. That's one of PCRE2's start optimizations, copied on
+// purpose to match the server.
+//
+// Another one makes an exception. PCRE2 jumps to the first character that a match can
+// start with, so when that can be LF but not CR, it jumps over the CR and does start at
+// the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. But after a (*SKIP) to the
+// LF, or when it tries the LF again after a named one without its mark, PCRE2 moves the
+// start past it anyway. Such a pattern has the skipsLfAfterSkip option.
+function crlfStartOption(ast, opts, settings) {
+  const {hasNewline, names} = scanPattern(ast);
+
+  const isOptimized =
+    opts.no_start_optimize !== true && !names.has("NO_START_OPT");
+
+  if (!isOptimized) return hasNewline ? null : "skipsStartInsideCrlf";
+
+  const flags = startFlags(opts, settings);
+
+  if (hasNewline) {
+    // PCRE2 checks for that before it looks for a ^ or .* at the start, so (?=^)\n doesn't
+    // count as starting with ^
+    if (firstCodeUnit(ast, flags) >> 1 === 0x0a) return null;
+  } else {
+    const starts = knownStarts(ast, flags);
+
+    if (starts === null || starts.hasCr || !starts.hasLf) {
+      return "skipsStartInsideCrlf";
+    }
+  }
+
+  if (startsLines(ast, opts)) return "skipsStartInsideCrlf";
+
+  return !hasNewline && names.has("skip") ? "skipsLfAfterSkip" : null;
 }
 
 // Drops the lookaheads before an item that PCRE2 knows takes a character. It doesn't look
@@ -517,12 +528,15 @@ function groupBit(number) {
 // a range only the ends count, and a negated class of one character, like [^\n],
 // doesn't count.
 function hasExplicitNewline({items, negated}) {
-  return (
-    !(negated && isOneCharacter(items)) &&
-    items.some(({codePoint, from, to}) =>
-      [codePoint, from, to].some(isNewlineCodePoint),
-    )
-  );
+  return !(negated && isOneCharacter(items)) && listsNewline(items);
+}
+
+// Returns true for an operand of an extended class with a CR or LF that PCRE2 takes for an
+// explicit one. A negated class of one character counts here.
+function hasExplicitNewlineOperand({items, operands}) {
+  return operands === undefined
+    ? listsNewline(items)
+    : operands.some(hasExplicitNewlineOperand);
 }
 
 // Returns true for a possessive repeat of a single character that PCRE2 puts in an atomic
@@ -533,15 +547,9 @@ function isAtomicCharacterRepeat({item, max, min, mode}, flags) {
     return false;
   }
 
-  const {chars, low} = describeItem(item, flags) ?? {};
+  const {chars, isNarrow} = describeItem(item, flags) ?? {};
 
-  return low === undefined && !(chars?.length < 3);
-}
-
-// Returns true for a possessive repeat of a group that PCRE2 puts in an atomic group. It has an
-// opcode of its own for ++.
-function isAtomicRepeat({max, min, mode}) {
-  return mode === "possessive" && !(min === 1 && max === null);
+  return isNarrow === undefined && !(chars?.length < 3);
 }
 
 // Returns true for a condition, also a repeated one, unless it's in an atomic group.
@@ -552,30 +560,6 @@ function isConditional(node) {
       node.max !== 0 &&
       node.item.type === "conditional" &&
       !isAtomicRepeat(node))
-  );
-}
-
-// Returns true for (?!), also with option settings inside. PCRE2 leaves out a setting that
-// changes no option, so (?!(?-i)) is empty where i is off, but (?!(?i)) isn't. Copied on
-// purpose to match the server.
-function isEmptyNegativeLookahead(
-  {content, direction, negated, type},
-  {letters},
-) {
-  return (
-    type === "lookaround" &&
-    direction === "ahead" &&
-    negated &&
-    listItems(content).every((item) => {
-      if (item.type !== "optionSetting") return false;
-
-      const newLetters = applyOptionLetters(letters, item);
-
-      return (
-        newLetters.length === letters.length &&
-        newLetters.every((letter) => letters.includes(letter))
-      );
-    })
   );
 }
 
@@ -593,48 +577,42 @@ function isOneCharacter(items) {
   );
 }
 
-// Returns the branches of a group. Any other item counts as one branch, and so does
-// an atomic script run, whose branches PCRE2 puts in an atomic group inside it.
-function listBranches(node) {
-  if (node.type === "scriptRun" && node.atomic) return [node.content];
-
-  if (node.type === "conditional") {
-    return node.no === null ? [node.yes] : [node.yes, node.no];
-  }
-
-  return node.content?.branches ?? [node.content];
+function listDotStarRules({groupNumbers, names, references}) {
+  return {
+    dotStarCounts: !["NO_DOTSTAR_ANCHOR", "prune", "skip"].some((name) =>
+      names.has(name),
+    ),
+    referencedBits: new Set(
+      references
+        .flatMap(({name, number}) => number ?? groupNumbers.get(name))
+        .map(groupBit),
+    ),
+  };
 }
 
-// Returns true for a lookbehind, except for one of no characters, which PCRE2 takes for a
-// lookahead.
-function looksBack({direction, lengths}) {
-  return direction === "behind" && !lengths?.every((length) => length === 0);
+function listsNewline(items) {
+  return items.some(({codePoint, from, to}) =>
+    [codePoint, from, to].some(isNewlineCodePoint),
+  );
 }
 
 // Returns the flags in effect after a branch. An option setting in it also applies
 // to the branches after it.
 function nextBranchFlags(branch, flags) {
-  return listItems(branch)
+  return ERTS.regex
+    .listItems(branch)
     .filter((item) => item.type === "optionSetting")
     .reduce(ERTS.regex.applyOptionSetting, flags);
 }
 
-// When the newline can be CR LF, PCRE2 moves a start inside a pair past the LF,
-// unless the pattern has an explicit CR or LF. A pattern whose every branch starts
-// with ^ or .* is tried only after a newline and never inside a pair, so with
-// multiline ^\n finds nothing in "a\r\nb", also when the newline is any and ^ itself
-// matches between CR and LF. That's one of PCRE2's start optimizations, copied on
-// purpose to match the server.
-//
-// Another one makes an exception. PCRE2 jumps to the first character that a match can
-// start with, so when that can be LF but not CR, it jumps over the CR and does start at
-// the LF: [\t-\f]b matches in "a\r\nb". Copied on purpose too. One case isn't: after a
-// (*SKIP) to the LF, PCRE2 moves the start past it anyway.
-function skipsStartInsideCrlf(ast, opts, settings) {
+// Returns what crlfStartOption(), dotStarRules() and hasVerb() have to know about the items
+// of the pattern, wherever they are in it.
+function scanPattern(ast) {
   const groupNumbers = new Map();
   const names = new Set();
   const references = [];
   let hasNewline = false;
+  let hasVerb = false;
 
   const visit = (node) => {
     if (node === null || typeof node !== "object") return;
@@ -646,6 +624,10 @@ function skipsStartInsideCrlf(ast, opts, settings) {
 
       case "class":
         hasNewline ||= hasExplicitNewline(node);
+        return;
+
+      case "classOperation":
+        hasNewline ||= hasExplicitNewlineOperand(node);
         return;
 
       case "group":
@@ -666,6 +648,7 @@ function skipsStartInsideCrlf(ast, opts, settings) {
         return;
 
       case "verb":
+        hasVerb = true;
         names.add(node.verb);
         return;
     }
@@ -675,38 +658,7 @@ function skipsStartInsideCrlf(ast, opts, settings) {
 
   visit(ast);
 
-  const isOptimized =
-    opts.no_start_optimize !== true && !names.has("NO_START_OPT");
-
-  if (!isOptimized) return !hasNewline;
-
-  const flags = startFlags(opts, settings);
-
-  if (hasNewline) {
-    // PCRE2 checks for that before it looks for a ^ or .* at the start, so (?=^)\n doesn't
-    // count as starting with ^
-    if (firstCodeUnit(ast, flags) >> 1 === 0x0a) return false;
-  } else {
-    const starts = knownStarts(ast, flags);
-    if (starts === null || starts.hasCr || !starts.hasLf) return true;
-  }
-
-  const referencedBits = new Set(
-    references
-      .flatMap(({name, number}) => number ?? groupNumbers.get(name))
-      .map(groupBit),
-  );
-
-  return startsAtLineStart(
-    ast,
-    {
-      dotall: opts.dotall === true,
-      dotStarCounts: !["NO_DOTSTAR_ANCHOR", "prune", "skip"].some((name) =>
-        names.has(name),
-      ),
-    },
-    referencedBits,
-  );
+  return {groupNumbers, hasNewline, hasVerb, names, references};
 }
 
 // Returns true when every branch starts with ^ or .*, looking into groups,
@@ -758,11 +710,13 @@ function startsAtLineStart(node, flags, referencedBits) {
     // lookahead. Copied on purpose to match the server.
     case "conditional": {
       const {assertion} = node.condition;
-      const first = listItems(node.yes).find((item) => !isPassedOver(item));
+      const first = ERTS.regex
+        .listItems(node.yes)
+        .find((item) => !isPassedOver(item));
 
       return (
         assertion !== undefined &&
-        !looksBack(assertion) &&
+        !ERTS.regex.looksBack(assertion) &&
         first !== undefined &&
         !isConditional(first) &&
         check(assertion.content, withoutDotStar) &&
@@ -773,7 +727,7 @@ function startsAtLineStart(node, flags, referencedBits) {
     case "group":
       return check(
         node.content,
-        referencedBits.has(groupBit(node.number)) ? withoutDotStar : flags,
+        isReferenced(node, referencedBits) ? withoutDotStar : flags,
       );
 
     case "lookaround":
@@ -791,7 +745,7 @@ function startsAtLineStart(node, flags, referencedBits) {
       // judges by the second: (?:x|y){0}^\n doesn't count as starting with ^, but
       // (?:x|^y){0}\n does. Copied on purpose to match the server.
       if (node.max === 0) {
-        const [first, second] = listBranches(node.item);
+        const [first, second] = ERTS.regex.listBranches(node.item);
 
         const groupFlags =
           node.item.type === "optionGroup"
@@ -811,7 +765,7 @@ function startsAtLineStart(node, flags, referencedBits) {
           node.item.type === "conditional" &&
           node.min === 1 &&
           node.max === null &&
-          !mustConsume(node.item)
+          !ERTS.regex.mustConsume(node.item)
         ) {
           return false;
         }

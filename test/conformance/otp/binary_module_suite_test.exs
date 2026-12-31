@@ -18,10 +18,8 @@ defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
         {"expects a part of a binary that starts or ends inside a byte to keep the whole binary in " <>
            "memory, and the client keeps a copy of the part once its bytes are read",
          [:referenced]},
-        {"waits for a message, which a case can't do until it runs in its own process (#2996)",
-         [:copy]},
-        {"uses up reductions with bump_reductions/1, which the client doesn't have yet (#2311)",
-         [:longest_common_trap]}
+        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
+         [:copy, :longest_common_trap]}
       ]
     )
   end

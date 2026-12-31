@@ -4,10 +4,13 @@ import {
   DEEP_NESTING,
   assert,
   assertBoxedError,
+  buildCantWaitHereErrorMsg,
   clauseFunFixture,
   deepTermFixture,
   defineRuntimeGlobals,
+  hideFormProperties,
   registerWebApis,
+  syncFunFixture,
 } from "../../support/helpers.mjs";
 
 import Elixir_Hologram_JS, {
@@ -19,10 +22,12 @@ import {box} from "../../../../assets/js/js_interop.mjs";
 
 import ERTS from "../../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../../assets/js/element_ref_registry.mjs";
+import Elixir_Task from "../../../../assets/js/elixir/task.mjs";
 import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
+import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -497,6 +502,66 @@ describe("unbox()", () => {
       const jsFunc = unbox(fun, callerModule);
 
       assert.isTrue(jsFunc(NaN));
+    });
+
+    describe("a function that waits", () => {
+      const place = "a callback JavaScript calls";
+
+      // A function that can pause, as Scheduler.start() takes it.
+      const pausable = (entry) =>
+        Object.assign(() => assert.fail("made a plain call"), {entry});
+
+      beforeEach(() => {
+        ERTS.scheduler = Scheduler;
+        globalThis.Elixir_Task = Elixir_Task;
+      });
+
+      afterEach(() => {
+        ERTS.promiseRegistry.clear();
+        ERTS.scheduler = null;
+        delete globalThis.Elixir_Task;
+      });
+
+      it("raises an error that names the callback, and the task can still be awaited", async () => {
+        const task = ERTS.registerPromise(Promise.resolve(42));
+
+        const jsFunc = unbox(
+          syncFunFixture([], () =>
+            Scheduler.callEntry(Scheduler.awaitTask, [task]),
+          ),
+          callerModule,
+        );
+
+        const awaitAfterCallback = pausable(() => {
+          assertBoxedError(
+            jsFunc,
+            "Hologram.MisuseError",
+            buildCantWaitHereErrorMsg("await a task with Task.await/1", place),
+          );
+
+          Scheduler.state.x[0] = task;
+
+          return Scheduler.awaitTask;
+        });
+
+        assert.deepStrictEqual(
+          await Scheduler.start(awaitAfterCallback, []),
+          Type.integer(42),
+        );
+      });
+
+      it("raises an error that names the callback for a wait for a message", () => {
+        const jsFunc = unbox(
+          syncFunFixture([], () => Scheduler.waitForMessage(null)),
+          callerModule,
+        );
+
+        assertBoxedError(
+          jsFunc,
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait for a message", place),
+        );
+      });
     });
   });
 
@@ -1344,6 +1409,28 @@ describe("Elixir_Hologram_JS", () => {
 
       assert.instanceOf(dispatched, MouseEvent);
       assert.isTrue(dispatched.bubbles);
+    });
+
+    it("dispatches on a form with a field named dispatchEvent", () => {
+      const form = document.createElement("form");
+      form.innerHTML = '<input name="dispatchEvent">';
+      hideFormProperties(form);
+
+      let dispatched = null;
+
+      form.addEventListener("chart:update", (event) => {
+        dispatched = event;
+      });
+
+      dispatchEvent(
+        box(form),
+        Type.atom("CustomEvent"),
+        Type.bitstring("chart:update"),
+        Type.map(),
+        Type.alias("DispatchEventTestModule"),
+      );
+
+      assert.strictEqual(dispatched.target, form);
     });
 
     it("resolves atom target to globalThis (e.g. :document)", () => {

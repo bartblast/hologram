@@ -13,9 +13,10 @@ defmodule HologramFeatureTests.SavedPid.Page1 do
 
   state :result, :any
   state :saved_pid, :any
+  state :saved_text, :any
 
   def init(_params, component, _server) do
-    put_state(component, result: nil, saved_pid: nil)
+    put_state(component, result: nil, saved_pid: nil, saved_text: nil)
   end
 
   # Whether a PID is saved is shown without the PID itself, which prints differently once it's of
@@ -37,10 +38,35 @@ defmodule HologramFeatureTests.SavedPid.Page1 do
   end
 
   def action(:save_pid, _params, component) do
-    put_state(component, :saved_pid, self())
+    pid = spawn(&answer/0)
+
+    put_state(component, saved_pid: pid, saved_text: inspect(pid))
   end
 
+  # Whether the process of the saved PID answers, and whether a new process gets the number the saved
+  # one had.
   def action(:compare_pids, _params, component) do
-    put_state(component, :result, {component.state.saved_pid == self(), inspect(self())})
+    new_pid = spawn(&answer/0)
+    has_same_number = inspect(new_pid) == component.state.saved_text
+
+    put_state(component, :result, {answers?(component.state.saved_pid), has_same_number})
+  end
+
+  defp answer do
+    receive do
+      {:question, from} ->
+        send(from, :answer)
+        answer()
+    end
+  end
+
+  defp answers?(pid) do
+    send(pid, {:question, self()})
+
+    receive do
+      :answer -> true
+    after
+      200 -> false
+    end
   end
 end

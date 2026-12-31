@@ -934,6 +934,71 @@ describe("CodeLoader", () => {
       }
     }
 
+    it("switches out as Scheduler.start() asks after the function ended it", () => {
+      const switches = [];
+      let loader = null;
+
+      const load = () => {
+        loader = Scheduler.current();
+        const parent = loader.pid;
+
+        prepare(NAME, "v1", (stack) => {
+          Erlang["exit/2"](parent, Type.atom("kill"));
+          Scheduler.state.x[0] = Type.atom("ok");
+
+          return stack.pop();
+        });
+
+        CodeLoader.answer("load_module/5", [
+          CodeLoader.prepare(NAME, Type.bitstring("")),
+          Type.atom(NAME),
+          Type.list(),
+          Type.boolean(false),
+          Type.boolean(false),
+        ]);
+      };
+
+      assert.throws(() =>
+        Scheduler.start(load, [], {
+          switchIn: () => switches.push("in"),
+          switchOut: () => switches.push("out"),
+        }),
+      );
+
+      assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+      assert.deepStrictEqual(switches, ["in", "out"]);
+    });
+
+    it("counts as a spawned process while the function runs, so the function can't write to the database", () => {
+      const seen = [];
+
+      const load = () => {
+        seen.push(Scheduler.isSpawnedProcessRunning());
+
+        prepare(NAME, "v1", (stack) => {
+          seen.push(Scheduler.isSpawnedProcessRunning());
+          Scheduler.state.x[0] = Type.atom("ok");
+
+          return stack.pop();
+        });
+
+        const answer = CodeLoader.answer("load_module/5", [
+          CodeLoader.prepare(NAME, Type.bitstring("")),
+          Type.atom(NAME),
+          Type.list(),
+          Type.boolean(false),
+          Type.boolean(false),
+        ]);
+
+        seen.push(Scheduler.isSpawnedProcessRunning());
+
+        return answer;
+      };
+
+      assert.deepStrictEqual(Scheduler.start(load, []), answers.loaded);
+      assert.deepStrictEqual(seen, [false, true, false]);
+    });
+
     it("gets the messages sent to it, but none of the function's own", () => {
       let received = null;
       let older = null;
