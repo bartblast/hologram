@@ -8047,6 +8047,226 @@ describe("Scheduler", () => {
         );
       });
 
+      describe("for a module with an undefined function handler", () => {
+        const handler = "$handle_undefined_function";
+        const handlerEntry = () => null;
+
+        const register = () =>
+          Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+            `${handler}/2`,
+            "not_bundled/2",
+            "pausable/2",
+            "plain/2",
+          ]);
+
+        function defineHandler(handlerCode = handlerEntry) {
+          Interpreter.definePausableFunction(
+            "aaa_bbb",
+            handler,
+            2,
+            handlerCode,
+          );
+        }
+
+        // Runs apply(aaa_bbb, functionName, [a, b]) in a process of its own.
+        function startApply(functionName) {
+          return Scheduler.start(
+            {
+              entry: () =>
+                Scheduler.apply(module, Type.atom(functionName), args),
+            },
+            [],
+          );
+        }
+
+        it("gives the handler's entry for a missing function", () => {
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), args),
+            [Type.atom("missing"), args, "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the handler's entry for a missing function with no args", () => {
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), Type.list()),
+            [Type.atom("missing"), Type.list(), "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the handler's entry for a private function on the module proxy", () => {
+          Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 2);
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.applyEntry(module, Type.atom("priv"), args),
+            [Type.atom("priv"), args, "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the handler's entry for a capture of a missing function", () => {
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.funEntry(buildCapture("missing"), [a, b]),
+            [Type.atom("missing"), args, "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of an exported function", () => {
+          defineHandler();
+          register();
+
+          assertEntry(Scheduler.applyEntry(module, pausable, args), [
+            a,
+            b,
+            "x2",
+          ]);
+        });
+
+        it("gives the entry of a function that only the client exports", () => {
+          defineHandler();
+          Interpreter.definePausableFunction("aaa_bbb", "extra", 2, entry);
+          register();
+
+          assertEntry(Scheduler.applyEntry(module, Type.atom("extra"), args), [
+            a,
+            b,
+            "x2",
+          ]);
+        });
+
+        it("gives null for a function that is exported but not on the page", () => {
+          defineHandler();
+          register();
+
+          assertNoEntry(
+            Scheduler.applyEntry(module, Type.atom("not_bundled"), args),
+          );
+        });
+
+        it("gives null for a missing function when the exports aren't registered", () => {
+          defineHandler();
+
+          assertNoEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), args),
+          );
+        });
+
+        it("gives null for a handler that can't pause, which the plain call runs", () => {
+          Interpreter.defineErlangFunction(
+            "aaa_bbb",
+            handler,
+            2,
+            (name, handlerArgs) => Type.tuple([name, handlerArgs]),
+          );
+
+          register();
+
+          assertNoEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), args),
+          );
+
+          assert.deepStrictEqual(
+            startApply("missing"),
+            Type.tuple([Type.atom("missing"), args]),
+          );
+        });
+
+        describe("leaves only the handler's frame in the stack trace", () => {
+          const raiseError = () => {
+            throw new HologramBoxedError(Type.atom("my_reason"));
+          };
+
+          beforeEach(() => {
+            ERTS.scheduler = Scheduler;
+            globalThis.Hologram.config.stacktraces = true;
+          });
+
+          afterEach(() => {
+            globalThis.Hologram.config.stacktraces = false;
+            ERTS.scheduler = null;
+          });
+
+          for (const [handlerKind, define] of [
+            ["can pause", () => defineHandler(raiseError)],
+            [
+              "can't pause",
+              () =>
+                Interpreter.defineErlangFunction(
+                  "aaa_bbb",
+                  handler,
+                  2,
+                  raiseError,
+                ),
+            ],
+          ]) {
+            for (const [callKind, start] of [
+              ["apply()", () => startApply("missing")],
+              [
+                "the entry block from the module proxy",
+                () =>
+                  Scheduler.start(globalThis.Erlang_Aaa_Bbb["missing/2"], [
+                    a,
+                    b,
+                  ]),
+              ],
+            ]) {
+              it(`when it ${handlerKind} and is reached through ${callKind}`, () => {
+                define();
+                register();
+
+                let error = null;
+
+                try {
+                  start();
+                } catch (thrown) {
+                  error = thrown;
+                }
+
+                assert.deepStrictEqual(
+                  error.stacktrace
+                    .filter((frame) => !frame.hidden)
+                    .map((frame) => frame.function),
+                  [handler],
+                );
+              });
+            }
+          }
+        });
+
+        it("runs a handler that receives a message", async () => {
+          let process = null;
+          const receive = receiver(() => true);
+
+          defineHandler(() => {
+            process = Scheduler.current();
+            return receive;
+          });
+
+          register();
+
+          const result = startApply("missing");
+
+          assert.instanceOf(result, Promise);
+
+          Scheduler.send(process.pid, c);
+
+          assert.deepStrictEqual(await result, c);
+        });
+      });
+
       it("gives null for a module or a function that isn't an atom", () => {
         const integer = Type.integer(1);
 

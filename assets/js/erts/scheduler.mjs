@@ -1095,10 +1095,11 @@ function schedulerEntry(moduleText, key) {
 
 // The entry block for a call of the module's function with the name (a JS string) and the args, with
 // the args loaded into x[0..], or null when the function can't pause or the module's proxy doesn't
-// have it. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
-// asked first. erlang:apply/2,3 are plain functions that call their target, so the entry is the
-// target's. The ports the scheduler has an entry block for (see 10 and 11 in the header) have no entry
-// of their own, so the entry is the scheduler's.
+// have it. When the module's $handle_undefined_function/2 answers for the function, it's the entry
+// block for the call of the handler. The proxy gives a stub with an entry of its own for a function it
+// doesn't have, so it's asked first. erlang:apply/2,3 are plain functions that call their target, so
+// the entry is the target's. The ports the scheduler has an entry block for (see 10 and 11 in the
+// header) have no entry of their own, so the entry is the scheduler's.
 function namedFunctionEntry(module, name, args) {
   if (name === "apply" && Type.atomToString(module) === "erlang") {
     switch (args.length) {
@@ -1113,7 +1114,17 @@ function namedFunctionEntry(module, name, args) {
   const moduleProxy = Interpreter.moduleProxy(module);
   const key = `${name}/${args.length}`;
 
-  if (moduleProxy === undefined || !(key in moduleProxy)) {
+  if (moduleProxy === undefined) {
+    return null;
+  }
+
+  const handler = Interpreter.undefinedFunctionHandler(moduleProxy, key);
+
+  if (handler !== null) {
+    return loadEntry(handler, [Type.atom(name), Type.list(args)]);
+  }
+
+  if (!(key in moduleProxy)) {
     return null;
   }
 

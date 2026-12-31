@@ -6544,6 +6544,471 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("defineUndefinedFunctionHandler()", () => {
+    const module = Type.atom("aaa_bbb");
+    const a = Type.integer(1);
+    const b = Type.integer(2);
+
+    const handled = (functionName, args) =>
+      Type.tuple([
+        Type.atom("handled"),
+        Type.atom(functionName),
+        Type.list(args),
+      ]);
+
+    const defineHandler = () =>
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "$handle_undefined_function",
+        2,
+        (name, args) => Type.tuple([Type.atom("handled"), name, args]),
+      );
+
+    const register = () =>
+      Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+        "$handle_undefined_function/2",
+        "my_fun/1",
+        "not_bundled/1",
+      ]);
+
+    const assertUndefined = (call, functionName, arity) =>
+      assertBoxedError(
+        call,
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(module, functionName, arity),
+      );
+
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) => x);
+
+      // The stub is on the module proxy, also for a private function.
+      Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 1);
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Elixir_Aaa_Bbb;
+    });
+
+    it("initializes the module proxy if it hasn't been initialized", () => {
+      Interpreter.defineUndefinedFunctionHandler("Elixir.Aaa.Bbb", []);
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__exModule__,
+        Type.alias("Aaa.Bbb"),
+      );
+    });
+
+    it("keeps the module's functions and exports, also when called again", () => {
+      defineHandler();
+      register();
+      register();
+
+      const moduleProxy = globalThis.Erlang_Aaa_Bbb;
+
+      assert.deepStrictEqual(moduleProxy["my_fun/1"](a), a);
+
+      assert.deepStrictEqual(
+        moduleProxy.__exports__,
+        new Set(["my_fun/1", "$handle_undefined_function/2"]),
+      );
+    });
+
+    describe("function read from the module proxy", () => {
+      it("runs the handler for a missing function", () => {
+        defineHandler();
+        register();
+
+        const moduleProxy = globalThis.Erlang_Aaa_Bbb;
+
+        assert.deepStrictEqual(
+          moduleProxy["missing/2"](a, b),
+          handled("missing", [a, b]),
+        );
+
+        assert.deepStrictEqual(
+          moduleProxy["missing/0"](),
+          handled("missing", []),
+        );
+      });
+
+      it("runs the handler for a missing arity and for a name with a slash", () => {
+        defineHandler();
+        register();
+
+        const moduleProxy = globalThis.Erlang_Aaa_Bbb;
+
+        assert.deepStrictEqual(
+          moduleProxy["my_fun/2"](a, b),
+          handled("my_fun", [a, b]),
+        );
+
+        assert.deepStrictEqual(moduleProxy["..///1"](a), handled("..//", [a]));
+      });
+
+      it("runs the handler for a function read as a waiting call does", () => {
+        defineHandler();
+        register();
+
+        const moduleProxy = globalThis.Erlang_Aaa_Bbb;
+
+        assert.deepStrictEqual(
+          moduleProxy["missing@async/1"](a),
+          handled("missing", [a]),
+        );
+
+        assertUndefined(
+          () => moduleProxy["not_bundled@async/1"](a),
+          "not_bundled",
+          1,
+        );
+      });
+
+      it("looks for the handler when the function is called, not when it's read", () => {
+        const fun = globalThis.Erlang_Aaa_Bbb["missing/1"];
+
+        assertUndefined(() => fun(a), "missing", 1);
+
+        defineHandler();
+        register();
+
+        assert.deepStrictEqual(fun(a), handled("missing", [a]));
+      });
+
+      it("raises undef for a function that is exported but not on the page", () => {
+        defineHandler();
+        register();
+
+        assertUndefined(
+          () => globalThis.Erlang_Aaa_Bbb["not_bundled/1"](a),
+          "not_bundled",
+          1,
+        );
+      });
+
+      it("raises undef when the exports aren't registered", () => {
+        defineHandler();
+
+        assertUndefined(
+          () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
+          "missing",
+          1,
+        );
+      });
+
+      it("raises undef when the handler isn't on the page", () => {
+        register();
+
+        assertUndefined(
+          () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
+          "missing",
+          1,
+        );
+      });
+
+      it("leaves only the handler's frame in the stack trace", () => {
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "$handle_undefined_function",
+          2,
+          () => {
+            throw new HologramBoxedError(Type.atom("my_reason"));
+          },
+        );
+
+        register();
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          let error = null;
+
+          try {
+            globalThis.Erlang_Aaa_Bbb["missing/1"](a);
+          } catch (thrown) {
+            error = thrown;
+          }
+
+          assert.deepStrictEqual(
+            error.stacktrace.map((frame) => frame.function),
+            ["$handle_undefined_function"],
+          );
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+          CallStack.reset();
+        }
+      });
+    });
+
+    describe("entry block of a function read from the module proxy", () => {
+      const x = Scheduler.state.x;
+
+      beforeEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ERTS.scheduler = null;
+        Scheduler.state.stack = null;
+        Scheduler.reset();
+      });
+
+      it("enters a handler that can pause, with the name and the args in the registers", () => {
+        const entry = () => null;
+
+        Interpreter.definePausableFunction(
+          "aaa_bbb",
+          "$handle_undefined_function",
+          2,
+          entry,
+        );
+
+        register();
+
+        // The last register is one the caller used for something else.
+        x.push(a, b, Type.integer(3));
+
+        assert.strictEqual(
+          globalThis.Erlang_Aaa_Bbb["missing/2"].entry(),
+          entry,
+        );
+
+        assert.deepStrictEqual(x.slice(0, 2), [
+          Type.atom("missing"),
+          Type.list([a, b]),
+        ]);
+      });
+
+      it("calls a handler that can't pause and returns the continuation", () => {
+        const continuation = () => null;
+
+        defineHandler();
+        register();
+
+        x.push(a);
+        Scheduler.state.stack = [continuation];
+
+        assert.strictEqual(
+          globalThis.Erlang_Aaa_Bbb["missing/1"].entry(),
+          continuation,
+        );
+
+        assert.deepStrictEqual(x[0], handled("missing", [a]));
+      });
+
+      it("raises undef for a function that is exported but not on the page", () => {
+        defineHandler();
+        register();
+        x.push(a);
+
+        assertUndefined(
+          globalThis.Erlang_Aaa_Bbb["not_bundled/1"].entry,
+          "not_bundled",
+          1,
+        );
+      });
+    });
+
+    // Each case calls the function by its name with the args, from outside the module.
+    for (const [name, call] of [
+      [
+        "callNamedFunction()",
+        (functionName, args) =>
+          Interpreter.callNamedFunction(
+            module,
+            Type.atom(functionName),
+            Type.list(args),
+            Interpreter.buildContext(),
+          ),
+      ],
+      [
+        "asyncCallNamedFunction()",
+        (functionName, args) =>
+          Interpreter.asyncCallNamedFunction(
+            module,
+            Type.atom(functionName),
+            Type.list(args),
+            Interpreter.buildContext(),
+          ),
+      ],
+      [
+        "namedFunction()",
+        (functionName, args) =>
+          Interpreter.namedFunction(
+            module,
+            functionName,
+            args,
+            Interpreter.buildContext(),
+          )(...args),
+      ],
+      [
+        "applySync()",
+        (functionName, args) =>
+          Interpreter.applySync(
+            module,
+            Type.atom(functionName),
+            Type.list(args),
+          ),
+      ],
+      [
+        "a call of a capture",
+        (functionName, args) =>
+          Interpreter.callAnonymousFunction(
+            Interpreter.buildFunctionCapture(
+              module,
+              Type.atom(functionName),
+              args.length,
+            ),
+            args,
+          ),
+      ],
+    ]) {
+      describe(name, () => {
+        it("runs the handler for a missing function", () => {
+          defineHandler();
+          register();
+
+          assert.deepStrictEqual(
+            call("missing", [a, b]),
+            handled("missing", [a, b]),
+          );
+
+          assert.deepStrictEqual(call("missing", []), handled("missing", []));
+        });
+
+        it("runs the handler for a private function", () => {
+          defineHandler();
+          register();
+
+          assert.deepStrictEqual(call("priv", [a]), handled("priv", [a]));
+        });
+
+        it("calls an exported function", () => {
+          defineHandler();
+          register();
+
+          assert.deepStrictEqual(call("my_fun", [a]), a);
+        });
+
+        it("raises undef for a function that is exported but not on the page", () => {
+          defineHandler();
+          register();
+
+          assertUndefined(() => call("not_bundled", [a]), "not_bundled", 1);
+        });
+
+        it("raises undef when the exports aren't registered", () => {
+          defineHandler();
+
+          assertUndefined(() => call("missing", [a]), "missing", 1);
+          assertUndefined(() => call("priv", [a]), "priv", 1);
+        });
+      });
+    }
+
+    it("namedFunction() gives a missing function an entry block", () => {
+      const entry = () => null;
+
+      Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "$handle_undefined_function",
+        2,
+        entry,
+      );
+
+      register();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        Scheduler.state.x.push(a);
+
+        const fun = Interpreter.namedFunction(
+          module,
+          "priv",
+          [a],
+          Interpreter.buildContext(),
+        );
+
+        assert.strictEqual(fun.entry(), entry);
+
+        assert.deepStrictEqual(Scheduler.state.x, [
+          Type.atom("priv"),
+          Type.list([a]),
+        ]);
+      } finally {
+        ERTS.scheduler = null;
+        Scheduler.reset();
+      }
+    });
+
+    it("lets the module's own code call its private function", () => {
+      const alias = Type.alias("Aaa.Bbb");
+
+      Interpreter.defineManuallyPortedFunction(
+        "Aaa.Bbb",
+        "priv/1",
+        "private",
+        (x) => x,
+      );
+
+      Interpreter.defineManuallyPortedFunction(
+        "Aaa.Bbb",
+        "$handle_undefined_function/2",
+        "public",
+        (name, args) => Type.tuple([Type.atom("handled"), name, args]),
+      );
+
+      Interpreter.defineUndefinedFunctionHandler("Elixir.Aaa.Bbb", [
+        "$handle_undefined_function/2",
+      ]);
+
+      const call = (context) =>
+        Interpreter.callNamedFunction(
+          alias,
+          Type.atom("priv"),
+          Type.list([a]),
+          context,
+        );
+
+      assert.deepStrictEqual(
+        call(Interpreter.buildContext({module: alias})),
+        a,
+      );
+
+      assert.deepStrictEqual(
+        call(Interpreter.buildContext()),
+        handled("priv", [a]),
+      );
+    });
+
+    it("dotOperator() runs the handler for a missing function", () => {
+      defineHandler();
+      register();
+
+      assert.deepStrictEqual(
+        Interpreter.dotOperator(module, Type.atom("missing")),
+        handled("missing", []),
+      );
+    });
+
+    it("leaves the missing function unexported", () => {
+      defineHandler();
+      register();
+
+      for (const functionName of ["missing", "not_bundled", "priv"]) {
+        assert.deepStrictEqual(
+          Erlang["function_exported/3"](
+            module,
+            Type.atom(functionName),
+            Type.integer(1),
+          ),
+          Type.boolean(false),
+        );
+      }
+    });
+  });
+
   describe("dotOperator()", () => {
     it("handles remote function call", () => {
       // setup

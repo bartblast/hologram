@@ -78,6 +78,9 @@ const nativeRecords = new Map();
 // class for the same reason.
 let noWaitPlace = null;
 
+// The key of the function that answers for the ones its module doesn't export, on the module's proxy.
+const UNDEFINED_FUNCTION_HANDLER = "$handle_undefined_function/2";
+
 export default class Interpreter {
   // The most arguments erlang:apply/2 and erlang:apply/3 take, as on the BEAM.
   static MAX_APPLY2_ARGS = 1022;
@@ -111,7 +114,8 @@ export default class Interpreter {
   // The prototype of every module proxy, including a missing module's (see missingModule()). A
   // function that exists is the module proxy's own property, so it's read without this handler,
   // which only a missing key reaches. All modules share it, since the module proxy the key was read
-  // from comes as the receiver.
+  // from comes as the receiver. A missing function is given as a function that answers for it (see
+  // #missingFunction()).
   static #moduleProxyPrototype = new Proxy(
     {},
     {
@@ -127,32 +131,16 @@ export default class Interpreter {
 
         const separatorIndex = functionArityStr.lastIndexOf("/");
 
-        // A missing function raises when it's called, not when it's read, so the raise carries the
-        // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
-        // way the plain call does.
+        // A waiting call names the function the way the plain call does.
         if (
           separatorIndex >= 0 &&
           /^\d+$/.test(functionArityStr.slice(separatorIndex + 1))
         ) {
-          const functionName = functionArityStr
-            .slice(0, separatorIndex)
-            .replace(/@async$/, "");
-
-          const raiseUndefined = (...args) =>
-            Interpreter.raiseUndefinedFunctionError(
-              moduleProxy.__exModule__,
-              functionName,
-              args,
-            );
-
-          // Pausable code enters a function through its entry block, with the args in the registers
-          // (see definePausableFunction()).
-          const arity = Number(functionArityStr.slice(separatorIndex + 1));
-
-          raiseUndefined.entry = () =>
-            raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
-
-          return raiseUndefined;
+          return Interpreter.#missingFunction(
+            moduleProxy,
+            functionArityStr.slice(0, separatorIndex).replace(/@async$/, ""),
+            Number(functionArityStr.slice(separatorIndex + 1)),
+          );
         }
 
         // Any other key names no function, so there are no args to carry.
@@ -641,7 +629,8 @@ export default class Interpreter {
     return !Interpreter.#hasNoLambdaOfFun(fun);
   }
 
-  // callNamedFunction() has no unit tests in interpreter_test.mjs, only:
+  // Apart from the undefined function handler unit tests, callNamedFunction() has no unit tests in
+  // interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/local_function_test.exs,
   // * feature tests in test/features/test/function_calls/remote_function_test.exs,
   // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call local function section).
@@ -649,20 +638,16 @@ export default class Interpreter {
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Bytecode's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
-    const functionNameStr = Type.atomToString(functionName);
     const argsArray = Type.listToArray(args);
-    const arity = argsArray.length;
-    const functionArityStr = `${functionNameStr}/${arity}`;
 
-    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+    const fun = Interpreter.namedFunction(
       module,
-      functionNameStr,
+      Type.atomToString(functionName),
       argsArray,
-      functionArityStr,
       context,
     );
 
-    return moduleProxy[functionArityStr](...argsArray);
+    return fun(...argsArray);
   }
 
   // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
@@ -670,24 +655,17 @@ export default class Interpreter {
   // async version - and the function itself when it has none, like an Erlang function that calls no
   // callbacks. The caller awaits the result.
   static asyncCallNamedFunction(module, functionName, args, context) {
-    const functionNameStr = Type.atomToString(functionName);
     const argsArray = Type.listToArray(args);
-    const arity = argsArray.length;
-    const functionArityStr = `${functionNameStr}/${arity}`;
 
-    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
+    const fun = Interpreter.namedFunction(
       module,
-      functionNameStr,
+      Type.atomToString(functionName),
       argsArray,
-      functionArityStr,
       context,
+      true,
     );
 
-    const asyncFunctionArityStr = `${functionNameStr}@async/${arity}`;
-
-    return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
-      ? moduleProxy[asyncFunctionArityStr](...argsArray)
-      : moduleProxy[functionArityStr](...argsArray);
+    return fun(...argsArray);
   }
 
   // Implements structural comparison, see: https://hexdocs.pm/elixir/main/Kernel.html#module-structural-comparison
@@ -1232,6 +1210,19 @@ export default class Interpreter {
     return fun;
   }
 
+  // Registers all the functions a module with a $handle_undefined_function/2 exports on the server, as
+  // a JS array of "name/arity" strings. A bundle holds only the functions it reaches, so it's what
+  // tells a function the module doesn't have, which the handler answers for, from one that just isn't
+  // here (see undefinedFunctionHandler()). The module is atom text. The runtime's and a page's script
+  // can both register the same module.
+  static defineUndefinedFunctionHandler(moduleAtomText, exports) {
+    const moduleJsName = Interpreter.moduleJsName(moduleAtomText);
+
+    Interpreter.maybeInitModuleProxy(moduleAtomText, moduleJsName, "erlang");
+
+    globalThis[moduleJsName].__serverExports__ = new Set(exports);
+  }
+
   // Deps: [:maps.get/2]
   static dotOperator(left, right) {
     // if left argument is a module, treat the operator as a remote function call
@@ -1691,20 +1682,45 @@ export default class Interpreter {
     return globalThis[Interpreter.moduleJsName(alias)];
   }
 
-  // Returns the function callNamedFunction() would call, raising as it does when there is none. The name
-  // is a string and the args are a JS array.
-  static namedFunction(module, functionNameStr, args, context) {
-    const functionArityStr = `${functionNameStr}/${args.length}`;
+  // Returns the function callNamedFunction() would call, or asyncCallNamedFunction() when waiting is
+  // true, raising as they do when there is none. The name is a string and the args are a JS array.
+  static namedFunction(
+    module,
+    functionNameStr,
+    args,
+    context,
+    waiting = false,
+  ) {
+    const moduleProxy = Interpreter.moduleProxy(module);
 
-    const moduleProxy = Interpreter.#namedFunctionModuleProxy(
-      module,
-      functionNameStr,
-      args,
-      functionArityStr,
-      context,
-    );
+    if (typeof moduleProxy === "undefined") {
+      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
+    }
 
-    return moduleProxy[functionArityStr];
+    const arity = args.length;
+    const functionArityStr = `${functionNameStr}/${arity}`;
+
+    // A context with no module, like a function capture's, is no module's own code, so no private
+    // function is local to it.
+    if (
+      moduleProxy.__exports__ &&
+      !moduleProxy.__exports__.has(functionArityStr) &&
+      (context.module === null || !Interpreter.isEqual(module, context.module))
+    ) {
+      if (
+        Interpreter.undefinedFunctionHandler(moduleProxy, functionArityStr) ===
+        null
+      ) {
+        Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
+      }
+
+      // The module proxy can hold a private function, so the function isn't read from it.
+      return Interpreter.#missingFunction(moduleProxy, functionNameStr, arity);
+    }
+
+    return waiting
+      ? Interpreter.waitingFunction(moduleProxy, functionNameStr, arity)
+      : moduleProxy[functionArityStr];
   }
 
   // Returns the entry defineNativeRecord() registered for the given module and record name (atom
@@ -2382,6 +2398,20 @@ export default class Interpreter {
     delete context.vars.__matched__;
 
     return context;
+  }
+
+  // Returns the module's $handle_undefined_function/2 when it answers for a call of the function with
+  // the "name/arity" from outside the module's own code, or null when it doesn't: the module exports
+  // the function, here or only on the server, or the handler isn't here. A private function counts as
+  // missing, as on the BEAM. It asks for own keys, since a missing one would go on to the module
+  // proxy's prototype, which gives a function for any "name/arity".
+  static undefinedFunctionHandler(moduleProxy, functionArityStr) {
+    return Object.hasOwn(moduleProxy, "__serverExports__") &&
+      !moduleProxy.__serverExports__.has(functionArityStr) &&
+      !moduleProxy.__exports__.has(functionArityStr) &&
+      Object.hasOwn(moduleProxy, UNDEFINED_FUNCTION_HANDLER)
+      ? moduleProxy[UNDEFINED_FUNCTION_HANDLER]
+      : null;
   }
 
   // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
@@ -3986,31 +4016,46 @@ export default class Interpreter {
     return right;
   }
 
-  // The proxy of the module a named call is made on, once the call is known to be allowed.
-  static #namedFunctionModuleProxy(
-    module,
-    functionNameStr,
-    args,
-    functionArityStr,
-    context,
-  ) {
-    const moduleProxy = Interpreter.moduleProxy(module);
+  // Returns the function that answers for a function the module proxy can't give: it calls the
+  // module's $handle_undefined_function/2 when that applies (see undefinedFunctionHandler()), and
+  // raises undef otherwise. Both are decided when it's called, not when it's made, so the args are
+  // evaluated before that, as on the BEAM. The function itself leaves no stack trace frame when the
+  // handler runs. Pausable code enters it through its entry block, with the args in the registers (see
+  // definePausableFunction()), which enters the handler the same way, so the handler can pause.
+  static #missingFunction(moduleProxy, functionName, arity) {
+    const module = moduleProxy.__exModule__;
 
-    if (typeof moduleProxy === "undefined") {
-      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
-    }
+    const handlerFor = (args) => {
+      const handler = Interpreter.undefinedFunctionHandler(
+        moduleProxy,
+        `${functionName}/${arity}`,
+      );
 
-    // A context with no module, like a function capture's, is no module's own code, so no private
-    // function is local to it.
-    if (
-      moduleProxy.__exports__ &&
-      !moduleProxy.__exports__.has(functionArityStr) &&
-      (context.module === null || !Interpreter.isEqual(module, context.module))
-    ) {
-      Interpreter.raiseUndefinedFunctionError(module, functionNameStr, args);
-    }
+      if (handler === null) {
+        Interpreter.raiseUndefinedFunctionError(module, functionName, args);
+      }
 
-    return moduleProxy;
+      return handler;
+    };
+
+    const fun = (...args) =>
+      handlerFor(args)(Type.atom(functionName), Type.list(args));
+
+    fun.entry = () => {
+      const scheduler = Interpreter.scheduler();
+      const args = scheduler.state.x.slice(0, arity);
+
+      // Raises when the handler doesn't apply.
+      handlerFor(args);
+
+      return scheduler.apply(
+        module,
+        Type.atom("$handle_undefined_function"),
+        Type.list([Type.atom(functionName), Type.list(args)]),
+      );
+    };
+
+    return fun;
   }
 
   // Lockstep list walks call it in counted loops, never for...of with break,
