@@ -106,6 +106,14 @@ defmodule HologramFeatureTests.CodeLoadingTest do
     |> assert_text(css("#result"), inspect({true, 1, {:file, []}, true, false, false}))
   end
 
+  feature "a gzipped BEAM file replaces a module like a plain one", %{session: session} do
+    session
+    |> visit(Page1)
+    |> provide_compiled_replacement()
+    |> click(button("Load gzipped file"))
+    |> assert_text(css("#result"), inspect(@replaced))
+  end
+
   feature "a replaced module stays replaced on a page whose script defines it too", %{
     session: session
   } do

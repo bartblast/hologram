@@ -983,9 +983,8 @@ export default class BackForward {
       // The server's numbers the page is showing, which a document loaded later has no other way
       // to get back (see DataLayer.restoreCounts).
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
-      // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
-      // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
-      chunkDigests: PageCode.loadedChunkDigests(),
+      // The chunks the tab has loaded, without the code that only other pages share.
+      chunkDigests: PageCode.snapshotChunkDigests(pageModule),
       // The digest of every chunk file of the build the document was served from (see
       // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
       chunksDigest: PageCode.chunksDigest(),
@@ -1027,11 +1026,15 @@ export default class BackForward {
   // Stores the given snapshots in memory again, after what their page waits for changed: an action
   // was added to the list they hold, or the reply to a command came, with an action or none. The
   // state they share with the page can have changed since they were saved too, as the page went on
-  // running until it was left, so they get every chunk loaded by now, not only an action's. Those
-  // include the ones each had: its page ran in this document, with all of them loaded.
+  // running until it was left, so they get every chunk loaded by now, not only an action's, without
+  // the code that only other pages share, like the page on screen. Those include the ones each had:
+  // its page ran in this document, with all of them loaded.
   static storeAgain(pageSnapshots) {
     for (const pageSnapshot of pageSnapshots) {
-      pageSnapshot.chunkDigests = PageCode.loadedChunkDigests();
+      pageSnapshot.chunkDigests = PageCode.snapshotChunkDigests(
+        pageSnapshot.pageModule,
+      );
+
       PageSnapshots.putAgain(pageSnapshot);
     }
   }
@@ -1477,9 +1480,10 @@ export default class BackForward {
   }
 
   // Fetches the chunks the given snapshot was taken with, unless the tab has them, and answers
-  // whether they are all in. The state a snapshot holds can carry values of struct types, and
-  // their modules, whose struct functions and protocol implementations only those chunks have, so
-  // it cannot be restored without them.
+  // whether they are all in. Some of the page's code can be in chunks it shares with other pages.
+  // The state a snapshot holds can carry values of struct types, and their modules, whose struct
+  // functions and protocol implementations only those chunks have. So the snapshot cannot be
+  // restored without them.
   //
   // Unlike every other digest the tab asks for, these were not named by the server just now: a
   // snapshot can be older than the build that serves the app, which no longer has the files. So

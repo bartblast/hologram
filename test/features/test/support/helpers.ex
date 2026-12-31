@@ -1859,6 +1859,22 @@ defmodule HologramFeatureTests.Helpers do
   end
 
   @doc """
+  Returns the page's own code: the content of its bundle, then of each file with code it shares with
+  other pages. Code that several pages reach can be in either, so a check of what code a page gets
+  reads both. The other chunks the page's document names, like those of struct types, are left out.
+  """
+  @spec read_page_code(module) :: String.t()
+  def read_page_code(page_module) do
+    shared_bundles =
+      page_module
+      |> document_chunk_digests()
+      |> Enum.map(&read_chunk_bundle/1)
+      |> Enum.filter(&String.contains?(&1, "isSharedPageCode:"))
+
+    Enum.join([read_page_bundle(page_module) | shared_bundles], "\n")
+  end
+
+  @doc """
   Returns the content of the runtime bundle.
   """
   @spec read_runtime_bundle() :: String.t()

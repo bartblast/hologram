@@ -12,7 +12,7 @@ defmodule HologramFeatureTests.FileErrorsTest do
   # the code that calls it names it too.
   defp has_formatter?(page_module) do
     page_module
-    |> read_page_bundle()
+    |> read_page_code()
     |> String.contains?(~s/"io_lib.erl"/)
   end
 
