@@ -203,12 +203,8 @@ export default class FileSystem {
   // the folder shows it. The first batch of its entries is enough.
   static async #checkDroppedFolder(folder) {
     try {
-      await $.#callEntry(folder.createReader(), "readEntries");
+      await $.#readEntries(folder.createReader());
     } catch (error) {
-      if ($.#DELETED_ERRORS.includes(error.name)) {
-        throw $.#error("enoent");
-      }
-
       // A folder that can't be read for another reason, like its permissions, is there.
       if (!(error instanceof DOMException)) {
         throw error;
@@ -302,7 +298,7 @@ export default class FileSystem {
 
     // The browser gives the entries in batches, and an empty one after the last.
     do {
-      batch = await $.#callEntry(reader, "readEntries");
+      batch = await $.#readEntries(reader);
       entries.push(...batch);
     } while (batch.length > 0);
 
@@ -448,6 +444,19 @@ export default class FileSystem {
       return await blob.arrayBuffer();
     } catch (error) {
       throw $.#DELETED_ERRORS.includes(error.name) ? $.#error("enoent") : error;
+    }
+  }
+
+  // Gives the next batch of a dropped folder's entries. Firefox gives an InvalidStateError for any folder
+  // it can't list, so there a folder without read permission counts as deleted too.
+  static async #readEntries(reader) {
+    try {
+      return await $.#callEntry(reader, "readEntries");
+    } catch (error) {
+      throw error.name === "InvalidStateError" ||
+        $.#DELETED_ERRORS.includes(error.name)
+        ? $.#error("enoent")
+        : error;
     }
   }
 

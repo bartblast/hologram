@@ -671,26 +671,29 @@ describe("FileSystem", () => {
       return folder;
     };
 
-    it("a folder that was deleted after the drop", async () => {
-      DroppedFileRegistry.put("id_2", unreadableFolder("NotFoundError"));
+    // Chrome gives the first one, and Firefox the second.
+    for (const errorName of ["NotFoundError", "InvalidStateError"]) {
+      it(`a folder that was deleted after the drop, with ${errorName}`, async () => {
+        DroppedFileRegistry.put("id_2", unreadableFolder(errorName));
 
-      const path = `${DROPS}/id_2/photos`;
-      const {workingDirectory} = ERTS;
+        const path = `${DROPS}/id_2/photos`;
+        const {workingDirectory} = ERTS;
 
-      assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
+        assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
 
-      assert.deepStrictEqual(
-        await FileSystem.listDirectory(path),
-        error("enoent"),
-      );
+        assert.deepStrictEqual(
+          await FileSystem.listDirectory(path),
+          error("enoent"),
+        );
 
-      assert.deepStrictEqual(
-        await FileSystem.setWorkingDirectory(path),
-        error("enoent"),
-      );
+        assert.deepStrictEqual(
+          await FileSystem.setWorkingDirectory(path),
+          error("enoent"),
+        );
 
-      assert.equal(ERTS.workingDirectory, workingDirectory);
-    });
+        assert.equal(ERTS.workingDirectory, workingDirectory);
+      });
+    }
 
     it("a folder that is there but can't be read", async () => {
       DroppedFileRegistry.put("id_2", unreadableFolder("NotReadableError"));
