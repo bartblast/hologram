@@ -519,6 +519,7 @@ describe("CodeLoader", () => {
       assertRecord(createV1(), ["a", "b"], 1);
       assertRecord(createV2(), ["c"], 2);
 
+      CodeTable.purge(NAME);
       load(NAME, "v3");
 
       assertRecord(createV2(), ["c"], 2);
