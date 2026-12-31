@@ -14919,7 +14919,7 @@ defmodule Hologram.CompilerTest do
       reads =
         for path <- Path.wildcard("#{@erlang_js_dir}/*.mjs"),
             [_match, function, arity, body] <-
-              Regex.scan(~r"// Start (\S+)/(\d+)\n(.*?)// End \1/\2\n"s, File.read!(path)),
+              Regex.scan(~r"// Start (\S+)/(\d+)\R(.*?)// End \1/\2\R"s, File.read!(path)),
             {name, script} <- [{"codeLoader", :code_loader}, {"codeTable", :code_table}],
             body =~ ~r/\b#{name}\b/ do
           module_name = Path.basename(path, ".mjs")
