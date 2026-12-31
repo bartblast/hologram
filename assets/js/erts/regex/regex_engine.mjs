@@ -355,7 +355,8 @@ export default class RegexEngine {
   // runOpts.firstNewlinePosition, when given with firstline, is the first
   // newline position at or after the start position (Infinity when there is
   // none), already looked up by matchGlobal() so its attempts don't each
-  // scan for it again. runOpts.subjectCache goes to the interpreter, which
+  // scan for it again. Only the native route needs it, the interpreter finds
+  // newlines itself. runOpts.subjectCache goes to the interpreter, which
   // keeps data derived from the subject in it, so matchGlobal() passes one
   // cache to all its attempts.
   //
@@ -364,12 +365,6 @@ export default class RegexEngine {
   static match(compiled, subject, runOpts = {}) {
     const anchored = $.#isAnchored(compiled, runOpts);
     const startPosition = runOpts.startPosition ?? 0;
-
-    const maxStartPosition =
-      runOpts.firstline === true
-        ? (runOpts.firstNewlinePosition ??
-          $.#firstNewlinePosition(compiled.newlineType, subject, startPosition))
-        : Infinity;
 
     const checkStart = $.#effectiveCheckStart(compiled, subject, runOpts);
 
@@ -404,6 +399,16 @@ export default class RegexEngine {
       ) {
         return null;
       }
+
+      const maxStartPosition =
+        runOpts.firstline === true
+          ? (runOpts.firstNewlinePosition ??
+            $.#firstNewlinePosition(
+              compiled.newlineType,
+              subject,
+              startPosition,
+            ))
+          : Infinity;
 
       const regexp = anchored ? $.#stickyRegexp(compiled) : compiled.regexp;
 
@@ -445,13 +450,7 @@ export default class RegexEngine {
       }
     }
 
-    return $.#interpret(
-      compiled,
-      subject,
-      maxStartPosition,
-      runOpts,
-      checkStart,
-    );
+    return $.#interpret(compiled, subject, runOpts, checkStart);
   }
 
   // Matches a compiled entry repeatedly with PCRE global scan semantics:
@@ -520,7 +519,8 @@ export default class RegexEngine {
     };
 
     // Without \K, \G and notemptyAtStart a search from the start of an empty
-    // match finds the same match again. A native pattern has no \K or \G.
+    // match finds the same match again. A native pattern has no \K, \G or
+    // (*NOTEMPTY_ATSTART).
     const findsSameMatchAgain =
       compiled.strategy === "native" && runOpts.notemptyAtStart !== true;
 
@@ -905,21 +905,15 @@ export default class RegexEngine {
     return Infinity;
   }
 
-  static #interpret(
-    compiled,
-    subject,
-    maxStartPosition,
-    runOpts,
-    checkStart = 0,
-  ) {
+  static #interpret(compiled, subject, runOpts, checkStart = 0) {
     return RegexInterpreter.match(compiled.ast, subject, {
       ...compiled.opts,
       anchored: runOpts.anchored === true,
       checkStart: checkStart,
+      firstline: runOpts.firstline === true,
       groupMap: compiled.groupMap,
       matchLimit: runOpts.matchLimit,
       matchLimitRecursion: runOpts.matchLimitRecursion,
-      maxStartPosition: maxStartPosition,
       notbol: runOpts.notbol === true,
       notempty: runOpts.notempty === true,
       notemptyAtStart: runOpts.notemptyAtStart === true,
@@ -1054,7 +1048,7 @@ export default class RegexEngine {
           : null;
       }
 
-      const result = $.#interpret(compiled, subject, maxStartPosition, {
+      const result = $.#interpret(compiled, subject, {
         ...runOpts,
         anchored: true,
         reportErrors: true,

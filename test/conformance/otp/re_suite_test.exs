@@ -10,9 +10,10 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
       failing: [
         {"reads files of the suite, which the client can't do yet (#1532)", [:old_pcre1, :pcre2]},
         {"runs the regexes of PCRE2's own tests, and the client gets some of them wrong: ones " <>
-           "with backtracking verbs (#2761)", [:replace_autogen, :split_autogen]},
+           "with backtracking verbs that depend on the start positions PCRE2 skips (#3198)",
+         [:replace_autogen, :split_autogen]},
         {"expects a match that depends on PCRE2's start optimizations, which the client doesn't " <>
-           "have (#2761)", [:opt_no_start_optimize]},
+           "have (#3198)", [:opt_no_start_optimize]},
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
         {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]}

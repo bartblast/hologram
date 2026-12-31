@@ -96,6 +96,15 @@ defmodule Hologram.Compiler do
     {"Utils", "utils.mjs"}
   ]
 
+  # The hand ports that the error bundle defines, by the text of the module's atom (see ErrorPorts in
+  # assets/js/elixir/error_ports.mjs). They aren't among its MFAs, as the call graph has no manually
+  # ported functions.
+  @error_port_keys %{
+    "Elixir.ErlangError" => ["normalize/2"],
+    "Elixir.FunctionClauseError" => ["blame/2", "message/1"],
+    "Elixir.Protocol.UndefinedError" => ["message/1"]
+  }
+
   # The name the data model bundle's file starts with, and the bundle's name in a size error.
   @data_model_bundle_name "data-model"
 
@@ -111,9 +120,9 @@ defmodule Hologram.Compiler do
     Hologram.Entity.ServerOnly
   ]
 
-  # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs, without Inspector,
-  # which only the regex engine's script takes (see build_regex_engine_js/1).
+  # The runtime's classes that the code of every script besides the runtime is defined with (see
+  # render_script_deps/1). The keys of what scriptDeps() in assets/js/script_deps.mjs returns, without
+  # Inspector, which only the regex engine's script takes (see build_regex_engine_js/1).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -198,14 +207,19 @@ defmodule Hologram.Compiler do
   # runtime script registers, since it can be that no script the page loads defines their
   # __struct__/0. KeyError is here for the {:badkey, key} reasons the runtime modules raise, which
   # become that struct when rescued. The types that only an optional subsystem builds are in its
-  # :struct_modules, except for Regex, which is here.
+  # :struct_modules, except for Regex, which is here. BadStructError isn't in every Elixir version
+  # Hologram supports: 1.20 has none.
+  @version_dependent_struct_modules Enum.filter([BadStructError], &Code.ensure_loaded?/1)
   @runtime_struct_modules [
     ArgumentError,
     ArithmeticError,
     BadArityError,
+    BadBooleanError,
     BadFunctionError,
     BadMapError,
     CaseClauseError,
+    CondClauseError,
+    ErlangError,
     FunctionClauseError,
     Hologram.AssetNotFoundError,
     Hologram.Component,
@@ -224,8 +238,11 @@ defmodule Hologram.Compiler do
     Range,
     Regex,
     RuntimeError,
+    SystemLimitError,
     Task,
-    UndefinedFunctionError
+    TryClauseError,
+    UndefinedFunctionError,
+    WithClauseError
   ]
 
   @typedoc """
@@ -242,6 +259,13 @@ defmodule Hologram.Compiler do
           pausable_mfas: MapSet.t(mfa),
           server_only_mfas: MapSet.t(mfa)
         }
+
+  @typedoc """
+  The functions that have a stub in the runtime until the error bundle defines them (see
+  `list_error_stubs/3`): the texts of their modules' atoms, each with the functions' keys, like
+  `"message/1"`, or `"map@async/2"` for a waiting copy.
+  """
+  @type error_stubs :: [{String.t(), [String.t()]}]
 
   @typedoc """
   The definition of every derived field of a build, keyed by entity type and field name, and the
@@ -574,7 +598,7 @@ defmodule Hologram.Compiler do
     chunk_reach = build_chunk_reach!(call_graph, ir_plt, pages, Reflection.list_components())
 
     CallGraph.remove_manually_ported_mfas(call_graph)
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
+    runtime_analysis = CallGraph.runtime_analysis(call_graph)
 
     # The gate and the rules are taken while the graph still holds the runtime's MFAs.
     gate = %{
@@ -585,7 +609,7 @@ defmodule Hologram.Compiler do
         ),
       ir_plt: ir_plt,
       pausable_execution?: call_graph.pausable_execution?,
-      runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+      runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_analysis, ir_plt)
     }
 
     {_mfas_by_key, off_rules} =
@@ -594,11 +618,11 @@ defmodule Hologram.Compiler do
         pages,
         Map.merge(chunk_reach.entries_by_type, chunk_reach.entries_by_callback),
         chunk_reach.client_protocols,
-        runtime_mfas
+        runtime_analysis
       )
 
     call_graph
-    |> CallGraph.remove_runtime_mfas!(runtime_mfas)
+    |> CallGraph.remove_runtime_mfas!(runtime_analysis.shared_mfas)
     |> CallGraph.turn_off_option_rules(off_rules.pages)
 
     {call_graph, gate}
@@ -846,10 +870,11 @@ defmodule Hologram.Compiler do
   A chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
 
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
-  `CallGraph.list_page_reach/5`) and the types every page needs: the struct types the
-  runtime's code names (see `CallGraph.runtime_analysis/1`), the ones whose implementations run
-  on synced rows (see `merge_held_chunks/2`) and the regex scripts every page needs (see
-  `list_shared_regex_scripts/3`). The types and callbacks whose chunks make regex patterns are the
+  `CallGraph.list_page_reach/5`) and the types every page needs: the struct types the runtime's
+  eager code names and the ones only its error code names that have an implementation of a client
+  protocol (see `CallGraph.runtime_analysis/1` and `list_impl_types/1`), the ones whose
+  implementations run on synced rows (see `merge_held_chunks/2`) and the regex scripts every page
+  needs (see `list_shared_regex_scripts/3`). The types and callbacks whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
   `list_pattern_making_types/2`), and the ones whose chunks look up atoms are the
   `:atom_lookup_types` opt (see `list_atom_lookup_types/1`).
@@ -951,6 +976,48 @@ defmodule Hologram.Compiler do
     });
 
     globalThis.document?.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
+    """
+  end
+
+  @doc """
+  Builds the JavaScript source of the error bundle, with the functions that only error reporting
+  needs (the `:error_mfas` of `CallGraph.runtime_analysis/1`) and the hand ports that only it needs.
+
+  The script runs none of its definitions: it leaves them in `globalThis.Hologram.pendingErrorCode`
+  for the runtime, which defines them at the first error that needs one (see
+  `assets/js/error_code.mjs`). Until then the runtime has a stub for each (see `list_error_stubs/3`).
+  The function isn't in parentheses like the one of a page or a chunk, so that V8 doesn't compile it
+  before it's needed. The script doesn't read its own element, since the runtime can also run it as an
+  inline one.
+
+  The field names of the struct types it defines are in the runtime script, which inspects such
+  structs without it.
+
+  Takes the options `build_page_js/4` takes, but for `:copy_mfas`, `:list_atoms?` and `:ref_names`.
+  """
+  @spec build_error_bundle_js([mfa], PLT.t(), mfa_sets, T.opts()) :: String.t()
+  def build_error_bundle_js(error_mfas, ir_plt, mfa_sets, opts) do
+    js_dir = Keyword.fetch!(opts, :js_dir)
+
+    %{defs: defs, import_statements: import_statements} =
+      render_script_parts(
+        error_mfas,
+        ir_plt,
+        mfa_sets,
+        Keyword.merge(opts, keep_js_bindings?: true, struct_fields?: false)
+      )
+
+    """
+    "use strict";
+
+    import ErrorPorts from "#{js_dir}/elixir/error_ports.mjs";#{import_statements}
+
+    globalThis.Hologram.pendingErrorCode = (deps) => {
+      #{render_script_deps(2)}#{defs}
+
+    ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+    ErrorPorts.define();
+    };\
     """
   end
 
@@ -1572,7 +1639,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Builds the JavaScript source of the script that registers the atoms with the given names, the ones
-  the runtime names (see `list_runtime_body_atoms/2`), so that a lookup finds them before the runtime's
+  the runtime names (see `list_runtime_body_atoms/3`), so that a lookup finds them before the runtime's
   code makes them. It's a chunk of its own (see `put_runtime_atoms_chunk/2`), which only the pages and
   the types whose code looks up atoms load, so the names are downloaded once and cached. Like
   `build_chunk_js/4`, it leaves its code for the runtime to define.
@@ -1599,7 +1666,11 @@ defmodule Hologram.Compiler do
   `assets/js/script_registry.mjs`).
 
   A runtime that looks up atoms (see `looks_up_atoms?/1`) registers the ones it names (see
-  `list_runtime_body_atoms/2`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
+  `list_runtime_body_atoms/3`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
+
+  With an error bundle, the script holds what must be there before that bundle is: a stub for each
+  of its functions (see `list_error_stubs/3`), the field names of the struct types it defines, and
+  its atoms when the runtime's code or the bundle's looks up atoms.
 
   ## Options
 
@@ -1608,6 +1679,11 @@ defmodule Hologram.Compiler do
       page holds (default: none, which compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang and Elixir modules (see `CompiledErlang.info/3`),
       which say which functions are compiled from a BEAM file (required).
+    * `:error_bundle` - the MFAs and the JavaScript source of the build's error bundle, as
+      `%{js: js, mfas: mfas}` (see `build_error_bundle_js/4`). The runtime's MFAs must have none of
+      them (default: none, for a runtime script that defines all the given MFAs itself, the error
+      functions included, but not the hand ports of the error bundle). The compile task always gives
+      it.
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
       from (required).
     * `:module_info_plt` - the module info PLT the bundled modules are classified from; without it
@@ -1632,14 +1708,20 @@ defmodule Hologram.Compiler do
     subsystem_keys = Keyword.fetch!(opts, :subsystems)
     subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
 
+    error_bundle = opts[:error_bundle]
+    error_mfas = if error_bundle, do: error_bundle.mfas, else: []
+
     # Set here only by a build without the data layer, so that the runtime does not wait for a data
     # model bundle (see PageCode.defineDataModel() in assets/js/page_code.mjs).
     sync_constants_js =
       if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
 
+    error_code_imports = if error_bundle, do: [{"ErrorCode", "error_code.mjs"}], else: []
+
     runtime_import_statements =
       subsystems
       |> Enum.map(&{&1.class, &1.file})
+      |> Enum.concat(error_code_imports)
       |> Enum.concat(@runtime_imports)
       |> Enum.sort()
       |> Enum.map_join("\n", fn {class, file} ->
@@ -1677,10 +1759,12 @@ defmodule Hologram.Compiler do
       |> render_block()
 
     hand_built_struct_modules =
-      @runtime_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
+      @runtime_struct_modules ++
+        @version_dependent_struct_modules ++ Enum.flat_map(subsystems, & &1.struct_modules)
 
     struct_fields_registration =
       runtime_mfas
+      |> Enum.concat(error_mfas)
       |> render_struct_fields_registration(hand_built_struct_modules)
       |> render_block()
 
@@ -1695,11 +1779,24 @@ defmodule Hologram.Compiler do
       |> Enum.map_join("\n", &"#{&1.owner}.#{&1.handle} = #{&1.class};")
       |> render_block()
 
+    # Before the function definitions, which replace the stub of a function that both hold.
+    error_stubs =
+      if error_bundle do
+        error_mfas
+        |> list_error_stubs(mfa_sets, opts)
+        |> render_error_stubs()
+        |> render_block()
+      else
+        ""
+      end
+
     defs = function_defs <> manually_ported_clause_heads
 
     atom_list =
-      if looks_up_atoms?(runtime_mfas) do
-        render_atom_list(BodyAtoms.list(defs) ++ list_own_js_atoms(js_dir))
+      if looks_up_atoms?(runtime_mfas) or looks_up_atoms?(error_mfas) do
+        error_atoms = if error_bundle, do: BodyAtoms.list_all(error_bundle.js), else: []
+
+        render_atom_list(BodyAtoms.list(defs) ++ error_atoms ++ list_own_js_atoms(js_dir))
       else
         ""
       end
@@ -1717,7 +1814,7 @@ defmodule Hologram.Compiler do
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
-    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{defs}#{atom_list}
+    ERTS.unicodeLiterals = #{UnicodeLiterals.js()};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}#{error_stubs}#{defs}#{atom_list}
 
     Hologram.run();
 
@@ -2029,7 +2126,7 @@ defmodule Hologram.Compiler do
   `build_regex_used_unicode_js/2` and `build_runtime_atoms_js/1`. Takes the options
   `create_page_entry_files/5` takes, with the modules whose JS bindings the runtime script registers
   as the `runtime_js_binding_modules:` opt. The names of the runtime's atoms (see
-  `list_runtime_body_atoms/2`) are the `runtime_body_atoms:` opt, and the used regex properties (see
+  `list_runtime_body_atoms/3`) are the `runtime_body_atoms:` opt, and the used regex properties (see
   `list_used_regex_properties/2`) the `used_regex_properties:` opt. Each is required when the chunk
   made from it is among the given ones.
   """
@@ -2125,9 +2222,20 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Creates the entry file of the error bundle (see `build_error_bundle_js/4`, whose options it takes),
+  in the dir the `:tmp_dir` opt gives.
+  """
+  @spec create_error_bundle_entry_file([mfa], PLT.t(), mfa_sets, T.opts()) :: T.file_path()
+  def create_error_bundle_entry_file(error_mfas, ir_plt, mfa_sets, opts) do
+    error_mfas
+    |> build_error_bundle_js(ir_plt, mfa_sets, opts)
+    |> create_entry_file("runtime-errors", opts[:tmp_dir])
+  end
+
+  @doc """
   Creates runtime bundle entry file. Requires the `:subsystems` option: the keys of the optional
   runtime subsystems to render. The `erlang_info_plt:` opt, which is required too, and the
-  `compiled_erlang_plt:` opt are the ones `build_runtime_js/5` takes.
+  `compiled_erlang_plt:` and `error_bundle:` opts are the ones `build_runtime_js/5` takes.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_runtime_entry_file_5/README.md
   """
@@ -2143,6 +2251,7 @@ defmodule Hologram.Compiler do
     |> build_runtime_js(ir_plt, mfa_sets, app_versions,
       compiled_erlang_plt: opts[:compiled_erlang_plt],
       erlang_info_plt: Keyword.fetch!(opts, :erlang_info_plt),
+      error_bundle: opts[:error_bundle],
       js_dir: opts[:js_dir],
       module_info_plt: opts[:module_info_plt],
       module_metadata: opts[:module_metadata],
@@ -2568,12 +2677,12 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the struct types with an implementation of a client protocol, given the chunks' entry
   vertices by type (see `CallGraph.list_chunk_entries/2`): the ones with an entry other than their
-  own struct functions.
+  own functions, the struct functions and an exception type's `message/1`.
   """
   @spec list_impl_types(%{module => [CallGraph.vertex()]}) :: MapSet.t(module)
   def list_impl_types(entries_by_type) do
     for {type, entries} <- entries_by_type,
-        Enum.any?(entries, &(not match?({^type, :__struct__, _arity}, &1))),
+        Enum.any?(entries, &(not match?({^type, _function, _arity}, &1))),
         into: MapSet.new() do
       type
     end
@@ -2791,6 +2900,76 @@ defmodule Hologram.Compiler do
     |> Map.new(fn {module, info} ->
       {module, Map.take(info, [:beam_md5, :beam_stamp, :digest, :named_types])}
     end)
+  end
+
+  @doc """
+  Returns the functions that need a stub in the runtime until the error bundle with the given MFAs
+  defines them (see `ErrorCode` in `assets/js/error_code.mjs`), by module, sorted: the ones that a
+  call from another bundle, `apply/3` or `function_exported?/3` finds once they're defined. So
+  a function that the module doesn't export isn't among them, nor is one that the client can't run.
+  The waiting copies of the functions of Erlang modules are listed too. An Elixir function's waiting
+  version isn't, since every function of an Elixir module has one.
+
+  Takes the `:erlang_info_plt` and `:js_dir` options of `build_runtime_js/5`.
+  """
+  @spec list_error_stubs([mfa], mfa_sets, T.opts()) :: error_stubs
+  def list_error_stubs(error_mfas, mfa_sets, opts) do
+    erlang_info_plt = Keyword.fetch!(opts, :erlang_info_plt)
+
+    erlang_js_dir =
+      opts
+      |> Keyword.fetch!(:js_dir)
+      |> Path.join("erlang")
+
+    compiled_modules = list_compiled_erlang_modules(error_mfas, erlang_info_plt)
+
+    compiled_mfas =
+      for {module, _source, functions} <- compiled_modules,
+          {function, arity} <- functions,
+          into: MapSet.new(),
+          do: {module, function, arity}
+
+    exported_mfas =
+      Enum.flat_map(compiled_modules, fn {module, source, functions} ->
+        exports = beam_exports!(source.beam_path)
+
+        for {function, arity} <- functions,
+            {function, arity} in exports,
+            do: {module, function, arity}
+      end)
+
+    # Every hand port is exported, also a helper that the Erlang module doesn't define. A function
+    # with no JS isn't, and has no stub: calling it tells that it isn't ported.
+    ported_mfas =
+      error_mfas
+      |> filter_not_compiled_mfas(compiled_mfas, erlang_info_plt, erlang_js_dir)
+      |> Enum.filter(fn {module, function, arity} ->
+        not Reflection.alias?(module) and
+          get_erlang_function_js(module, function, arity, erlang_js_dir) != nil
+      end)
+
+    async_ported_mfas = MapSet.new(CallGraph.async_ported_erlang_mfas())
+
+    copy_mfas =
+      Enum.filter(exported_mfas, fn {module, _function, _arity} = mfa ->
+        not Reflection.alias?(module) and MapSet.member?(mfa_sets.copy_mfas, mfa)
+      end) ++ Enum.filter(ported_mfas, &MapSet.member?(async_ported_mfas, &1))
+
+    keyed_functions =
+      Enum.map(exported_mfas ++ ported_mfas, fn {module, function, arity} ->
+        {Atom.to_string(module), "#{function}/#{arity}"}
+      end)
+
+    keyed_copies =
+      Enum.map(copy_mfas, fn {module, function, arity} ->
+        {Atom.to_string(module), "#{function}@async/#{arity}"}
+      end)
+
+    (keyed_functions ++ keyed_copies)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.merge(@error_port_keys, fn _module, keys, port_keys -> keys ++ port_keys end)
+    |> Enum.map(fn {module, keys} -> {module, Enum.sort(keys)} end)
+    |> Enum.sort()
   end
 
   @doc """
@@ -3063,16 +3242,24 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the sorted names of the runtime's atoms, which the runtime registers when it looks up
   atoms, and a chunk of their own otherwise (see `put_runtime_atoms_chunk/2`): the ones the function
-  bodies in its entry file name (see `Hologram.Compiler.BodyAtoms.list/1`), and the ones Hologram's
-  own JavaScript in the given dir makes when it runs. The dir's `erlang` folder is left out: its
-  functions are rendered into the bundles that need them.
+  bodies in its entry file name (see `Hologram.Compiler.BodyAtoms.list/1`), all the ones in the entry
+  file of the error bundle, which makes none before the first error, and the ones Hologram's own
+  JavaScript in the given dir makes when it runs. The dir's `erlang` folder is left out: its functions
+  are rendered into the bundles that need them.
   """
-  @spec list_runtime_body_atoms(T.file_path(), T.file_path()) :: [String.t()]
-  def list_runtime_body_atoms(entry_file_path, js_dir) do
-    entry_file_path
-    |> File.read!()
-    |> BodyAtoms.list()
-    |> Enum.concat(list_own_js_atoms(js_dir))
+  @spec list_runtime_body_atoms(T.file_path(), T.file_path(), T.file_path()) :: [String.t()]
+  def list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) do
+    runtime_atoms =
+      entry_file_path
+      |> File.read!()
+      |> BodyAtoms.list()
+
+    error_atoms =
+      error_entry_file_path
+      |> File.read!()
+      |> BodyAtoms.list_all()
+
+    (runtime_atoms ++ error_atoms ++ list_own_js_atoms(js_dir))
     |> Enum.uniq()
     |> Enum.sort()
   end
@@ -3992,17 +4179,29 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Whether the runtime bundle must be rebuilt because its inputs differ from the ones the kept runtime
-  state was built from: its MFAs, the JS import modules it registers (which every page bundle leaves
-  out) and the application versions it carries. True when there is no kept state.
+  Whether the runtime bundle and the error bundle must be rebuilt because their inputs differ from the
+  ones the kept runtime state was built from: the MFAs of each (the `:eager_mfas` and the `:error_mfas`
+  of the given `CallGraph.runtime_analysis/1` result), the JS import modules the runtime registers (which
+  every page bundle leaves out) and the application versions it carries. True when there is no kept
+  state.
   """
-  @spec runtime_changed?(map | nil, [mfa], MapSet.t(module), keyword(String.t())) :: boolean
-  def runtime_changed?(kept_runtime, runtime_mfas, js_binding_modules, app_versions)
+  @spec runtime_changed?(
+          map | nil,
+          %{
+            :eager_mfas => [mfa],
+            :error_mfas => [mfa],
+            optional(atom) => any
+          },
+          MapSet.t(module),
+          keyword(String.t())
+        ) :: boolean
+  def runtime_changed?(kept_runtime, runtime_analysis, js_binding_modules, app_versions)
 
-  def runtime_changed?(nil, _runtime_mfas, _js_binding_modules, _app_versions), do: true
+  def runtime_changed?(nil, _runtime_analysis, _js_binding_modules, _app_versions), do: true
 
-  def runtime_changed?(kept_runtime, runtime_mfas, js_binding_modules, app_versions) do
-    kept_runtime.mfas != runtime_mfas or
+  def runtime_changed?(kept_runtime, runtime_analysis, js_binding_modules, app_versions) do
+    kept_runtime.eager_mfas != runtime_analysis.eager_mfas or
+      kept_runtime.error_mfas != runtime_analysis.error_mfas or
       kept_runtime.js_binding_modules != js_binding_modules or
       kept_runtime.app_versions != app_versions
   end
@@ -5241,6 +5440,13 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The functions that the module of the BEAM file at the given path exports.
+  defp beam_exports!(beam_path) do
+    {:ok, {_module, [exports: exports]}} = :beam_lib.chunks(beam_path, [:exports])
+
+    MapSet.new(exports)
+  end
+
   # The value of the given key in the PLT, put there by the function when it's missing. Processes that
   # miss at the same time each run the function. Without a PLT the function always runs.
   defp fetch_or_put(nil, _key, fun), do: fun.()
@@ -6116,7 +6322,7 @@ defmodule Hologram.Compiler do
   end
 
   # The names of the atoms that Hologram's own JavaScript in the given dir makes when it runs, without
-  # the ports (see list_runtime_body_atoms/2).
+  # the ports (see list_runtime_body_atoms/3).
   defp list_own_js_atoms(js_dir) do
     # The dir is passed apart from the pattern, so that glob characters in its own path, a project dir
     # named like "[work]" say, aren't read as a pattern. The wildcard also matches hidden files, like
@@ -8687,8 +8893,9 @@ defmodule Hologram.Compiler do
   # What a script holding the given MFAs is made of besides its wrapper: the import statements of
   # the JavaScript its modules bind (none for the modules whose bindings the runtime script
   # registers, the `runtime_js_binding_modules:` opt), and the definitions, each a block of its
-  # own: the modules' stack trace metadata, the field names of the struct types, the JS bindings and
-  # the functions.
+  # own: the modules' stack trace metadata, the field names of the struct types (none with a false
+  # `struct_fields?:` opt), the JS bindings (only the ones not registered yet with a true
+  # `keep_js_bindings?:` opt) and the functions.
   defp render_script_parts(mfas, ir_plt, mfa_sets, opts) do
     runtime_js_binding_modules = Keyword.get(opts, :runtime_js_binding_modules, MapSet.new())
 
@@ -8702,7 +8909,7 @@ defmodule Hologram.Compiler do
 
     js_bindings_registration_call =
       bindings
-      |> render_js_bindings_registration_call()
+      |> render_js_bindings_registration_call(Keyword.get(opts, :keep_js_bindings?, false))
       |> render_block()
 
     copy_mfas = Keyword.get(opts, :copy_mfas, mfa_sets.copy_mfas)
@@ -8716,9 +8923,13 @@ defmodule Hologram.Compiler do
       |> render_block()
 
     struct_fields_registration =
-      mfas
-      |> render_struct_fields_registration()
-      |> render_block()
+      if Keyword.get(opts, :struct_fields?, true) do
+        mfas
+        |> render_struct_fields_registration()
+        |> render_block()
+      else
+        ""
+      end
 
     %{
       defs:
@@ -8826,9 +9037,21 @@ defmodule Hologram.Compiler do
     |> render_block()
   end
 
-  defp render_js_bindings_registration_call(bindings) when bindings == %{}, do: ""
+  defp render_error_stubs(error_stubs) do
+    entries =
+      Enum.map_join(error_stubs, ", ", fn {module, keys} ->
+        "#{Jason.encode!(module)}: #{Jason.encode!(keys)}"
+      end)
 
-  defp render_js_bindings_registration_call(bindings) do
+    "ErrorCode.defineStubs({#{entries}});"
+  end
+
+  defp render_js_bindings_registration_call(bindings, keep_existing? \\ false)
+
+  defp render_js_bindings_registration_call(bindings, _keep_existing?) when bindings == %{},
+    do: ""
+
+  defp render_js_bindings_registration_call(bindings, keep_existing?) do
     modules_arg =
       bindings
       |> Enum.sort()
@@ -8843,7 +9066,9 @@ defmodule Hologram.Compiler do
         "#{JsCode.encode_as_string(module_name)}: {#{entries}}"
       end)
 
-    ~s'Interpreter.registerJsBindings({#{modules_arg}});'
+    keep_existing_arg = if keep_existing?, do: ", true", else: ""
+
+    ~s'Interpreter.registerJsBindings({#{modules_arg}}#{keep_existing_arg});'
   end
 
   defp render_js_import_statements(imports) do

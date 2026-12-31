@@ -26,9 +26,10 @@ import Type from "../type.mjs";
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
 // scheduler loop it is the root process's stack.
 export default class CallStack {
-  // The most entries a stacktrace that code gets has: the default of the BEAM's backtrace_depth
-  // system flag.
-  static MAX_TRACE_DEPTH = 8;
+  static DEFAULT_BACKTRACE_DEPTH = 8;
+
+  // The BEAM's backtrace_depth system flag, which :erlang.system_flag/2 sets for the whole page.
+  static backtraceDepth = CallStack.DEFAULT_BACKTRACE_DEPTH;
 
   static #frames = [];
 
@@ -91,23 +92,20 @@ export default class CallStack {
     ]);
   }
 
-  // Boxes frames, given innermost first, to the stacktrace the BEAM gives code: at most
-  // MAX_TRACE_DEPTH entries, and one entry for the frames in a row that the same recursive call
-  // made. Different calls on one line keep an entry each, as they have different sites. Only the
-  // frames that get an entry are boxed.
-  static boxFrames(frames) {
+  // Boxes frames, given innermost first, to the stacktrace the BEAM gives code: at most maxDepth
+  // entries, and one entry for the frames in a row that the same recursive call made. Different calls
+  // on one line keep an entry each, as they have different sites. Only the frames that get an entry
+  // are boxed. The default maxDepth is for the current stacktrace of a process. An error's trace has
+  // its own (see HologramBoxedError's maxTraceDepth).
+  static boxFrames(frames, maxDepth = $.backtraceDepth) {
     const entries = [];
 
-    for (let i = 0; i < frames.length; ++i) {
+    for (let i = 0; i < frames.length && entries.length < maxDepth; ++i) {
       if (i > 0 && $.#isSameFrame(frames[i], frames[i - 1])) {
         continue;
       }
 
       entries.push($.boxFrame(frames[i]));
-
-      if (entries.length === $.MAX_TRACE_DEPTH) {
-        break;
-      }
     }
 
     return Type.list(entries);
@@ -126,6 +124,12 @@ export default class CallStack {
     if (frame !== undefined && $.#isErlangFrame(frame, functionName)) {
       frame.hidden = true;
     }
+  }
+
+  // Returns the most entries the stacktrace of an error raised now has. As on the BEAM, it keeps its
+  // first entry with the flag at 0, unlike the current stacktrace of a process.
+  static maxTraceDepth() {
+    return Math.max($.backtraceDepth, 1);
   }
 
   // Returns the innermost frame without removing it, or undefined when the stack is empty.

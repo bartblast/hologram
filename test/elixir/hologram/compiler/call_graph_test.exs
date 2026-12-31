@@ -126,10 +126,12 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
-  # The client runtime files that define the manually ported functions: the runtime's own, and the
-  # data layer's, which defines the functions of Hologram.Auth, DB, Entity, Job and Query.
+  # The client runtime files that define the manually ported functions: the runtime's own, the error
+  # bundle's, which defines the ones that only error reporting needs, and the data layer's, which
+  # defines the functions of Hologram.Auth, DB, Entity, Job and Query.
   @runtime_js_paths [
     Path.join([Reflection.root_dir(), "assets", "js", "data_layer.mjs"]),
+    Path.join([Reflection.root_dir(), "assets", "js", "elixir", "error_ports.mjs"]),
     Path.join([Reflection.root_dir(), "assets", "js", "ported_functions.mjs"])
   ]
 
@@ -659,6 +661,30 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> Enum.sort()
   end
 
+  # The chunk MFAs of reach_modules/0 with the given modules, where the runtime holds a shared function
+  # and, behind it, two that aren't shared.
+  defp list_chunk_mfas_with_unshared(client_protocols, modules) do
+    shared_mfas = [{ReachTest.Shared, :fun, 0}]
+    unshared_mfas = [{ReachTest.Unshared, :fun, 0}, {ReachTest.UnsharedHelper, :fun, 0}]
+
+    call_graph =
+      reach_modules()
+      |> Map.merge(%{
+        ReachTest.Shared => {%{}, [{:fun, 0, [{ReachTest.Unshared, :fun, 0}]}]},
+        ReachTest.Unshared => {%{}, [{:fun, 0, [{ReachTest.UnsharedHelper, :fun, 0}]}]},
+        ReachTest.UnsharedHelper => {%{}, [{:fun, 0, []}]}
+      })
+      |> Map.merge(modules)
+      |> reach_full()
+
+    list_chunk_mfas_by_type(
+      call_graph,
+      list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt),
+      client_protocols,
+      runtime_lists(shared_mfas ++ unshared_mfas, shared_mfas)
+    )
+  end
+
   # An implementation of ReachTest.Proto for the given type whose function calls the given callees.
   defp reach_impl(type, callees) do
     {%{
@@ -680,7 +706,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> reach_full()
       |> add_edges(edges)
 
-    runtime = runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+    runtime = runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), ir_plt)
 
     gate = %{
       held_types: Keyword.get(opts, :held_types, MapSet.new()),
@@ -717,6 +743,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   # An edge from the function to a call of __changeset__/0 it makes on a module it does not name.
   defp reach_reflection_edge(mfa, kind \\ :open) do
     {mfa, {:dynamic_call, mfa, :__changeset__, 0, kind}}
+  end
+
+  # The given functions as the runtime's, with the given ones as its shared MFAs, all of them by default.
+  defp runtime_lists(mfas, shared_mfas \\ nil) do
+    %{mfas: mfas, shared_mfas: shared_mfas || mfas}
   end
 
   # The info of an Erlang module that compiles the given functions, each with what it calls.
@@ -1077,7 +1108,12 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-    list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+    list_chunk_mfas_by_type(
+      call_graph,
+      entries_by_type,
+      client_protocols,
+      runtime_lists(runtime_mfas)
+    )
   end
 
   defp reach_schema do
@@ -1306,7 +1342,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         call_graph,
         [ReachTest.Page],
         Keyword.get(opts, :types, MapSet.new()),
-        runtime_mfas,
+        runtime_lists(runtime_mfas, opts[:shared_mfas]),
         Keyword.get(opts, :off_rules, MapSet.new())
       )
     end
@@ -1329,7 +1365,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       protocols = MapSet.new([ReachTest.Proto])
       entries_by_type = list_chunk_entries(protocols, CallGraph.module_info_plt(call_graph))
 
-      list_chunk_mfas_by_type(call_graph, entries_by_type, protocols, runtime_mfas)
+      list_chunk_mfas_by_type(call_graph, entries_by_type, protocols, runtime_lists(runtime_mfas))
     end
 
     test "adds the function a page's client code calls to the chunk of a schema no page names" do
@@ -1599,6 +1635,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert added_functions(edges, runtime_mfas: runtime_mfas) == []
     end
 
+    test "adds a function the runtime holds that isn't shared" do
+      edges = [reach_reflection_edge({ReachTest.Page, :template, 0})]
+      runtime_mfas = [{ReachTest.Schema2, :__changeset__, 0}]
+
+      assert added_functions(edges, runtime_mfas: runtime_mfas, shared_mfas: []) == [
+               __changeset__: 0
+             ]
+    end
+
+    test "counts a call in the runtime's code that isn't shared" do
+      edges = [reach_reflection_edge({ReachTest.Unreached, :fun, 0})]
+      runtime_mfas = [{ReachTest.Unreached, :fun, 0}]
+
+      assert added_functions(edges, runtime_mfas: runtime_mfas, shared_mfas: []) == [
+               __changeset__: 0
+             ]
+    end
+
     # The pages and the off rules are listed from the graph.
     test "leaves the graph as it was" do
       call_graph =
@@ -1614,7 +1668,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           call_graph,
           [ReachTest.Page],
           MapSet.new([ReachTest.TypeB]),
-          [],
+          runtime_lists([]),
           MapSet.new([:pretty_print])
         )
 
@@ -5971,7 +6025,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph =
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:lists, :foldr, 3})
+        |> add_edge({MyModule, :helper, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
@@ -5984,13 +6038,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
         |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :foldr_caller, 1})
-        |> add_edge({MyModule, :foldr_caller, 1}, {:lists, :foldr, 3})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
+        |> add_edge({MyModule, :action, 3}, {MyModule, :async_port_caller, 1})
+        |> add_edge({MyModule, :async_port_caller, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) ==
-               MapSet.new([{MyModule, :foldr_caller, 1}])
+               MapSet.new([{MyModule, :async_port_caller, 1}])
     end
 
     test "lists a compiled Erlang function that calls an async ported Erlang function" do
@@ -6002,7 +6056,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         [erlang_info_plt: erlang_info_plt]
         |> start()
         |> add_edge({MyModule, :action, 3}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:lists, :foldr, 3})
+        |> add_edge({:my_erlang_module, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
@@ -6055,7 +6109,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result =
         start()
-        |> add_edge({MyModule, :action, 3}, {:lists, :foldr, 3})
+        |> add_edge({MyModule, :action, 3}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
         |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> add_non_discoverable_edges()
@@ -6378,7 +6432,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({MyModule, :helper, 1}, {MyProtocol, :fun, 1})
         |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
         |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Integer, :fun, 1})
-        |> add_edge({MyProtocol.Atom, :fun, 1}, {:lists, :foldr, 3})
+        |> add_edge({MyProtocol.Atom, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
         |> add_non_discoverable_edges()
         |> list_async_copy_mfas(async_mfas)
 
@@ -7020,7 +7074,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = reach_full(reach_modules_with_chunk_only_protocol())
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert result[ReachTest.TypeB] == [
                {ReachTest.ImplHelper, :fun, 0},
@@ -7055,7 +7110,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = reach_full(modules)
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert {:io_lib_format, :print, 12} in result[ReachTest.TypeA]
       refute {:io_lib_pretty, :print, 2} in result[ReachTest.TypeA]
@@ -7081,7 +7137,8 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       refute {String, :replace, 4} in result[ReachTest.TypeA]
       assert {String, :replace, 4} in result[ReachTest.TypeB]
@@ -7103,7 +7160,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
       result =
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, @format_mfas)
+        list_chunk_mfas_by_type(
+          call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists(@format_mfas)
+        )
 
       refute {:io_lib_format, :print, 12} in result[ReachTest.TypeB]
       assert {:io_lib_pretty, :print, 2} in result[ReachTest.TypeB]
@@ -7124,7 +7186,12 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       list_mfas = fn off_rules ->
         call_graph
-        |> list_chunk_mfas_by_type(entries_by_type, client_protocols, [], MapSet.new(off_rules))
+        |> list_chunk_mfas_by_type(
+          entries_by_type,
+          client_protocols,
+          runtime_lists([]),
+          MapSet.new(off_rules)
+        )
         |> Map.fetch!(ReachTest.TypeB)
       end
 
@@ -7150,7 +7217,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
       list_mfas = fn runtime_mfas ->
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+        list_chunk_mfas_by_type(
+          call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists(runtime_mfas)
+        )
       end
 
       result = list_mfas.(@format_mfas)
@@ -7158,6 +7230,59 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert @pretty_print in result[ReachTest.TypeB]
 
       refute @pretty_print in list_mfas.([@pretty_print | @format_mfas])[ReachTest.TypeB]
+    end
+
+    test "leaves out a runtime MFA that isn't shared when only a shared one leads to it", %{
+      client_protocols: client_protocols
+    } do
+      result =
+        list_chunk_mfas_with_unshared(client_protocols, %{
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{ReachTest.Shared, :fun, 0}])
+        })
+
+      assert {ReachTest.Proto.TypeA, :fun, 1} in result[ReachTest.TypeA]
+      refute {ReachTest.Shared, :fun, 0} in result[ReachTest.TypeA]
+      refute {ReachTest.Unshared, :fun, 0} in result[ReachTest.TypeA]
+      refute {ReachTest.UnsharedHelper, :fun, 0} in result[ReachTest.TypeA]
+    end
+
+    test "lists a runtime MFA that isn't shared when the type's code calls it, with what it calls",
+         %{
+           client_protocols: client_protocols
+         } do
+      result =
+        list_chunk_mfas_with_unshared(client_protocols, %{
+          ReachTest.Proto.TypeA =>
+            reach_impl(ReachTest.TypeA, [
+              {ReachTest.Shared, :fun, 0},
+              {ReachTest.Unshared, :fun, 0}
+            ])
+        })
+
+      refute {ReachTest.Shared, :fun, 0} in result[ReachTest.TypeA]
+      assert {ReachTest.Unshared, :fun, 0} in result[ReachTest.TypeA]
+      assert {ReachTest.UnsharedHelper, :fun, 0} in result[ReachTest.TypeA]
+    end
+
+    test "lists the runtime's gated code that isn't shared for the types whose own code can need it",
+         %{client_protocols: client_protocols} do
+      call_graph =
+        []
+        |> reach_modules_with_format()
+        |> Map.merge(%{
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@light_format]),
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [@heavy_format])
+        })
+        |> reach_full()
+
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+      runtime_lists = runtime_lists([@pretty_print | @format_mfas], @format_mfas)
+
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists)
+
+      refute @pretty_print in result[ReachTest.TypeA]
+      assert @pretty_print in result[ReachTest.TypeB]
     end
 
     test "lists what an exception's callbacks call under their own keys, without the type's MFAs",
@@ -7174,7 +7299,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           call_graph,
           reach_chunk_entries(call_graph),
           client_protocols,
-          []
+          runtime_lists([])
         )
 
       assert result[{:exception, ReachTest.Error}] == [
@@ -7203,11 +7328,16 @@ defmodule Hologram.Compiler.CallGraphTest do
           call_graph,
           reach_chunk_entries(call_graph),
           client_protocols,
-          []
+          runtime_lists([])
         )
 
       assert Map.filter(with_callbacks, fn {key, _mfas} -> is_atom(key) end) ==
-               list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+               list_chunk_mfas_by_type(
+                 call_graph,
+                 entries_by_type,
+                 client_protocols,
+                 runtime_lists([])
+               )
     end
 
     test "leaves out an exception's callback whose every MFA the runtime holds", %{
@@ -7223,7 +7353,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           call_graph,
           reach_chunk_entries(call_graph),
           client_protocols,
-          [{ReachTest.Error, :blame, 2}]
+          runtime_lists([{ReachTest.Error, :blame, 2}])
         )
 
       assert Map.has_key?(result, {:exception, ReachTest.Error})
@@ -7245,7 +7375,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           call_graph,
           reach_chunk_entries(call_graph),
           client_protocols,
-          runtime_mfas
+          runtime_lists(runtime_mfas)
         )
 
       assert result[{:exception, ReachTest.Error}] == [{ReachTest.Error, :exception, 1}]
@@ -7257,7 +7387,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = reach_full(reach_modules_with_exception())
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert result[ReachTest.Error] == [
                {ReachTest.Error, :__struct__, 0},
@@ -7288,7 +7419,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = reach_full(modules)
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert result[ReachTest.TypeB] == [
                {ReachTest.ImplHelper, :fun, 0},
@@ -7314,7 +7446,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_edge(call_graph, {ReachTest.Proto.TypeA, :fun, 1}, {ReachTest.Proto, :fun, 1})
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert {ReachTest.TypeB, :__struct__, 0} in result[ReachTest.TypeA]
       assert {ReachTest.TypeB, :__struct__, 1} in result[ReachTest.TypeA]
@@ -7339,7 +7472,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = reach_full(modules)
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert result[ReachTest.TypeB] == [
                {ReachTest.Proto, :fun, 1},
@@ -7364,7 +7498,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       ]
 
       result =
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+        list_chunk_mfas_by_type(
+          call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists(runtime_mfas)
+        )
 
       assert Map.keys(result) == [ReachTest.TypeB]
     end
@@ -7377,7 +7516,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       runtime_mfas = [{ReachTest.ImplHelper, :fun, 0}, {ReachTest.Unreached, :fun, 0}]
 
       result =
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+        list_chunk_mfas_by_type(
+          call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists(runtime_mfas)
+        )
 
       assert result == %{
                ReachTest.TypeA => [
@@ -7403,7 +7547,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       runtime_mfas = [{ReachTest.TypeA, :__struct__, 0}, {ReachTest.TypeA, :__struct__, 1}]
 
       result =
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+        list_chunk_mfas_by_type(
+          call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists(runtime_mfas)
+        )
 
       assert result[ReachTest.TypeA] == [
                {ReachTest.ImplHelper, :fun, 0},
@@ -7422,7 +7571,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_edge(call_graph, ReachTest.TypeA, {ReachTest.Unreached, :fun, 0})
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       refute {ReachTest.Unreached, :fun, 0} in result[ReachTest.TypeA]
       assert {ReachTest.TypeA, :__struct__, 0} in result[ReachTest.TypeA]
@@ -7438,7 +7588,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       client_protocols = MapSet.new([String.Chars])
 
       mfas =
-        list_chunk_mfas_by_type(sql_call_graph, entries_by_type, client_protocols, [])[Module12]
+        list_chunk_mfas_by_type(
+          sql_call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists([])
+        )[Module12]
 
       assert {StringCharsModule12, :to_string, 1} in mfas
 
@@ -7464,7 +7619,12 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.take([MapSet, Version])
 
       result =
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+        list_chunk_mfas_by_type(
+          call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists(runtime_mfas)
+        )
 
       assert {Inspect.Version, :inspect, 2} in result[Version]
       refute {Inspect.MapSet, :inspect, 2} in Map.get(result, MapSet, [])
@@ -7482,7 +7642,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       client_protocols = MapSet.new([String.Chars])
 
       mfas =
-        list_chunk_mfas_by_type(server_only_call_graph, entries_by_type, client_protocols, [])[
+        list_chunk_mfas_by_type(
+          server_only_call_graph,
+          entries_by_type,
+          client_protocols,
+          runtime_lists([])
+        )[
           Module12
         ]
 
@@ -7503,7 +7668,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = reach_full(modules)
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert result[ReachTest.TypeC] == [
                {ReachTest.TypeC, :__struct__, 0},
@@ -7520,7 +7686,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_edge(call_graph, {ReachTest.Proto.TypeA, :fun, 1}, ReachTest.Schema)
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
 
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert {ReachTest.Schema, :__changeset__, 0} in result[ReachTest.TypeA]
       assert {ReachTest.Schema, :__schema__, 1} in result[ReachTest.TypeA]
@@ -7623,7 +7790,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       client_protocols: client_protocols,
       entries_by_type: entries_by_type
     } do
-      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+      result =
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_lists([]))
 
       assert result == %{
                ReachTest.TypeA => [
@@ -7652,8 +7820,10 @@ defmodule Hologram.Compiler.CallGraphTest do
            callees,
            runtime_mfas \\ [],
            other_modules \\ %{},
-           pausable_execution? \\ false
+           opts \\ []
          ) do
+      shared_mfas = Keyword.get(opts, :shared_mfas, runtime_mfas)
+
       call_graph =
         callees
         |> Keyword.get(:page, [])
@@ -7663,7 +7833,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           reach_impl(ReachTest.TypeB, Keyword.get(callees, :chunk, []))
         )
         |> Map.merge(other_modules)
-        |> reach_full(pausable_execution?)
+        |> reach_full(Keyword.get(opts, :pausable_execution?, false))
 
       {mfas_by_key, off_rules} =
         list_chunk_mfas_with_off_rules(
@@ -7671,12 +7841,12 @@ defmodule Hologram.Compiler.CallGraphTest do
           [ReachTest.Page],
           reach_chunk_entries(call_graph),
           MapSet.new([ReachTest.Proto]),
-          runtime_mfas
+          runtime_lists(runtime_mfas, shared_mfas)
         )
 
       page_mfas =
         call_graph
-        |> remove_runtime_mfas!(runtime_mfas)
+        |> remove_runtime_mfas!(shared_mfas)
         |> turn_off_option_rules(off_rules.pages)
         |> list_page_mfas_with_analysis(ReachTest.Page)
 
@@ -7710,6 +7880,21 @@ defmodule Hologram.Compiler.CallGraphTest do
                page?: true,
                page_rules: [:pretty_print]
              }
+    end
+
+    test "a call by name in the runtime's code that isn't shared turns the rule off too" do
+      modules = %{ReachTest.Late => {%{}, [{:fun, 0, [@format_by_name]}]}}
+
+      result =
+        list_with_off_rules(
+          [page: [@light_format], chunk: [@light_format]],
+          [{ReachTest.Late, :fun, 0}],
+          modules,
+          shared_mfas: []
+        )
+
+      assert result.chunk_rules == [:pretty_print]
+      assert result.page_rules == [:pretty_print]
     end
 
     test "a call by name in a chunk turns the rule off for the pages and the other chunks" do
@@ -7768,7 +7953,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         ReachTest.ServerComponent => {%{component?: true}, [{:template, 0, [@format_by_name]}]}
       }
 
-      result = list_with_off_rules([chunk: [@light_format]], [], modules, true)
+      result =
+        list_with_off_rules([chunk: [@light_format]], [], modules, pausable_execution?: true)
 
       refute result.chunk?
       assert result.chunk_rules == []
@@ -9916,6 +10102,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       # at run time reaches the scheduler only when its port is there. file:format_error/1 ships
       # file:_join_line/2, which it calls.
       called_for_blocks = [
+        {"erts/scheduler.mjs", "elixir_erl_pass.no_parens_remote/2"},
         {"erts/scheduler.mjs", "erlang.apply/2"},
         {"erts/scheduler.mjs", "erlang.hibernate/3"},
         {"erts/scheduler.mjs", "erlang.yield/0"},
@@ -10095,8 +10282,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # The runtime names other exceptions too, so a blame/2 that a later Elixir adds to one of them
-    # ships on every page unless it's left out like that of KeyError. The blame/2 of FunctionClauseError
-    # ships as a port, which isn't listed.
+    # ships in the error bundle unless it's left out like that of KeyError. The blame/2 of
+    # FunctionClauseError ships as a port, which isn't listed.
     test "includes the blame/2 of ArithmeticError alone, next to the ported one of FunctionClauseError",
          %{bundle_runtime_mfas: result} do
       assert Enum.filter(result, &match?({_module, :blame, 2}, &1)) == [
@@ -10785,11 +10972,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   # Registering an MFA here takes the transpiled original OUT of every bundle, and the client
-  # runtime is where the replacement is put in - by hand, in ported_functions.mjs or, for the data
-  # layer's modules, in data_layer.mjs. Miss that half and the function is simply gone: the
-  # browser answers a call to it with UndefinedFunctionError, which no Elixir test and no
-  # JavaScript test of the port itself can see, because both call the port directly rather than
-  # through the interpreter's registry.
+  # runtime is where the replacement is put in - by hand, in ported_functions.mjs, in
+  # elixir/error_ports.mjs for the ones only error reporting needs or, for the data layer's modules,
+  # in data_layer.mjs. Miss that half and the function is simply gone: the browser answers a call to
+  # it with UndefinedFunctionError, which no Elixir test and no JavaScript test of the port itself can
+  # see, because both call the port directly rather than through the interpreter's registry.
   #
   # Matched over ANY whitespace between the two arguments rather than over the newline and indent
   # the formatter happens to write: a Windows checkout reads that file with CRLF, and a run there
@@ -10866,8 +11053,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     result = async_ported_erlang_mfas()
 
     assert {:erlang, :apply, 2} in result
-    assert {:lists, :foldr, 3} in result
-    refute {:lists, :map, 2} in result
+    assert {:elixir_erl_pass, :no_parens_remote, 2} in result
+    refute {:lists, :foldr, 3} in result
     refute {:file, :format_error, 1} in result
   end
 
@@ -11929,6 +12116,28 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {StringCharsModule12, :to_string, 1} in result
       refute {String.Chars.URI, :to_string, 1} in result
+    end
+
+    test "returns the opaque vertices it reaches, without what they lead to", %{
+      full_call_graph: call_graph
+    } do
+      graph =
+        call_graph
+        |> get_graph()
+        |> Digraph.add_edge({String.Chars, :impl_for!, 1}, {Module12, :opaque, 0})
+        |> Digraph.add_edge({Module12, :opaque, 0}, {Module12, :behind_opaque, 0})
+
+      result =
+        protocol_dispatch_dependency_vertices(
+          graph,
+          [{String.Chars, :to_string, 1}],
+          module_info_plt_fixture(),
+          opaque_vertices: MapSet.new([{Module12, :opaque, 0}])
+        )
+
+      assert {String.Chars, :impl_for, 1} in result
+      assert {Module12, :opaque, 0} in result
+      refute {Module12, :behind_opaque, 0} in result
     end
 
     test "returns empty list when no protocol function vertices are given", %{
@@ -13231,6 +13440,199 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {StringCharsModule12, :to_string, 1} in result.mfas
     end
 
+    test "eager and error MFAs are all of the runtime's MFAs, with none in both", %{
+      full_runtime_analysis: result
+    } do
+      assert Enum.sort(result.eager_mfas ++ result.error_mfas) == result.mfas
+    end
+
+    # Eager code can call the protocol with a value of the implementation's type, which must not load the
+    # error bundle.
+    test "the dispatch code of a protocol with an eager implementation is eager", %{
+      full_runtime_analysis: result
+    } do
+      eager_protocols =
+        for {impl, :__impl__, 1} <- result.eager_mfas, uniq: true, do: impl.__impl__(:protocol)
+
+      assert Enumerable in eager_protocols
+
+      error_dispatchers =
+        for {protocol, :impl_for, 1} <- result.error_mfas,
+            protocol in eager_protocols,
+            do: protocol
+
+      assert error_dispatchers == []
+    end
+
+    test "the lists are sorted", %{full_runtime_analysis: result} do
+      for key <- [:eager_mfas, :error_mfas, :shared_mfas] do
+        assert result[key] == Enum.sort(result[key])
+      end
+    end
+
+    test "a function that only builds error messages is an error MFA, and shared", %{
+      full_runtime_analysis: result
+    } do
+      for mfa <- [
+            {ArithmeticError, :message, 1},
+            {Exception, :message, 1},
+            {ArithmeticError, :blame, 2},
+            {:erl_stdlib_errors, :format_error, 2}
+          ] do
+        assert mfa in result.error_mfas
+        assert mfa in result.shared_mfas
+      end
+    end
+
+    test "an error function that eager code calls is still an error MFA", %{
+      full_call_graph: call_graph
+    } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Enum, :to_list, 1}, {Exception, :message, 1})
+        |> add_edge({Exception, :message, 1}, {Module12, :error_helper, 0})
+        |> runtime_analysis()
+
+      for mfa <- [{Exception, :message, 1}, {Module12, :error_helper, 0}] do
+        assert mfa in result.error_mfas
+        refute mfa in result.eager_mfas
+      end
+    end
+
+    # impl_for!/1 is reached by the walk that adds the code protocols dispatch with.
+    test "what an error function reached from a protocol's dispatch code calls is an error MFA",
+         %{
+           full_call_graph: call_graph
+         } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({String.Chars, :impl_for!, 1}, {Exception, :message, 1})
+        |> add_edge({Exception, :message, 1}, {Module12, :error_helper, 0})
+        |> runtime_analysis()
+
+      assert {String.Chars, :impl_for!, 1} in result.eager_mfas
+
+      assert {Module12, :error_helper, 0} in result.error_mfas
+      refute {Module12, :error_helper, 0} in result.eager_mfas
+    end
+
+    test "an error function that only a protocol's dispatch code leads to is an error MFA", %{
+      full_call_graph: call_graph
+    } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({String.Chars, :impl_for!, 1}, {URI.Error, :message, 1})
+        |> runtime_analysis()
+
+      assert {URI.Error, :message, 1} in result.error_mfas
+      refute {URI.Error, :message, 1} in result.eager_mfas
+    end
+
+    test "Exception.format_stacktrace/1 is no error function", %{full_call_graph: call_graph} do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Enum, :to_list, 1}, {Exception, :format_stacktrace, 1})
+        |> runtime_analysis()
+
+      assert {Exception, :format_stacktrace, 1} in result.eager_mfas
+    end
+
+    test "eager MFAs hold what makes the exceptions eager code raises", %{
+      full_runtime_analysis: result
+    } do
+      assert {KeyError, :exception, 1} in result.eager_mfas
+      assert {KeyError, :__struct__, 1} in result.eager_mfas
+      refute {KeyError, :message, 1} in result.eager_mfas
+    end
+
+    test "eager MFAs hold a broadcast-referenced component's client code", %{
+      full_call_graph: call_graph
+    } do
+      result =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module13, :my_fun, 0}, {Realtime, :broadcast_action, 3})
+        |> add_edge({Module13, :my_fun, 0}, Module38)
+        |> runtime_analysis()
+
+      assert {Module38, :template, 0} in result.eager_mfas
+    end
+
+    test "an error MFA that no error message is built with only isn't shared", %{
+      full_runtime_analysis: result
+    } do
+      assert {Regex, :match?, 2} in result.error_mfas
+      refute {Regex, :match?, 2} in result.shared_mfas
+    end
+
+    test "a page calling an error MFA that isn't shared lists it", %{full_call_graph: call_graph} do
+      changed_call_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :template, 0}, {Regex, :match?, 2})
+        |> add_edge({Module17, :template, 0}, {Exception, :message, 1})
+
+      %{shared_mfas: shared_mfas} = runtime_analysis(changed_call_graph)
+
+      page_mfas =
+        changed_call_graph
+        |> remove_runtime_mfas!(shared_mfas)
+        |> list_page_mfas_with_analysis(Module17)
+
+      assert {Regex, :match?, 2} in page_mfas
+      refute {Exception, :message, 1} in page_mfas
+    end
+
+    test "of an exception only error code names, only what builds its message is shared", %{
+      full_runtime_analysis: result
+    } do
+      other_mfas = [
+        {BadArityError, :__struct__, 1},
+        {BadArityError, :exception, 1},
+        {UndefinedFunctionError, :message, 4}
+      ]
+
+      for mfa <- other_mfas do
+        assert mfa in result.error_mfas
+        refute mfa in result.shared_mfas
+      end
+
+      assert {BadArityError, :message, 1} in result.shared_mfas
+      assert {UndefinedFunctionError, :message, 1} in result.shared_mfas
+    end
+
+    test "a page calling a helper of an exception's message/1 lists it", %{
+      full_call_graph: call_graph
+    } do
+      helper = {UndefinedFunctionError, :message, 4}
+
+      changed_call_graph =
+        call_graph
+        |> CallGraph.clone()
+        |> add_edge({Module17, :template, 0}, helper)
+
+      %{shared_mfas: shared_mfas} = runtime_analysis(changed_call_graph)
+
+      page_mfas =
+        changed_call_graph
+        |> remove_runtime_mfas!(shared_mfas)
+        |> list_page_mfas_with_analysis(Module17)
+
+      assert helper in page_mfas
+    end
+
+    test "a struct type only error code names is an error type", %{full_runtime_analysis: result} do
+      assert ArithmeticError in result.error_types
+      refute ArithmeticError in result.types
+
+      assert KeyError in result.types
+      refute KeyError in result.error_types
+    end
+
     test "types hold no built-in type", %{full_runtime_analysis: result} do
       refute Integer in result.types
       refute List in result.types
@@ -13266,7 +13668,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       )
 
       runtime_mfas = [{Module42, :my_fun, 1}, {:module_1, :fun_a, 1}]
-      result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
+      result = runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), PLT.start())
 
       assert result == %{
                exception_message_callers: [],
@@ -13296,7 +13698,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         {module, :through_inlined, 1}
       ]
 
-      result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
+      result = runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), PLT.start())
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
     end
@@ -13311,11 +13713,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_module(call_graph, module)
       build_module(call_graph, worker)
 
-      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).open == MapSet.new()
+      assert runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), PLT.start()).open ==
+               MapSet.new()
 
       call_graph_with_setting_off = %{call_graph | pausable_execution?: false}
 
-      assert runtime_dynamic_calls(call_graph_with_setting_off, runtime_mfas, PLT.start()).open ==
+      assert runtime_dynamic_calls(
+               call_graph_with_setting_off,
+               runtime_lists(runtime_mfas),
+               PLT.start()
+             ).open ==
                MapSet.new([{:__changeset__, 0}])
     end
 
@@ -13329,9 +13736,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       ])
 
       runtime_mfas = [{Exception, :format, 3}, {Exception, :message, 1}]
-      result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
+      result = runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), PLT.start())
 
       assert result.exception_message_callers == [{:module_1, :fun_a, 1}, {:module_2, :fun_b, 1}]
+    end
+
+    test "gives the callers of Exception.message/1 in the runtime that aren't shared", %{
+      empty_call_graph: call_graph
+    } do
+      add_edges(call_graph, [
+        {{:module_1, :fun_a, 1}, {Exception, :message, 1}},
+        {{Exception, :format, 3}, {Exception, :message, 1}}
+      ])
+
+      shared_mfas = [{Exception, :format, 3}, {Exception, :message, 1}]
+      runtime_lists = runtime_lists([{:module_1, :fun_a, 1} | shared_mfas], shared_mfas)
+
+      result = runtime_dynamic_calls(call_graph, runtime_lists, PLT.start())
+
+      assert result.exception_message_callers == [{:module_1, :fun_a, 1}]
     end
 
     test "leaves a server-only function out of the callers of Exception.message/1" do
@@ -13342,7 +13765,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:module_1, :fun_a, 1}, {Exception, :message, 1}}
       ])
 
-      result = runtime_dynamic_calls(call_graph, [{Exception, :message, 1}], PLT.start())
+      result =
+        runtime_dynamic_calls(call_graph, runtime_lists([{Exception, :message, 1}]), PLT.start())
 
       assert result.exception_message_callers == [{:module_1, :fun_a, 1}]
     end
@@ -13355,11 +13779,27 @@ defmodule Hologram.Compiler.CallGraphTest do
       # TypeA's implementation is the runtime's in part, and TypeB's not at all.
       runtime_mfas = [{ReachTest.Proto, :fun, 1}, {ReachTest.Proto.TypeA, :__impl__, 1}]
 
-      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).struct_impls == [
-               {ReachTest.Proto.TypeA, [{ReachTest.Proto.TypeA, :fun, 1}]},
-               {ReachTest.Proto.TypeB,
-                [{ReachTest.Proto.TypeB, :__impl__, 1}, {ReachTest.Proto.TypeB, :fun, 1}]}
-             ]
+      assert runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), PLT.start()).struct_impls ==
+               [
+                 {ReachTest.Proto.TypeA, [{ReachTest.Proto.TypeA, :fun, 1}]},
+                 {ReachTest.Proto.TypeB,
+                  [{ReachTest.Proto.TypeB, :__impl__, 1}, {ReachTest.Proto.TypeB, :fun, 1}]}
+               ]
+    end
+
+    test "gives a struct implementation in the runtime that isn't shared, for any protocol it calls" do
+      call_graph = reach_full(reach_modules())
+
+      runtime_mfas = [
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.Proto.TypeA, :__impl__, 1},
+        {ReachTest.Proto.TypeA, :fun, 1}
+      ]
+
+      result = runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas, []), PLT.start())
+
+      assert {ReachTest.Proto.TypeA,
+              [{ReachTest.Proto.TypeA, :__impl__, 1}, {ReachTest.Proto.TypeA, :fun, 1}]} in result.struct_impls
     end
 
     test "leaves out a struct implementation the runtime holds and a protocol it does not call" do
@@ -13372,7 +13812,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       ]
 
       assert [{ReachTest.Proto.TypeB, _vertices}] =
-               runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).struct_impls
+               runtime_dynamic_calls(call_graph, runtime_lists(runtime_mfas), PLT.start()).struct_impls
     end
 
     test "ignores the dynamic calls of functions outside the runtime", %{
@@ -13382,7 +13822,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module42)
       |> add_vertex({:module_1, :fun_a, 1})
 
-      assert runtime_dynamic_calls(call_graph, [{:module_1, :fun_a, 1}], PLT.start()) == %{
+      assert runtime_dynamic_calls(
+               call_graph,
+               runtime_lists([{:module_1, :fun_a, 1}]),
+               PLT.start()
+             ) == %{
                exception_message_callers: [],
                exposed: %{},
                indirect_calls: [],

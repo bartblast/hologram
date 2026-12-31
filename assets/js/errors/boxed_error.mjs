@@ -1,10 +1,19 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import CallStack from "../erts/call_stack.mjs";
 import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessExit from "./process_exit.mjs";
 import Type from "../type.mjs";
+
+// The functions whose failed call has the map a key is missing from among its args, with the
+// position of the map.
+const KEY_ERROR_MAP_INDEXES = {
+  "Elixir.Map": {"get_and_update!/3": 0, "update!/3": 0},
+  erlang: {"map_get/2": 1},
+  maps: {"get/2": 1, "update/3": 2},
+};
 
 // The parts worked out for an error of kind error, in the order they're worked out in. The type comes
 // after the text, because a text that can't be derived changes the type to its raw form.
@@ -63,6 +72,89 @@ export default class HologramBoxedError extends Error {
   // the shadow call stack rests on.
   static #isDeriving = false;
 
+  // The map a key is missing from, when the raising frame's args have it, or nil. A KeyError has it
+  // whether or not the code that builds error messages is there.
+  static keyErrorTerm(boxedStacktrace) {
+    const frame = CallStack.unboxTopFrame(boxedStacktrace);
+
+    if (frame === null || !Type.isProperList(frame.arityOrArgs)) {
+      return Type.nil();
+    }
+
+    const args = Type.listToArray(frame.arityOrArgs);
+    const module = Type.atomText(frame.module);
+    const functionName = Type.atomText(frame.function);
+    const index =
+      KEY_ERROR_MAP_INDEXES[module]?.[`${functionName}/${args.length}`];
+
+    return index === undefined ? Type.nil() : args[index];
+  }
+
+  // The text of an exception struct without the code that builds its message: the message field when
+  // it's a binary, else the inspected struct. A custom default inspect_fun that raises is left out, as
+  // reading a message must not raise. Returns a JS string.
+  static rawMessage(struct) {
+    const message = Type.mapGet(struct, Type.atom("message"));
+
+    if (message !== undefined && Type.isBinary(message)) {
+      return Bitstring.toDisplayText(message);
+    }
+
+    try {
+      return Interpreter.inspect(struct);
+    } catch (error) {
+      if ($.isRawForm || !$.isError(error)) {
+        throw error;
+      }
+
+      $.isRawForm = true;
+
+      try {
+        return Interpreter.inspect(struct);
+      } finally {
+        $.isRawForm = false;
+      }
+    }
+  }
+
+  // The exception struct Exception.normalize/3 gives the reason, built without that function, so
+  // rescue still catches the error when it can't be used. To stay small, it leaves out what the
+  // function adds: the details of why a call failed, and the message about a key read from a term
+  // that isn't a map.
+  static rawStruct(reason, boxedStacktrace) {
+    // Elixir below 1.20, which has BadStructError, wraps a struct whose __exception__ isn't true in an
+    // ErlangError.
+    if (
+      Type.isException(reason) &&
+      (Type.isTrue(Type.mapGet(reason, Type.atom("__exception__"))) ||
+        !Interpreter.moduleProxy(Type.alias("BadStructError")))
+    ) {
+      return reason;
+    }
+
+    let struct = null;
+
+    if (Type.isAtom(reason)) {
+      struct = $.#rawStructOfAtom(Type.atomToString(reason), boxedStacktrace);
+    } else if (Type.isTuple(reason) && Type.tupleSize(reason) > 0) {
+      const [tag, ...terms] = Type.tupleToArray(reason);
+
+      struct = $.#rawStructOfTaggedTuple(
+        Type.atomText(tag),
+        terms,
+        boxedStacktrace,
+      );
+    }
+
+    return (
+      struct ??
+      $.#exceptionStruct("ErlangError", [
+        ["original", reason],
+        ["reason", Type.nil()],
+      ])
+    );
+  }
+
   // Builds an error that leaves building its report to rederive(), whatever the deferring flag is.
   // It's for a raise that sets the stacktrace itself, which has to call rederive() before throwing
   // the error. Otherwise the report would be built twice, running the exception's code each time.
@@ -80,6 +172,9 @@ export default class HologramBoxedError extends Error {
 
       // Whether the parts that aren't worked out yet take their raw form.
       isRaw: $.#isDeriving,
+
+      // The most entries the boxed stacktrace has (see maxTraceDepth).
+      maxTraceDepth: CallStack.maxTraceDepth(),
 
       // The parts worked out so far, by name.
       parts: {},
@@ -161,6 +256,17 @@ export default class HologramBoxedError extends Error {
 
   get blamedStruct() {
     return this.#part("blamedStruct");
+  }
+
+  // The most entries the error's boxed stacktrace has. The BEAM cuts the trace when the error is
+  // raised, so a later change of the backtrace_depth flag doesn't matter. An error that takes over
+  // the stacktrace of another one has to take this over too.
+  get maxTraceDepth() {
+    return this.#derivation().maxTraceDepth;
+  }
+
+  set maxTraceDepth(maxTraceDepth) {
+    this.#derivation().maxTraceDepth = maxTraceDepth;
   }
 
   get message() {
@@ -330,27 +436,24 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // Works out a part of the error as it arrived, with no Elixir run to refine it: an exception struct
-  // stands as its own normalized and blamed form, a bare reason has neither, and the text states
-  // what was raised instead of what the exception would have said about itself. A fault that stopped
-  // the refining is named in the text so it isn't swallowed.
+  // Works out a part of the error without the code that refines it (see rawStruct() and
+  // rawMessage()). A fault that stopped the refining is named in the text so it isn't swallowed.
   #rawPart(name) {
     switch (name) {
       case "struct":
+        return $.rawStruct(this.value, this.#boxedTrace());
+
+      // The struct can have been derived before the fault, with more details than the raw one.
       case "blamedStruct":
-        return Type.isStruct(this.value)
-          ? this.value
-          : $.#structOfRawReason(this.value, this.#boxedTrace());
+        return this.#derivation().parts.struct;
 
       case "type":
-        return this.#derivation().parts.blamedStruct === null
-          ? "error"
-          : Interpreter.inspect(
-              Type.mapGet(
-                this.#derivation().parts.blamedStruct,
-                Type.atom("__struct__"),
-              ),
-            );
+        return Interpreter.inspect(
+          Type.mapGet(
+            this.#derivation().parts.blamedStruct,
+            Type.atom("__struct__"),
+          ),
+        );
 
       case "text":
         return this.#rawText();
@@ -371,8 +474,13 @@ export default class HologramBoxedError extends Error {
   // structs are printed as maps then. A custom default inspect_fun, which the raw form doesn't print
   // with, isn't dropped for that, as it could show data that the function hides.
   #rawValueText() {
+    const isError = HologramBoxedError.isError(this);
+    const {blamedStruct} = this.#derivation().parts;
+
     try {
-      return Interpreter.inspect(this.value);
+      return isError
+        ? $.rawMessage(blamedStruct)
+        : Interpreter.inspect(this.value);
     } catch (error) {
       if (
         HologramBoxedError.is(error) ||
@@ -382,12 +490,12 @@ export default class HologramBoxedError extends Error {
         throw error;
       }
 
-      if (!HologramBoxedError.isError(this)) {
+      if (!isError) {
         this.#derivation().fault = $.#faultText(error);
       }
 
       return Interpreter.inspect(
-        this.value,
+        isError ? blamedStruct : this.value,
         Type.keywordList([[Type.atom("structs"), Type.boolean(false)]]),
       );
     }
@@ -483,49 +591,98 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // The exception struct Exception.normalize/3 gives the raw reasons the runtime raises in place
-  // of a struct, built here without running Elixir, so rescue still catches them while a message
-  // is being derived, as it did when they were raised as structs. Any other reason gives null.
-  static #structOfRawReason(reason, boxedStacktrace) {
-    if (Type.isAtom(reason)) {
-      switch (Type.atomToString(reason)) {
-        case "function_clause":
-          return $.#functionClauseErrorStruct(boxedStacktrace);
+  // Returns null for an atom that has no exception of its own. The struct types are literals in the
+  // calls, as the compiler finds the ones the JS builds by them.
+  static #rawStructOfAtom(name, boxedStacktrace) {
+    switch (name) {
+      case "badarg":
+        return Type.errorStruct("ArgumentError", "argument error");
 
-        case "undef":
-          return $.#undefinedFunctionErrorStruct(boxedStacktrace);
+      case "badarith":
+        return Type.errorStruct(
+          "ArithmeticError",
+          "bad argument in arithmetic expression",
+        );
 
-        default:
-          return null;
-      }
+      case "cond_clause":
+        return $.#exceptionStruct("CondClauseError", []);
+
+      case "function_clause":
+        return $.#functionClauseErrorStruct(boxedStacktrace);
+
+      case "system_limit":
+        return Type.errorStruct(
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+
+      case "undef":
+        return $.#undefinedFunctionErrorStruct(boxedStacktrace);
+
+      default:
+        return null;
     }
+  }
 
-    if (
-      !Type.isTuple(reason) ||
-      Type.tupleSize(reason) !== 2 ||
-      !Type.isAtom(Type.tupleGet(reason, 0))
-    ) {
-      return null;
-    }
+  // Returns null for a tuple that has no exception of its own.
+  static #rawStructOfTaggedTuple(tag, terms, boxedStacktrace) {
+    const [term1, term2] = terms;
 
-    const term = Type.tupleGet(reason, 1);
+    switch (`${tag}/${terms.length}`) {
+      case "badarg/1":
+        return Type.errorStruct(
+          "ArgumentError",
+          `argument error: ${Interpreter.inspect(term1)}`,
+        );
 
-    switch (Type.atomToString(Type.tupleGet(reason, 0))) {
-      case "badarity":
-        if (!Type.isTuple(term) || Type.tupleSize(term) !== 2) {
-          return null;
-        }
+      case "badarity/1":
+        return Type.isTupleOfSize(term1, 2)
+          ? $.#exceptionStruct("BadArityError", [
+              ["args", Type.tupleGet(term1, 1)],
+              ["function", Type.tupleGet(term1, 0)],
+            ])
+          : null;
 
-        return $.#exceptionStruct("BadArityError", [
-          ["args", Type.tupleGet(term, 1)],
-          ["function", Type.tupleGet(term, 0)],
+      case "badbool/2":
+        return $.#exceptionStruct("BadBooleanError", [
+          ["operator", term1],
+          ["term", term2],
         ]);
 
-      case "badfun":
-        return $.#exceptionStruct("BadFunctionError", [["term", term]]);
+      case "badkey/1":
+      case "badkey/2":
+        return $.#exceptionStruct("KeyError", [
+          ["key", term1],
+          ["message", Type.nil()],
+          ["term", term2 ?? $.keyErrorTerm(boxedStacktrace)],
+        ]);
 
-      case "badmap":
-        return $.#exceptionStruct("BadMapError", [["term", term]]);
+      // Elixir 1.20 has neither the exception nor the clause.
+      case "badstruct/2":
+        return Interpreter.moduleProxy(Type.alias("BadStructError"))
+          ? $.#exceptionStruct("BadStructError", [
+              ["struct", term1],
+              ["term", term2],
+            ])
+          : null;
+
+      case "badfun/1":
+        return $.#exceptionStruct("BadFunctionError", [["term", term1]]);
+
+      case "badmap/1":
+        return $.#exceptionStruct("BadMapError", [["term", term1]]);
+
+      case "badmatch/1":
+        return $.#exceptionStruct("MatchError", [["term", term1]]);
+
+      case "case_clause/1":
+        return $.#exceptionStruct("CaseClauseError", [["term", term1]]);
+
+      case "else_clause/1":
+        return $.#exceptionStruct("WithClauseError", [["term", term1]]);
+
+      case "try_clause/1":
+        return $.#exceptionStruct("TryClauseError", [["term", term1]]);
 
       default:
         return null;

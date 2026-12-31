@@ -89,6 +89,32 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # As a plain function, foldr/3 runs out of the JS stack here, so only the pausable one runs.
+  test ":lists.foldr/3 with a callback that waits, on 50,000 items", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(lists_foldr).
+    -export([bad_fun/1, foldr/1]).
+
+    foldr(List) ->
+        lists:foldr(fun(X, {Count, Acc}) -> wait(X), {Count + 1, [{X, Count} | Acc]} end, {0, []}, List).
+
+    bad_fun(List) -> lists:foldr(fun(X) -> X end, 0, List).
+
+    wait(X) when is_integer(X), X rem 5000 =:= 0 -> receive never -> ok after 1 -> ok end;
+    wait(_X) -> ok.
+    """
+
+    calls = [
+      foldr: [Enum.to_list(1..50_000)],
+      foldr: [[]],
+      foldr: [[1, 5_000 | 3]],
+      foldr: [:abc],
+      bad_fun: [[1, 2]]
+    ]
+
+    assert_pausable_code_runs_like_beam(source, calls, [:lists], tmp_dir)
+  end
+
   test ":lists functions that call callbacks that wait, on 50,000 items", %{tmp_dir: tmp_dir} do
     assert_waiting_code_runs_like_beam(
       lists_callbacks_source(),

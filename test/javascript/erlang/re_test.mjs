@@ -4317,6 +4317,30 @@ describe("Erlang_Re", () => {
       assertMatchResult(result, [[1, 0]]);
     });
 
+    it("(*NOTEMPTY) scans past rejected empty matches", () => {
+      const result = run(Type.bitstring("ba"), Type.bitstring("(*NOTEMPTY)a*"));
+
+      assertMatchResult(result, [[1, 1]]);
+    });
+
+    it("(*NOTEMPTY_ATSTART) rejects an empty match at the start position", () => {
+      const result = run(
+        Type.bitstring("ba"),
+        Type.bitstring("(*NOTEMPTY_ATSTART)a*"),
+      );
+
+      assertMatchResult(result, [[1, 1]]);
+    });
+
+    it("notempty backtracks from an empty match that (*ACCEPT) ends", () => {
+      const result = run(Type.bitstring("b"), Type.bitstring("(*ACCEPT)a|b"), [
+        Type.atom("anchored"),
+        Type.atom("notempty"),
+      ]);
+
+      assertMatchResult(result, [[0, 1]]);
+    });
+
     it("firstline rejects a match past the first newline", () => {
       const result = run(Type.bitstring("a\nb"), Type.bitstring("b"), [
         Type.atom("firstline"),

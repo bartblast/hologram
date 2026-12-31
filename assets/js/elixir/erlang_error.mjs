@@ -1,17 +1,11 @@
 "use strict";
 
-import Bitstring from "../bitstring.mjs";
-import HologramBoxedError from "../errors/boxed_error.mjs";
-import Interpreter from "../interpreter.mjs";
-import Type from "../type.mjs";
-
-// The functions whose failed call has the map a key is missing from among its args, with the
-// position of the map.
-const KEY_ERROR_MAP_INDEXES = {
-  "Elixir.Map": {"get_and_update!/3": 0, "update!/3": 0},
-  erlang: {"map_get/2": 1},
-  maps: {"get/2": 1, "update/3": 2},
-};
+import {
+  Bitstring,
+  HologramBoxedError,
+  Interpreter,
+  Type,
+} from "./error_deps.mjs";
 
 // The frame that stays under the one of a private function's or another module's failed clause.
 const NORMALIZE_CALLER = {
@@ -210,20 +204,6 @@ const inspectWhole = (term) =>
     ]),
   );
 
-// The map a key is missing from, when the frame's args have it, or nil.
-const keyErrorTerm = (frame) => {
-  if (frame === null || !Type.isProperList(frame.arityOrArgs))
-    return Type.nil();
-
-  const args = Type.listToArray(frame.arityOrArgs);
-  const module = Type.atomText(frame.module);
-  const functionName = Type.atomText(frame.functionName);
-  const index =
-    KEY_ERROR_MAP_INDEXES[module]?.[`${functionName}/${args.length}`];
-
-  return index === undefined ? Type.nil() : args[index];
-};
-
 // The message of the exception for a reason with details, or the given plain one without them.
 const messageWithDetails = (details, defaultReason, plainMessage) => {
   if (details === null) return Type.bitstring(plainMessage);
@@ -352,7 +332,7 @@ const normalizeAtom = (reason, stacktrace, frame) => {
 };
 
 // The exception of a {tag, term} reason, or null when no clause matches it.
-const normalizePair = (tag, term, frame) => {
+const normalizePair = (tag, term, stacktrace) => {
   if (Object.hasOwn(TERM_ERRORS, tag)) {
     return exception(TERM_ERRORS[tag], {term});
   }
@@ -376,7 +356,7 @@ const normalizePair = (tag, term, frame) => {
       return exception("KeyError", {
         key: term,
         message: Type.nil(),
-        term: keyErrorTerm(frame),
+        term: HologramBoxedError.keyErrorTerm(stacktrace),
       });
 
     default:
@@ -421,7 +401,7 @@ const normalizeKnown = (reason, stacktrace, frame) => {
 
   switch (terms.length) {
     case 1:
-      return normalizePair(tagText, terms[0], frame);
+      return normalizePair(tagText, terms[0], stacktrace);
 
     case 2:
       return normalizeTriple(tagText, terms[0], terms[1]);
@@ -431,8 +411,8 @@ const normalizeKnown = (reason, stacktrace, frame) => {
   }
 };
 
-// Hand-ported, not compiled: with the functions only it needs, the compiled form would add about
-// 1.8 KB (Brotli) to every page.
+// Hand-ported, not compiled: the compiled form would bring the functions only it needs into the error
+// bundle. They took about 1.8 KB (Brotli) when this code was still in the runtime bundle.
 const Elixir_ErlangError = {
   // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
   // let a formatter named by an error_info await a task. Until then its details are left out, as
