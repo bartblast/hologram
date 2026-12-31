@@ -8,6 +8,11 @@ import MemorySize from "./memory_size.mjs";
 const ENTRY_COST = 24;
 
 export default class MemoryStorage {
+  // Called with the key and the value before put() changes it, and with null as the value before
+  // delete() removes the key, but not when there's no such key. When it raises, nothing changes. Null in
+  // an app without web workers. See SharedState.
+  static changeHook = null;
+
   // Made public to make tests easier
   static data = {};
 
@@ -17,9 +22,15 @@ export default class MemoryStorage {
       return false;
     }
 
-    delete MemoryStorage.data[key];
+    MemoryStorage.changeHook?.(key, null);
+    MemoryStorage.deleteLocal(key);
 
     return true;
+  }
+
+  // Changes only this thread's copy.
+  static deleteLocal(key) {
+    delete MemoryStorage.data[key];
   }
 
   static get(key) {
@@ -40,6 +51,12 @@ export default class MemoryStorage {
   }
 
   static put(key, value) {
+    MemoryStorage.changeHook?.(key, value);
+    MemoryStorage.putLocal(key, value);
+  }
+
+  // Changes only this thread's copy.
+  static putLocal(key, value) {
     MemoryStorage.data[key] = value;
   }
 

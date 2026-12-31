@@ -15,9 +15,9 @@ import TrustedTypes from "./trusted_types.mjs";
 // can run before the runtime does. The registry defines them when it is asked to.
 //
 // The registry holds the statuses, the promises waiting for them (see whenLoaded), the paths a
-// script is reported with (see loadHandler and markFailed) and which scripts said they hold code that
-// pages share (see isSharedPageCode), and nothing else. It knows no page, no epoch and no action:
-// Hologram decides what waits for which script.
+// script is reported with (see loadHandler and markFailed), what is reported already and which
+// scripts said they hold code that pages share (see isSharedPageCode), and nothing else. It knows no
+// page, no epoch and no action: Hologram decides what waits for which script.
 export default class ScriptRegistry {
   // Made public to make tests easier
   static statuses = new Map();
@@ -34,13 +34,24 @@ export default class ScriptRegistry {
   // The function that hears of every requested script whose functions were defined, given as
   // {digest, path}, in the order they were defined and before the promises waiting for it resolve. Set
   // once by the runtime of a page with a worker pool, and null otherwise. A script is reported once,
-  // also when it runs again.
+  // also when it runs again or is requested again.
   static loadHandler = null;
 
   // Made public to make tests easier
-  // The scripts requested and not loaded or failed yet, each with the path it was requested from
-  // (see markRequested and request), which a load or a failure is reported with.
+  // The path each script was last requested from (see markRequested and request), which a load or a
+  // failure is reported with. Kept after a failure, since another tool's copy of the script element
+  // can still define the script then.
   static paths = new Map();
+
+  // Made public to make tests easier
+  // The digests of the scripts whose load was reported (see loadHandler). Not told from the
+  // statuses, since a loaded script can be marked failed later.
+  static reportedLoads = new Set();
+
+  // Made public to make tests easier
+  // The digests of the scripts whose last request neither loaded nor had its failure reported yet
+  // (see markFailed).
+  static unsettledRequests = new Set();
 
   // Made public to make tests easier
   // The digests of the scripts that announced themselves as code that pages share.
@@ -117,9 +128,9 @@ export default class ScriptRegistry {
   }
 
   // Marks the script with the given digest failed, rejects the promises waiting for it, and
-  // reports the failure, with the given reason, once per request of the script, when the script has
-  // a path (see failureHandler). The report happens as the script fails, while what waits for it
-  // still does.
+  // reports the failure, with the given reason, once per request of the script, unless the script
+  // loaded since that request (see failureHandler). The report happens as the script fails, while
+  // what waits for it still does.
   //
   // A failure the handler isn't prepared for is raised outside the current call, so that it reaches
   // the console without cutting short the caller, which can be marking other scripts failed.
@@ -145,7 +156,7 @@ export default class ScriptRegistry {
     for (const {digest, path} of scripts) {
       if (!$.statuses.has(digest)) {
         $.statuses.set(digest, "requested");
-        $.paths.set(digest, path);
+        $.#recordRequest(digest, path);
       }
     }
   }
@@ -184,7 +195,7 @@ export default class ScriptRegistry {
         script.nonce = App.cspNonce;
       }
 
-      $.paths.set(digest, path);
+      $.#recordRequest(digest, path);
 
       script.onerror = () => $.markFailed(digest, "Failed to load script");
       script.onload = () => $.markFailedUnlessAnnounced(digest);
@@ -227,6 +238,12 @@ export default class ScriptRegistry {
     );
   }
 
+  // Records a request of the script with the given digest from the given path.
+  static #recordRequest(digest, path) {
+    $.paths.set(digest, path);
+    $.unsettledRequests.add(digest);
+  }
+
   // Rejects the promises waiting for the script with the given digest, and forgets them.
   static #rejectWaiters(digest) {
     const [rejectedWaiters, otherWaiters] = $.#splitWaiters((waiter) =>
@@ -237,39 +254,37 @@ export default class ScriptRegistry {
     rejectedWaiters.forEach((waiter) => waiter.reject(digest));
   }
 
-  // Reports the failure of the script with the given digest to the failure handler, and forgets
-  // the script's path, so that a failure is reported once. Raises it, in a microtask of its own,
-  // unless the handler answers that the runtime was prepared for it.
+  // Reports the failure of the script with the given digest to the failure handler, once per request
+  // of the script. Raises it, in a microtask of its own, unless the handler answers that the runtime
+  // was prepared for it.
   static #reportFailure(digest, reason) {
-    const path = $.paths.get(digest);
-
-    if (path === undefined) {
+    if (!$.unsettledRequests.delete(digest)) {
       return;
     }
-
-    $.paths.delete(digest);
 
     if ($.failureHandler?.(digest) === true) {
       return;
     }
 
-    const error = new HologramRuntimeError(`${reason}: ${path}`);
+    const error = new HologramRuntimeError(`${reason}: ${$.paths.get(digest)}`);
 
     queueMicrotask(() => {
       throw error;
     });
   }
 
-  // Reports the script with the given digest to the load handler, and forgets the script's path, so that
-  // a script that runs again isn't reported again.
+  // Reports the script with the given digest to the load handler, once, also when it runs again. A
+  // script that was never requested has no path to report.
   static #reportLoad(digest) {
+    $.unsettledRequests.delete(digest);
+
     const path = $.paths.get(digest);
 
-    if (path === undefined) {
+    if (path === undefined || $.reportedLoads.has(digest)) {
       return;
     }
 
-    $.paths.delete(digest);
+    $.reportedLoads.add(digest);
     $.loadHandler?.({digest: digest, path: path});
   }
 

@@ -975,6 +975,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert_runs_like_beam(source, [{:new_uniq, []}, {:encode, [1]}], tmp_dir)
     end
 
+    # No exported function of a preloaded module returns such a fun, so only the JS is checked.
+    test "new_uniq of a preloaded module's fun is the running VM's MD5" do
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+
+      js =
+        binary
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(),
+          functions: MapSet.new(deflate_opts: 1),
+          skip: MapSet.new(deflate_nif: 4)
+        )
+
+      assert [registration] = registrations(js)
+      assert [_match, new_uniq_name] = Regex.run(~r/, (c\d+)\);$/, registration)
+
+      md5 = :zlib.module_info(:md5)
+      md5_hex = Base.encode16(md5, case: :lower)
+      assert js =~ ~s/#{new_uniq_name} = Bitstring.fromHex("#{md5_hex}", 0)/
+    end
+
     # call/2 gets a fun the BEAM made, so the client finds the lambda of a fun it didn't make.
     # The bytes with another old index or old uniq still run the code, which the BEAM finds by the
     # new uniq, and as the module is loaded before the decode, the fun takes the code's old index

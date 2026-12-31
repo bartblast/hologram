@@ -2567,12 +2567,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       assert Keyword.keys(info[:compile]) == [:version]
     end
 
-    # The server answers for it differently from its BEAM file.
+    # The server can answer for it differently from its BEAM file.
     test "preloaded module with NIFs", %{tmp_dir: tmp_dir} do
       info = client_module_info(:erl_tracer, tmp_dir)
+      server_compile = :erl_tracer.module_info(:compile)
 
-      assert info[:attributes] == []
-      assert info[:compile] == []
+      assert info[:attributes] == :erl_tracer.module_info(:attributes)
+      assert info[:compile] == Keyword.take(server_compile, [:version])
     end
   end
 

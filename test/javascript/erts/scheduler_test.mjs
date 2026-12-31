@@ -28,9 +28,11 @@ import JsError from "../../../assets/js/errors/js_error.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
@@ -797,6 +799,45 @@ describe("Scheduler", () => {
 
     it("lookup() gives null for a PID whose id is past 28 bits", () => {
       assert.isNull(Scheduler.lookup(clientPid(2 ** 28)));
+    });
+
+    it("spawn() in a web worker puts the worker's slot in the PID, as spawner and home", () => {
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        const process1 = Scheduler.spawn(identity, []);
+        const process2 = Scheduler.spawn(identity, []);
+
+        assert.deepStrictEqual(process1.pid, clientPid(3, 0x202));
+        assert.deepStrictEqual(process2.pid, clientPid(4, 0x202));
+        assert.strictEqual(ProcessNumber.homeSlot(process1.id), 2);
+        assert.strictEqual(ProcessNumber.spawnerSlot(process1.id), 2);
+      } finally {
+        ERTS.scheduler = null;
+        ERTS.threads = null;
+        Threads.reset();
+      }
+    });
+
+    it("lookup() finds a web worker's process by the PID list_to_pid/1 reads back", () => {
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        const process = Scheduler.spawn(identity, []);
+        const text = Erlang["pid_to_list/1"](process.pid);
+        const pid = Erlang["list_to_pid/1"](text);
+
+        assert.deepStrictEqual(pid, process.pid);
+        assert.strictEqual(Scheduler.lookup(pid), process);
+      } finally {
+        ERTS.scheduler = null;
+        ERTS.threads = null;
+        Threads.reset();
+      }
     });
 
     it("isLocalPid() accepts the PIDs of this client, also when no process has had them", () => {
@@ -3323,6 +3364,110 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("origins", () => {
+    const origin1 = {epoch: 1, actorKeyChanges: 0};
+    const origin2 = {epoch: 2, actorKeyChanges: 3};
+
+    // Spawns a process with the origin, which runs the function and ends.
+    function spawnWithOrigin(origin, fun) {
+      const process = Scheduler.spawn((stack) => {
+        fun();
+        return stack.pop();
+      }, []);
+
+      process.origin = origin;
+
+      return process;
+    }
+
+    afterEach(() => {
+      ERTS.pageOrigin = null;
+    });
+
+    it("the root process has none of its own", () => {
+      ERTS.pageOrigin = () => origin1;
+
+      assert.isUndefined(Scheduler.current().origin);
+    });
+
+    it("the standard output devices have none", () => {
+      ERTS.pageOrigin = () => origin1;
+
+      assert.isNull(Scheduler.lookup(StandardDevices.userPid).origin);
+    });
+
+    it("a process spawned outside the loop has the page's of the moment", () => {
+      ERTS.pageOrigin = () => origin1;
+      const process1 = Scheduler.spawn(identity, []);
+
+      ERTS.pageOrigin = () => origin2;
+      const process2 = Scheduler.spawn(identity, []);
+
+      assert.strictEqual(process1.origin, origin1);
+      assert.strictEqual(process2.origin, origin2);
+    });
+
+    it("a process spawned outside the loop has none without a page", () => {
+      assert.isNull(Scheduler.spawn(identity, []).origin);
+    });
+
+    it("a process spawned by another has the one of its parent, and so does its own child", () => {
+      ERTS.pageOrigin = () => origin2;
+      let child = null;
+      let grandchild = null;
+
+      spawnWithOrigin(origin1, () => {
+        child = Scheduler.spawn((stack) => {
+          grandchild = Scheduler.spawn(identity, []);
+          return stack.pop();
+        }, []);
+      });
+
+      Scheduler.run();
+
+      assert.strictEqual(child.origin, origin1);
+      assert.strictEqual(grandchild.origin, origin1);
+    });
+
+    it("a process whose parent has ended passes the parent's on", () => {
+      ERTS.pageOrigin = () => origin2;
+      let child = null;
+      let grandchild = null;
+
+      const parent = spawnWithOrigin(origin1, () => {
+        child = Scheduler.spawn(
+          () =>
+            Scheduler.pause((stack) => {
+              grandchild = Scheduler.spawn(identity, []);
+              return stack.pop();
+            }),
+          [],
+        );
+      });
+
+      Scheduler.run();
+      assert.strictEqual(parent.status, "done");
+
+      Scheduler.resume(child);
+      Scheduler.run();
+
+      assert.strictEqual(grandchild.origin, origin1);
+    });
+
+    it("a process spawned by one with none has none", () => {
+      ERTS.pageOrigin = () => origin1;
+      let child = null;
+
+      spawnWithOrigin(null, () => {
+        child = Scheduler.spawn(identity, []);
+      });
+
+      Scheduler.run();
+
+      assert.isNull(child.origin);
+    });
+  });
+
   describe("standard output devices", () => {
     const userName = Type.atom("user");
     const standardErrorName = Type.atom("standard_error");
@@ -3878,6 +4023,35 @@ describe("Scheduler", () => {
         const process = Scheduler.lookupName(name);
 
         assert.strictEqual(process.groupLeader, StandardDevices.userPid);
+      });
+
+      it("has no origin, whatever the asker's is, and neither has what it spawns", () => {
+        let child = null;
+
+        Interpreter.definePausableFunction(
+          "hologram_kernel",
+          `start_${nameText}`,
+          1,
+          () => {
+            child = Scheduler.spawn(identity, []);
+            return pauser();
+          },
+        );
+
+        let server = null;
+
+        Scheduler.start(
+          () => {
+            server = Scheduler.lookupName(name);
+          },
+          [],
+          {origin: {epoch: 1, actorKeyChanges: 0}},
+        );
+
+        Scheduler.run();
+
+        assert.isNull(server.origin);
+        assert.isNull(child.origin);
       });
 
       it("starts once", () => {
@@ -5469,6 +5643,74 @@ describe("Scheduler", () => {
           assert.strictEqual(process.result, "finished");
         });
       }
+    });
+  });
+
+  describe("withOrigin()", () => {
+    const origin1 = {epoch: 1, actorKeyChanges: 0};
+    const origin2 = {epoch: 2, actorKeyChanges: 3};
+
+    beforeEach(() => {
+      ERTS.pageOrigin = () => origin2;
+    });
+
+    afterEach(() => {
+      ERTS.pageOrigin = null;
+    });
+
+    it("returns the result", () => {
+      assert.strictEqual(
+        Scheduler.withOrigin(origin1, () => 123),
+        123,
+      );
+    });
+
+    for (const [title, origin] of [
+      ["an origin", origin1],
+      ["no origin", null],
+    ]) {
+      it(`gives ${title} to the root process and to what it spawns during the call`, () => {
+        const spawned = Scheduler.withOrigin(origin, () => {
+          assert.strictEqual(Scheduler.current().origin, origin);
+          return Scheduler.spawn(identity, []);
+        });
+
+        assert.strictEqual(spawned.origin, origin);
+        assert.isUndefined(Scheduler.current().origin);
+        assert.strictEqual(Scheduler.originForSpawn(), origin2);
+      });
+    }
+
+    it("gives the origin to the running process during the call", () => {
+      const [spawned, after] = Scheduler.start(
+        () => [
+          Scheduler.withOrigin(origin1, () => Scheduler.spawn(identity, [])),
+          Scheduler.current().origin,
+        ],
+        [],
+      );
+
+      assert.strictEqual(spawned.origin, origin1);
+      assert.strictEqual(after, origin2);
+    });
+
+    it("leaves a process that runs during the call its own origin", () => {
+      const process = Scheduler.spawn(() => {
+        state.x[0] = Scheduler.current().origin;
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.withOrigin(origin1, () => Scheduler.run());
+
+      assert.strictEqual(process.result, origin2);
+    });
+
+    it("puts the origin back when the call throws", () => {
+      assert.throws(() =>
+        Scheduler.withOrigin(origin1, buildThrower(new Error("my error"))),
+      );
+
+      assert.isUndefined(Scheduler.current().origin);
     });
   });
 
@@ -11409,6 +11651,34 @@ describe("Scheduler", () => {
         const seen = Scheduler.start(() => Scheduler.current().groupLeader, []);
 
         assert.strictEqual(seen, groupLeader);
+      });
+
+      describe("origin", () => {
+        const pageOrigin = {epoch: 1, actorKeyChanges: 0};
+        const seenOrigin = () => Scheduler.current().origin;
+
+        beforeEach(() => {
+          ERTS.pageOrigin = () => pageOrigin;
+        });
+
+        afterEach(() => {
+          ERTS.pageOrigin = null;
+        });
+
+        it("is the given one, also when it's null", () => {
+          const origin = {epoch: 2, actorKeyChanges: 3};
+
+          assert.strictEqual(
+            Scheduler.start(seenOrigin, [], {origin: origin}),
+            origin,
+          );
+
+          assert.isNull(Scheduler.start(seenOrigin, [], {origin: null}));
+        });
+
+        it("is the page's of the moment when none is given", () => {
+          assert.strictEqual(Scheduler.start(seenOrigin, []), pageOrigin);
+        });
       });
     });
 

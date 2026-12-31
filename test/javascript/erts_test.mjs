@@ -14,6 +14,8 @@ import Erlang from "../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
+import Threads from "../../assets/js/erts/threads.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -717,7 +719,17 @@ describe("ERTS", () => {
 
       afterEach(() => {
         ERTS.referenceCounter = referenceCounter;
+        ERTS.scheduler = null;
+        ERTS.threads = null;
+        Threads.reset();
       });
+
+      // Makes the running code act for the given slot.
+      const actAs = (slot) => {
+        ERTS.scheduler = Scheduler;
+        ERTS.threads = Threads;
+        Threads.ownSlot = slot;
+      };
 
       // Returns the ID words of the reference made after the counter had the given halves.
       const idWordsAfter = (high, low) => {
@@ -741,6 +753,25 @@ describe("ERTS", () => {
       it("carry from one word to the next", () => {
         assert.deepStrictEqual(idWordsAfter(5, 0x3ffff), [0, 0x40000, 5]);
         assert.deepStrictEqual(idWordsAfter(5, 0xffffffff), [0, 0, 6]);
+      });
+
+      it("have the acting slot in the scheduler bits of the middle one", () => {
+        actAs(1);
+        assert.deepStrictEqual(idWordsAfter(5, 6), [7, 1, 5]);
+
+        actAs(255);
+
+        assert.deepStrictEqual(
+          idWordsAfter(0x89abcdef, 0xfffffffe),
+          [0x3ffff, 0xfffc00ff, 0x89abcdef],
+        );
+      });
+
+      it("differ between two threads whose counters are the same", () => {
+        const pageIdWords = idWordsAfter(5, 6);
+        actAs(1);
+
+        assert.notDeepEqual(idWordsAfter(5, 6), pageIdWords);
       });
 
       it("make a later reference greater, also when a word carries", () => {

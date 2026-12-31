@@ -46,6 +46,7 @@ describe("Process", () => {
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);
     assert.isNull(process.registeredName);
+    assert.isNull(process.origin);
     assert.deepStrictEqual(process.frames, []);
     assert.isNull(process.dictionary);
     assert.isNull(process.handler);

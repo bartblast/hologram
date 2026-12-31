@@ -4689,6 +4689,21 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("currentNoWaitPlace()", () => {
+    it("gives the text of the place the running code is in", () => {
+      const result = Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => Interpreter.currentNoWaitPlace(),
+      );
+
+      assert.equal(result, "my place");
+    });
+
+    it("gives null when the running code is in none", () => {
+      assert.isNull(Interpreter.currentNoWaitPlace());
+    });
+  });
+
   describe("define functions register the function's name as an atom", () => {
     const fun = () => null;
 
@@ -6907,6 +6922,78 @@ describe("Interpreter", () => {
         Interpreter.formatBoxedError(error),
         "** (MyError) my message\n    lib/my_module.ex:11: MyModule.my_fun/1\n",
       );
+    });
+
+    describe("frame with no module and function", () => {
+      const namelessFrame = {
+        module: null,
+        moduleIsAtom: false,
+        function: null,
+        arityOrArgs: 0,
+        file: null,
+        line: null,
+        errorInfo: null,
+        site: 0,
+      };
+
+      const myFunFrame = {
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      };
+
+      const format = (stacktrace) => {
+        const error = new HologramBoxedError(
+          Type.errorStruct("MyError", "my message"),
+        );
+
+        error.stacktrace = stacktrace;
+
+        return Interpreter.formatBoxedError(error);
+      };
+
+      it("renders the banner alone for an error raised with no function running", () => {
+        let caught;
+
+        try {
+          Erlang["error/1"](Type.errorStruct("MyError", "my message"));
+        } catch (error) {
+          caught = error;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [namelessFrame]);
+
+        assert.equal(
+          Interpreter.formatBoxedError(caught),
+          "** (MyError) my message",
+        );
+      });
+
+      it("leaves it out before other frames", () => {
+        assert.equal(
+          format([namelessFrame, myFunFrame]),
+          "** (MyError) my message\n    lib/my_module.ex:11: MyModule.my_fun/1\n",
+        );
+      });
+
+      it("keeps the line of a fun", () => {
+        const fun = Type.functionCapture("MyModule", "my_fun", 1, []);
+
+        assert.equal(
+          format([{...namelessFrame, fun, arityOrArgs: 1}]),
+          "** (MyError) my message\n    &MyModule.my_fun/1/1\n",
+        );
+      });
+
+      it("keeps it in an already boxed stacktrace", () => {
+        assert.equal(
+          format(Type.list([CallStack.boxFrame(namelessFrame)])),
+          "** (MyError) my message\n    nil.nil/0\n",
+        );
+      });
     });
 
     it("renders the banner alone when the error has no frames", () => {
@@ -10439,6 +10526,42 @@ describe("Interpreter", () => {
               [Type.atom("stacktrace"), Type.list()],
             ]),
           );
+        }
+      });
+
+      // On the client only
+      it("a frame with no module and function is left out of the printed error, not the raised one", () => {
+        const exception = sinon.spy(
+          globalThis.Elixir_Inspect_Error,
+          "exception/1",
+        );
+
+        const stacktraceWith = (safe) => {
+          exception.resetHistory();
+
+          try {
+            inspectWith(queryFixture({take: Type.integer(20)}), {
+              base: Type.atom("abc"),
+              limit: Type.integer(3),
+              safe: Type.boolean(safe),
+            });
+          } catch {
+            // Raised when safe is false.
+          }
+
+          sinon.assert.calledOnce(exception);
+
+          return Interpreter.accessKeywordListElement(
+            exception.firstCall.args[0],
+            Type.atom("stacktrace"),
+          );
+        };
+
+        try {
+          assert.deepStrictEqual(stacktraceWith(true), Type.list());
+          assert.equal(Type.listLength(stacktraceWith(false)), 1);
+        } finally {
+          exception.restore();
         }
       });
 

@@ -28,14 +28,16 @@ describe("PendingActions", () => {
         action: action1,
         actorKeyChanges: 1,
         dueAt: 1500,
-        isPushed: false,
+        needsExactCount: false,
+        origin: null,
       });
 
       assert.deepStrictEqual(entry2, {
         action: action2,
         actorKeyChanges: 2,
         dueAt: 1000,
-        isPushed: true,
+        needsExactCount: true,
+        origin: null,
       });
 
       const list = PendingActions.list(3);
@@ -43,6 +45,13 @@ describe("PendingActions", () => {
       assert.equal(list.length, 2);
       assert.strictEqual(list[0], entry1);
       assert.strictEqual(list[1], entry2);
+    });
+
+    it("keeps the origin of the process that dispatched the action", () => {
+      const origin = {epoch: 3, actorKeyChanges: 1};
+      const entry = PendingActions.add(3, action1, 1, 0, true, null, origin);
+
+      assert.strictEqual(entry.origin, origin);
     });
 
     it("leaves the lists of other epochs alone", () => {
@@ -128,7 +137,8 @@ describe("PendingActions", () => {
         "action",
         "actorKeyChanges",
         "dueAt",
-        "isPushed",
+        "needsExactCount",
+        "origin",
       ]);
     });
   });
@@ -183,6 +193,40 @@ describe("PendingActions", () => {
       assert.strictEqual(list[1], entry2);
       assert.equal(entry1.actorKeyChanges, 2);
       assert.equal(entry2.actorKeyChanges, 2);
+    });
+  });
+
+  describe("takeOver()", () => {
+    it("gives the entries the origin's count, and the origin to those from a process", () => {
+      const origin = {epoch: 5, actorKeyChanges: 2};
+
+      const addFrom = (entryOrigin, actorKeyChanges = 7) =>
+        PendingActions.add(
+          3,
+          action1,
+          actorKeyChanges,
+          0,
+          true,
+          null,
+          entryOrigin,
+        );
+
+      const entry1 = addFrom({epoch: 9, actorKeyChanges: 7});
+      const entry2 = addFrom({epoch: 9, actorKeyChanges: 7});
+      const entry3 = addFrom(null);
+      const entry4 = addFrom(null, null);
+
+      PendingActions.takeOver(PendingActions.list(3), origin);
+
+      assert.strictEqual(entry1.origin, origin);
+      assert.strictEqual(entry2.origin, origin);
+      assert.isNull(entry3.origin);
+      assert.isNull(entry4.origin);
+
+      assert.deepStrictEqual(
+        [entry1, entry2, entry3, entry4].map((entry) => entry.actorKeyChanges),
+        [2, 2, 2, null],
+      );
     });
   });
 });

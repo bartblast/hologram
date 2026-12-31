@@ -44,6 +44,7 @@ defmodule HologramFeatureTests.StacktracePage do
       <button $click={:enum_frames, scenario: :filter}> Enum.filter </button>
       <button $click={:enum_frames, scenario: :map}> Enum.map </button>
       <button $click={:enum_frames, scenario: :reduce}> Enum.reduce </button>
+      <button $click="preloaded_module_frame"> Preloaded module </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -98,6 +99,10 @@ defmodule HologramFeatureTests.StacktracePage do
       end
 
     put_state(component, :result, result)
+  end
+
+  def action(:preloaded_module_frame, _params, component) do
+    put_state(component, :result, StacktraceFixture.preloaded_module_frame())
   end
 
   def action(:raising_function, params, component) do

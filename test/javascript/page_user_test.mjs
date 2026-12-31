@@ -288,6 +288,15 @@ describe("PageUser", () => {
     });
   });
 
+  describe("originOf()", () => {
+    it("is the page of the epoch with the user of now", () => {
+      assert.deepStrictEqual(PageUser.originOf(5), {
+        epoch: 5,
+        actorKeyChanges: 2,
+      });
+    });
+  });
+
   describe("noteMountEpochStart()", () => {
     it("ends what the last mount's change of user kept", () => {
       PageUser.noteMountEpochStart(5);

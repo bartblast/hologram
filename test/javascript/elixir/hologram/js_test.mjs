@@ -517,6 +517,113 @@ describe("unbox()", () => {
       assert.isTrue(jsFunc(NaN));
     });
 
+    describe("the origin", () => {
+      const makerOrigin = {epoch: 1, actorKeyChanges: 0};
+      const laterOrigin = {epoch: 2, actorKeyChanges: 3};
+
+      // Makes a JS function that returns the origin it's called with and the one of a process
+      // spawned in it.
+      const makeSeer = () => {
+        const seen = {};
+
+        const jsFunc = unbox(
+          syncFunFixture([], () => {
+            seen.own = Scheduler.current().origin;
+            seen.spawned = Scheduler.spawn(
+              () => Scheduler.state.stack.pop(),
+              [],
+            ).origin;
+
+            return Type.nil();
+          }),
+          callerModule,
+        );
+
+        return () => {
+          jsFunc();
+          return seen;
+        };
+      };
+
+      beforeEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+        ERTS.pageOrigin = () => laterOrigin;
+      });
+
+      afterEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+        ERTS.pageOrigin = null;
+      });
+
+      it("is the one of the process that made the function, when JS calls it later", () => {
+        const see = Scheduler.start(makeSeer, [], {origin: makerOrigin});
+
+        assert.deepStrictEqual(see(), {
+          own: makerOrigin,
+          spawned: makerOrigin,
+        });
+
+        assert.isUndefined(Scheduler.current().origin);
+      });
+
+      it("is the one of the process that made the function, when another process calls it", () => {
+        const see = Scheduler.start(makeSeer, [], {origin: makerOrigin});
+
+        const [seen, after] = Scheduler.start(
+          () => [see(), Scheduler.current().origin],
+          [],
+          {origin: laterOrigin},
+        );
+
+        assert.deepStrictEqual(seen, {
+          own: makerOrigin,
+          spawned: makerOrigin,
+        });
+
+        assert.strictEqual(after, laterOrigin);
+      });
+
+      it("is the page's as the function was made, when no process made it", () => {
+        ERTS.pageOrigin = () => makerOrigin;
+        const see = makeSeer();
+        ERTS.pageOrigin = () => laterOrigin;
+
+        assert.deepStrictEqual(see(), {
+          own: makerOrigin,
+          spawned: makerOrigin,
+        });
+      });
+
+      it("is none when the process that made the function has none", () => {
+        const see = Scheduler.start(makeSeer, [], {origin: null});
+
+        assert.deepStrictEqual(see(), {own: null, spawned: null});
+      });
+
+      it("is the outer function's for a function it returns, when JS calls both later", () => {
+        const makeOuter = () =>
+          unbox(
+            syncFunFixture([], () =>
+              syncFunFixture([], () => {
+                seenByInner = Scheduler.current().origin;
+                return Type.nil();
+              }),
+            ),
+            callerModule,
+          );
+
+        let seenByInner;
+        const outer = Scheduler.start(makeOuter, [], {origin: makerOrigin});
+
+        const inner = outer();
+        inner();
+
+        assert.strictEqual(seenByInner, makerOrigin);
+      });
+    });
+
     describe("a function that waits", () => {
       const place = "a callback JavaScript calls";
 

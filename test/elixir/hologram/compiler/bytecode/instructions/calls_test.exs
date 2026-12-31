@@ -4017,7 +4017,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         catch
           error:E:Stack -> caught(E, Stack)
         end.
-      caught(Reason, [{Module, Name, Args, _} | _]) -> {Reason, Module, Name, length(Args)}.
+      caught(Reason, [{Module, Name, Args, Info} | _]) -> {Reason, Module, Name, length(Args), Info}.
       id(X) -> X.
       parse(binary, Text, 10) -> binary_to_integer(Text);
       parse(binary, Text, Base) -> binary_to_integer(Text, Base);

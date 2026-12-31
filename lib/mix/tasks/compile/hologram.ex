@@ -3659,9 +3659,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.client_error_overlay?/0), since nothing calls them with both off, the scheduler when
   # pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry,
   # so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1), and the
-  # worker pool when its setting is on (see Hologram.worker_pool?/0) and the scheduler ships, since a
-  # worker runs its calls on it. Only the runtime depends on the pool's setting, so the bundle inputs
-  # don't carry it, and flipping it rebuilds the runtime alone (see keep_runtime_bundle?/3).
+  # worker pool, with the channels between its threads, when its setting is on (see
+  # Hologram.worker_pool?/0) and the scheduler ships, since a worker runs its calls on it. Only the
+  # runtime depends on the pool's setting, so the bundle inputs don't carry it, and flipping it
+  # rebuilds the runtime alone (see keep_runtime_bundle?/3).
   defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
 
@@ -3671,7 +3672,9 @@ defmodule Mix.Tasks.Compile.Hologram do
     scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
     worker_pool =
-      if Hologram.worker_pool?() and Hologram.pausable_execution?(), do: [:worker_pool], else: []
+      if Hologram.worker_pool?() and Hologram.pausable_execution?(),
+        do: [:threads, :worker_pool],
+        else: []
 
     data_layer ++ dev_tools ++ scheduler ++ worker_pool
   end

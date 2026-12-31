@@ -13,7 +13,6 @@ defmodule HologramFeatureTests.ZlibPage do
   state :result, :any
   state :zipped, :any
 
-  # The browser can't compress yet, so the server packs the data and sends it in the page's state.
   def init(_params, component, _server) do
     put_state(component,
       compressed: :zlib.compress(data()),
@@ -28,6 +27,7 @@ defmodule HologramFeatureTests.ZlibPage do
     <p>
       <button $click="unpack_intact"> Unpack intact </button>
       <button $click="unpack_damaged"> Unpack damaged </button>
+      <button $click="pack"> Pack </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -35,12 +35,20 @@ defmodule HologramFeatureTests.ZlibPage do
     """
   end
 
-  def action(:unpack_intact, _params, component) do
-    %{compressed: compressed, gzipped: gzipped, zipped: zipped} = component.state
+  def action(:pack, _params, component) do
+    packed = %{
+      compressed: :zlib.compress(data()),
+      gzipped: :zlib.gzip(data()),
+      zipped: :zlib.zip(data())
+    }
 
-    unpacked = [:zlib.uncompress(compressed), :zlib.unzip(zipped), :zlib.gunzip(gzipped)]
+    component
+    |> put_state(:result, %{browser: unpack_and_compare(packed)})
+    |> put_command(:unpack_on_server, packed)
+  end
 
-    put_state(component, :result, Enum.map(unpacked, &(&1 === data())))
+  def action(:show_server_result, params, component) do
+    put_state(component, [:result, :server], params.result)
   end
 
   def action(:unpack_damaged, _params, component) do
@@ -55,6 +63,14 @@ defmodule HologramFeatureTests.ZlibPage do
     put_state(component, :result, result)
   end
 
+  def action(:unpack_intact, _params, component) do
+    put_state(component, :result, unpack_and_compare(component.state))
+  end
+
+  def command(:unpack_on_server, params, server) do
+    put_action(server, :show_server_result, result: unpack_and_compare(params))
+  end
+
   defp cut(binary), do: binary_part(binary, 0, byte_size(binary) - 1)
 
   defp data, do: Enum.map_join(1..500, " ", &"zażółć #{&1}")
@@ -63,5 +79,11 @@ defmodule HologramFeatureTests.ZlibPage do
     fun.(data)
   rescue
     error in ErlangError -> error.original
+  end
+
+  defp unpack_and_compare(%{compressed: compressed, gzipped: gzipped, zipped: zipped}) do
+    unpacked = [:zlib.uncompress(compressed), :zlib.unzip(zipped), :zlib.gunzip(gzipped)]
+
+    Enum.map(unpacked, &(&1 === data()))
   end
 end

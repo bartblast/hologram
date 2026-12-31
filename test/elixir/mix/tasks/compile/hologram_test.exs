@@ -580,7 +580,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @runtime_atoms_signature MapSet.new([:runtime_atoms])
   @used_unicode_signature MapSet.new([:regex_used_unicode])
 
-  @worker_pool_files ["erts/worker_pool.mjs", "erts/worker_runtime.mjs"]
+  @worker_pool_files [
+    "erts/shared_state.mjs",
+    "erts/threads.mjs",
+    "erts/worker_pool.mjs",
+    "erts/worker_runtime.mjs"
+  ]
 
   # An implementation of String.Chars for a struct of the test build that no page and no runtime
   # function names, so that only the chunks reach it, and the struct.
@@ -8372,7 +8377,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert recorded_built.() == [[:runtime]]
 
       assert cache_state().runtime.subsystems ==
-               [:data_layer, :dev_tools, :scheduler, :worker_pool]
+               [:data_layer, :dev_tools, :scheduler, :threads, :worker_pool]
 
       assert bundled_worker_pool_files() == @worker_pool_files
       test_runtime_bundle(opts)

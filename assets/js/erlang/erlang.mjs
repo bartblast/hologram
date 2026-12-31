@@ -3277,7 +3277,8 @@ const Erlang = {
 
     // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
     // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
-    // is performance.now() plus ERTS.clockOffset here.
+    // is performance.now() plus ERTS.clockOffset here. It can be ahead of that sum for a while, and the
+    // offset can go up later (see ERTS.monotonicTime()). The timer is late by that much then, never early.
     const endTime = 9_223_372_035_000;
 
     if (!Type.isInteger(time)) {
@@ -4198,19 +4199,14 @@ const Erlang = {
   // Deps: []
 
   // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
-  // big. The erts_internal port parses every integer that fits the size limit and returns big only
-  // past it, so the OTP code could only return system_limit too. Compiling it would add about 2 KB
-  // gzipped to every page that turns a text into an integer.
+  // big. Compiling the OTP code would add about 2 KB gzipped to every page that turns a text into an
+  // integer.
   // Start big_binary_to_int/2
   "big_binary_to_int/2": (binary, base) => {
-    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
-
-    return Type.isAtom(result) && Type.atomToString(result) === "big"
-      ? Type.atom("system_limit")
-      : result;
+    return Erlang_Erts_Internal["_parse_integer/2"](binary, base);
   },
   // End big_binary_to_int/2
-  // Deps: [:erts_internal.binary_to_integer/2]
+  // Deps: [:erts_internal._parse_integer/2]
 
   // Start binary_part/2
   "binary_part/2": (subject, range) => {
@@ -7926,8 +7922,14 @@ const Erlang = {
     }
 
     // The BEAM limits the first ID word of its own references to 18 bits, and the low 16 bits of the
-    // second one, a scheduler ID, to its scheduler count, which is 1 on the client.
-    if (isOwn && (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > 1)) {
+    // second one, a scheduler ID, to its scheduler count. On the client that's the highest slot a web
+    // worker can have, or 1 without the worker pool.
+    const schedulerCount = ERTS.workerPool?.maxSize ?? 1;
+
+    if (
+      isOwn &&
+      (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > schedulerCount)
+    ) {
       raiseBadarg();
     }
 
@@ -8610,7 +8612,7 @@ const Erlang = {
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/0": () => {
-    // performance.now() returns milliseconds with sub-ms precision.
+    // The time is in milliseconds with sub-ms precision.
     // We convert to nanoseconds (multiply by 1_000_000).
     //
     // MAX_SAFE_INTEGER == 9_007_199_254_740_991
@@ -8619,7 +8621,7 @@ const Erlang = {
     //
     // Fast path: direct multiplication when safely within bounds.
     // Safe path: split whole/fractional parts to avoid large float multiplication.
-    const ms = performance.now() + ERTS.clockOffset;
+    const ms = ERTS.monotonicTime();
 
     if (ms < 9_007_199_254) {
       return Type.integer(BigInt(Math.round(ms * 1_000_000)));
@@ -8745,11 +8747,24 @@ const Erlang = {
     const systemMicroseconds =
       Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
 
+    // With the worker pool on, each thread only gives values that leave its own slot when divided by the
+    // number of slots, so that no two threads give the same one.
+    const threads = ERTS.threads;
+    const step = threads === null ? 1n : BigInt(threads.SLOT_COUNT);
+    const slot = threads === null ? 0n : BigInt(threads.ownSlot);
+
+    const inStep = (value) => value - (value % step) + slot;
+
+    let microseconds = inStep(systemMicroseconds);
+
     // Each value must be above the one before, also when the clock stands still or goes back.
-    const microseconds =
-      systemMicroseconds > ERTS.lastNowMicroseconds
-        ? systemMicroseconds
-        : ERTS.lastNowMicroseconds + 1n;
+    if (microseconds <= ERTS.lastNowMicroseconds) {
+      microseconds = inStep(ERTS.lastNowMicroseconds);
+
+      if (microseconds <= ERTS.lastNowMicroseconds) {
+        microseconds += step;
+      }
+    }
 
     ERTS.lastNowMicroseconds = microseconds;
 
@@ -10835,7 +10850,11 @@ const Erlang = {
 
   // Start unique_integer/0
   "unique_integer/0": () => {
-    return Type.integer(ERTS.uniqueIntegerSequence.next());
+    return Type.integer(
+      ERTS.threads === null
+        ? ERTS.uniqueIntegerSequence.next()
+        : ERTS.threads.uniqueInteger(),
+    );
   },
   // End unique_integer/0
   // Deps: []

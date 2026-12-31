@@ -12,16 +12,21 @@ import {
 
 import AssetPathRegistry from "../../../assets/js/asset_path_registry.mjs";
 import Client from "../../../assets/js/client.mjs";
+import DataLayer from "../../../assets/js/data_layer.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import {defineStructFunctions} from "../../../assets/js/elixir/hologram/entity.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import Model from "../../../assets/js/model.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
+import SharedState from "../../../assets/js/erts/shared_state.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import TrustedTypes from "../../../assets/js/trusted_types.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WorkerRuntime from "../../../assets/js/erts/worker_runtime.mjs";
@@ -43,11 +48,24 @@ describe("WorkerRuntime", () => {
   // Statics and globals that a start or a test sets, all of them shared with the other test files.
   const SAVED = [
     [AssetPathRegistry, ["entries", "manifest"]],
-    [ERTS, ["clockOffset", "keptTimeOffset", "localTermHashSeed", "scheduler"]],
+    [
+      ERTS,
+      [
+        "clockFloor",
+        "clockOffset",
+        "keptTimeOffset",
+        "lastNowMicroseconds",
+        "localTermHashSeed",
+        "scheduler",
+        "threads",
+        "workerPool",
+      ],
+    ],
     [NodeTable, ["clientCreation"]],
     [ScriptRegistry, ["paths", "statuses"]],
     [TrustedTypes, ["cachedPolicy"]],
-    [WorkerRuntime, ["dataLayer", "hasFailed", "startedCalls"]],
+    [Threads, ["handlers"]],
+    [WorkerRuntime, ["dataLayer", "failureReason"]],
     [globalThis, ["addEventListener", "importScripts", "postMessage"]],
     [
       globalThis.Hologram,
@@ -80,17 +98,34 @@ describe("WorkerRuntime", () => {
 
   const send = (message) => WorkerRuntime.handleMessage({data: message});
 
-  const start = (fields = {}) =>
-    send({
-      type: "start",
-      assetManifest: assetManifest,
-      clientCreation: 123,
-      clockOrigin: Date.now() - performance.now() - 1_000,
-      localTermHashSeed: 456,
-      scripts: [],
-      timeOffset: 789n,
-      ...fields,
-    });
+  // Hands the body over as when it comes from the page's channel.
+  const handle = (body) => Threads.handlers[body.type](body, 0);
+  const applyEntry = (fields) => handle({type: "entry", ...fields});
+
+  const startMessage = (fields = {}) => ({
+    type: "start",
+    assetManifest: assetManifest,
+    clientCreation: 123,
+    clockOrigin: Date.now() - performance.now() - 1_000,
+    localTermHashSeed: 456,
+    maxSize: 6,
+    scripts: [],
+    sharedState: {atoms: [], changes: [], rules: []},
+    slot: 2,
+    threads: {
+      clock: 7,
+      entryCounts: new Map([[0, 3]]),
+      slotStates: new Map([[1, "ready"]]),
+      spawnCounts: new Map(),
+    },
+    timeOffset: 789n,
+    ...fields,
+  });
+
+  const start = (fields = {}) => send(startMessage(fields));
+
+  const connect = (ports, times = {now: 0, pageNow: 0}) =>
+    send({type: "connect", ports: ports, times: times});
 
   beforeEach(() => {
     const saved = SAVED.flatMap(([owner, names]) =>
@@ -126,9 +161,14 @@ describe("WorkerRuntime", () => {
     ScriptRegistry.paths = new Map();
     ScriptRegistry.statuses = new Map();
     TrustedTypes.cachedPolicy = null;
-    WorkerRuntime.dataLayer = null;
-    WorkerRuntime.hasFailed = false;
-    WorkerRuntime.startedCalls = new Set();
+    WorkerRuntime.failureReason = null;
+
+    Scheduler.reset();
+    Threads.reset();
+    Threads.handlers = {};
+    ERTS.scheduler = Scheduler;
+    ERTS.threads = Threads;
+    ERTS.workerPool = {maxSize: 1};
 
     delete globalThis.Hologram.pendingDataModel;
     delete globalThis.Hologram.pendingScripts;
@@ -146,10 +186,17 @@ describe("WorkerRuntime", () => {
     sinon
       .stub(PortedFunctions, "define")
       .callsFake(() => events.push("define ported functions"));
+
+    WorkerRuntime.run(null);
+    globalThis.addEventListener.resetHistory();
   });
 
   afterEach(() => {
     sinon.restore();
+    SharedState.reset();
+    OsEnv.clear();
+    Scheduler.reset();
+    Threads.reset();
     restoreSaved();
   });
 
@@ -158,7 +205,6 @@ describe("WorkerRuntime", () => {
       type: "failed",
       digests: digests,
       reason: reason,
-      startedCalls: [],
     });
 
   describe("run()", () => {
@@ -172,17 +218,7 @@ describe("WorkerRuntime", () => {
       const [[type, listener]] = globalThis.addEventListener.args;
       assert.equal(type, "message");
 
-      listener({
-        data: {
-          type: "start",
-          assetManifest: assetManifest,
-          clientCreation: 123,
-          clockOrigin: Date.now() - performance.now(),
-          localTermHashSeed: 456,
-          scripts: [scriptA],
-          timeOffset: 789n,
-        },
-      });
+      listener({data: startMessage({scripts: [scriptA]})});
 
       assert.deepStrictEqual(posted(), [{type: "ready"}]);
 
@@ -208,6 +244,9 @@ describe("WorkerRuntime", () => {
         clockOffset: ERTS.clockOffset,
         keptTimeOffset: ERTS.keptTimeOffset,
         localTermHashSeed: ERTS.localTermHashSeed,
+        maxSize: ERTS.workerPool.maxSize,
+        ownSlot: Threads.ownSlot,
+        slotStates: Threads.slotStates,
       });
 
       const seen = [];
@@ -236,10 +275,37 @@ describe("WorkerRuntime", () => {
         clockOffset: 9_800,
         keptTimeOffset: 789n,
         localTermHashSeed: 456,
+        maxSize: 6,
+        ownSlot: 2,
+        slotStates: new Map([[1, "ready"]]),
       };
 
       // The data model and the script each at their import and definition, and the ported functions.
       assert.deepStrictEqual(seen, Array(5).fill(expected));
+    });
+
+    it("takes over the shared state before the scripts are defined", () => {
+      const change = {key: "NAME", value: "a", clock: 1, slot: 0};
+      let seen;
+
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          seen = [
+            OsEnv.get("NAME"),
+            Type.existingAtom("worker_runtime_test_snapshot_atom") !== null,
+          ];
+        });
+
+      start({
+        scripts: [scriptA],
+        sharedState: {
+          atoms: ["worker_runtime_test_snapshot_atom"],
+          changes: [["env", change]],
+          rules: [],
+        },
+      });
+
+      assert.deepStrictEqual(seen, ["a", true]);
     });
 
     it("defines the data model, then the functions, then the scripts, and is ready last", () => {
@@ -456,7 +522,7 @@ describe("WorkerRuntime", () => {
     });
 
     it("imports and defines the script, without an answer", () => {
-      send({type: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
 
       assert.deepStrictEqual(events, [
         `import ${scriptB.path}`,
@@ -472,7 +538,7 @@ describe("WorkerRuntime", () => {
 
       TrustedTypes.cachedPolicy = {createScriptURL: createScriptURL};
 
-      send({type: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
 
       sinon.assert.calledOnceWithExactly(createScriptURL, scriptB.path);
       assert.strictEqual(globalThis.importScripts.args[0][0], trustedUrl);
@@ -483,7 +549,7 @@ describe("WorkerRuntime", () => {
         throw new Error("my_error");
       };
 
-      send({type: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
 
       assertFailed("Error: my_error", ["BBBBBBBB"]);
     });
@@ -494,7 +560,7 @@ describe("WorkerRuntime", () => {
           throw new Error("my_error");
         });
 
-      send({type: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
 
       assertFailed("Error: my_error", ["BBBBBBBB"]);
     });
@@ -502,12 +568,32 @@ describe("WorkerRuntime", () => {
     it("fails when the script doesn't announce itself", () => {
       scriptBodies[scriptB.path] = () => {};
 
-      send({type: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
 
       assertFailed(
         `HologramRuntimeError: Failed to run script: 0 of 1 announced themselves: ${scriptB.path}`,
         ["BBBBBBBB"],
       );
+    });
+
+    it("goes on after a failure, also when the failed script had announced itself", () => {
+      const scriptC = {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"};
+      scriptBodies[scriptC.path] = announcing("c");
+
+      scriptBodies[scriptB.path] = () => {
+        announcing("b")();
+        throw new Error("my_error");
+      };
+
+      applyEntry({kind: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptC});
+
+      assert.deepStrictEqual(events, [
+        `import ${scriptB.path}`,
+        "post failed",
+        `import ${scriptC.path}`,
+        "define c CCCCCCCC",
+      ]);
     });
   });
 
@@ -532,7 +618,7 @@ describe("WorkerRuntime", () => {
     };
 
     const call = (id, name, args = []) =>
-      send({
+      handle({
         type: "call",
         id: id,
         call: Serializer.serialize(
@@ -561,8 +647,6 @@ describe("WorkerRuntime", () => {
     };
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
       paused = [];
 
       define("pair", 2, (left, right) => Type.tuple([left, right]));
@@ -586,7 +670,6 @@ describe("WorkerRuntime", () => {
     });
 
     afterEach(() => {
-      Scheduler.reset();
       delete globalThis.Erlang_Worker_Runtime_Test;
     });
 
@@ -599,8 +682,6 @@ describe("WorkerRuntime", () => {
         id: 1,
         result: Serializer.serialize(Type.tuple([a, b]), "client"),
       });
-
-      assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
     it("answers a function that pauses once it returns", async () => {
@@ -608,7 +689,6 @@ describe("WorkerRuntime", () => {
       await waitForEventLoop();
 
       assert.deepStrictEqual(posted(), []);
-      assert.deepStrictEqual([...WorkerRuntime.startedCalls], [1]);
 
       resume(paused[0], b);
       await waitForEventLoop();
@@ -618,8 +698,6 @@ describe("WorkerRuntime", () => {
         id: 1,
         result: Serializer.serialize(Type.tuple([a, b]), "client"),
       });
-
-      assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
     it("answers a function that fails after a pause", async () => {
@@ -644,7 +722,6 @@ describe("WorkerRuntime", () => {
       await waitForEventLoop();
 
       assertRaised("exit", a);
-      assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
     it("runs other calls while one is paused", async () => {
@@ -678,7 +755,6 @@ describe("WorkerRuntime", () => {
       await waitForEventLoop();
 
       assertRaised("error", struct);
-      assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
     // The value is a reference to an object of the worker, so only the texts can be read on the page.
@@ -763,8 +839,6 @@ describe("WorkerRuntime", () => {
         name: "TypeError",
         message: "my_message",
       });
-
-      assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
     it("answers a result that can't be serialized", async () => {
@@ -827,20 +901,19 @@ describe("WorkerRuntime", () => {
     });
 
     it("answers a call that can't be read", async () => {
-      send({type: "call", id: 1, call: "["});
+      handle({type: "call", id: 1, call: "["});
       await waitForEventLoop();
 
       assert.lengthOf(posted(), 1);
       assert.equal(posted()[0].type, "errored");
       assert.equal(posted()[0].name, "SyntaxError");
-      assert.equal(WorkerRuntime.startedCalls.size, 0);
     });
 
     it("finds a function of a script loaded just before", async () => {
       scriptBodies[scriptB.path] = () =>
         announce(() => define("loaded", 0, () => a));
 
-      send({type: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
       call(1, "loaded");
       await waitForEventLoop();
 
@@ -852,28 +925,22 @@ describe("WorkerRuntime", () => {
     });
 
     it("after a failure, answers the started calls and runs no new one", async () => {
-      const queued = sinon.spy(() => a);
-      define("queued", 0, queued);
+      const late = sinon.spy(() => a);
+      define("late", 0, late);
 
       scriptBodies[scriptB.path] = () => {
         throw new Error("my_error");
       };
 
-      call(1, "pair", [a, b]);
-      await waitForEventLoop();
-      globalThis.postMessage.resetHistory();
-
-      call(2, "pausing", [a]);
-      send({type: "load", script: scriptB});
-      call(3, "queued");
+      call(1, "pausing", [a]);
+      applyEntry({kind: "load", script: scriptB});
+      call(2, "late");
       await waitForEventLoop();
 
-      assertAnswer({
-        type: "failed",
-        digests: ["BBBBBBBB"],
-        reason: "Error: my_error",
-        startedCalls: [2],
-      });
+      assert.deepStrictEqual(posted(), [
+        {type: "failed", digests: ["BBBBBBBB"], reason: "Error: my_error"},
+        {type: "lost", id: 2, reason: "Error: my_error"},
+      ]);
 
       globalThis.postMessage.resetHistory();
       resume(paused[0], b);
@@ -881,25 +948,156 @@ describe("WorkerRuntime", () => {
 
       assertAnswer({
         type: "result",
-        id: 2,
+        id: 1,
         result: Serializer.serialize(Type.tuple([a, b]), "client"),
       });
 
-      sinon.assert.notCalled(queued);
+      sinon.assert.notCalled(late);
+    });
+  });
+
+  describe("connect", () => {
+    it("uses the ports as the worker's own, with what is queued on them", async () => {
+      const {port1, port2} = new MessageChannel();
+
+      port2.postMessage({
+        body: {
+          type: "entry",
+          kind: "slot",
+          origin: 0,
+          number: 4,
+          slot: 3,
+          state: "starting",
+        },
+        clock: 0,
+        knows: {entries: [], spawns: []},
+        now: 0,
+      });
+
+      start();
+      connect([[0, port1]]);
+
+      while (!Threads.slotStates.has(3)) {
+        await waitForEventLoop();
+      }
+
+      const received = new Promise((resolve) => {
+        port2.onmessage = ({data}) => resolve(data);
+      });
+
+      Threads.post(0, {type: "start", slot: 1});
+
+      assert.deepStrictEqual((await received).body, {type: "start", slot: 1});
+    });
+
+    it("puts right a clock offset that a change of the OS clock made wrong while the worker loaded", async () => {
+      const {port1, port2} = new MessageChannel();
+      const received = new Promise((resolve) => {
+        port2.onmessage = ({data}) => resolve(data);
+      });
+
+      const dateNow = sinon.stub(Date, "now");
+      sinon.stub(performance, "now").returns(200);
+
+      // The page posted start at 50 s, and the OS clock moved an hour ahead before the worker read it.
+      dateNow.returns(50_000 + 3_600_000);
+      start({clockOrigin: 40_000});
+      assert.equal(ERTS.clockOffset, 3_609_800);
+
+      connect([[0, port1]], {now: 10_000, pageNow: 10_000});
+      assert.equal(ERTS.clockOffset, 9_800);
+
+      Threads.post(0, {type: "start", slot: 1});
+      assert.equal((await received).now, 10_000);
+
+      port2.close();
+    });
+
+    it("leaves the worker behind, not ahead, when the OS clock changes before the message is read", () => {
+      const dateNow = sinon.stub(Date, "now").returns(50_000);
+      const now = sinon.stub(performance, "now").returns(200);
+      start({clockOrigin: 40_000});
+
+      // The page posts the message at 10 s of its time. The worker reads it 5 ms later, and the OS clock
+      // has moved an hour ahead in between.
+      dateNow.returns(50_005 + 3_600_000);
+      now.returns(205);
+      connect([], {now: 10_000, pageNow: 10_000});
+
+      assert.equal(ERTS.monotonicTime(), 10_000);
+    });
+
+    it("leaves the worker behind, not ahead, after a pause between reading the clocks at the start", () => {
+      // Each reading takes 10 ms.
+      let elapsed = 0;
+      sinon.stub(Date, "now").callsFake(() => 50_000 + (elapsed += 10));
+      sinon.stub(performance, "now").callsFake(() => 200 + (elapsed += 10));
+
+      start({clockOrigin: 40_000});
+      assert.equal(ERTS.clockOffset, 9_790);
+    });
+
+    it("takes over the page's times, but not into the clock what other threads had sent to the page", () => {
+      sinon.stub(performance, "now").returns(200);
+      ERTS.lastNowMicroseconds = 0n;
+
+      start();
+      connect([], {lastNow: 500n, now: 10_000.5, pageNow: 10_000});
+
+      assert.equal(ERTS.clockOffset, 9_800);
+      assert.equal(ERTS.monotonicTime(), 10_000.5);
+      assert.equal(ERTS.lastNowMicroseconds, 500n);
+    });
+
+    it("starts to share the worker's own changes, but not its code's atoms", async () => {
+      scriptBodies[scriptA.path] = () =>
+        announce(() => Type.atom("worker_runtime_test_script_atom"));
+
+      const {port1, port2} = new MessageChannel();
+      const received = [];
+      port2.onmessage = ({data}) => received.push(data.body);
+
+      start({
+        scripts: [scriptA],
+        threads: {
+          clock: 0,
+          entryCounts: new Map(),
+          slotStates: new Map(),
+          spawnCounts: new Map(),
+        },
+      });
+
+      connect([[0, port1]]);
+      OsEnv.put("NAME", "a");
+
+      while (received.length === 0) {
+        await waitForEventLoop();
+      }
+
+      assert.deepStrictEqual(
+        received.map(({kind, key, origin}) => [kind, key, origin]),
+        [["env", "NAME", 2]],
+      );
+
+      port2.close();
     });
   });
 
   it("release", () => {
     const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
 
-    send({type: "release", digests: ["AAAAAAAA", "BBBBBBBB"]});
+    applyEntry({kind: "release", digests: ["AAAAAAAA", "BBBBBBBB"]});
 
     assert.deepStrictEqual(releaseStub.args, [["AAAAAAAA"], ["BBBBBBBB"]]);
   });
 
   it("assets", () => {
     start();
-    send({type: "assets", assetManifest: {"my-static-path": "/my-new-path"}});
+
+    applyEntry({
+      kind: "assets",
+      assetManifest: {"my-static-path": "/my-new-path"},
+    });
 
     assert.deepStrictEqual(
       AssetPathRegistry.lookup(Type.bitstring("my-static-path")),
@@ -907,25 +1105,107 @@ describe("WorkerRuntime", () => {
     );
   });
 
-  it("ignores every message after a failure", () => {
-    const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
+  it("env, as one of the kinds of the shared state", () => {
+    applyEntry({kind: "env", key: "NAME", value: "a", clock: 1, origin: 0});
 
-    scriptBodies[scriptA.path] = () => {
-      throw new Error("my_error");
+    assert.equal(OsEnv.get("NAME"), "a");
+  });
+
+  describe("rules", () => {
+    const DOC = "Hologram.Test.WorkerRuntimeDoc";
+    const TAG = "Hologram.Test.WorkerRuntimeTag";
+
+    const moduleNames = [DOC, TAG].map((type) =>
+      Interpreter.moduleJsName(`Elixir.${type}`),
+    );
+
+    const entry = (fields = {}) => ({
+      derived: {},
+      inverses: {},
+      operations: [],
+      policy: {},
+      ...fields,
+    });
+
+    const label = {definition: {value: "a"}, kind: "scalar", type: "string"};
+    const policy = {read: [{predicates: [], to: null, via: null}]};
+
+    // The second one leaves out the field that the first one adds.
+    const frame1 = {
+      policy_digest: "1",
+      rules: {[DOC]: entry({derived: {label: label}})},
     };
 
-    start({scripts: [scriptA]});
+    const frame2 = {
+      policy_digest: "2",
+      rules: {[DOC]: entry({policy: policy}), [TAG]: entry()},
+    };
 
-    const manifest = AssetPathRegistry.manifest;
-    events = [];
+    beforeEach(() => {
+      scriptBodies[DATA_MODEL_PATH] = () => {
+        globalThis.Hologram.pendingDataModel = () => {
+          globalThis.Hologram.sync = {
+            model: {[DOC]: entry()},
+            policyDigest: "0",
+          };
+        };
+      };
 
-    send({type: "load", script: scriptB});
-    send({type: "release", digests: ["BBBBBBBB"]});
-    send({type: "assets", assetManifest: {}});
-    start();
+      delete globalThis.Hologram.sync;
 
-    assert.deepStrictEqual(events, []);
-    assert.strictEqual(AssetPathRegistry.manifest, manifest);
-    sinon.assert.notCalled(releaseStub);
+      // The rest of the data layer's functions would stay defined for the other test files.
+      WorkerRuntime.dataLayer = {
+        defineManuallyPortedFunctions: defineStructFunctions,
+        enforceRules: DataLayer.enforceRules,
+      };
+    });
+
+    afterEach(() => {
+      moduleNames.forEach((name) => delete globalThis[name]);
+      Model.reset();
+    });
+
+    const startWithRules = (rules) =>
+      start({
+        scripts: [scriptA],
+        sharedState: {atoms: [], changes: [], rules: rules},
+      });
+
+    const assertBothApplied = () => {
+      const {model, policyDigest} = globalThis.Hologram.sync;
+
+      assert.equal(policyDigest, "2");
+      assert.deepStrictEqual(model[DOC].derived, {label: label});
+      assert.deepStrictEqual(model[DOC].policy, policy);
+      assert.isTrue(globalThis[moduleNames[1]].__exports__.has("__struct__/0"));
+    };
+
+    it("in the snapshot are applied in order, before the scripts are defined", () => {
+      let isDefined = false;
+
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          assertBothApplied();
+          isDefined = true;
+        });
+
+      startWithRules([frame1, frame2]);
+
+      assert.deepStrictEqual(posted(), [{type: "ready"}]);
+      assert.isTrue(isDefined);
+    });
+
+    it("in entries are applied on top of the ones in the snapshot", () => {
+      startWithRules([frame1]);
+      applyEntry({kind: "rules", frame: frame2});
+
+      assertBothApplied();
+    });
+  });
+
+  it("slot", () => {
+    applyEntry({kind: "slot", slot: 1, state: "retired"});
+
+    assert.deepStrictEqual(Threads.slotStates, new Map([[1, "retired"]]));
   });
 });
