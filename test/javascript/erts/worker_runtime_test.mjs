@@ -51,6 +51,7 @@ describe("WorkerRuntime", () => {
     [
       ERTS,
       [
+        "clockFloor",
         "clockOffset",
         "keptTimeOffset",
         "lastNowMicroseconds",
@@ -123,16 +124,8 @@ describe("WorkerRuntime", () => {
 
   const start = (fields = {}) => send(startMessage(fields));
 
-  const connect = (
-    ports,
-    {clockOrigin = Date.now() - performance.now(), times = {now: 0}} = {},
-  ) =>
-    send({
-      type: "connect",
-      clockOrigin: clockOrigin,
-      ports: ports,
-      times: times,
-    });
+  const connect = (ports, times = {now: 0, pageNow: 0}) =>
+    send({type: "connect", ports: ports, times: times});
 
   beforeEach(() => {
     const saved = SAVED.flatMap(([owner, names]) =>
@@ -1011,8 +1004,7 @@ describe("WorkerRuntime", () => {
       start({clockOrigin: 40_000});
       assert.equal(ERTS.clockOffset, 3_609_800);
 
-      // What the page works out after the change.
-      connect([[0, port1]], {clockOrigin: 40_000 + 3_600_000});
+      connect([[0, port1]], {now: 10_000, pageNow: 10_000});
       assert.equal(ERTS.clockOffset, 9_800);
 
       Threads.post(0, {type: "start", slot: 1});
@@ -1021,7 +1013,21 @@ describe("WorkerRuntime", () => {
       port2.close();
     });
 
-    it("leaves the worker behind, not ahead, after a pause between reading the clocks", () => {
+    it("leaves the worker behind, not ahead, when the OS clock changes before the message is read", () => {
+      const dateNow = sinon.stub(Date, "now").returns(50_000);
+      const now = sinon.stub(performance, "now").returns(200);
+      start({clockOrigin: 40_000});
+
+      // The page posts the message at 10 s of its time. The worker reads it 5 ms later, and the OS clock
+      // has moved an hour ahead in between.
+      dateNow.returns(50_005 + 3_600_000);
+      now.returns(205);
+      connect([], {now: 10_000, pageNow: 10_000});
+
+      assert.equal(ERTS.monotonicTime(), 10_000);
+    });
+
+    it("leaves the worker behind, not ahead, after a pause between reading the clocks at the start", () => {
       // Each reading takes 10 ms.
       let elapsed = 0;
       sinon.stub(Date, "now").callsFake(() => 50_000 + (elapsed += 10));
@@ -1029,30 +1035,17 @@ describe("WorkerRuntime", () => {
 
       start({clockOrigin: 40_000});
       assert.equal(ERTS.clockOffset, 9_790);
-
-      connect([], {clockOrigin: 40_000});
-      assert.equal(ERTS.clockOffset, 9_790);
     });
 
-    it("moves the worker's times up to the page's, and never down", () => {
-      sinon.stub(Date, "now").returns(50_000);
+    it("takes over the page's times, but not into the clock what other threads had sent to the page", () => {
       sinon.stub(performance, "now").returns(200);
       ERTS.lastNowMicroseconds = 0n;
 
-      // By the clock origin alone, the monotonic time would be 10 s.
-      start({clockOrigin: 40_000});
+      start();
+      connect([], {lastNow: 500n, now: 10_000.5, pageNow: 10_000});
 
-      connect([], {
-        clockOrigin: 40_000,
-        times: {lastNow: 500n, now: 10_000.5},
-      });
-
-      assert.equal(performance.now() + ERTS.clockOffset, 10_000.5);
-      assert.equal(ERTS.lastNowMicroseconds, 500n);
-
-      connect([], {clockOrigin: 40_000, times: {lastNow: 499n, now: 9_999}});
-
-      assert.equal(performance.now() + ERTS.clockOffset, 10_000);
+      assert.equal(ERTS.clockOffset, 9_800);
+      assert.equal(ERTS.monotonicTime(), 10_000.5);
       assert.equal(ERTS.lastNowMicroseconds, 500n);
     });
 

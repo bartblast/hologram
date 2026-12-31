@@ -69,7 +69,7 @@ describe("Threads", () => {
       // Returns once the envelope has arrived, and was handled if it doesn't have to wait.
       send: async (
         body,
-        {clock = 0, entries = [], lastNow, now = 0, spawns = []} = {},
+        {clock = 0, entries = [], lastNow, now = 0, pageNow, spawns = []} = {},
       ) => {
         port2.postMessage({
           body: body,
@@ -77,6 +77,7 @@ describe("Threads", () => {
           knows: {entries: entries, spawns: spawns},
           lastNow: lastNow,
           now: now,
+          pageNow: pageNow,
         });
 
         const number = ++sentCount;
@@ -138,6 +139,7 @@ describe("Threads", () => {
 
     Threads.beforePost = null;
     Threads.handlers = originalHandlers;
+    ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
     ERTS.lastNowMicroseconds = originalLastNowMicroseconds;
     ERTS.scheduler = originalScheduler;
@@ -247,9 +249,9 @@ describe("Threads", () => {
   });
 
   describe("post()", () => {
-    it("sends the bodies in order, with the clock and the monotonic time", async () => {
+    it("sends the bodies in order, with the clock, the monotonic time and the page's own time", async () => {
       sinon.stub(performance, "now").returns(200);
-      ERTS.clockOffset = 30.5;
+      ERTS.clockFloor = 230.5;
       Threads.clock = 7;
 
       const peer = connectPeer(1);
@@ -259,9 +261,22 @@ describe("Threads", () => {
       const knows = {entries: [], spawns: []};
 
       assert.deepStrictEqual(await peer.receive(2), [
-        {body: message("a"), clock: 7, knows: knows, now: 230.5},
-        {body: message("b"), clock: 7, knows: knows, now: 230.5},
+        {body: message("a"), clock: 7, knows: knows, now: 230.5, pageNow: 200},
+        {body: message("b"), clock: 7, knows: knows, now: 230.5, pageNow: 200},
       ]);
+    });
+
+    it("leaves out the page's own time in a worker", async () => {
+      sinon.stub(performance, "now").returns(200);
+      Threads.ownSlot = 2;
+      ERTS.clockOffset = 30.5;
+
+      const peer = connectPeer(1, 2);
+      Threads.post(1, message("a"));
+      const [envelope] = await peer.receive(1);
+
+      assert.strictEqual(envelope.now, 230.5);
+      assert.notProperty(envelope, "pageNow");
     });
 
     it("sends the last value of now/0 once there is one", async () => {
@@ -1001,20 +1016,60 @@ describe("Threads", () => {
       assert.strictEqual(Threads.clock, 1e15);
     });
 
-    it("moves the monotonic time up to the sender's, and never down", async () => {
-      sinon.stub(performance, "now").returns(200);
+    it("keeps the monotonic time from being below the sender's, without moving the clock", async () => {
+      const now = sinon.stub(performance, "now").returns(200);
       const peer = connectPeer(1);
 
-      await peer.send(message("a"), {now: 230.5});
-      assert.strictEqual(ERTS.clockOffset, 30.5);
+      const assertTime = (expected) => {
+        assert.strictEqual(ERTS.clockOffset, 0);
 
-      assert.deepStrictEqual(
-        Erlang["monotonic_time/0"](),
-        Type.integer(230_500_000n),
-      );
+        assert.deepStrictEqual(
+          Erlang["monotonic_time/0"](),
+          Type.integer(expected),
+        );
+      };
+
+      await peer.send(message("a"), {now: 230.5});
+      assertTime(230_500_000n);
 
       await peer.send(message("b"), {now: 100});
+      assertTime(230_500_000n);
+
+      now.returns(230);
+      assertTime(230_500_000n);
+
+      now.returns(231);
+      assertTime(231_000_000n);
+    });
+
+    it("moves the clock of a worker that's behind up to the page's, and never down", async () => {
+      const now = sinon.stub(performance, "now").returns(200);
+      Threads.ownSlot = 2;
+      ERTS.clockOffset = 25;
+      const peer = connectPeer(0, 2);
+
+      // The page's monotonic time is ahead of its clock, by what another worker had sent.
+      await peer.send(message("a"), {now: 231, pageNow: 230.5});
       assert.strictEqual(ERTS.clockOffset, 30.5);
+
+      // An envelope that was on its way for a while.
+      now.returns(210);
+      await peer.send(message("b"), {now: 235, pageNow: 235});
+      assert.strictEqual(ERTS.clockOffset, 30.5);
+    });
+
+    it("doesn't move the page's clock for what the page sends to itself", async () => {
+      const now = sinon.stub(performance, "now").returns(200);
+      const {port1, port2} = new MessageChannel();
+      Threads.connect(0, 3, port1);
+      Threads.connect(3, 0, port2);
+
+      Threads.post(3, message("a"));
+      now.returns(210);
+      await waitUntil(() => handled.length === 1);
+
+      assert.strictEqual(ERTS.clockOffset, 0);
+      assert.strictEqual(ERTS.monotonicTime(), 210);
     });
 
     it("moves the last value of now/0 up to the sender's, and never down", async () => {
@@ -1027,16 +1082,78 @@ describe("Threads", () => {
       await peer.send(message("c"));
       assert.strictEqual(ERTS.lastNowMicroseconds, 500n);
     });
+  });
 
-    it("doesn't move the monotonic time down when it goes on while an envelope is handled", async () => {
-      const peer = connectPeer(1);
+  // The threads of a test share one realm, so the test switches between their times.
+  it("threads whose clocks are rounded at different moments don't drive each other ahead", () => {
+    const GRID = 1;
+    const TRANSIT = 0.03;
 
-      sinon.stub(performance, "now").returns(300).onFirstCall().returns(200);
+    // Each worker's performance.now() counts from its own start, and is rounded down from there.
+    const threads = [0, 20.37, 40.71].map((startedAt, slot) => ({
+      slot: slot,
+      startedAt: startedAt,
+      clockFloor: 0,
+      clockOffset: 0,
+      lastTime: 0,
+    }));
 
-      await peer.send(message("a"), {now: 230.5});
+    let realTime = 1_000;
+    let thread;
 
-      assert.strictEqual(ERTS.clockOffset, 30.5);
-    });
+    sinon
+      .stub(performance, "now")
+      .callsFake(() => Math.floor((realTime - thread.startedAt) / GRID) * GRID);
+
+    const runIn = (nextThread, fun) => {
+      thread = nextThread;
+      Threads.ownSlot = thread.slot;
+      ERTS.clockFloor = thread.clockFloor;
+      ERTS.clockOffset = thread.clockOffset;
+
+      const result = fun();
+      const time = ERTS.monotonicTime();
+
+      assert.isAtLeast(time, thread.lastTime);
+      assert.closeTo(time, realTime, GRID);
+
+      thread.lastTime = time;
+      thread.clockFloor = ERTS.clockFloor;
+      thread.clockOffset = ERTS.clockOffset;
+
+      return result;
+    };
+
+    // As the connect message does.
+    for (const worker of threads.slice(1)) {
+      const {now, pageNow} = runIn(threads[0], () => Threads.times());
+      realTime += TRANSIT;
+
+      runIn(worker, () => {
+        ERTS.clockOffset = pageNow - performance.now();
+        Threads.catchUp({now: now, pageNow: pageNow});
+      });
+
+      realTime += 0.31;
+    }
+
+    for (let i = 0; i < 3_000; i++) {
+      // Every ordered pair of threads takes its turn.
+      const sender = threads[i % 3];
+      const receiver = threads[(i + 1 + (Math.floor(i / 3) % 2)) % 3];
+
+      const times = runIn(sender, () => Threads.times());
+      realTime += TRANSIT;
+
+      runIn(receiver, () => {
+        Threads.catchUp(times);
+        assert.isAtLeast(ERTS.monotonicTime(), times.now);
+      });
+
+      realTime += 0.31;
+    }
+
+    assert.strictEqual(threads[0].clockOffset, 0);
   });
 
   it("two slots of one thread talk over their channel in both directions", async () => {

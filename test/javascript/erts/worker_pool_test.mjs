@@ -54,6 +54,7 @@ describe("WorkerPool", () => {
     [
       ERTS,
       [
+        "clockFloor",
         "clockOffset",
         "keptTimeOffset",
         "lastNowMicroseconds",
@@ -275,6 +276,7 @@ describe("WorkerPool", () => {
     Scheduler.reset();
     Threads.reset();
     Threads.handlers = {};
+    ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
     ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
@@ -750,47 +752,34 @@ describe("WorkerPool", () => {
       ]);
     });
 
-    it("sends a clock origin that counts how far the page's monotonic time was moved up", () => {
+    it("sends a clock origin that goes by the page's own clock, not by what other threads have sent", () => {
       sinon.stub(Date, "now").returns(50_000);
       sinon.stub(performance, "now").returns(200);
-      ERTS.clockOffset = 30;
+      ERTS.clockFloor = 230;
 
       WorkerPool.startWorker();
 
-      assert.equal(created[0].posted[0].clockOrigin, 49_770);
+      assert.equal(created[0].posted[0].clockOrigin, 49_800);
     });
 
-    it("sends a new clock origin with the ports once the worker is ready", () => {
-      const dateNow = sinon.stub(Date, "now").returns(50_000);
-      const now = sinon.stub(performance, "now").returns(200);
-
-      WorkerPool.startWorker();
-
-      // The OS clock moved an hour ahead while the worker loaded, and the page's monotonic time went up.
-      dateNow.returns(50_100 + 3_600_000);
-      now.returns(300);
-      ERTS.clockOffset = 30;
-      created[0].getReady();
-
-      const [start, connect] = created[0].posted;
-
-      assert.equal(start.clockOrigin, 49_800);
-      assert.equal(connect.type, "connect");
-      assert.equal(connect.clockOrigin, 49_770 + 3_600_000);
-    });
-
-    it("sends the page's times with the ports", () => {
+    it("sends the page's times with the ports, and nothing that goes by the OS clock", () => {
       const now = sinon.stub(performance, "now").returns(200);
       WorkerPool.startWorker();
 
       now.returns(300);
-      ERTS.clockOffset = 30.5;
+      ERTS.clockFloor = 330.5;
       ERTS.lastNowMicroseconds = 500n;
       created[0].getReady();
 
-      assert.deepStrictEqual(created[0].posted[1].times, {
+      const connect = created[0].posted[1];
+
+      assert.equal(connect.type, "connect");
+      assert.notProperty(connect, "clockOrigin");
+
+      assert.deepStrictEqual(connect.times, {
         lastNow: 500n,
         now: 330.5,
+        pageNow: 300,
       });
     });
 
@@ -801,12 +790,8 @@ describe("WorkerPool", () => {
       sinon.stub(performance, "now").callsFake(() => 200 + (elapsed += 10));
 
       WorkerPool.startWorker();
-      created[0].getReady();
 
-      assert.deepStrictEqual(
-        created[0].posted.map(({clockOrigin}) => clockOrigin),
-        [49_810, 49_810],
-      );
+      assert.equal(created[0].posted[0].clockOrigin, 49_810);
     });
 
     it("sends an up-to-date time offset", () => {

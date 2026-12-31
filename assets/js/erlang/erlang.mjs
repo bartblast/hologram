@@ -3276,7 +3276,8 @@ const Erlang = {
 
     // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
     // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
-    // is performance.now() plus ERTS.clockOffset here.
+    // is performance.now() plus ERTS.clockOffset here. It can be ahead of that sum for a while, and the
+    // offset can go up later (see ERTS.monotonicTime()). The timer is late by that much then, never early.
     const endTime = 9_223_372_035_000;
 
     if (!Type.isInteger(time)) {
@@ -8499,7 +8500,7 @@ const Erlang = {
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/0": () => {
-    // performance.now() returns milliseconds with sub-ms precision.
+    // The time is in milliseconds with sub-ms precision.
     // We convert to nanoseconds (multiply by 1_000_000).
     //
     // MAX_SAFE_INTEGER == 9_007_199_254_740_991
@@ -8508,7 +8509,7 @@ const Erlang = {
     //
     // Fast path: direct multiplication when safely within bounds.
     // Safe path: split whole/fractional parts to avoid large float multiplication.
-    const ms = performance.now() + ERTS.clockOffset;
+    const ms = ERTS.monotonicTime();
 
     if (ms < 9_007_199_254) {
       return Type.integer(BigInt(Math.round(ms * 1_000_000)));

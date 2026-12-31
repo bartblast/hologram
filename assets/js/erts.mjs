@@ -73,11 +73,14 @@ export default class ERTS {
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
 
-  // The milliseconds that Erlang's monotonic time is ahead of performance.now(), which counts from the
-  // start of its own page or worker. It starts at 0 in a page, and in a worker at how far the worker is
-  // behind the page, so that both give the same monotonic time. A worker works it out again before it
-  // gets its ports. From then on, and always in a page, it goes up when a message comes from a thread
-  // whose time is ahead (see erts/threads.mjs), and never down.
+  // The highest monotonic time that another thread had when it sent a message here, in milliseconds. This
+  // thread's own time isn't below it, see monotonicTime().
+  static clockFloor = 0;
+
+  // The milliseconds between performance.now(), which counts from the start of its own page or worker,
+  // and the page's one. It's always 0 in a page. A worker works it out when it starts, and again when it
+  // gets its ports. From then on it only goes up, when a message from the page shows that the worker is
+  // behind (see erts/threads.mjs).
   static clockOffset = 0;
 
   // Gives the field names of the entity type with the given name, or null for any other type. Set by
@@ -373,6 +376,15 @@ export default class ERTS {
     return $.scheduler === null
       ? $.standardDevices.lookup(name)
       : ($.scheduler.lookupName(name)?.pid ?? null);
+  }
+
+  // Erlang's monotonic time in milliseconds, see :erlang.monotonic_time/0. It stands still while this
+  // thread's clock is behind what another thread has sent. The clock itself isn't moved up: browsers round
+  // performance.now(), at different moments in each thread, so two threads that move their clocks up to
+  // each other's would drive them ahead of the real time without end. Relative timers and timeouts go by
+  // the clock, so the time measured across one can be too short by as long as this stood still.
+  static monotonicTime() {
+    return Math.max(performance.now() + $.clockOffset, $.clockFloor);
   }
 
   // Takes in the modules of one bundle. Each bundle registers its own, so the

@@ -154,6 +154,7 @@ describe("SharedState", () => {
     Threads.reset();
 
     Threads.handlers = originalHandlers;
+    ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
     ERTS.scheduler = originalScheduler;
     ERTS.threads = null;

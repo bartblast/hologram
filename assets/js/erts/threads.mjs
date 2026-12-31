@@ -13,7 +13,7 @@ const CONFIRM_INTERVAL = 256;
 // the page stands in for it, so the page can have more than one slot, each with ports of its own. Two
 // slots of the page talk over their channel like any others.
 //
-// What goes over a channel is an envelope, {body, clock, knows, lastNow, now}:
+// What goes over a channel is an envelope, {body, clock, knows, lastNow, now, pageNow}:
 //
 // - body: a plain object with a type, whose handler is in Threads.handlers. Three types mean something
 //   here too: a "spawn" starts a process on the slot it's sent to, an "entry" is a change to the state the
@@ -27,6 +27,7 @@ const CONFIRM_INTERVAL = 256;
 // - lastNow: the highest value of :erlang.now/0 that the sender has used or got, in microseconds. Left out
 //   when there is none.
 // - now: the sender's monotonic time in milliseconds.
+// - pageNow: performance.now() in the page. Left out by a worker.
 //
 // A port keeps the order of two threads' messages, and knows keeps the order across three. An envelope
 // waits until every entry its sender had seen, and every spawn to the receiving slot, has arrived. So a
@@ -95,9 +96,18 @@ export default class Threads {
 
   // Moves this thread's times up to the ones that times() gave in another thread, and never down. So
   // neither goes back from a message's sender to its receiver.
-  static catchUp({lastNow = 0n, now}) {
-    // The time is read once, since the offset could go down if it moved on between two reads.
-    ERTS.clockOffset += Math.max(now - $.#monotonicTime(), 0);
+  static catchUp({lastNow = 0n, now, pageNow}) {
+    ERTS.clockFloor = Math.max(ERTS.clockFloor, now);
+
+    // Puts a worker right that is behind, for example because it was slow to read its first message. Only
+    // the page's own clock can do that. Nothing moves that one, so the clocks can't drive each other ahead.
+    // In the page, which gets its own clock from the slots it stands in for, this changes nothing.
+    if (pageNow !== undefined) {
+      ERTS.clockOffset = Math.max(
+        ERTS.clockOffset,
+        pageNow - performance.now(),
+      );
+    }
 
     if (lastNow > ERTS.lastNowMicroseconds) {
       ERTS.lastNowMicroseconds = lastNow;
@@ -237,18 +247,19 @@ export default class Threads {
   // value its thread, or the sender of anything that arrived here, had used, and values of threads that
   // haven't talked compare by time.
   static tick() {
-    $.clock = Math.max($.clock + 1, Math.floor($.#monotonicTime() * 1_000));
+    $.clock = Math.max($.clock + 1, Math.floor(ERTS.monotonicTime() * 1_000));
 
     return $.clock;
   }
 
-  // This thread's times for the catchUp() of another one, as the lastNow and now of an envelope.
+  // This thread's times for the catchUp() of another one, as the lastNow, now and pageNow of an envelope.
   static times() {
     return {
       ...(ERTS.lastNowMicroseconds > 0n && {
         lastNow: ERTS.lastNowMicroseconds,
       }),
-      now: $.#monotonicTime(),
+      now: ERTS.monotonicTime(),
+      ...($.ownSlot === 0 && {pageNow: performance.now()}),
     };
   }
 
@@ -305,9 +316,9 @@ export default class Threads {
     );
   }
 
-  static #handle(channel, {body, clock, knows, lastNow, now}) {
+  static #handle(channel, {body, clock, knows, lastNow, now, pageNow}) {
     $.clock = Math.max($.clock, clock);
-    $.catchUp({lastNow: lastNow, now: now});
+    $.catchUp({lastNow: lastNow, now: now, pageNow: pageNow});
 
     knows.spawns.forEach(([pair, count]) => $.#setSpawnCount(pair, count));
 
@@ -384,11 +395,6 @@ export default class Threads {
       !$.slotStates.has(slot) &&
       !$.#earlySlots.has(slot)
     );
-  }
-
-  // In milliseconds, see :erlang.monotonic_time/0.
-  static #monotonicTime() {
-    return performance.now() + ERTS.clockOffset;
   }
 
   // Without calling beforePost, whose entries would come before the kept ones.

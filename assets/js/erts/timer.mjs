@@ -4,7 +4,7 @@
 // processes: the scheduler (erts/scheduler.mjs) builds receive timeouts and message timers on it.
 //
 // The deadline is in performance.now() milliseconds, the clock Erlang's monotonic time is built on. The
-// two differ by ERTS.clockOffset.
+// two differ by ERTS.clockOffset, see ERTS.monotonicTime().
 //
 // A timer never expires before its deadline, but it can expire late. The JS timeout runs when the
 // main thread is free, and browsers slow timeouts down in background tabs.

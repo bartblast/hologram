@@ -33272,6 +33272,26 @@ describe("Erlang", () => {
           ERTS.clockOffset = 0;
         }
       });
+
+      it("isn't below the time that another thread has sent", () => {
+        const originalNow = performance.now;
+
+        try {
+          performance.now = () => 1000.25;
+          ERTS.clockOffset = 500.5;
+          ERTS.clockFloor = 1501;
+
+          assertBoxedStrictEqual(monotonic_time(), Type.integer(1_501_000_000));
+
+          performance.now = () => 1000.75;
+
+          assertBoxedStrictEqual(monotonic_time(), Type.integer(1_501_250_000));
+        } finally {
+          performance.now = originalNow;
+          ERTS.clockFloor = 0;
+          ERTS.clockOffset = 0;
+        }
+      });
     });
   });
 
@@ -39951,7 +39971,35 @@ describe("Erlang", () => {
       });
 
       afterEach(() => {
+        ERTS.clockFloor = 0;
         ERTS.clockOffset = 0;
+      });
+
+      it("sends the message late, not early, while the monotonic time waits for the clock", () => {
+        ERTS.clockFloor = 1_590;
+        send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
+
+        clock.tick(99);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+
+        clock.tick(2);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
+          message,
+        ]);
+      });
+
+      it("sends the message late, not early, when the clock offset goes up after the timer was set", () => {
+        // The monotonic time is 1_500.5 ms here, and 1_510.5 ms after the move.
+        send_after(Type.integer(1_600), ERTS.INIT_PID, message, absolute);
+        ERTS.clockOffset = 510.5;
+
+        clock.tick(99);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+
+        clock.tick(2);
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [
+          message,
+        ]);
       });
 
       it("sends the message when the monotonic time reaches an absolute time", () => {
