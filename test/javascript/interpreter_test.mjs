@@ -6636,6 +6636,51 @@ describe("Interpreter", () => {
       }
     });
 
+    it("pops the frame of an async function that the port calls from the frames of its process", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      const functionNames = (frames) => frames.map((frame) => frame.function);
+
+      try {
+        Interpreter.defineErlangFunction("aaa_bbb", "_helper", 0, async () => {
+          await Promise.resolve();
+          return term;
+        });
+
+        const fun = Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun_a",
+          0,
+          () => globalThis.Erlang_Aaa_Bbb["_helper/0"](),
+        );
+
+        let framesAfterWait = null;
+
+        const entry = (stack) => {
+          stack.push((stack) => {
+            framesAfterWait = CallStack.snapshot();
+            return stack.pop();
+          });
+
+          return fun.entry;
+        };
+
+        CallStack.push({function: "root_fun", hidden: false});
+
+        const process = await runInProcess(entry, []);
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(functionNames(framesAfterWait), []);
+
+        assert.deepStrictEqual(functionNames(CallStack.snapshot()), [
+          "root_fun",
+        ]);
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+    });
+
     it("registers a function of an Elixir module under the async key too, which isn't exported", () => {
       const fun = Interpreter.defineWaitingPort(
         "Elixir.Aaa.Bbb",

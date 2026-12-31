@@ -2985,7 +2985,11 @@ export default class Interpreter {
         // error is raised there.
         if (popsFrameOnExit && result instanceof Promise) {
           popsFrameOnExit = false;
-          return result.finally(() => CallStack.pop());
+
+          // A process that waits is switched out by then, so CallStack has the
+          // frames of another one. The frame is popped from its own process's.
+          const frames = CallStack.frames();
+          return result.finally(() => frames.pop());
         }
 
         return result;
