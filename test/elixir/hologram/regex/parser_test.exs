@@ -18,6 +18,8 @@ defmodule Hologram.Regex.ParserTest do
 
   defp needed(code_point), do: {:start_option, "neededCharacter", code_point}
 
+  defp needed_after_start, do: {:start_option, "neededAfterStart", nil}
+
   defp risky(length), do: {:start_option, "riskyLength", length}
 
   defp quantifier(min, max, mode, item), do: {:quantifier, min, max, mode, item}
@@ -1676,21 +1678,38 @@ defmodule Hologram.Regex.ParserTest do
 
     test "(*PRUNE:name)" do
       assert parse("a(*PRUNE:x)b", []) ==
-               {:ok, concat([lit(?a), {:verb, "prune", "x"}, lit(?b)])}
+               {:ok,
+                concat([
+                  needed_after_start(),
+                  needed(?b),
+                  lit(?a),
+                  {:verb, "prune", "x"},
+                  lit(?b)
+                ])}
     end
 
     test "(*SKIP)" do
-      assert parse("a(*SKIP)b", []) == {:ok, concat([lit(?a), {:verb, "skip", nil}, lit(?b)])}
+      assert parse("a(*SKIP)b", []) ==
+               {:ok,
+                concat([needed_after_start(), needed(?b), lit(?a), {:verb, "skip", nil}, lit(?b)])}
     end
 
     test "(*THEN:name)" do
       assert parse("a(*THEN:x)b", []) ==
-               {:ok, concat([lit(?a), {:verb, "then", "x"}, lit(?b)])}
+               {:ok,
+                concat([needed_after_start(), needed(?b), lit(?a), {:verb, "then", "x"}, lit(?b)])}
     end
 
     test "(*COMMIT)" do
       assert parse("a(*COMMIT)b", []) ==
-               {:ok, concat([lit(?a), {:verb, "commit", nil}, lit(?b)])}
+               {:ok,
+                concat([
+                  needed_after_start(),
+                  needed(?b),
+                  lit(?a),
+                  {:verb, "commit", nil},
+                  lit(?b)
+                ])}
     end
 
     test "a quantified (*ACCEPT)" do

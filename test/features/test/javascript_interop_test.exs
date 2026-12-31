@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.MisuseError
+  alias HologramFeatureTests.Components.JavaScriptInterop.AsyncInitComponent
   alias HologramFeatureTests.JavaScriptInterop.AsyncPage
   alias HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
@@ -146,6 +147,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   end
 
   describe "Task.await/1 in callbacks" do
+    feature "Enum.map/2 far into a long list", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback Enum.map long list"))
+      |> assert_text(css("#call_result"), "[9999, 10005, 10001]")
+    end
+
     feature "Enum.map/2 with an anonymous function", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -285,9 +293,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
 
     feature "callback that awaits passed to code that can't wait", %{session: session} do
-      expected_msg =
-        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from IO.warn_once/3, which can't wait for it. " <>
-          can_not_wait_hint()
+      expected_msg = can_not_wait_message("a callback passed to IO.warn_once/3")
 
       assert_client_error session, MisuseError, expected_msg, fn ->
         session
@@ -296,28 +302,71 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       end
     end
 
-    feature "stored function that awaits called from an action that can't wait",
-            %{session: session} do
+    feature "stored function that awaits", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Store waiting fun"))
+      |> click(button("Call stored fun"))
+      |> assert_text(css("#stored_fun_result"), "42")
+    end
+  end
+
+  describe "Task.await/1 in calls resolved at run time" do
+    feature "apply/3", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Await apply"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+
+    feature "module held in a variable", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Await module in variable"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+  end
+
+  describe "Task.await/1 in code that renders" do
+    feature "derived field", %{session: session} do
       expected_msg =
-        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from code that can't wait for it. " <>
-          can_not_wait_hint()
+        can_not_wait_message("derived field :derived_sum in #{inspect(AsyncTemplatePage)}")
 
       assert_client_error session, MisuseError, expected_msg, fn ->
         session
-        |> visit(AsyncPage)
-        |> click(button("Store waiting fun"))
-        |> click(button("Call stored fun"))
+        |> visit(AsyncTemplatePage)
+        |> click(button("Await in derived field"))
       end
     end
 
-    feature "template that awaits", %{session: session} do
-      expected_msg =
-        "the template of HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage awaits a task with Task.await/1, but a template can't wait for it. " <>
-          can_not_wait_hint()
+    feature "init/2", %{session: session} do
+      expected_msg = can_not_wait_message("#{inspect(AsyncInitComponent)}.init/2")
 
       assert_client_error session, MisuseError, expected_msg, fn ->
-        visit(session, AsyncTemplatePage)
+        session
+        |> visit(AsyncTemplatePage)
+        |> click(button("Await in init"))
       end
+    end
+
+    feature "template", %{session: session} do
+      expected_msg = can_not_wait_message("the template of #{inspect(AsyncTemplatePage)}")
+
+      assert_client_error session, MisuseError, expected_msg, fn ->
+        session
+        |> visit(AsyncTemplatePage)
+        |> click(button("Await in template"))
+      end
+    end
+
+    # The component shows only after a client render, which runs the code of all three places.
+    feature "branches that never run", %{session: session} do
+      session
+      |> visit(AsyncTemplatePage)
+      |> click(button("Await nowhere"))
+      |> assert_text(css("#init_sum"), "0")
+      |> assert_text(css("#derived_sum"), "0")
+      |> assert_text(css("#template_sum"), "0")
     end
   end
 
@@ -707,8 +756,8 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     end
   end
 
-  defp can_not_wait_hint do
-    "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls or a function called in a way the compiler can't follow, like apply/3 or a function capture passed around. Await the task in an action instead, or use a for comprehension in place of the callback."
+  defp can_not_wait_message(place) do
+    "can't await a task with Task.await/1 in #{place}, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
   end
 
   # Collects twice, in scripts of their own: a WeakRef target stays alive until the script that

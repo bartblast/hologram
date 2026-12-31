@@ -13,8 +13,8 @@ Benchee.run(
 
     call_graph = Compiler.build_bundle_call_graph!(Compiler.build_ir_plt(), pages)
 
-    runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
-    call_graph_for_pages = CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas)
+    shared_mfas = CallGraph.runtime_analysis(call_graph).shared_mfas
+    call_graph_for_pages = CallGraph.remove_runtime_mfas!(call_graph, shared_mfas)
 
     graph = CallGraph.get_graph(call_graph_for_pages)
     templatables = pages ++ Reflection.list_components()

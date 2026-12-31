@@ -13,10 +13,9 @@ defmodule HologramFeatureTests.Components.OverlappingActions.Writer do
     put_state(component, :written, 0)
   end
 
-  # Every clause of action/3 is one function, and :map_then_await awaits a task, so each action
-  # here is waiting code: the Enum.map calls run through its waiting copy, which pauses between
-  # callbacks. Another component's action clicked in the same script would run in those pauses
-  # unless an action keeps the page to itself until it reaches Task.await/1.
+  # Each action is a process, which runs until it ends or waits. So the Enum.map calls run without a
+  # break, and another component's action clicked in the same script runs once the first one has ended
+  # or reached Task.await/1.
   def template do
     ~HOLO"""
     <p>

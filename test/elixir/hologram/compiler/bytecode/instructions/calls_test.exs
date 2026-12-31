@@ -1123,8 +1123,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "awaits the async port of an Erlang function" do
-      assert compile_waiting([{:call_ext, 3, {:extfunc, :lists, :foldr, 3}}, :return]) =~
-               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["foldr@async\/3"](x0, x1, x2));\n/
+      assert compile_waiting([
+               {:call_ext, 2, {:extfunc, :elixir_erl_pass, :no_parens_remote, 2}},
+               :return
+             ]) =~
+               ~s/\nreturn (await (globalThis.Erlang_Elixir_Erl_Pass ?? Interpreter.missingModule("elixir_erl_pass"))["no_parens_remote@async\/2"](x0, x1));\n/
     end
 
     test "awaits an Erlang function's waiting version, looked up at run time" do
@@ -1800,10 +1803,40 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
+      for {mfa, block} <- [
+            {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{Task, :await, 1}, "awaitTask"}
+          ] do
+        {module, name, arity} = mfa
+        args_js = Enum.map_join(0..(arity - 1), &"X[#{&1}] = x#{&1}; ")
+
+        body = [
+          {:allocate, 1, arity},
+          {:move, {:x, 0}, {:y, 0}},
+          {:call_ext, arity, {:extfunc, module, name, arity}},
+          {:deallocate, 1},
+          :return
+        ]
+
+        assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+                 normalize_newlines("""
+                 y0 = x0;
+                 Interpreter.setFrameLocation("m.erl", 5, 2);
+                 #{args_js}S.push(y0, p, 3); return $.#{block};
+                 case 3:
+                 y0 = S.pop();
+                 X[0] = x0; return S.pop();
+                 """)
+      end
+    end
+
     test "a tail call to a hand port with a scheduler's block drops the frame" do
       for {mfa, block} <- [
+            {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{:file, :format_error, 1}, "formatFileError"},
-            {{String, :replace, 3}, "replaceString"}
+            {{String, :replace, 3}, "replaceString"},
+            {{Task, :await, 1}, "awaitTask"}
           ],
           {module, name, arity} = mfa,
           args_js = Enum.map_join(0..(arity - 1), &"X[#{&1}] = x#{&1}; "),
@@ -2497,6 +2530,39 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert Enum.uniq(results) == [{:ok, {1}}, {:ok, 1}]
     end
 
+    test "apply calls with too many args raise system_limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_limit).
+      -export([ext/3, ext_tail/3, funs/2, funs_tail/2, one/1]).
+      ext(M, F, A) -> {apply(M, F, A)}.
+      ext_tail(M, F, A) -> apply(M, F, A).
+      funs(F, A) -> {apply(F, A)}.
+      funs_tail(F, A) -> apply(F, A).
+      one(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      module = :calls_test_pausable_apply_limit
+
+      mfa_calls =
+        for name <- [:ext, :ext_tail],
+            fun <- [:one, :missing],
+            {count, tail} <- [{1_023, []}, {1_024, []}, {1_023, :b}, {1_024, :b}],
+            do: {name, [module, fun, List.duplicate(:a, count) ++ tail]}
+
+      fun_calls =
+        for name <- [:funs, :funs_tail],
+            {count, tail} <- [{1_022, []}, {1_023, []}, {1_022, :b}, {1_023, :b}],
+            do: {name, [:not_a_fun, List.duplicate(:a, count) ++ tail]}
+
+      calls = mfa_calls ++ fun_calls
+      expected = run_beam(binary, calls)
+
+      assert run_js(binary, calls, tmp_dir) == expected
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+      assert Enum.count(expected, &(&1 == {:error, :error, :system_limit})) == 12
+    end
+
     # trace/2 returns the reason and the stacktrace of the error a call raises.
     test "bad apply calls, also behind erlang:apply, have the frames of plain code", %{
       tmp_dir: tmp_dir
@@ -2559,7 +2625,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       };
       """
 
-      two_args = [[:a, [1]], [one, :a], [one, [1 | 2]], [one, [1, 2]]]
+      too_many_args = List.duplicate(1, 1_024)
+      two_args = [[:a, [1]], [one, :a], [one, [1 | 2]], [one, [1, 2]], [one, too_many_args]]
 
       three_args = [
         [1, :one, [1]],
@@ -2567,7 +2634,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         [module, :one, :a],
         [module, :one, [1, 2]],
         [module, :nofun, [1]],
-        [module, :local, [1]]
+        [module, :local, [1]],
+        [module, :one, too_many_args]
       ]
 
       three_args_vias = [:ext, :ext_tail, :direct, :direct_tail]

@@ -43,9 +43,7 @@ defmodule HologramFeatureTests.ProcessesTest do
     session
     |> visit(ProcessesPage)
     |> click(button("Use dictionary"))
-    |> await_result({nil, :from_process})
-    |> click(button("Read own dictionary"))
-    |> assert_text(css("#result"), "{:own, :from_action}")
+    |> assert_text(css("#result"), "{nil, :from_process, :from_action}")
   end
 
   feature "a waiting process gets the DOWN message of a monitor", %{session: session} do
@@ -81,12 +79,127 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_printed_text("processes_page_results processes_page_results set   0 ")
   end
 
-  feature "an action can't wait for a message", %{session: session} do
+  feature "an action waits for a message", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Receive in action"))
+    |> assert_text(css("#result"), "{:received, 123}")
+  end
+
+  feature "an action stops waiting for a message after the given time", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Receive or time out"))
+    |> assert_text(css("#result"), ":timed_out")
+  end
+
+  feature "Process.sleep/1 pauses an action for the given time", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Pause in action"))
+    |> assert_text(css("#result"), "{:ok, true}")
+  end
+
+  feature "Process.send_after/3 sends an action a message after the given time", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Send after delay"))
+    |> assert_text(css("#result"), "{:received, true}")
+  end
+
+  feature "a waiting action gets the DOWN message of a monitor", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Monitor in action"))
+    |> assert_text(css("#result"), "{:down, :my_reason}")
+  end
+
+  feature "IO.puts/2 in an action sends the text to a process", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Puts in action"))
+    |> assert_text(css("#result"), ~S'{:ok, "abc\n"}')
+  end
+
+  # The console is recorded, so the crash report of the linked process isn't the error found.
+  feature "a crash of a linked process fails the action", %{session: session} do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+
+    assert_js_error(session, "(exit) {:my_linked_crash, ", fn ->
+      click(session, button("Crash linked process"))
+    end)
+
+    await_printed_text(session, "(ErlangError) Erlang error: :my_linked_crash")
+  end
+
+  feature "an action that traps exits gets the crash of a linked process as a message", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessesPage)
+    |> record_console("error")
+    |> click(button("Catch linked crash"))
+    |> assert_text(css("#result"), ~s'{:trapped, "my linked crash", true}')
+    |> await_printed_text("(RuntimeError) my linked crash")
+  end
+
+  feature "exit/1 in an action is reported as an uncaught error", %{session: session} do
     session = visit(session, ProcessesPage)
 
-    assert_js_error(session, "the root process can't wait for a message", fn ->
-      click(session, button("Receive in action"))
+    assert_js_error(session, "(exit) :my_reason", fn ->
+      click(session, button("Exit action"))
     end)
+  end
+
+  feature "a process runs while another one awaits a JS promise", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Await in process"))
+    |> assert_text(css("#result"), "[computed: 6, awaited: 3]")
+  end
+
+  feature "a process awaits a JS promise in a callback", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Await in callback"))
+    |> assert_text(css("#result"), "[1, 12, 3]")
+  end
+
+  feature "a process awaits a JS promise in a function called with apply/3", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Await through apply"))
+    |> assert_text(css("#result"), "{3, true}")
+  end
+
+  feature "a process killed while it awaits a JS promise stays ended", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Kill awaiting process"))
+    |> assert_text(css("#result"), "{:killed, 7, nil, false}")
+  end
+
+  feature "a JS promise rejected with a JS error ends the process", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> record_console("error")
+    |> click(button("Reject promise"))
+    |> assert_text(css("#result"), ~s'{:down, {{:js_error, "my rejection"}, []}}')
+    |> await_printed_text("(Error) my rejection")
+  end
+
+  feature "a process rescues the error of a callback called in an async JS function", %{
+    session: session
+  } do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("Rescue callback error"))
+    |> assert_text(css("#result"), ~s'{:rescued, "my callback error"}')
   end
 
   feature "a process can't write to the database", %{session: session} do
@@ -117,10 +230,11 @@ defmodule HologramFeatureTests.ProcessesTest do
     assert [%Todo{title: "from action"}] = await_server_todos(1)
   end
 
-  # Waits until the browser printed a line that contains the text.
+  # Waits until the browser printed a line that contains the text. The first argument can be a format
+  # string, with the text in one after it.
   defp await_printed_text(session, text) do
     script = """
-    return globalThis.__printed.some((args) => String(args[0]).includes(#{Jason.encode!(text)}));
+    return globalThis.__printed.some((args) => args.join(" ").includes(#{Jason.encode!(text)}));
     """
 
     await_script_result(session, script, true)

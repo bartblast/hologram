@@ -12,9 +12,7 @@ describe("PortedFunctions", () => {
   // would answer for its module in every file that runs after this one.
   const MODULES = [
     "Elixir_Code",
-    "Elixir_ErlangError",
     "Elixir_Exception",
-    "Elixir_FunctionClauseError",
     "Elixir_Hologram_JS",
     "Elixir_Hologram_Router_Helpers",
     "Elixir_IO",
@@ -36,7 +34,6 @@ describe("PortedFunctions", () => {
     "Elixir_Kernel",
     "Elixir_Macro",
     "Elixir_Module_ParallelChecker",
-    "Elixir_Protocol_UndefinedError",
     "Elixir_String",
     "Elixir_String_Tokenizer",
     "Elixir_String_Unicode",

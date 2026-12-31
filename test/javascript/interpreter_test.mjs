@@ -3,12 +3,14 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
@@ -741,6 +743,37 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("applyArgsError()", () => {
+    const a = Type.atom("a");
+
+    it("returns null for a list with as many items as the limit", () => {
+      assert.isNull(Interpreter.applyArgsError(Type.list([a, a]), 2));
+    });
+
+    it("returns system_limit for a list with more items than the limit", () => {
+      assert.strictEqual(
+        Interpreter.applyArgsError(Type.list([a, a, a]), 2),
+        "system_limit",
+      );
+    });
+
+    it("doesn't count the tail of an improper list", () => {
+      assert.strictEqual(
+        Interpreter.applyArgsError(Type.improperList([a, a, a]), 2),
+        "badarg",
+      );
+
+      assert.strictEqual(
+        Interpreter.applyArgsError(Type.improperList([a, a, a, a]), 2),
+        "system_limit",
+      );
+    });
+
+    it("returns badarg for a term that isn't a list", () => {
+      assert.strictEqual(Interpreter.applyArgsError(a, 2), "badarg");
+    });
+  });
+
   describe("applySync()", () => {
     afterEach(() => {
       delete globalThis.Erlang_Aaa_Bbb;
@@ -872,6 +905,19 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(
         result,
         Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("raises SystemLimitError for 1024 args", async () => {
+      await assertBoxedErrorAsync(
+        () =>
+          Interpreter.asyncApply(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.list(Array(1024).fill(Type.integer(1))),
+          ),
+        "SystemLimitError",
+        "a system limit has been reached",
       );
     });
 
@@ -1853,6 +1899,25 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(result, Type.integer(1));
+    });
+
+    it("names the caller when code in the callback can't wait", () => {
+      const fun = clauseFunFixture(
+        1,
+        clauses(() => Interpreter.raiseCantWaitHereError("wait")),
+        context,
+      );
+
+      assertBoxedError(
+        () =>
+          Interpreter.callAnonymousFunctionSync(
+            fun,
+            [Type.integer(1)],
+            "Aaa.my_fun/1",
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", "a callback passed to Aaa.my_fun/1"),
+      );
     });
 
     it("raises for a compiled fun that waits, naming where it was defined", () => {
@@ -6865,6 +6930,30 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("hasTooManyArgs()", () => {
+    const a = Type.atom("a");
+
+    it("returns false for a list with as many items as the limit", () => {
+      assert.isFalse(Interpreter.hasTooManyArgs(Type.list([a, a]), 2));
+    });
+
+    it("returns true for a list with more items than the limit", () => {
+      assert.isTrue(Interpreter.hasTooManyArgs(Type.list([a, a, a]), 2));
+    });
+
+    it("counts the tail of an improper list", () => {
+      assert.isFalse(Interpreter.hasTooManyArgs(Type.improperList([a, a]), 2));
+
+      assert.isTrue(
+        Interpreter.hasTooManyArgs(Type.improperList([a, a, a]), 2),
+      );
+    });
+
+    it("returns false for a term that isn't a list", () => {
+      assert.isFalse(Interpreter.hasTooManyArgs(Type.tuple([a, a, a]), 2));
+    });
+  });
+
   // Keep Elixir consistency tests in sync: test/elixir/hologram/ex_js_consistency/interpreter_test.exs ("inspect" section).
   describe("inspect()", () => {
     let undefineInspectFixture;
@@ -10467,13 +10556,14 @@ describe("Interpreter", () => {
         }
       };
 
-      const inspectWithThrown = (buildThrown) =>
+      const inspectWithThrown = (buildThrown, options) =>
         inspectWithImplementation(
           MODULE_4,
           () => {
             throw buildThrown();
           },
           module4Fixture(Type.integer(1)),
+          options,
         );
 
       // Prints a struct whose implementation raises or throws deeply nested structs.
@@ -10692,6 +10782,20 @@ describe("Interpreter", () => {
         ]) {
           assert.equal(inspectWithThrown(buildThrown), structAsMap);
         }
+      });
+
+      it("keeps the colors of a struct printed as a map", () => {
+        const text = inspectWithThrown(
+          () => new RangeError("Maximum call stack size exceeded"),
+          Type.keywordList([
+            [
+              Type.atom("syntax_colors"),
+              Type.keywordList([[Type.atom("number"), Type.atom("red")]]),
+            ],
+          ]),
+        );
+
+        assert.equal(text, structAsMap.replace(/\b1\b/, "\x1b[31m1\x1b[0m"));
       });
 
       it("rethrows other JS errors", () => {
@@ -11062,7 +11166,7 @@ describe("Interpreter", () => {
 
         assert.isTrue(HologramBoxedError.isError(raisedError));
         assert.isTrue(isStructOf(raisedError.struct, "RuntimeError"));
-        assert.include(raisedError.message, '%RuntimeError{message: "a"}');
+        assert.include(raisedError.message, "(RuntimeError) a");
 
         const thrownError = catchWithDefaultFun(() => Erlang["throw/1"](term));
 
@@ -13101,6 +13205,80 @@ describe("Interpreter", () => {
 
         assert.isFalse(isStrictlyEqual(term1, term2));
       });
+    });
+  });
+
+  describe("keywordGet()", () => {
+    const key = Type.atom("b");
+    const defaultValue = Type.atom("my_default_value");
+
+    const keywordGet = (keywords, givenKey = key) =>
+      Interpreter.keywordGet(keywords, givenKey, defaultValue);
+
+    it("returns the value of the first pair with the key", () => {
+      const keywords = Type.keywordList([
+        [Type.atom("a"), Type.integer(1)],
+        [key, Type.integer(2)],
+        [key, Type.integer(3)],
+      ]);
+
+      assert.deepStrictEqual(keywordGet(keywords), Type.integer(2));
+    });
+
+    it("returns a nil value as it is", () => {
+      const keywords = Type.keywordList([[key, Type.nil()]]);
+
+      assert.deepStrictEqual(keywordGet(keywords), Type.nil());
+    });
+
+    it("returns the default value when there is no pair with the key", () => {
+      assert.strictEqual(keywordGet(Type.list()), defaultValue);
+
+      assert.strictEqual(
+        keywordGet(Type.keywordList([[Type.atom("a"), Type.integer(1)]])),
+        defaultValue,
+      );
+    });
+
+    it("raises FunctionClauseError for keywords that aren't a list", () => {
+      const keywords = Type.atom("abc");
+
+      assertBoxedError(
+        () => keywordGet(keywords),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Keyword.get/3", [
+          keywords,
+          key,
+          defaultValue,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError for a key that isn't an atom", () => {
+      const integerKey = Type.integer(1);
+
+      assertBoxedError(
+        () => keywordGet(Type.list(), integerKey),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Keyword.get/3", [
+          Type.list(),
+          integerKey,
+          defaultValue,
+        ]),
+      );
+    });
+
+    it("raises CaseClauseError when the tuple with the key isn't a pair", () => {
+      for (const tuple of [
+        Type.tuple([key]),
+        Type.tuple([key, Type.integer(1), Type.integer(2)]),
+      ]) {
+        assertBoxedError(
+          () => keywordGet(Type.list([tuple])),
+          "CaseClauseError",
+          buildCaseClauseErrorMsg(tuple),
+        );
+      }
     });
   });
 
@@ -19431,13 +19609,58 @@ describe("Interpreter", () => {
     });
   });
 
-  it("normalizeError()", () => {
-    const result = Interpreter.normalizeError(Type.atom("badarg"));
+  describe("normalizeError()", () => {
+    it("normalizes a bare reason", () => {
+      const result = Interpreter.normalizeError(Type.atom("badarg"));
 
-    assert.deepStrictEqual(
-      result,
-      Type.errorStruct("ArgumentError", "argument error"),
-    );
+      assert.deepStrictEqual(
+        result,
+        Type.errorStruct("ArgumentError", "argument error"),
+      );
+    });
+
+    it("normalizes a struct that isn't an exception", () => {
+      const reason = Type.struct("MyStruct", []);
+      const result = Interpreter.normalizeError(reason);
+
+      assert.isTrue(Type.isStruct(result, "ErlangError"));
+
+      assert.deepStrictEqual(
+        Type.mapGet(result, Type.atom("original")),
+        reason,
+      );
+    });
+
+    it("gives back an exception struct without Exception.normalize/3", () => {
+      const normalize = sinon.spy(globalThis.Elixir_Exception, "normalize/3");
+
+      try {
+        const struct = Type.errorStruct("MyError", "my message");
+
+        assert.strictEqual(Interpreter.normalizeError(struct), struct);
+        sinon.assert.notCalled(normalize);
+      } finally {
+        normalize.restore();
+      }
+    });
+
+    it("leaves a struct whose __exception__ isn't true to Exception.normalize/3", () => {
+      const wrapped = Type.errorStruct("ErlangError", "wrapped");
+
+      const normalize = sinon
+        .stub(globalThis.Elixir_Exception, "normalize/3")
+        .returns(wrapped);
+
+      try {
+        const struct = Type.struct("MyError", [
+          [Type.atom("__exception__"), Type.boolean(false)],
+        ]);
+
+        assert.strictEqual(Interpreter.normalizeError(struct), wrapped);
+      } finally {
+        normalize.restore();
+      }
+    });
   });
 
   it("raiseArgumentError()", () => {
@@ -21371,14 +21594,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("raiseHibernateWouldWait()", () => {
-    assert.throw(
-      () => Interpreter.raiseHibernateWouldWait(),
-      HologramInterpreterError,
-      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-    );
-  });
-
   it("raiseMatchError()", () => {
     const term = Type.atom("abc");
 
@@ -21402,6 +21617,39 @@ describe("Interpreter", () => {
     assert.equal(
       boxedErrorMessage(caught),
       "(MatchError) no match of right hand side value:\n\n    :abc\n",
+    );
+  });
+
+  it("raiseMissingFunctionError()", () => {
+    let caught;
+
+    try {
+      Interpreter.raiseMissingFunctionError(
+        Type.atom("my_module"),
+        "my_fun",
+        2,
+        "my message",
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    assert.deepStrictEqual(
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      caught.value,
+      Type.struct("UndefinedFunctionError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("arity"), Type.integer(2)],
+        [Type.atom("function"), Type.atom("my_fun")],
+        [Type.atom("message"), Type.bitstring("my message")],
+        [Type.atom("module"), Type.atom("my_module")],
+        [Type.atom("reason"), Type.atom("function not exported")],
+      ]),
+    );
+
+    assert.equal(
+      boxedErrorMessage(caught),
+      "(UndefinedFunctionError) my message",
     );
   });
 
@@ -22211,6 +22459,33 @@ describe("Interpreter", () => {
 
       assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun/0"]);
     });
+
+    it("replaces a binding that already exists", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $1}});
+      Interpreter.registerJsBindings({"Aaa.Bbb": {my_alias: $2}});
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([["my_alias", $2]]),
+      );
+    });
+
+    it("adds only the new bindings when it keeps the existing ones", () => {
+      Interpreter.registerJsBindings({"Aaa.Bbb": {existing_alias: $1}});
+
+      Interpreter.registerJsBindings(
+        {"Aaa.Bbb": {existing_alias: $2, new_alias: $2}},
+        true,
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__jsBindings__,
+        new Map([
+          ["existing_alias", $1],
+          ["new_alias", $2],
+        ]),
+      );
+    });
   });
 
   describe("reraise()", () => {
@@ -22759,6 +23034,62 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
       );
+    });
+  });
+
+  describe("withNoWaitPlace()", () => {
+    const assertPlace = (place) =>
+      assertBoxedError(
+        () => Interpreter.raiseCantWaitHereError("wait"),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait", place),
+      );
+
+    it("returns the result, and names the place only during the call", () => {
+      const result = Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => {
+          assertPlace("my place");
+          return 7;
+        },
+      );
+
+      assert.strictEqual(result, 7);
+      assertPlace(null);
+    });
+
+    it("names the inner place, and the outer one again after it", () => {
+      Interpreter.withNoWaitPlace(
+        () => "outer place",
+        () => {
+          Interpreter.withNoWaitPlace(
+            () => "inner place",
+            () => assertPlace("inner place"),
+          );
+
+          assertPlace("outer place");
+
+          Interpreter.withNoWaitPlace(null, () => assertPlace(null));
+          assertPlace("outer place");
+        },
+      );
+    });
+
+    it("forgets the place when the call throws", () => {
+      const error = new Error("my error");
+
+      assert.throws(
+        () =>
+          Interpreter.withNoWaitPlace(
+            () => "my place",
+            () => {
+              throw error;
+            },
+          ),
+        error,
+      );
+
+      assertPlace(null);
     });
   });
 });

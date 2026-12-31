@@ -1,18 +1,35 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
-# A special process, which declares no OTP behaviour.
+# credo:disable-for-this-file Credo.Check.Warning.IoInspect
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module88 do
-  def loop(parent, state) do
-    receive do
-      {:system, from, request} ->
-        :sys.handle_system_msg(request, from, parent, __MODULE__, [], state)
-    end
-  end
+  def heavy_by_name(module, term, opts), do: module.inspect(term, opts)
 
-  def my_fun, do: :ok
+  def heavy_capture, do: &inspect/2
 
-  def system_continue(parent, _debug, state), do: loop(parent, state)
+  def heavy_colors(term), do: inspect(term, syntax_colors: [atom: :cyan])
 
-  def system_get_state(state), do: {:ok, state}
+  def heavy_empty_colors(term), do: inspect(term, syntax_colors: [])
 
-  def system_terminate(reason, _parent, _debug, _state), do: exit(reason)
+  def heavy_io_inspect(term, opts), do: IO.inspect(term, opts)
+
+  def heavy_io_inspect(device, term, opts), do: IO.inspect(device, term, opts)
+
+  def heavy_new_opts(opts), do: Inspect.Opts.new(opts)
+
+  def heavy_new_opts_by_name(module, opts), do: module.new(opts)
+
+  def heavy_opts(term, opts), do: inspect(term, opts)
+
+  def heavy_struct_update(opts, colors), do: %{opts | syntax_colors: colors}
+
+  def light_by_name(module, term), do: module.inspect(term, [])
+
+  def light_computed_label(term, id), do: IO.inspect(term, label: "term #{id}")
+
+  def light_computed_limit(term, limit), do: inspect(term, limit: limit, pretty: true)
+
+  def light_label(term), do: IO.inspect(term, label: "term")
+
+  def light_no_opts(term), do: inspect(term)
+
+  def light_opts(term), do: inspect(term, limit: 5, pretty: true)
 end

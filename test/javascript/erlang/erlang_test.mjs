@@ -19,6 +19,7 @@ import {
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildErlangErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
@@ -36,6 +37,7 @@ import {
   resetNodeTable,
   sinon,
   syncFunFixture,
+  waitForEventLoop,
 } from "../support/helpers.mjs";
 
 import {defineModule1Fixture as defineErlangModule1Fixture} from "../support/fixtures/ex_js_consistency/erlang/module_1.mjs";
@@ -44,6 +46,7 @@ import {defineModule3Fixture as defineErlangModule3Fixture} from "../support/fix
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
+import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -116,6 +119,23 @@ const tuple2 = Type.tuple([Type.integer(1), Type.integer(2)]);
 const tuple3 = Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]);
 const tupleWithFloat = Type.tuple([float1]);
 const tupleWithInteger = Type.tuple([integer1]);
+
+// Checks that the spawned process waits for the promise of its task while another process runs, and
+// ends with the result.
+async function assertAwaitsTask(pid, result) {
+  const process = Scheduler.lookup(pid);
+  const otherProcess = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+  Scheduler.run();
+
+  assert.strictEqual(process.status, "waiting");
+  assert.strictEqual(otherProcess.status, "done");
+
+  await waitForEventLoop();
+
+  assert.strictEqual(process.status, "done");
+  assert.deepStrictEqual(process.result, result);
+}
 
 // Runs the spawned process next to another one, and checks that only the spawned one fails, with
 // the given error. For tests that stub console.error, which a failed process logs its error with.
@@ -215,6 +235,21 @@ function pendingFunFixture(module) {
     [Type.atom("a")],
     Interpreter.PENDING_LAMBDA,
   );
+}
+
+// Defines :spawn_test.await/1 as a function that awaits the given task, and returns {:a, value} with
+// the task's value.
+function defineAwaitingFixture() {
+  const x = Scheduler.state.x;
+
+  return Interpreter.definePausableFunction("spawn_test", "await", 1, () => {
+    Scheduler.state.stack.push((stack) => {
+      x[0] = Type.tuple([atomA, x[0]]);
+      return stack.pop();
+    });
+
+    return Scheduler.awaitTask;
+  });
 }
 
 // Defines :spawn_test.pause/<arity>, a function that can pause: it waits, then returns its args and
@@ -5694,6 +5729,63 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises BadArityError if there are 1022 arguments", () => {
+      const args = Array(1022).fill(integer1);
+
+      assertBoxedError(
+        () => apply(funNoArgs, Type.list(args)),
+        "BadArityError",
+        buildBadArityErrorMsg(funNoArgs, args),
+      );
+    });
+
+    it("raises SystemLimitError if there are 1023 arguments", () => {
+      assertBoxedError(
+        () => apply(funNoArgs, Type.list(Array(1023).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 1022 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(funNoArgs, Type.improperList(Array(1023).fill(integer1))),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 1023 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(funNoArgs, Type.improperList(Array(1024).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the first argument is not a function and there are 1023 arguments", () => {
+      assertBoxedError(
+        () => apply(atomA, Type.list(Array(1023).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("error frame carries args and error_info for too many arguments", () => {
+      const args = Type.list(Array(1023).fill(integer1));
+      let caught;
+
+      try {
+        apply(atomA, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("apply", Type.list([atomA, args])),
+      ]);
+    });
+
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
       const fun = waitingFunFixture(["elem"], (_context) => Type.integer(0));
@@ -5948,6 +6040,29 @@ describe("Erlang", () => {
           "argument error",
         );
       }
+    });
+
+    it("raises SystemLimitError if there are 1023 arguments, also when the first one is not a function", async () => {
+      const args = Type.list(Array(1023).fill(integer1));
+
+      for (const fun of [asyncFunFixture(["a", "b"], body), atomA]) {
+        await assertBoxedErrorAsync(
+          () => apply(fun, args),
+          "SystemLimitError",
+          "a system limit has been reached",
+        );
+      }
+    });
+
+    it("raises BadArityError if there are 1022 arguments", async () => {
+      const fun = asyncFunFixture(["a", "b"], body);
+      const args = Array(1022).fill(integer1);
+
+      await assertBoxedErrorAsync(
+        () => apply(fun, Type.list(args)),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
     });
 
     it("raises BadArityError if arity doesn't match", async () => {
@@ -6268,6 +6383,71 @@ describe("Erlang", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(module, "nonexistent_fun", 2),
       );
+    });
+
+    it("raises UndefinedFunctionError if there are 1023 arguments", () => {
+      const module = Type.alias("NonexistentModule");
+
+      assertBoxedError(
+        () => apply(module, fun, Type.list(Array(1023).fill(integer1))),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(module, "fun_0", 1023, false),
+      );
+    });
+
+    it("raises SystemLimitError if there are 1024 arguments", () => {
+      assertBoxedError(
+        () => apply(module, fun, Type.list(Array(1024).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 1023 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(module, fun, Type.improperList(Array(1024).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 1024 elements before the tail", () => {
+      assertBoxedError(
+        () => apply(module, fun, Type.improperList(Array(1025).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom and there are 1024 arguments", () => {
+      assertBoxedError(
+        () => apply(integer123, fun, Type.list(Array(1024).fill(integer1))),
+        "ArgumentError",
+        "you attempted to apply a function on 123. Modules (the first argument of apply) must always be an atom",
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom and there are 1024 arguments", () => {
+      assertBoxedError(
+        () => apply(module, integer123, Type.list(Array(1024).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("error frame carries args and error_info for too many arguments", () => {
+      const args = Type.list(Array(1024).fill(integer1));
+      let caught;
+
+      try {
+        apply(module, fun, args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("apply", Type.list([module, fun, args])),
+      ]);
     });
 
     it("error frame carries args and error_info", () => {
@@ -10212,6 +10392,48 @@ describe("Erlang", () => {
         assert.deepStrictEqual(
           decode([0, 0, 0, 1], [7]),
           Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [7]),
+        );
+      });
+
+      it("limits only the first ID word of the node's own references, to 18 bits", () => {
+        const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
+
+        const decode = (creationBytes, words) =>
+          binary_to_term(
+            Bitstring.fromBytes([
+              ...[131, 90, 0, words.length, ...node, ...creationBytes],
+              ...words.flat(),
+            ]),
+          );
+
+        const largest = [0, 3, 255, 255];
+        const tooLarge = [0, 4, 0, 0];
+        const allBits = [255, 255, 255, 255];
+
+        assert.deepStrictEqual(
+          decode(clientCreationBytes, [largest, allBits, allBits]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [262143, 4294967295, 4294967295],
+          ),
+        );
+
+        for (const words of [[tooLarge], [tooLarge, allBits, allBits]]) {
+          assertBoxedError(
+            () => decode(clientCreationBytes, words),
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "invalid external representation of a term",
+            ),
+          );
+        }
+
+        // Another creation means another node.
+        assert.deepStrictEqual(
+          decode([0, 0, 0, 1], [tooLarge]),
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [262144]),
         );
       });
 
@@ -23106,6 +23328,49 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises SystemLimitError if there are 257 arguments", () => {
+      assertBoxedError(
+        () => hibernate(module, fun, Type.list(Array(257).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if an improper list has 255 elements before the tail", () => {
+      assertBoxedError(
+        () =>
+          hibernate(module, fun, Type.improperList(Array(256).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises SystemLimitError if an improper list has 256 elements before the tail", () => {
+      assertBoxedError(
+        () =>
+          hibernate(module, fun, Type.improperList(Array(257).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom and there are 257 arguments", () => {
+      assertBoxedError(
+        () => hibernate(integer123, fun, Type.list(Array(257).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom and there are 257 arguments", () => {
+      assertBoxedError(
+        () =>
+          hibernate(module, integer123, Type.list(Array(257).fill(integer1))),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
       let caught;
@@ -23121,23 +23386,36 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: the port can't put a process to sleep, so it raises where the BEAM sleeps.
+    it("takes 256 arguments", () => {
+      assertBoxedError(
+        () => hibernate(module, fun, Type.list(Array(256).fill(integer1))),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg(
+          "make the process sleep with :erlang.hibernate/3",
+        ),
+      );
+    });
+
     // Client-only: on the BEAM the process sleeps, or runs the function when a message is waiting.
-    it("throws for valid arguments, also when a message is waiting", () => {
-      const assertThrows = () =>
-        assert.throw(
+    it("raises for valid arguments, also when a message is waiting", () => {
+      const assertRaises = () =>
+        assertBoxedError(
           () => hibernate(module, fun, Type.list()),
-          HologramInterpreterError,
-          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg(
+            "make the process sleep with :erlang.hibernate/3",
+          ),
         );
 
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
 
       try {
-        assertThrows();
+        assertRaises();
 
         Scheduler.send(ERTS.INIT_PID, atomA);
-        assertThrows();
+        assertRaises();
 
         assert.deepStrictEqual(Scheduler.current().mailbox, [atomA]);
       } finally {
@@ -25322,11 +25600,45 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Bitstring.fromBytes([255, 254, 97]));
     });
 
+    it("bytes on both sides of a binary", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Bitstring.fromBytes([3, 4]),
+          Type.integer(5),
+          Type.integer(6),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4, 5, 6]));
+    });
+
+    it("bytes on both sides of a text binary", () => {
+      const result = list_to_binary(
+        Type.list([Type.integer(97), Type.bitstring("b"), Type.integer(99)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("abc"));
+    });
+
     it("nested list", () => {
       const result = list_to_binary(
         Type.list([
           Type.list([Type.integer(1), Type.integer(2)]),
           Type.list([Type.integer(3), Type.integer(4)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([1, 2, 3, 4]));
+    });
+
+    it("bytes before, in and after a nested list", () => {
+      const result = list_to_binary(
+        Type.list([
+          Type.integer(1),
+          Type.list([Type.integer(2), Type.integer(3)]),
+          Type.integer(4),
         ]),
       );
 
@@ -25602,6 +25914,29 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(
         result,
         Type.bitstring([1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1]),
+      );
+    });
+
+    it("bitstring with leftover bits between bytes", () => {
+      const result = list_to_bitstring(
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.bitstring([1, 0, 1]),
+          Type.integer(3),
+          Type.integer(4),
+        ]),
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Type.bitstring([
+          ...[0, 0, 0, 0, 0, 0, 0, 1],
+          ...[0, 0, 0, 0, 0, 0, 1, 0],
+          ...[1, 0, 1],
+          ...[0, 0, 0, 0, 0, 0, 1, 1],
+          ...[0, 0, 0, 0, 0, 1, 0, 0],
+        ]),
       );
     });
 
@@ -27022,7 +27357,7 @@ describe("Erlang", () => {
 
     it("valid textual representation of reference for local node", () => {
       // prettier-ignore
-      // ~c"#Ref<0.1.2.3>"
+      // ~c"#Ref<0.2.1.3>"
       const list = Type.list([
         Type.integer(35),  // #
         Type.integer(82),  // R
@@ -27031,9 +27366,9 @@ describe("Erlang", () => {
         Type.integer(60),  // <
         Type.integer(48),  // 0
         Type.integer(46),  // .
-        Type.integer(49),  // 1
-        Type.integer(46),  // .
         Type.integer(50),  // 2
+        Type.integer(46),  // .
+        Type.integer(49),  // 1
         Type.integer(46),  // .
         Type.integer(51),  // 3
         Type.integer(62),  // >
@@ -27043,7 +27378,7 @@ describe("Erlang", () => {
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -27085,47 +27420,47 @@ describe("Erlang", () => {
 
     it("largest numbers", () => {
       const result = list_to_ref(
-        charlist("#Ref<0.4294967295.4294967295.4294967295>"),
+        charlist("#Ref<0.4294967295.4294901761.262143>"),
       );
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [4294967295, 4294967295, 4294967295],
+        [262143, 4294901761, 4294967295],
       );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("largest first number after the node", () => {
-      const result = list_to_ref(charlist("#Ref<0.4294967295.2.3>"));
+      const result = list_to_ref(charlist("#Ref<0.4294967295.1.3>"));
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 4294967295],
+        [3, 1, 4294967295],
       );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("numbers that wrap around at 64 bits", () => {
-      const result = list_to_ref(charlist("#Ref<0.18446744073709551617.2.3>"));
+      const result = list_to_ref(charlist("#Ref<0.18446744073709551618.1.3>"));
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 64 bits", () => {
-      const result = list_to_ref(charlist("#Ref<18446744073709551616.1.2.3>"));
+      const result = list_to_ref(charlist("#Ref<18446744073709551616.2.1.3>"));
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -27135,7 +27470,7 @@ describe("Erlang", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [4294967295, 4294967295, 4294967295],
+        [262143, 4294901761, 4294967295],
       );
 
       const result = list_to_ref(Erlang["ref_to_list/1"](ref));
@@ -27144,11 +27479,11 @@ describe("Erlang", () => {
     });
 
     it("71 characters", () => {
-      const result = list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(58)}3>`));
+      const result = list_to_ref(charlist(`#Ref<0.2.1.${"0".repeat(58)}3>`));
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
         ERTS.nodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 2],
       );
 
       assert.deepStrictEqual(result, expected);
@@ -27156,7 +27491,7 @@ describe("Erlang", () => {
 
     it("too large first number after the node", () => {
       assertBoxedError(
-        () => list_to_ref(charlist("#Ref<0.4294967296.2.3>")),
+        () => list_to_ref(charlist("#Ref<0.4294967296.1.3>")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a reference"),
       );
@@ -27172,15 +27507,51 @@ describe("Erlang", () => {
 
     it("too large third number after the node", () => {
       assertBoxedError(
-        () => list_to_ref(charlist("#Ref<0.1.2.4294967296>")),
+        () => list_to_ref(charlist("#Ref<0.2.1.4294967296>")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a reference"),
       );
     });
 
+    it("own reference with a last number over 18 bits", () => {
+      for (const text of [
+        "#Ref<0.2.1.262144>",
+        "#Ref<0.2.1.4294967295>",
+        "#Ref<0.11.10.9.0.262144>",
+      ]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
+    it("own reference with a scheduler ID over the scheduler count", () => {
+      // The low 16 bits of the number before the last one, which are 2, 65535, 2 and 2 here
+      for (const text of [
+        "#Ref<0.1.2.3>",
+        "#Ref<0.1.4294967295.3>",
+        "#Ref<0.1.4294901762.3>",
+        "#Ref<0.11.10.9.2.7>",
+      ]) {
+        assertBoxedError(
+          () => list_to_ref(charlist(text)),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "not a textual representation of a reference",
+          ),
+        );
+      }
+    });
+
     it("over 71 characters", () => {
       assertBoxedError(
-        () => list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(59)}3>`)),
+        () => list_to_ref(charlist(`#Ref<0.2.1.${"0".repeat(59)}3>`)),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a textual representation of a reference"),
       );
@@ -40063,6 +40434,23 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: a process that awaits a JS promise.
+    it("runs a fun that awaits a task as pausable code", async () => {
+      const pid = spawn(
+        Type.compiledFunction(
+          Type.atom("spawn_test"),
+          "await",
+          0,
+          0,
+          12345,
+          [ERTS.registerPromise(Promise.resolve(42))],
+          defineAwaitingFixture(),
+        ),
+      );
+
+      await assertAwaitsTask(pid, Type.tuple([atomA, Type.integer(42)]));
+    });
+
     // Client-only: how a process waits.
     it("runs a fun that can pause as pausable code", () => {
       const pid = spawn(
@@ -40208,6 +40596,14 @@ describe("Erlang", () => {
       );
     });
 
+    it("fails only the spawned process if there are 1024 arguments", () => {
+      assertFailsOnlySpawned(
+        spawn(module, fun, Type.list(Array(1024).fill(integer1))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     // Client-only: nothing on the server waits. The promise never settles, since a function given up
     // on would otherwise run on.
     it("fails only the spawned process if the function waits", () => {
@@ -40226,6 +40622,36 @@ describe("Erlang", () => {
           "it was called from code that can't wait for it",
         ),
       );
+    });
+
+    // Client-only: a process that awaits a JS promise.
+    it("runs a function that awaits a task as pausable code", async () => {
+      defineAwaitingFixture();
+
+      const pid = spawn(
+        Type.atom("spawn_test"),
+        Type.atom("await"),
+        Type.list([ERTS.registerPromise(Promise.resolve(42))]),
+      );
+
+      await assertAwaitsTask(pid, Type.tuple([atomA, Type.integer(42)]));
+    });
+
+    // Client-only: a process that awaits a JS promise.
+    it("runs Task.await/1 as pausable code", async () => {
+      globalThis.Elixir_Task = Elixir_Task;
+
+      try {
+        const pid = spawn(
+          Type.alias("Task"),
+          Type.atom("await"),
+          Type.list([ERTS.registerPromise(Promise.resolve(42))]),
+        );
+
+        await assertAwaitsTask(pid, Type.integer(42));
+      } finally {
+        delete globalThis.Elixir_Task;
+      }
     });
 
     // Client-only: how a process waits.
@@ -41773,6 +42199,20 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("context_reductions"));
 
       assert.deepEqual(result, Type.integer(4000));
+    });
+
+    it("returns the creation of the client's own identifiers", () => {
+      const result = system_info(Type.atom("creation"));
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(ERTS.nodeTable.clientCreation),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(Erlang["make_ref/0"]().creation),
+      );
     });
 
     it("returns that the build isn't a debug one", () => {

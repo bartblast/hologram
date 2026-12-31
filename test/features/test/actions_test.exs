@@ -915,6 +915,20 @@ defmodule HologramFeatureTests.ActionsTest do
       |> assert_text(css("#page_result"), "nil")
     end
 
+    feature "another component's action finishes while one awaits in a callback",
+            %{session: session} do
+      session
+      |> visit(Page26)
+      |> hold_slow_actions()
+      |> click(button("Await in callback"))
+      |> click(button("Increment component 22"))
+      |> assert_text(css("#component_22_count"), "1")
+      |> assert_text(css("#page_result"), "nil")
+      |> settle_slow_actions(1)
+      |> assert_text(css("#page_result"), "[1, 20, 3]")
+      |> assert_text(css("#component_22_count"), "1")
+    end
+
     # The awaiting action belongs to the page being left. The destination's page actions share
     # its cid and must not inherit its wait.
     feature "the destination is not held by an action awaiting on the page left",

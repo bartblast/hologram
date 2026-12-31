@@ -3,12 +3,13 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
   # Finds the signs that a compiled function can need the code only some option values need (see
   # Hologram.Compiler.FixedOptions): its calls of guarded functions, the funs of them it holds or
-  # makes, and the modules of the rules it names.
+  # makes, and the modules and the options of the rules it names.
   #
   # The scan goes through the instructions in order, keeping which registers are known to hold a term
-  # written in the code. An instruction it doesn't know makes it forget everything, and so does a
-  # label, which other code can jump to. Forgetting an arg is safe, since a call with an unknown arg
-  # counts as one that needs all the code.
+  # written in the code, or a list or a tuple built at run time, whose elements can be unknown. An
+  # instruction it doesn't know makes it forget everything, and so does a label, which other code can
+  # jump to. Forgetting an arg is safe, since a call with an unknown arg counts as one that needs all
+  # the code.
   #
   # Forgetting the name of a function called by its name isn't safe that way, and erlc leaves out the
   # move of a name a register was just matched with. So a call whose function name isn't known is
@@ -128,7 +129,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   defp function_signs(function, {own_atoms, funs}, atoms, module, protocol) do
     from = {module, function.name, function.arity}
 
-    module_signs = Enum.flat_map(own_atoms, &FixedOptions.module_signs(from, &1))
+    atom_signs = Enum.flat_map(own_atoms, &FixedOptions.atom_signs(from, &1))
     fun_signs = list_fun_signs(funs, from)
 
     {call_signs, _known} =
@@ -136,7 +137,7 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
         {signs(instruction, known, atoms, from), track(instruction, known, protocol)}
       end)
 
-    Enum.uniq(module_signs ++ fun_signs ++ call_signs)
+    Enum.uniq(atom_signs ++ fun_signs ++ call_signs)
   end
 
   # The signs of the functions whose code is written in one function.
@@ -155,6 +156,19 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
         signs != [],
         do: {{function.name, function.arity}, signs}
   end
+
+  # A list with the given head and tail, unknown when the tail isn't known to be a proper list.
+  defp list_value(head, {:list, items}), do: {:list, [head | items]}
+
+  defp list_value(head, {:fixed, tail}) when is_list(tail) do
+    case {List.improper?(tail), head} do
+      {true, _head} -> :unknown
+      {false, {:fixed, term}} -> {:fixed, [term | tail]}
+      {false, _head} -> {:list, [head | Enum.map(tail, &{:fixed, &1})]}
+    end
+  end
+
+  defp list_value(_head, _tail), do: :unknown
 
   defp put(known, dst, :unknown), do: Map.delete(known, dst)
 
@@ -225,9 +239,13 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
   # The other tests that write a register have more elements.
   defp track({:test, name, _fail, _args}, known) when name not in @writing_tests, do: known
 
-  defp track({:put_list, _head, _tail, dst}, known), do: Map.delete(known, dst)
+  defp track({:put_list, head, tail, dst}, known),
+    do: put(known, dst, list_value(value(head, known), value(tail, known)))
 
-  defp track({:put_tuple2, dst, _elements}, known), do: Map.delete(known, dst)
+  defp track({:put_tuple2, dst, {:list, elements}}, known) do
+    values = Enum.map(elements, &value(&1, known))
+    put(known, dst, tuple_value(values))
+  end
 
   defp track({:get_tuple_element, _src, _index, dst}, known), do: Map.delete(known, dst)
 
@@ -256,7 +274,16 @@ defmodule Hologram.Compiler.Bytecode.OptionCalls do
 
   defp track(_instruction, _known), do: %{}
 
-  # A term an operand is known to hold.
+  defp tuple_value(values) do
+    if Enum.all?(values, &match?({:fixed, _term}, &1)) do
+      terms = Enum.map(values, fn {:fixed, term} -> term end)
+      {:fixed, List.to_tuple(terms)}
+    else
+      {:tuple, values}
+    end
+  end
+
+  # What an operand is known to hold.
   defp value({kind, term}, _known) when kind in [:atom, :integer, :literal], do: {:fixed, term}
 
   defp value(nil, _known), do: {:fixed, []}

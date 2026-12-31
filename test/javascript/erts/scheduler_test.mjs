@@ -5,6 +5,9 @@ import {
   assertBoxedError,
   assertConsoleErrorReported,
   buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
+  buildFunctionClauseErrorMsg,
+  collectGarbage,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
@@ -14,6 +17,7 @@ import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -137,6 +141,15 @@ function receiver(predicate, seen = []) {
   }
 
   return loop;
+}
+
+// Calls the function, which has to raise that it can't do the action where it can't wait.
+function assertCantWait(fun, action) {
+  assertBoxedError(
+    fun,
+    "Hologram.MisuseError",
+    buildCantWaitHereErrorMsg(action),
+  );
 }
 
 // Calls the function, which has to throw, and returns the error.
@@ -510,6 +523,27 @@ describe("Scheduler", () => {
 
       Scheduler.run();
       assert.isFalse(Scheduler.isSpawnedProcessRunning());
+    });
+
+    it("isSpawnedProcessRunning() is false in a process made by start(), also after it paused", async () => {
+      const seen = [];
+
+      const promise = Scheduler.start(
+        pausable((stack) => {
+          seen.push(Scheduler.isSpawnedProcessRunning());
+          stack.push(() => {
+            seen.push(Scheduler.isSpawnedProcessRunning());
+            return stack.pop();
+          });
+
+          return Scheduler.awaitPromise(Promise.resolve(1), stack.pop());
+        }),
+        [],
+      );
+
+      await promise;
+
+      assert.deepStrictEqual(seen, [false, false]);
     });
 
     it("lookup() finds a live spawned process", () => {
@@ -3894,11 +3928,7 @@ describe("Scheduler", () => {
     });
 
     it("pause() throws for the root process", () => {
-      assert.throws(
-        () => Scheduler.pause(identity),
-        HologramInterpreterError,
-        "the root process can't pause",
-      );
+      assertCantWait(() => Scheduler.pause(identity), "pause");
 
       assert.strictEqual(Scheduler.current().status, "running");
       assert.isNull(Scheduler.current().next);
@@ -4256,10 +4286,9 @@ describe("Scheduler", () => {
     });
 
     it("throws in the root process", () => {
-      assert.throws(
+      assertCantWait(
         () => Scheduler.awaitPromise(Promise.resolve(1), identity),
-        HologramInterpreterError,
-        "the root process can't wait for a promise",
+        "wait for a promise",
       );
 
       assert.isNull(Scheduler.current().awaiting);
@@ -4267,10 +4296,9 @@ describe("Scheduler", () => {
 
     it("throws in a call from JS, with the process unchanged", () => {
       const process = Scheduler.spawn((stack) => {
-        assert.throws(
+        assertCantWait(
           () => Scheduler.callEntry(awaiter(Promise.resolve(1)), []),
-          HologramInterpreterError,
-          "a function JS code calls can't wait for a promise",
+          "wait for a promise",
         );
 
         assert.strictEqual(state.process.status, "running");
@@ -4283,6 +4311,222 @@ describe("Scheduler", () => {
 
       assert.isNull(process.error);
       assert.strictEqual(process.status, "done");
+    });
+  });
+
+  describe("awaitTask()", () => {
+    const error = new HologramBoxedError(Type.atom("my_error"));
+
+    const noResultMessage =
+      "the task has no result to wait for: it was awaited already, " +
+      "or it was started before the page was reloaded";
+
+    beforeEach(() => {
+      globalThis.Elixir_Task = Elixir_Task;
+      ERTS.promiseRegistry.clear();
+    });
+
+    afterEach(() => {
+      delete globalThis.Elixir_Task;
+    });
+
+    // Starts a call of Task.await/1 with the task, in a process of its own.
+    const startAwait = (task, continuation = buildCatcher()) =>
+      Scheduler.start(
+        pausable(
+          buildCaller(() => {
+            x[0] = task;
+            return Scheduler.awaitTask;
+          }, continuation),
+        ),
+        [],
+      );
+
+    it("is the entry block of Task.await/1", () => {
+      assert.strictEqual(
+        Scheduler.applyEntry(
+          Type.alias("Task"),
+          Type.atom("await"),
+          Type.list([ERTS.registerPromise(Promise.resolve(1))]),
+        ),
+        Scheduler.awaitTask,
+      );
+    });
+
+    it("gives the boxed value of the task's promise", async () => {
+      const result = startAwait(ERTS.registerPromise(Promise.resolve(42)));
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+    });
+
+    it("throws what the promise is rejected with to the caller", async () => {
+      const {caught} = await startAwait(
+        ERTS.registerPromise(Promise.reject(error)),
+      );
+
+      assert.strictEqual(caught, error);
+    });
+
+    // Client-only, like the promise registry.
+    it("awaits a task that was held through a garbage collection", async () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+      await collectGarbage();
+
+      assert.deepStrictEqual(await startAwait(task), {
+        returned: Type.integer(42),
+      });
+    });
+
+    it("raises at once for a task that was awaited already", async () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+      await startAwait(task);
+
+      const {caught} = startAwait(task);
+
+      assertBoxedError(
+        () => {
+          throw caught;
+        },
+        "ArgumentError",
+        noResultMessage,
+      );
+    });
+
+    it("raises at once for a task whose promise another page load had", () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+      ERTS.promiseRegistry.clear();
+
+      const {caught} = startAwait(task);
+
+      assertBoxedError(
+        () => {
+          throw caught;
+        },
+        "ArgumentError",
+        noResultMessage,
+      );
+    });
+
+    it("raises at once for a task made in Elixir", () => {
+      const mfa = Type.tuple([
+        Type.atom("erlang"),
+        Type.atom("apply"),
+        Type.integer(2),
+      ]);
+
+      const task = Type.taskStruct(mfa, ERTS.INIT_PID, ERTS.uniqueReference());
+
+      const {caught} = startAwait(task);
+
+      assertBoxedError(
+        () => {
+          throw caught;
+        },
+        "ArgumentError",
+        "in the browser, Task.await/1 works only on tasks returned by JS calls for now, " +
+          "not on tasks made in Elixir, like with Task.async/1",
+      );
+    });
+
+    it("raises like the port for a term that isn't a task", () => {
+      const {caught} = startAwait(Type.integer(123));
+
+      assertBoxedError(
+        () => {
+          throw caught;
+        },
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Task.await/2", [
+          Type.integer(123),
+          Type.integer(5000),
+        ]),
+      );
+    });
+
+    it("raises in code that can't pause, and the task can still be awaited", async () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+
+      assertCantWait(
+        () => Scheduler.callEntry(Scheduler.awaitTask, [task]),
+        "await a task with Task.await/1",
+      );
+
+      assert.deepStrictEqual(await startAwait(task), {
+        returned: Type.integer(42),
+      });
+    });
+  });
+
+  describe("noParensRemote()", () => {
+    const module = Type.alias("Hologram.Test.NoParensRemote");
+    const moduleName = "Elixir_Hologram_Test_NoParensRemote";
+
+    beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+      delete globalThis[moduleName];
+    });
+
+    // Starts a call of :elixir_erl_pass.no_parens_remote/2 in a process of its own.
+    const startCall = (left, right) =>
+      Scheduler.start(
+        pausable(
+          buildCaller(() => {
+            x[0] = left;
+            x[1] = right;
+            return Scheduler.noParensRemote;
+          }, buildCatcher()),
+        ),
+        [],
+      );
+
+    const okTuple = (value) => Type.tuple([Type.atom("ok"), value]);
+
+    it("is the entry block of :elixir_erl_pass.no_parens_remote/2", () => {
+      assert.strictEqual(
+        Scheduler.applyEntry(
+          Type.atom("elixir_erl_pass"),
+          Type.atom("no_parens_remote"),
+          Type.list([module, Type.atom("my_fun")]),
+        ),
+        Scheduler.noParensRemote,
+      );
+    });
+
+    it("waits for a function that waits, with its frame above the caller's", async () => {
+      let frames;
+
+      globalThis[moduleName] = {
+        "my_fun/0": pausable((stack) => {
+          frames = CallStack.frames().map((frame) => frame.function);
+
+          return Scheduler.awaitPromise(Promise.resolve(42), stack.pop());
+        }),
+      };
+
+      const result = startCall(module, Type.atom("my_fun"));
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {
+        returned: okTuple(Type.integer(42)),
+      });
+      assert.deepStrictEqual(frames, ["no_parens_remote"]);
+      assert.deepStrictEqual(CallStack.frames(), []);
+    });
+
+    it("gives the port's result for a term that isn't a module", () => {
+      const left = Type.map([[Type.atom("a"), Type.integer(1)]]);
+
+      assert.deepStrictEqual(startCall(left, Type.atom("b")), {
+        returned: Erlang_Elixir_Erl_Pass["no_parens_remote/2"](
+          left,
+          Type.atom("b"),
+        ),
+      });
     });
   });
 
@@ -4479,12 +4723,9 @@ describe("Scheduler", () => {
       }
 
       function assertRefused({after, before, end, error}) {
-        assert.instanceOf(error, HologramInterpreterError);
-
-        assert.strictEqual(
-          error.message,
-          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
-        );
+        assertCantWait(() => {
+          throw error;
+        }, "make the process sleep with :erlang.hibernate/3");
 
         assert.deepStrictEqual(after, before);
         assert.deepStrictEqual(end, before);
@@ -5170,10 +5411,9 @@ describe("Scheduler", () => {
     });
 
     it("waitForMessage() throws for the root process", () => {
-      assert.throws(
+      assertCantWait(
         () => Scheduler.waitForMessage(identity),
-        HologramInterpreterError,
-        "the root process can't wait for a message",
+        "wait for a message",
       );
 
       assert.isFalse(Scheduler.current().waitingForMessage);
@@ -5478,10 +5718,9 @@ describe("Scheduler", () => {
     });
 
     it("throws for a timeout above 0 in the root process", () => {
-      assert.throws(
+      assertCantWait(
         () => Scheduler.waitForMessage(identity, 1, timeoutBlock),
-        HologramInterpreterError,
-        "the root process can't wait for a message",
+        "wait for a message",
       );
 
       assert.strictEqual(clock.countTimers(), 0);
@@ -6989,6 +7228,22 @@ describe("Scheduler", () => {
         assertNoEntry(applyApplyEntry(Type.integer(1), pausable, args));
         assertNoEntry(applyApplyEntry(module, Type.atom("missing"), args));
         assertNoEntry(applyApplyEntry(module, pausable, improperList));
+      });
+
+      it("gives null for more than 1023 args", () => {
+        const entryFor = (count) =>
+          Scheduler.applyEntry(
+            module,
+            Type.atom("many"),
+            Type.list(Array(count).fill(a)),
+          );
+
+        for (const arity of [1023, 1024]) {
+          Interpreter.definePausableFunction("aaa_bbb", "many", arity, entry);
+        }
+
+        assertNoEntry(entryFor(1024));
+        assert.isNotNull(entryFor(1023));
       });
 
       it("gives null for erlang:apply with another number of args", () => {
@@ -8573,8 +8828,8 @@ describe("Scheduler", () => {
       const timedOut = Type.atom("timed_out");
 
       const callers = [
-        ["the root process", "the root process", (fun) => fun()],
-        ["a spawned process", "a function JS code calls", runInProcess],
+        ["the root process", (fun) => fun()],
+        ["a spawned process", runInProcess],
       ];
 
       let clock;
@@ -8610,7 +8865,7 @@ describe("Scheduler", () => {
         return stack.pop();
       }
 
-      for (const [name, subject, runIn] of callers) {
+      for (const [name, runIn] of callers) {
         describe(`in ${name}`, () => {
           for (const timeout of [Infinity, 100]) {
             it(`throws for a receive with timeout ${timeout}, and ends the receive`, () => {
@@ -8619,10 +8874,9 @@ describe("Scheduler", () => {
                 const stackBefore = process.stack.slice();
                 Scheduler.send(process.pid, message);
 
-                assert.throws(
+                assertCantWait(
                   () => Scheduler.callEntry(refusingReceiver(timeout), []),
-                  HologramInterpreterError,
-                  `${subject} can't wait for a message`,
+                  "wait for a message",
                 );
 
                 assert.strictEqual(process.status, "running");
@@ -8649,11 +8903,7 @@ describe("Scheduler", () => {
             runIn(() => {
               const process = Scheduler.current();
 
-              assert.throws(
-                () => Scheduler.callEntry(pauser, []),
-                HologramInterpreterError,
-                `${subject} can't pause`,
-              );
+              assertCantWait(() => Scheduler.callEntry(pauser, []), "pause");
 
               assert.strictEqual(process.status, "running");
               assert.isNull(process.next);
@@ -8662,7 +8912,7 @@ describe("Scheduler", () => {
         });
       }
 
-      it("fails the process when the JS caller lets the error through, past the continuations that catch errors", () => {
+      it("lets the code that made the call catch the error", () => {
         function body() {
           return Scheduler.callEntry(refusingReceiver(Infinity), []);
         }
@@ -8671,8 +8921,22 @@ describe("Scheduler", () => {
 
         Scheduler.run();
 
+        assert.strictEqual(process.status, "done");
+        assertCantWait(() => {
+          throw process.result.caught;
+        }, "wait for a message");
+      });
+
+      it("fails the process when nothing catches the error", () => {
+        const process = Scheduler.spawn(
+          () => Scheduler.callEntry(refusingReceiver(Infinity), []),
+          [],
+        );
+
+        Scheduler.run();
+
         assert.strictEqual(process.status, "failed");
-        assert.instanceOf(process.error, HologramInterpreterError);
+        assert.instanceOf(process.error, HologramBoxedError);
       });
 
       it("lets the process wait after the call", () => {
@@ -9069,6 +9333,23 @@ describe("Scheduler", () => {
 
       return {process, promise};
     }
+
+    it("runs the process outside the place that can't wait it's called in", () => {
+      const assertPlace = (place) =>
+        assertBoxedError(
+          () => Interpreter.raiseCantWaitHereError("wait"),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait", place),
+        );
+
+      Interpreter.withNoWaitPlace(
+        () => "my place",
+        () => {
+          Scheduler.start(() => assertPlace(null), []);
+          assertPlace("my place");
+        },
+      );
+    });
 
     describe("a process that ends at once", () => {
       it("returns the result of a function that can pause", () => {

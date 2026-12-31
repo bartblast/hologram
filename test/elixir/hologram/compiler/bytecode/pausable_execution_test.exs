@@ -672,4 +672,135 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       end
     end
   end
+
+  # Only on the client, since the BEAM has no JS promises. Each function starts its own task, so the
+  # promise is still pending at the await. What a function returns besides the awaited value shows that
+  # it kept its variables. In made_fun/1 only the fun awaits, not awaiter/1, which makes it.
+  describe "awaiting a JS task" do
+    @describetag :tmp_dir
+
+    @await_source """
+    -module(pausable_execution_test_await).
+    -export([apply_nontail/1, apply_tail/1, direct/1, in_try/1, made_fun/1, map/1, module_var_nontail/1, module_var_tail/1, recursive/1, tail/1]).
+
+    direct(S) -> R = 'Elixir.Task':await(tasks_js:start(S)), {R, S}.
+
+    tail(S) -> 'Elixir.Task':await(tasks_js:start(S)).
+
+    recursive([]) -> [];
+    recursive([S | Ss]) -> R = 'Elixir.Task':await(tasks_js:start(S)), [{R, S} | recursive(Ss)].
+
+    map(Ss) -> R = 'Elixir.Enum':map(Ss, fun(S) -> {'Elixir.Task':await(tasks_js:start(S)), S} end), {R}.
+
+    apply_nontail(S) -> R = erlang:apply(id('Elixir.Task'), id(await), id([tasks_js:start(S)])), {R, S}.
+
+    apply_tail(S) -> erlang:apply(id('Elixir.Task'), id(await), id([tasks_js:start(S)])).
+
+    module_var_nontail(S) -> M = id('Elixir.Task'), R = M:await(tasks_js:start(S)), {R, S}.
+
+    module_var_tail(S) -> M = id('Elixir.Task'), M:await(tasks_js:start(S)).
+
+    in_try(S) ->
+      R =
+        try {ok, 'Elixir.Task':await(tasks_js:start(S))}
+        catch error:E -> {caught, E, S}
+        after put(after_ran, true)
+        end,
+      {R, get(after_ran)}.
+
+    made_fun(S) -> F = awaiter(S), R = F(), {R, S}.
+
+    awaiter(S) -> fun() -> 'Elixir.Task':await(tasks_js:start(S)) end.
+
+    id(X) -> X.
+    """
+
+    # The promise of {resolve, V} settles in a later microtask, the one of {delay, V} after a timeout.
+    @tasks_js """
+    Interpreter.defineErlangFunction("tasks_js", "start", 1, (spec) => {
+      const [kind, value] = Type.tupleToArray(spec);
+
+      const settle = async () => {
+        await null;
+
+        switch (Type.atomToString(kind)) {
+          case "delay":
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return value;
+
+          case "reject":
+            return Interpreter.raiseArgumentError(Bitstring.toText(value));
+
+          case "resolve":
+            return value;
+        }
+      };
+
+      return ERTS.registerPromise(settle());
+    });
+    """
+
+    defp run_awaits(calls, tmp_dir, stacktraces?) do
+      {Enum, enum_binary, _enum_file} = :code.get_object_code(Enum)
+      {:lists, lists_binary, _lists_file} = :code.get_object_code(:lists)
+
+      run_js(compile_erlang(@await_source), calls, tmp_dir,
+        other_modules: [enum_binary, lists_binary],
+        pausable: :listed,
+        ported: CallGraph.manually_ported_elixir_mfas(),
+        setup_js: @tasks_js <> ported_functions_js(),
+        stacktraces: stacktraces?
+      )
+    end
+
+    for stacktraces? <- [false, true] do
+      test "gives the value of the promise, with stacktraces: #{stacktraces?}", %{
+        tmp_dir: tmp_dir
+      } do
+        spec = {:resolve, 42}
+        specs = [{:resolve, 1}, {:delay, 2}, {:resolve, 3}]
+        results = [{1, {:resolve, 1}}, {2, {:delay, 2}}, {3, {:resolve, 3}}]
+
+        calls = [
+          direct: [spec],
+          direct: [{:delay, 42}],
+          tail: [spec],
+          recursive: [specs],
+          map: [specs],
+          apply_nontail: [spec],
+          apply_tail: [spec],
+          module_var_nontail: [spec],
+          module_var_tail: [spec],
+          in_try: [spec],
+          made_fun: [spec]
+        ]
+
+        assert run_awaits(calls, tmp_dir, unquote(stacktraces?)) == [
+                 {:ok, {42, spec}},
+                 {:ok, {42, {:delay, 42}}},
+                 {:ok, 42},
+                 {:ok, results},
+                 {:ok, {results}},
+                 {:ok, {42, spec}},
+                 {:ok, 42},
+                 {:ok, {42, spec}},
+                 {:ok, 42},
+                 {:ok, {{:ok, 42}, true}},
+                 {:ok, {42, spec}}
+               ]
+      end
+
+      test "raises the boxed error of a rejection, with stacktraces: #{stacktraces?}", %{
+        tmp_dir: tmp_dir
+      } do
+        spec = {:reject, "my message"}
+        error = %ArgumentError{message: "my message"}
+
+        assert run_awaits([in_try: [spec], tail: [spec]], tmp_dir, unquote(stacktraces?)) == [
+                 {:ok, {{:caught, error, spec}, true}},
+                 {:error, :error, error}
+               ]
+      end
+    end
+  end
 end

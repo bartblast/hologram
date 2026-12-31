@@ -39,6 +39,42 @@ describe("Elixir_Inspect_Map", () => {
       );
     });
 
+    it("colors the delimiters, the keys and the values", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([
+          [Type.atom("map"), Type.atom("red")],
+          [Type.atom("atom"), Type.atom("green")],
+          [Type.atom("number"), Type.atom("blue")],
+        ]),
+      });
+
+      const result = inspect(
+        Type.map([[Type.atom("a"), Type.integer(1)]]),
+        opts,
+      );
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "\x1b[31m%{\x1b[0m\x1b[32ma:\x1b[0m \x1b[34m1\x1b[0m\x1b[31m}\x1b[0m",
+      );
+    });
+
+    it("colors the arrow", () => {
+      const opts = inspectOptsFixture({
+        syntax_colors: Type.keywordList([[Type.atom("map"), Type.atom("red")]]),
+      });
+
+      const result = inspect(
+        Type.map([[Type.integer(1), Type.integer(2)]]),
+        opts,
+      );
+
+      assert.equal(
+        InspectAlgebra.format(Type.tupleGet(result, 0), 80),
+        "\x1b[31m%{\x1b[0m1\x1b[31m => \x1b[0m2\x1b[31m}\x1b[0m",
+      );
+    });
+
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
       const args = [Type.map([[Type.atom("a"), Type.integer(1)]]), Type.list()];
 

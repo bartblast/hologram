@@ -117,8 +117,9 @@ defmodule Hologram.Test.StdlibSuite do
   """
   @spec compile_otp!(Path.t(), Path.t(), [module]) :: t
   def compile_otp!(path, beam_dir, called \\ []) do
-    # The suites include its header file.
+    # The suites include their header files.
     Mix.ensure_application!(:common_test)
+    Mix.ensure_application!(:eunit)
 
     File.mkdir_p!(beam_dir)
 
