@@ -6,17 +6,21 @@ import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import Stacktrace from "../stacktrace.mjs";
 import Type from "../type.mjs";
+import WaitingCall from "../erts/waiting_call.mjs";
 
 // Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page.
+// The scheduler's entry blocks of the inspect functions give them one more argument, canWait. When it's
+// true, they return a WaitingCall (erts/waiting_call.mjs) in place of the result for an output device
+// that they have to wait for. Without it they ask the device with a plain call.
 const Elixir_IO = {
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
-  "inspect/1": (term) => {
-    return inspect(Type.atom("stdio"), term, Type.keywordList());
+  "inspect/1": (term, canWait) => {
+    return inspect(Type.atom("stdio"), term, Type.keywordList(), canWait);
   },
 
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
-  "inspect/2": (term, opts) => {
-    return inspect(Type.atom("stdio"), term, opts);
+  "inspect/2": (term, opts, canWait) => {
+    return inspect(Type.atom("stdio"), term, opts, canWait);
   },
 
   // The only one of the three that can be given a device of the app's own, so the callers of this one
@@ -24,8 +28,8 @@ const Elixir_IO = {
   // other two need it only once the group leader isn't one of the browser's own devices, so
   // :erts_internal.group_leader/2 ships it for them.
   // Deps: [String.Chars.to_string/1, :io.put_chars/2, :unicode.characters_to_binary/2]
-  "inspect/3": (device, term, opts) => {
-    return inspect(device, term, opts);
+  "inspect/3": (device, term, opts, canWait) => {
+    return inspect(device, term, opts, canWait);
   },
 
   // Deps: [IO.warn/2]
@@ -246,7 +250,7 @@ function fileToCharlist(file) {
   );
 }
 
-function inspect(device, term, opts) {
+function inspect(device, term, opts, canWait) {
   if ((!Type.isAtom(device) && !Type.isPid(device)) || !Type.isList(opts)) {
     Interpreter.raiseFunctionClauseError("IO", "inspect", 3, [
       device,
@@ -268,9 +272,12 @@ function inspect(device, term, opts) {
   // Nested the way IO.puts/2 gives it to :io.put_chars/2, since an error carries it.
   const line = Type.list([labelChardata, text]);
 
-  putChars(mapDevice(device), Type.list([line, Type.integer(10)]));
-
-  return term;
+  return putChars(
+    mapDevice(device),
+    Type.list([line, Type.integer(10)]),
+    canWait,
+    () => term,
+  );
 }
 
 function isEnv(term) {
@@ -407,22 +414,39 @@ function printWarning(file, message, stacktrace) {
       Type.integer(10),
       Type.integer(10),
     ]),
+    false,
+    () => undefined,
   );
 }
 
 // Does what :io.put_chars/2 does. The browser's own devices are asked directly, so that the
 // runtime doesn't need that function, which would add OTP's :io module to every app.
-function putChars(device, chardata) {
+// Returns what finish() gives once the text is printed. With canWait, it returns a WaitingCall for a
+// device that isn't one of the browser's own, since that one replies in a message.
+function putChars(device, chardata, canWait, finish) {
   const pid = browserDevicePid(device);
 
   if (pid === null) {
+    if (canWait) {
+      return new WaitingCall(
+        (scheduler) =>
+          scheduler.apply(
+            Type.atom("io"),
+            Type.atom("put_chars"),
+            Type.list([device, chardata]),
+          ),
+        finish,
+      );
+    }
+
     // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3,
     // :erlang.unregister/1 or :erts_internal.group_leader/2 that the compiler can't see.
     const ioModule =
       Interpreter.moduleProxy("io") ?? Interpreter.missingModule("io");
 
     ioModule["put_chars/2"](device, chardata);
-    return;
+
+    return finish();
   }
 
   const reply = ERTS.standardDevices.request(
@@ -442,6 +466,8 @@ function putChars(device, chardata) {
       {function: "inspect", arityOrArgs: 3},
     );
   }
+
+  return finish();
 }
 
 // The server puts the message into the text with another function when it has a location, which

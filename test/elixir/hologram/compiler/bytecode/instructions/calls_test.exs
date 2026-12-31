@@ -1806,6 +1806,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{IO, :inspect, 1}, "inspect1"},
+            {{IO, :inspect, 2}, "inspect2"},
+            {{IO, :inspect, 3}, "inspect3"},
             {{Task, :await, 1}, "awaitTask"}
           ] do
         {module, name, arity} = mfa
@@ -1835,6 +1838,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{:file, :format_error, 1}, "formatFileError"},
+            {{IO, :inspect, 1}, "inspect1"},
+            {{IO, :inspect, 2}, "inspect2"},
+            {{IO, :inspect, 3}, "inspect3"},
             {{String, :replace, 3}, "replaceString"},
             {{Task, :await, 1}, "awaitTask"}
           ],
@@ -1876,6 +1882,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
+            {:call_ext, 3, {:extfunc, IO, :inspect, 3}},
+            {:call_ext_only, 3, {:extfunc, IO, :inspect, 3}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},

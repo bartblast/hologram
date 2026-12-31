@@ -68,6 +68,31 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     on_exit(fn -> :code.del_path(path) end)
   end
 
+  # The run_js/4 options of a module that calls hand ports, with every function pausable. The given
+  # modules are compiled with it, without their ports.
+  defp hand_port_opts(erlang_modules, elixir_modules, extra_opts) do
+    other_modules =
+      for module <- erlang_modules ++ elixir_modules do
+        {^module, binary, _file} = :code.get_object_code(module)
+        binary
+      end
+
+    erlang_ports =
+      for module <- erlang_modules,
+          {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
+          do: {module, name, arity}
+
+    Keyword.merge(
+      [
+        other_modules: other_modules,
+        pausable: :all,
+        ported: CallGraph.manually_ported_elixir_mfas() ++ erlang_ports,
+        setup_js: ported_functions_js()
+      ],
+      extra_opts
+    )
+  end
+
   describe "families/0" do
     test "leaves out the receive family when pausable execution is off" do
       refute Receives in families()
@@ -539,35 +564,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     @forms [:direct, :tail, :apply, :apply_tail, :capture, :capture_tail]
 
     defp callbacks_opts(extra_opts) do
-      other_modules =
-        for module <- [
-              :erl_posix_msg,
-              :erlang,
-              :file,
-              :lists,
-              :unicode,
-              :unicode_util,
-              Enum,
-              Keyword,
-              Regex,
-              String
-            ] do
-          {^module, binary, _file} = :code.get_object_code(module)
-          binary
-        end
-
-      erlang_ports =
-        for module <- [:erl_posix_msg, :erlang, :file, :lists, :unicode, :unicode_util],
-            {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
-            do: {module, name, arity}
-
-      Keyword.merge(
-        [
-          other_modules: other_modules,
-          pausable: :all,
-          ported: CallGraph.manually_ported_elixir_mfas() ++ erlang_ports,
-          setup_js: ported_functions_js()
-        ],
+      hand_port_opts(
+        [:erl_posix_msg, :erlang, :file, :lists, :unicode, :unicode_util],
+        [Enum, Keyword, Regex, String],
         extra_opts
       )
     end
@@ -669,6 +668,224 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       for result <- results do
         assert {:ok, {_result, [frames: _line]}} = result
+      end
+    end
+  end
+
+  describe "a hand port that waits for an output device" do
+    @describetag :tmp_dir
+
+    @devices_module :pausable_execution_test_devices
+
+    # The device is a process that keeps the requests it gets. An ok one replies ok to them, a refusing
+    # one replies with an error, and an ending one ends in place of a reply. In forms/3 it's the group
+    # leader too, since IO.inspect/1,2 print to that one.
+    @devices_source """
+    -module(pausable_execution_test_devices).
+    -export([after_error/2, between/1, forms/3, frames/2, given/2, trace/2, twice/1]).
+
+    forms(Arity, Form, X) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = inspect(Arity, Form, D, X),
+      {R, requests(D)}.
+
+    inspect(1, direct, _, X) -> R = 'Elixir.IO':inspect(X), {R, X};
+    inspect(1, tail, _, X) -> 'Elixir.IO':inspect(X);
+    inspect(1, apply, _, X) -> R = apply(id('Elixir.IO'), inspect, [X]), {R, X};
+    inspect(1, apply_tail, _, X) -> apply(id('Elixir.IO'), inspect, [X]);
+    inspect(1, capture, _, X) -> F = id(fun 'Elixir.IO':inspect/1), R = F(X), {R, X};
+    inspect(1, capture_tail, _, X) -> F = id(fun 'Elixir.IO':inspect/1), F(X);
+    inspect(2, direct, _, X) -> R = 'Elixir.IO':inspect(X, [{label, l}]), {R, X};
+    inspect(2, tail, _, X) -> 'Elixir.IO':inspect(X, [{label, l}]);
+    inspect(2, apply, _, X) -> R = apply(id('Elixir.IO'), inspect, [X, [{label, l}]]), {R, X};
+    inspect(2, apply_tail, _, X) -> apply(id('Elixir.IO'), inspect, [X, [{label, l}]]);
+    inspect(2, capture, _, X) -> F = id(fun 'Elixir.IO':inspect/2), R = F(X, [{label, l}]), {R, X};
+    inspect(2, capture_tail, _, X) -> F = id(fun 'Elixir.IO':inspect/2), F(X, [{label, l}]);
+    inspect(3, direct, D, X) -> R = 'Elixir.IO':inspect(D, X, []), {R, X};
+    inspect(3, tail, D, X) -> 'Elixir.IO':inspect(D, X, []);
+    inspect(3, apply, D, X) -> R = apply(id('Elixir.IO'), inspect, [D, X, []]), {R, X};
+    inspect(3, apply_tail, D, X) -> apply(id('Elixir.IO'), inspect, [D, X, []]);
+    inspect(3, capture, D, X) -> F = id(fun 'Elixir.IO':inspect/3), R = F(D, X, []), {R, X};
+    inspect(3, capture_tail, D, X) -> F = id(fun 'Elixir.IO':inspect/3), F(D, X, []).
+
+    given(pid, Opts) -> D = device(ok), given(D, D, Opts);
+    given(name, Opts) ->
+      D = device(ok),
+      register(pausable_execution_test_device, D),
+      R = given(pausable_execution_test_device, D, Opts),
+      unregister(pausable_execution_test_device),
+      R;
+    given(group_leader, Opts) -> D = device(ok), group_leader(D, self()), given(stdio, D, Opts).
+
+    given(Given, D, Opts) -> R = 'Elixir.IO':inspect(Given, {a, 1}, Opts), {R, requests(D)}.
+
+    twice(X) ->
+      D = device(ok),
+      R1 = 'Elixir.IO':inspect(D, X, []),
+      R2 = 'Elixir.IO':inspect(D, {R1}, []),
+      {R1, R2, requests(D)}.
+
+    between(X) ->
+      D = device(ok),
+      R1 = 'Elixir.IO':inspect(D, X, []),
+      R2 = 'Elixir.IO':inspect(user, {R1}, []),
+      R3 = 'Elixir.IO':inspect(D, {R2}, []),
+      {R1, R2, R3, requests(D)}.
+
+    after_error(Kind, X) ->
+      Bad = device(Kind),
+      Caught = try 'Elixir.IO':inspect(Bad, X, []) catch C:E -> {C, E, X} end,
+      Good = device(ok),
+      R = 'Elixir.IO':inspect(Good, X, []),
+      {Caught, R, requests(Good)}.
+
+    trace(Form, Kind) ->
+      D = device(Kind),
+      group_leader(D, self()),
+      try traced(Form, D)
+      catch error:E:St ->
+        {E, [{M, F, without_pids(A)} || {M, F, A, _} <- St, lists:member(M, [io, 'Elixir.IO', pausable_execution_test_devices])]}
+      end.
+
+    without_pids(Args) when is_list(Args) -> [case is_pid(A) of true -> pid; false -> A end || A <- Args];
+    without_pids(Arity) -> Arity.
+
+    traced(Form, D) -> R = traced_in(Form, D), {R}.
+
+    traced_in({Arity, Form}, D) -> inspect(Arity, Form, D, x).
+
+    frames(Arity, Form) ->
+      D = device(ok),
+      group_leader(D, self()),
+      R = inspect(Arity, Form, D, x),
+      {R, bytecode_runner_js:frames()}.
+
+    device(Kind) -> spawn(fun() -> device(Kind, []) end).
+
+    device(Kind, Requests) ->
+      receive
+        {io_request, From, Ref, Request} when Kind =:= ok ->
+          erlang:yield(),
+          From ! {io_reply, Ref, ok},
+          device(Kind, [Request | Requests]);
+        {io_request, From, Ref, Request} when Kind =:= refusing ->
+          From ! {io_reply, Ref, {error, refused}},
+          device(Kind, [Request | Requests]);
+        {io_request, _From, _Ref, _Request} -> ended;
+        {requests, From} -> From ! {requests, self(), lists:reverse(Requests)}
+      end.
+
+    requests(D) -> D ! {requests, self()}, receive {requests, D, Requests} -> Requests end.
+
+    id(X) -> X.
+    """
+
+    # With pausable execution on, as only then io:execute_request/3 is compiled, and waits.
+    defp devices_opts(extra_opts) do
+      enable_pausable_execution()
+      hand_port_opts([:erlang, :io, :lists, :unicode], [], extra_opts)
+    end
+
+    defp assert_prints_like_beam(calls, tmp_dir) do
+      binary = compile_erlang(@devices_source)
+      expected = run_beam(binary, calls)
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: stacktraces?)) == expected
+      end
+
+      expected
+    end
+
+    test "IO.inspect/1,2,3, however it's called", %{tmp_dir: tmp_dir} do
+      calls = for arity <- 1..3, form <- @forms, do: {:forms, [arity, form, {:a, 1}]}
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      assert hd(expected) ==
+               {:ok, {{{:a, 1}, {:a, 1}}, [{:put_chars, :unicode, "{:a, 1}\n"}]}}
+    end
+
+    test "a device given by its PID, by its name or as the group leader", %{tmp_dir: tmp_dir} do
+      calls =
+        for device <- [:pid, :name, :group_leader], opts <- [[], [label: "my label"]] do
+          {:given, [device, opts]}
+        end
+
+      expected = assert_prints_like_beam(calls, tmp_dir)
+
+      assert Enum.at(expected, 1) ==
+               {:ok, {{:a, 1}, [{:put_chars, :unicode, "my label: {:a, 1}\n"}]}}
+    end
+
+    test "a device that ends before it replies, or refuses", %{tmp_dir: tmp_dir} do
+      calls = for kind <- [:ending, :refusing], do: {:after_error, [kind, :x]}
+      requests = [{:put_chars, :unicode, ":x\n"}]
+
+      assert assert_prints_like_beam(calls, tmp_dir) == [
+               {:ok, {{:error, :terminated, :x}, :x, requests}},
+               {:ok, {{:error, :badarg, :x}, :x, requests}}
+             ]
+    end
+
+    test "two calls in a row", %{tmp_dir: tmp_dir} do
+      assert_prints_like_beam([twice: [:x]], tmp_dir)
+    end
+
+    # Only on the client, since on the BEAM it would print to the test VM's own output.
+    test "a call to a browser's device between two that wait", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      requests = [{:put_chars, :unicode, ":x\n"}, {:put_chars, :unicode, "{{:x}}\n"}]
+
+      for stacktraces? <- [false, true] do
+        opts = devices_opts(stacktraces: stacktraces?)
+
+        assert run_js(binary, [between: [:x]], tmp_dir, opts) == [
+                 {:ok, {:x, {:x}, {{:x}}, requests}}
+               ]
+      end
+    end
+
+    test "the stacktrace of an error", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+
+      calls =
+        for arity <- 1..3, form <- @forms, kind <- [:ending, :refusing] do
+          {:trace, [{arity, form}, kind]}
+        end
+
+      expected = run_beam(binary, calls)
+
+      # The tail call of IO.inspect/1, with only the frame of IO.inspect/3 between the error and traced/2.
+      assert {:ok,
+              {:terminated,
+               [
+                 {:io, :put_chars, _args},
+                 {IO, :inspect, 3},
+                 {@devices_module, :traced, 2} | _callers
+               ]}} = Enum.at(expected, 2)
+
+      assert run_js(binary, calls, tmp_dir, devices_opts(stacktraces: true)) == expected
+    end
+
+    # Like the test of the ports with a callback above, and with no frame of the wait left behind. The
+    # wait's frame names its module "IO", so :IO selects it.
+    test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@devices_source)
+      calls = for arity <- 1..3, form <- [:direct, :tail], do: {:frames, [arity, form]}
+
+      [caller_results, wait_results] =
+        for module <- [@devices_module, :IO] do
+          setup_js = ported_functions_js() <> frames_js(module)
+          run_js(binary, calls, tmp_dir, devices_opts(setup_js: setup_js, stacktraces: true))
+        end
+
+      for result <- caller_results do
+        assert {:ok, {_result, [frames: _line]}} = result
+      end
+
+      for result <- wait_results do
+        assert {:ok, {_result, []}} = result
       end
     end
   end

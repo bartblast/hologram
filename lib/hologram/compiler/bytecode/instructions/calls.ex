@@ -29,8 +29,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # The hand-ported functions that can pause the process, with the names of the scheduler's blocks for
   # them, which pausable code enters instead of calling the ports. The BEAM implements the ones of
-  # erlang in C. The others aren't C functions: they wait for a task, or call a function that can wait.
+  # erlang in C. The others aren't C functions: they wait for a task or an output device, or call a
+  # function that can wait.
   @scheduler_blocks %{
+    {IO, :inspect, 1} => "inspect1",
+    {IO, :inspect, 2} => "inspect2",
+    {IO, :inspect, 3} => "inspect3",
     {String, :replace, 3} => "replaceString",
     {Task, :await, 1} => "awaitTask",
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",

@@ -19,6 +19,7 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -426,6 +427,77 @@ describe("Elixir_IO", () => {
       const chardata = Type.list([line, Type.integer(10)]);
 
       sinon.assert.calledOnceWithExactly(putChars, device, chardata);
+    });
+
+    // Client-only, with no Elixir consistency twin - the server always has :io.put_chars/2.
+    it("raises UndefinedFunctionError when the bundle doesn't have :io.put_chars/2", () => {
+      const device = Type.atom("my_device");
+
+      const message =
+        "function :io.put_chars/2 is undefined (module :io is not available)";
+
+      const ioModule = globalThis.Erlang_Io;
+      delete globalThis.Erlang_Io;
+
+      try {
+        assertBoxedError(
+          () => inspect(device, Type.integer(1), Type.keywordList()),
+          "UndefinedFunctionError",
+          message,
+        );
+
+        const waitingCall = inspect(
+          device,
+          Type.integer(1),
+          Type.keywordList(),
+          true,
+        );
+
+        assertBoxedError(
+          () => waitingCall.enter(Scheduler),
+          "UndefinedFunctionError",
+          message,
+        );
+      } finally {
+        globalThis.Erlang_Io = ioModule;
+      }
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns a WaitingCall for a device that isn't the browser's own when it can wait", () => {
+      const device = Type.atom("my_device");
+      const term = Type.integer(1);
+      const waitingCall = inspect(device, term, Type.keywordList(), true);
+
+      assert.instanceOf(waitingCall, WaitingCall);
+
+      const entered = {};
+      const scheduler = {apply: sinon.stub().returns(entered)};
+
+      assert.strictEqual(waitingCall.enter(scheduler), entered);
+
+      const line = Type.list([Type.list(), Type.bitstring("1")]);
+
+      sinon.assert.calledOnceWithExactly(
+        scheduler.apply,
+        Type.atom("io"),
+        Type.atom("put_chars"),
+        Type.list([device, Type.list([line, Type.integer(10)])]),
+      );
+
+      assert.strictEqual(waitingCall.finish(Type.atom("ok")), term);
+    });
+
+    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    it("returns the term for one of the browser's own devices when it can wait", () => {
+      const term = Type.integer(1);
+
+      assert.strictEqual(
+        inspect(Type.atom("stdio"), term, Type.keywordList(), true),
+        term,
+      );
+
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "1");
     });
 
     // Client-only: on the BEAM it would take the name from the test VM's own device.
