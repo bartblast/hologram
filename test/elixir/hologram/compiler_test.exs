@@ -9182,6 +9182,71 @@ defmodule Hologram.CompilerTest do
       assert check_erlang_modules(call_graph) == []
     end
 
+    # The caller is an Erlang module, so that its calls are read from its BEAM file.
+    @tag :tmp_dir
+    test "gives a missing module an info, so that a call of its function can pause", %{
+      build_reach: build_reach,
+      tmp_dir: tmp_dir
+    } do
+      caller = :compiler_test_missing_elixir_caller
+      missing_module = Hologram.Test.Fixtures.Compiler.NotExisting
+
+      write_erlang_module(
+        """
+        -module(#{caller}).
+        -export([run/1]).
+        run(X) -> {'#{missing_module}':my_fun(X)}.
+        """,
+        caller,
+        tmp_dir
+      )
+
+      {call_graph, ir_plt} = build_reach.([{caller, :run, 1}])
+
+      assert PLT.get!(call_graph.erlang_info_plt, missing_module).digest == {:missing, []}
+      refute PLT.member?(ir_plt, missing_module)
+      refute missing_module in CallGraph.modules(call_graph)
+
+      pausable_mfas = PausableFunctions.list(call_graph.erlang_info_plt, MapSet.new())
+      assert {caller, :run, 1} in pausable_mfas
+      assert {missing_module, :my_fun, 1} in pausable_mfas
+    end
+
+    @tag :tmp_dir
+    test "gives a module with a BEAM file that isn't in the module info PLT an info without functions",
+         %{
+           build_reach: build_reach,
+           tmp_dir: tmp_dir
+         } do
+      module = Hologram.Test.Fixtures.Compiler.NotListed
+
+      write_erlang_module(
+        "-module('#{module}').\n-export([run/0]).\nrun() -> ok.",
+        module,
+        tmp_dir
+      )
+
+      caller = :compiler_test_unlisted_caller
+
+      write_erlang_module(
+        "-module(#{caller}).\n-export([run/1]).\nrun(X) -> {'#{module}':my_fun(X)}.",
+        caller,
+        tmp_dir
+      )
+
+      {call_graph, ir_plt} = build_reach.([{caller, :run, 1}])
+
+      info = PLT.get!(call_graph.erlang_info_plt, module)
+      assert CompiledErlang.unlisted?(info)
+      assert info.compiled == %{}
+
+      refute PLT.member?(ir_plt, module)
+      refute module in CallGraph.modules(call_graph)
+
+      pausable_mfas = PausableFunctions.list(call_graph.erlang_info_plt, MapSet.new())
+      refute {module, :my_fun, 1} in pausable_mfas
+    end
+
     test "gives a module the dynamic calls of its IR", %{build_reach: build_reach} do
       {call_graph, _ir_plt} =
         build_reach.([{CallGraphModule47, :my_fun_2, 1}])
@@ -11547,6 +11612,30 @@ defmodule Hologram.CompilerTest do
 
       assert lists_info.beam_stamp != nil
       assert PLT.get_all(erlang_info_plt) == %{lists: lists_info, maps: edited_info}
+    end
+
+    # The BEAM file of URI is as old as the Elixir installation, so its stamp can be kept.
+    test "lists an unchanged module that isn't in the module info PLT in no compile" do
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: PLT.start()
+        )
+
+      patch_erlang_modules!(call_graph, PLT.start(), [URI])
+
+      info = PLT.get!(call_graph.erlang_info_plt, URI)
+      assert CompiledErlang.unlisted?(info)
+
+      # As from a file that was too new for its stamp to be kept when the info was made.
+      PLT.put(call_graph.erlang_info_plt, URI, %{info | beam_stamp: nil})
+
+      assert check_erlang_modules(call_graph) == []
+      assert check_erlang_modules(call_graph) == []
+      assert check_erlang_modules(call_graph) == []
+
+      assert PLT.get!(call_graph.erlang_info_plt, URI) == info
     end
 
     test "no Erlang modules" do
@@ -17796,11 +17885,14 @@ defmodule Hologram.CompilerTest do
       end
     end
 
-    test "builds the missing IR of an Elixir module and its dynamic calls" do
+    test "builds the missing IR of an Elixir module and its dynamic calls", %{
+      module_info_plt: module_info_plt
+    } do
       call_graph =
         CallGraph.start(
           erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
         )
 
       ir_plt = PLT.start()
@@ -17814,14 +17906,17 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_1, 1}, dynamic_call)
     end
 
-    test "reads a protocol's consolidated BEAM file while its dir is off the code path" do
+    test "reads a protocol's consolidated BEAM file while its dir is off the code path", %{
+      module_info_plt: module_info_plt
+    } do
       {_own_beam_path, consolidated_beam_path} =
         load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
 
       call_graph =
         CallGraph.start(
           erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
         )
 
       patch_erlang_modules!(call_graph, PLT.start(), [FallbackProtocol])
@@ -17830,11 +17925,14 @@ defmodule Hologram.CompilerTest do
       assert info.beam_path == consolidated_beam_path
     end
 
-    test "builds no IR of an Erlang module" do
+    test "builds no IR of an Erlang module", %{
+      module_info_plt: module_info_plt
+    } do
       call_graph =
         CallGraph.start(
           erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
         )
 
       ir_plt = PLT.start()
@@ -17843,6 +17941,85 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.keys(ir_plt) == [CallGraphModule47]
       assert PLT.member?(call_graph.erlang_info_plt, :lists)
+    end
+
+    @tag :tmp_dir
+    test "keeps track of an Elixir-named module that isn't in the module info PLT", %{
+      module_info_plt: module_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = Hologram.Test.Fixtures.Compiler.NotListed
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: erlang_info_plt,
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+      missing_info = PLT.get!(erlang_info_plt, module)
+      assert CompiledErlang.missing?(missing_info)
+
+      write_erlang_module(
+        "-module('#{module}').\n-export([run/0]).\nrun() -> ok.",
+        module,
+        tmp_dir
+      )
+
+      assert check_erlang_modules(call_graph) == [module]
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+
+      assert erlang_info_plt
+             |> PLT.get!(module)
+             |> CompiledErlang.unlisted?()
+
+      refute PLT.member?(ir_plt, module)
+      refute module in CallGraph.modules(call_graph)
+      assert check_erlang_modules(call_graph) == []
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> File.rm!()
+
+      assert check_erlang_modules(call_graph) == [module]
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+      assert PLT.get!(erlang_info_plt, module) == missing_info
+    end
+
+    test "builds a module again when it's put into the module info PLT or leaves it", %{
+      module_info_plt: module_info_plt
+    } do
+      erlang_info_plt = PLT.start()
+
+      unlisting_call_graph =
+        CallGraph.start(
+          erlang_info_plt: erlang_info_plt,
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: PLT.start()
+        )
+
+      listing_call_graph = %{unlisting_call_graph | module_info_plt: module_info_plt}
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(unlisting_call_graph, ir_plt, [CallGraphModule45])
+      assert check_erlang_modules(unlisting_call_graph) == []
+      assert check_erlang_modules(listing_call_graph) == [CallGraphModule45]
+
+      patch_erlang_modules!(listing_call_graph, ir_plt, [CallGraphModule45])
+      assert PLT.get!(erlang_info_plt, CallGraphModule45).compiled != %{}
+      assert CallGraphModule45 in CallGraph.modules(listing_call_graph)
+      assert check_erlang_modules(listing_call_graph) == []
+      assert check_erlang_modules(unlisting_call_graph) == [CallGraphModule45]
+
+      patch_erlang_modules!(unlisting_call_graph, ir_plt, [CallGraphModule45])
+      assert PLT.get!(erlang_info_plt, CallGraphModule45).compiled == %{}
+      refute CallGraphModule45 in CallGraph.modules(unlisting_call_graph)
     end
 
     test "builds no IR of an Elixir module whose BEAM file is gone" do

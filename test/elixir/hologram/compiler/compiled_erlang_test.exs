@@ -2156,4 +2156,54 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert {[^module], _new_stamps} = list_changed(entries, tmp_dir)
     end
   end
+
+  describe "missing?/1" do
+    test "info of a module with no BEAM file" do
+      info = info(:compiled_erlang_test_nonexistent, @erlang_js_dir)
+      assert missing?(info)
+    end
+
+    test "info of a module with a BEAM file" do
+      info = info(:lists, @erlang_js_dir)
+      refute missing?(info)
+    end
+
+    test "info of an unlisted module" do
+      info = unlisted_info(Protocol1, @erlang_js_dir)
+      refute missing?(info)
+    end
+  end
+
+  describe "unlisted?/1" do
+    test "info of an unlisted module" do
+      info = unlisted_info(Protocol1, @erlang_js_dir)
+      assert unlisted?(info)
+    end
+
+    test "info with the module's functions" do
+      info = info(Protocol1, @erlang_js_dir)
+      refute unlisted?(info)
+    end
+  end
+
+  describe "unlisted_info/3" do
+    test "lists no functions and has the module's digest and BEAM file" do
+      info = unlisted_info(Protocol1, @erlang_js_dir)
+      full_info = info(Protocol1, @erlang_js_dir)
+
+      assert info.beam_md5 == full_info.beam_md5
+      assert info.beam_path == full_info.beam_path
+
+      assert info.compiled == %{}
+      assert info.skipped == MapSet.new()
+      assert info.digest == digest(Protocol1, [], @erlang_js_dir)
+
+      assert {[], _new_stamps} = list_changed(%{Protocol1 => info}, @erlang_js_dir)
+    end
+
+    test "is the info of a missing module when there's no BEAM file" do
+      module = Hologram.Test.Fixtures.Compiler.NotExisting
+      assert unlisted_info(module, @erlang_js_dir) == info(module, @erlang_js_dir)
+    end
+  end
 end

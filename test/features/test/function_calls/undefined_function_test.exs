@@ -62,5 +62,11 @@ defmodule HologramFeatureTests.FunctionCalls.UndefinedFunctionTest do
 
       assert_result(session, "Process, handler that waits", expected)
     end
+
+    feature "handler that waits for a message, missing module", %{session: session} do
+      expected = {:handled_after_wait, NonexistentModule, [1]}
+
+      assert_result(session, "Process, waiting for a missing one", expected)
+    end
   end
 end

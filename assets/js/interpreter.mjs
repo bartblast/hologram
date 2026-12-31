@@ -322,9 +322,10 @@ export default class Interpreter {
   // exception module's blame/2 callback refines the struct against the
   // stacktrace (e.g. ArithmeticError appending the failed operation). Only
   // the struct is taken from the returned pair - the client keeps reporting
-  // the raw trace, the way rescue clauses see it.
+  // the raw trace, the way rescue clauses see it. The hint is the error's own
+  // (see HologramBoxedError's hint).
   // Deps: [Exception.blame/3]
-  static blameError(reason, stacktrace = Type.list()) {
+  static blameError(reason, stacktrace = Type.list(), hint = null) {
     const result = Elixir_Exception["blame/3"](
       Type.atom("error"),
       reason,
@@ -335,6 +336,7 @@ export default class Interpreter {
       reason,
       Type.tupleGet(result, 0),
       stacktrace,
+      hint,
     );
   }
 
@@ -1781,9 +1783,9 @@ export default class Interpreter {
   // the raising frame's args and error_info. An exception struct is given back
   // without a call to Exception.normalize/3, which may not be there. That's only
   // when __exception__ is true, as Elixir below 1.20 wraps any other struct in an
-  // ErlangError.
+  // ErlangError. The hint is the error's own (see HologramBoxedError's hint).
   // Deps: [Exception.normalize/3]
-  static normalizeError(reason, stacktrace = Type.list()) {
+  static normalizeError(reason, stacktrace = Type.list(), hint = null) {
     if (
       Type.isException(reason) &&
       Type.isTrue(Type.mapGet(reason, Type.atom("__exception__")))
@@ -1797,7 +1799,12 @@ export default class Interpreter {
       stacktrace,
     );
 
-    return Interpreter.#addUndefinedFunctionHint(reason, struct, stacktrace);
+    return Interpreter.#addUndefinedFunctionHint(
+      reason,
+      struct,
+      stacktrace,
+      hint,
+    );
   }
 
   static raiseArgumentError(message) {
@@ -3021,9 +3028,9 @@ export default class Interpreter {
   // Adds the hint a missing function gets to the UndefinedFunctionError a raw undef
   // reason normalizes or blames to, as an eager message following the text the
   // struct's message/1 callback derives. It's the one the raise gave the frame on top
-  // of the boxed stacktrace, or else the function's own (see #undefinedFunctionHint()).
-  // Any other struct is given back as it is.
-  static #addUndefinedFunctionHint(reason, struct, stacktrace) {
+  // of the boxed stacktrace, or the error when it has no frame, or else the function's
+  // own (see #undefinedFunctionHint()). Any other struct is given back as it is.
+  static #addUndefinedFunctionHint(reason, struct, stacktrace, errorHint) {
     if (
       !Type.isAtom(reason) ||
       Type.atomToString(reason) !== "undef" ||
@@ -3043,7 +3050,7 @@ export default class Interpreter {
 
     let hint = Type.isNonemptyList(stacktrace)
       ? CallStack.hintOf(Type.listToArray(stacktrace)[0])
-      : null;
+      : errorHint;
 
     // A fun without code has no function name and no arity.
     if (hint === null && Type.isAtom(functionName) && Type.isInteger(arity)) {
@@ -4275,24 +4282,24 @@ export default class Interpreter {
 
     const error = HologramBoxedError.underived(Type.atom("undef"));
 
-    const raisingFrame = {
-      fun: null,
-      module: null,
-      function: null,
-      arityOrArgs: 0,
-      file: null,
-      line: null,
-      errorInfo: null,
-    };
-
     if (hint === null) {
-      raisingFrame.fun = fun;
-      raisingFrame.arityOrArgs = Type.list(argsArray);
+      const raisingFrame = {
+        fun,
+        module: null,
+        function: null,
+        arityOrArgs: Type.list(argsArray),
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
       error.stacktrace = [raisingFrame, ...error.stacktrace];
+    } else if (error.stacktrace.length === 0) {
+      // As with client stacktraces off. Code gets the stacktrace, so no frame is made up for the hint.
+      error.hint = hint;
     } else {
-      // The hint goes on a copy, as the caller's frame can raise again. Without any frame, as with
-      // client stacktraces off, it goes on one that names no function.
-      const [callerFrame = raisingFrame, ...frames] = error.stacktrace;
+      // The hint goes on a copy, as the caller's frame can raise again.
+      const [callerFrame, ...frames] = error.stacktrace;
       error.stacktrace = [{...callerFrame, hint}, ...frames];
     }
 

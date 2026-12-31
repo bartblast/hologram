@@ -247,13 +247,15 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
     test "real infos of missing, hand-ported, server-only and missing modules' functions" do
       no_beam = :pausable_functions_test_no_beam
+      no_elixir_beam = Hologram.Test.Fixtures.Compiler.NotExisting
 
       calls = [
         {:lists, :missing, 1},
         {:lists, :reverse, 2},
         {:io, :_ansi_style_to_css, 1},
         {:gen_tcp, :connect, 3},
-        {no_beam, :missing, 0}
+        {no_beam, :missing, 0},
+        {no_elixir_beam, :missing, 0}
       ]
 
       functions =
@@ -269,9 +271,11 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         |> Enum.filter(fn {module, name, _arity} -> module == :m or name == :missing end)
 
       assert own_mfas == [
+               {no_elixir_beam, :missing, 0},
                {:lists, :missing, 1},
                {:m, :f, 0},
                {:m, :f, 4},
+               {:m, :f, 5},
                {no_beam, :missing, 0}
              ]
     end

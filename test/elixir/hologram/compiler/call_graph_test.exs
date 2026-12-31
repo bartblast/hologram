@@ -506,11 +506,14 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   # Builds the given modules into the call graph, each from reach_erlang_info/2 and an Elixir one with
-  # reach_ir/2 too.
+  # reach_ir/2 too, unless it isn't among the given ones, which stands for a module with no BEAM file.
   defp reach_build(call_graph, modules, built_modules) do
     for module <- built_modules do
       info = reach_erlang_info(modules, module)
-      module_def = if Reflection.alias?(module), do: reach_ir(modules, module)
+
+      module_def =
+        if Reflection.alias?(module) and is_map_key(modules, module),
+          do: reach_ir(modules, module)
 
       build_beam_module(call_graph, module, info, module_def)
 
@@ -851,10 +854,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> MapSet.new()
   end
 
-  # The info of a module of the given ones, or of an Erlang one with no functions, which the runtime's
-  # own entries can reach.
+  # The info of a module of the given ones, of an Erlang one with no functions, which the runtime's
+  # own entries can reach, or of an Elixir one with no BEAM file.
+  defp reach_erlang_info(modules, module)
+       when not is_map_key(modules, module) do
+    info = erlang_info(%{})
+    if Reflection.alias?(module), do: %{info | digest: {:missing, []}}, else: info
+  end
+
   defp reach_erlang_info(modules, module) do
-    {info, functions} = Map.get(modules, module, {%{}, []})
+    {info, functions} = modules[module]
 
     functions
     |> Map.new(fn {name, arity, callees} ->
@@ -4752,6 +4761,42 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute ReachTest.Gone in modules(call_graph)
     end
 
+    test "asks once for an Elixir module that never had a BEAM file" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{ReachTest.Gone, :run, 0}])
+        |> Map.put(:my_module, {%{}, []})
+
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert Enum.count(built_modules, &(&1 == ReachTest.Gone)) == 1
+      assert PLT.get!(call_graph.erlang_info_plt, ReachTest.Gone).digest == {:missing, []}
+      refute ReachTest.Gone in modules(call_graph)
+    end
+
+    test "asks for no missing module with no Erlang info PLT" do
+      modules = reach_modules_with_server_calls([], [{ReachTest.Gone, :run, 0}])
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Gone in built_modules
+    end
+
+    # No code calls the layout's functions, so prune/2 would drop its entry, and each compile would ask
+    # for it again.
+    test "asks for no layout that doesn't exist" do
+      modules =
+        Map.merge(reach_modules(), %{
+          :my_module => {%{}, []},
+          ReachTest.Page => {%{page?: true, layout_module: ReachTest.Gone}, [{:template, 0, []}]}
+        })
+
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Gone in built_modules
+      refute PLT.member?(call_graph.erlang_info_plt, ReachTest.Gone)
+    end
+
     test "asks for no Erlang module with no Erlang info PLT" do
       modules =
         Map.put(
@@ -6286,7 +6331,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {17, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {18, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -6302,7 +6347,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {17, %{modules: modules}} =
+      {18, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6317,7 +6362,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {17, %{erlang_infos: erlang_infos}} =
+      {18, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6337,7 +6382,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {17, _state} =
+      assert {18, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -6348,7 +6393,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_infos(my_handler: handler_info())
       |> dump(dump_path)
 
-      {17, %{undefined_handlers: undefined_handlers}} =
+      {18, %{undefined_handlers: undefined_handlers}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -12835,6 +12880,25 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute has_vertex?(call_graph, {:my_module, :fun, 0})
       refute has_vertex?(call_graph, {ReachTest.Late, :fun, 0})
+    end
+
+    test "keeps the info of an Elixir module with no BEAM file until nothing calls it" do
+      old_modules =
+        []
+        |> reach_modules_with_server_calls([{ReachTest.Gone, :run, 0}])
+        |> Map.put(:my_module, {%{}, []})
+
+      new_modules = Map.merge(old_modules, reach_modules_with_server_calls([]))
+
+      {call_graph, _built_modules} = reach_cold(old_modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Gone in reach_prune(call_graph, old_modules)
+      assert PLT.member?(call_graph.erlang_info_plt, ReachTest.Gone)
+
+      reach_edit(call_graph, new_modules, [ReachTest.Page])
+      reach_prune(call_graph, new_modules)
+
+      refute PLT.member?(call_graph.erlang_info_plt, ReachTest.Gone)
     end
 
     test "drops the module of a function of ServerOnlyFunctions once only client code calls it" do

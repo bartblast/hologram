@@ -2,6 +2,14 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Commons.PLT
+  alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.PausableFunctions
+  alias Hologram.Reflection
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
   @moduletag :tmp_dir
 
   # A module whose handler returns what it's called with. f/1 is exported and priv/1 is private.
@@ -509,6 +517,54 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
       Enum.map(expected, fn {:ok, result} -> result end)
     end
 
+    # Writes the BEAM files of the modules to the dir and puts it on the code path.
+    defp add_to_code_path(binaries, dir) do
+      for {module, binary} <- binaries do
+        dir
+        |> Path.join("#{module}.beam")
+        |> File.write!(binary)
+      end
+
+      path = String.to_charlist(dir)
+      true = :code.add_patha(path)
+      on_exit(fn -> :code.del_path(path) end)
+    end
+
+    # The pausable functions a build lists for a page whose template calls the given functions and the
+    # error handler that waits, with the infos of the modules the call graph asks for.
+    defp list_built_pausables(called_mfas) do
+      page = Hologram.Test.Fixtures.Compiler.NotExistingPage
+      layout = Hologram.Test.Fixtures.Compiler.NotExistingLayout
+
+      page_info = %{page?: true, layout_module: layout}
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: erlang_info_plt,
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: PLT.start(items: [{page, page_info}])
+        )
+
+      build_modules = fn modules ->
+        for module <- modules do
+          info = CompiledErlang.info(module, @erlang_js_dir)
+          CallGraph.build_beam_module(call_graph, module, info, nil)
+          PLT.put(erlang_info_plt, module, info)
+        end
+      end
+
+      for mfa <- [{@waiting, :undefined_function, 3} | called_mfas] do
+        CallGraph.add_edge(call_graph, {page, :template, 0}, mfa)
+      end
+
+      CallGraph.build_reach(call_graph, build_modules)
+
+      erlang_info_plt
+      |> PausableFunctions.list(MapSet.new())
+      |> Enum.to_list()
+    end
+
     # A fun of a module that neither the BEAM nor the client has the code of, in the external term
     # format. The BEAM has the module only while it makes the fun.
     defp encoded_fun do
@@ -588,6 +644,38 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
       results = assert_flag_like_beam(calls, tmp_dir, [:listed])
 
       assert hd(results) == {:returned, {{{:function, @loaded_module, :missing, [1]}}}}
+    end
+
+    # The pausable functions come from the infos a build reads, which has to know that the module is
+    # missing.
+    test "waits for a message in a call of a missing Elixir module", %{tmp_dir: tmp_dir} do
+      module = :undefined_functions_test_elixir_caller
+      missing_module = Hologram.Test.Fixtures.Compiler.NotExisting
+
+      binary =
+        compile_erlang("""
+        -module(#{module}).
+        -export([call/1, tail_call/1]).
+        call(Handler) -> process_flag(error_handler, Handler), R = '#{missing_module}':f(1), {R}.
+        tail_call(Handler) -> process_flag(error_handler, Handler), '#{missing_module}':f(1).
+        """)
+
+      handler_binary = compile_erlang(@waiting_handler)
+
+      add_to_code_path([{module, binary}, {@waiting, handler_binary}], tmp_dir)
+
+      calls = [call: [@waiting], tail_call: [@waiting]]
+      result = {:function, missing_module, :f, [1]}
+
+      assert run_beam(binary, calls, other_modules: [handler_binary]) == [
+               {:ok, {result}},
+               {:ok, result}
+             ]
+
+      assert run_js(binary, calls, tmp_dir,
+               other_modules: [handler_binary],
+               pausable: list_built_pausables([{module, :call, 1}, {module, :tail_call, 1}])
+             ) == [{:ok, {result}}, {:ok, result}]
     end
 
     test "delegates to error_handler", %{tmp_dir: tmp_dir} do

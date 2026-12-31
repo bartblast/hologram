@@ -29,6 +29,7 @@ defmodule Hologram.Compiler.PausableFunctions do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
   # The function the BEAM calls in place of one that its module doesn't export.
@@ -37,7 +38,9 @@ defmodule Hologram.Compiler.PausableFunctions do
   @doc """
   Returns the compiled functions that can pause, by the given Erlang info PLT (see
   `Hologram.Compiler.CompiledErlang.info/3`), and the missing functions that compiled ones call. A
-  function of a module that has no info in the PLT isn't known to be missing.
+  function of a module that has no info in the PLT isn't known to be missing, nor is one of a module
+  whose info lists no functions though it has a BEAM file (see
+  `Hologram.Compiler.CompiledErlang.unlisted_info/3`).
 
   The functions of the given async set are left out: each has one version, which waits for what it
   calls. They still count as functions that can pause for their callers.
@@ -94,7 +97,8 @@ defmodule Hologram.Compiler.PausableFunctions do
   defp missing?(infos, module, function) do
     case infos do
       %{^module => info} ->
-        not is_map_key(info.compiled, function) and not MapSet.member?(info.skipped, function)
+        not CompiledErlang.unlisted?(info) and not is_map_key(info.compiled, function) and
+          not MapSet.member?(info.skipped, function)
 
       _no_info ->
         false

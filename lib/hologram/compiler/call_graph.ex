@@ -217,7 +217,7 @@ defmodule Hologram.Compiler.CallGraph do
   # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0). It isn't enough
   # for data a compile reads from the dump before it rebuilds it, like the Erlang infos: a checkout
   # built from an earlier commit of the same branch would raise on every compile.
-  @dump_version 17
+  @dump_version 18
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -2005,7 +2005,9 @@ defmodule Hologram.Compiler.CallGraph do
   can reach.
 
   With an Erlang info PLT on the call graph, a round also asks for the Erlang module of every reached
-  function the PLT has no entry for, hand-ported functions and modules with no BEAM file included.
+  function the PLT has no entry for, hand-ported functions and modules with no BEAM file included. So
+  is the Elixir module of a reached function that the module info PLT has no entry for, so that its
+  entry says whether the module is missing.
   `build_modules` must put the entry in the PLT, or the next round asks again.
 
   Every call walks from an empty reach, whatever the graph already holds: the entries are the
@@ -3391,7 +3393,7 @@ defmodule Hologram.Compiler.CallGraph do
   walked the graph since it last changed. The modules kept are the ones those walks would ask for on an
   empty graph: those of the vertices either reached, client and server code apart, that need their
   module built, those of the walks' entries (the runtime's, the pages', the broadcast callers' and the
-  chunks'), and the struct types. The Elixir ones among them are modules the module info PLT knows.
+  chunks'), and the struct types.
 
   A module that isn't kept loses the edges from its vertices, its place among the graph's modules (see
   `modules/1`) and its entry in the Erlang info PLT, so a later walk that reaches it builds it again. A
@@ -4116,7 +4118,7 @@ defmodule Hologram.Compiler.CallGraph do
   defp build_elixir_beam_module(call_graph, module, info, module_def) do
     protocol? = module_flag?(call_graph, module, :protocol?)
 
-    built? = not match?({:missing, _hand_ported}, info.digest)
+    built? = not CompiledErlang.missing?(info) and not CompiledErlang.unlisted?(info)
 
     kind_edges = if built?, do: list_module_kind_edges(call_graph, module, info), else: []
 
@@ -4892,6 +4894,8 @@ defmodule Hologram.Compiler.CallGraph do
   # reach type) whose modules must be built before their edges are complete (see frontier_vertex?/6 and
   # server_frontier_vertex?/4), and the modules of those vertices and of the entries that are no
   # vertices of the graph, as far as they are unbuilt (see unbuilt_module?/4), the client code's first.
+  # An entry of an Elixir module that the module info PLT has no entry for, like the layout of a page
+  # that names one that doesn't exist, asks for nothing: no code calls it.
   defp frontier(
          new_vertices,
          missing_entries,
@@ -4920,10 +4924,21 @@ defmodule Hologram.Compiler.CallGraph do
         &server_frontier_vertex?(&1, graph_modules, module_info_plt, erlang_info_plt)
       )
 
+    [client_entry_modules, server_entry_modules] =
+      for vertices <- [missing_entries.client, missing_entries.server] do
+        vertices
+        |> Enum.map(&vertex_module/1)
+        |> Enum.filter(&(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1)))
+      end
+
     frontier_modules =
-      [client_vertices, missing_entries.client, server_vertices, missing_entries.server]
+      [
+        Enum.map(client_vertices, &vertex_module/1),
+        client_entry_modules,
+        Enum.map(server_vertices, &vertex_module/1),
+        server_entry_modules
+      ]
       |> Enum.concat()
-      |> Enum.map(&vertex_module/1)
       |> Enum.uniq()
       |> Enum.filter(&unbuilt_module?(&1, graph_modules, module_info_plt, erlang_info_plt))
 
@@ -5459,10 +5474,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The modules prune/2 keeps: those of the vertices the walks reached that need their module built, as
   # the walks ask for them (see frontier/7), those of the walks' entries, which the walks ask for even
-  # when the module lacks the function, and the struct types. An Elixir module the module info PLT has
-  # no entry for is left out, since the walks don't ask for one (see unbuilt_module?/4).
+  # when the module lacks the function, and the struct types. An Elixir module that neither the module
+  # info PLT nor the Erlang info PLT has an entry for is left out, since the walks didn't ask for it.
   defp list_live_modules(
          %{
+           erlang_info_plt: erlang_info_plt,
            module_info_plt: module_info_plt,
            pausable_execution?: pausable_execution?,
            server_only_functions: server_only_functions
@@ -5506,7 +5522,10 @@ defmodule Hologram.Compiler.CallGraph do
     ]
     |> Enum.concat()
     |> MapSet.new(&vertex_module/1)
-    |> MapSet.filter(&(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1)))
+    |> MapSet.filter(
+      &(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1) or
+          (erlang_info_plt != nil and PLT.member?(erlang_info_plt, &1)))
+    )
   end
 
   # The MFAs of all the given pages together, with the given option rules off, walked once and not page
@@ -6510,20 +6529,23 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp struct_in_ir?(_ir, _types), do: false
 
-  # Whether the graph can be grown by the module and was not yet: an Elixir module the graph holds
-  # no definition of, the module info PLT knows (one it does not know has no beam) and the Erlang
-  # info PLT has no entry for, or, when there is an Erlang info PLT, an Erlang module with no entry
-  # in it. A module gets an entry even with no beam, so it is asked for once. An Elixir module can
-  # have an entry and no definition in the graph: one whose BEAM file is gone. Its entry's digest
-  # changes once the file is back (see Hologram.Compiler.check_erlang_modules/1), which
-  # builds it again. If nothing reaches it, prune/2 drops the entry first.
-  defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
-    if Reflection.alias?(module) do
-      not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
-        not (erlang_info_plt != nil and PLT.member?(erlang_info_plt, module))
-    else
-      erlang_info_plt != nil and not PLT.member?(erlang_info_plt, module)
-    end
+  # Whether the walk must ask for the module: it has no entry in the Erlang info PLT, and it's no Elixir
+  # module the graph holds a definition of. With no Erlang info PLT, only an Elixir module that the
+  # module info PLT knows is asked for (one it doesn't know has no beam, or is one the graph is never
+  # grown by).
+  #
+  # A module gets an entry even when the graph isn't grown by it, so it is asked for once. That's an
+  # Elixir module with no BEAM file, or one that isn't in the module info PLT, like an ignored one or an
+  # Erlang module with an Elixir-style name. Once that changes, Hologram.Compiler.check_erlang_modules/1
+  # lists the module, which builds it. If nothing reaches it, prune/2 drops the entry first.
+  defp unbuilt_module?(module, graph_modules, module_info_plt, nil) do
+    Reflection.alias?(module) and not MapSet.member?(graph_modules, module) and
+      PLT.member?(module_info_plt, module)
+  end
+
+  defp unbuilt_module?(module, graph_modules, _module_info_plt, erlang_info_plt) do
+    not (Reflection.alias?(module) and MapSet.member?(graph_modules, module)) and
+      not PLT.member?(erlang_info_plt, module)
   end
 
   # The vertices of the calls whose function the graph may have no edge to: the function's dynamic

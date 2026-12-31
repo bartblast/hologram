@@ -2623,6 +2623,7 @@ describe("Interpreter", () => {
           blameError,
           Type.atom("my_reason"),
           limited,
+          null,
         );
       } finally {
         blameError.restore();
@@ -7514,21 +7515,30 @@ describe("Interpreter", () => {
           assert.notProperty(frames[0], "hint");
         });
 
-        it("raises undef with an entry that names no function when there's no frame", () => {
-          const nil = Type.nil();
-
+        // As with client stacktraces off. traceOf() checks that the message still has the hint.
+        it("raises undef with an empty stacktrace when there's no frame", () => {
           const trace = traceOf([], () =>
             Interpreter.callFun(buildPendingFun(), [a]),
           );
 
-          const entry = Type.tuple([nil, nil, Type.integer(0), Type.list()]);
-          assert.deepStrictEqual(trace, Type.list([entry]));
+          assert.deepStrictEqual(trace, Type.list());
+        });
 
-          // Code that rescues the error can print the trace.
-          assert.deepStrictEqual(
-            Elixir_Exception["format_stacktrace/1"](trace),
-            Bitstring.fromText("    nil.nil/0\n"),
-          );
+        it("gives the hint to the rescued struct when there's no frame", () => {
+          const previousFrames = CallStack.swap([]);
+
+          try {
+            const {struct} = caught(() =>
+              Interpreter.callFun(buildPendingFun(), [a]),
+            );
+
+            assert.include(
+              Interpreter.resolveErrorMessage(struct),
+              hintFor("undefined_lambda/3"),
+            );
+          } finally {
+            CallStack.swap(previousFrames);
+          }
         });
       });
 

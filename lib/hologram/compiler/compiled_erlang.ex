@@ -158,7 +158,11 @@ defmodule Hologram.Compiler.CompiledErlang do
   # '$handle_undefined_function'/2, which answers for calls of any other function, is one of them, and
   # is nil otherwise. A manually ported function of an Elixir module and a function that only the
   # server can run are in both compiled and skipped, and not in pause_targets (see info/3).
+  #
+  # unlisted? is there only in the info of an unlisted module, which lists no functions (see
+  # unlisted_info/3).
   @type info :: %{
+          optional(:unlisted?) => true,
           beam_md5: binary | nil,
           beam_path: charlist | nil,
           beam_stamp: beam_stamp,
@@ -432,22 +436,7 @@ defmodule Hologram.Compiler.CompiledErlang do
         undefined_handler_exports: undefined_handler_exports(beam_file)
       }
     else
-      nil ->
-        hand_ported = hand_ported_functions(module, erlang_js_dir)
-
-        %{
-          beam_md5: nil,
-          beam_path: nil,
-          beam_stamp: nil,
-          compiled: %{},
-          digest: missing_digest(hand_ported),
-          named_types: [],
-          otp_callbacks: [],
-          pause_targets: %{},
-          records?: false,
-          skipped: hand_ported,
-          undefined_handler_exports: nil
-        }
+      nil -> missing_info(module, erlang_js_dir)
     end
   end
 
@@ -512,6 +501,58 @@ defmodule Hologram.Compiler.CompiledErlang do
 
     {Enum.sort(changed_modules), new_stamps}
   end
+
+  @doc """
+  Returns true if the module had no BEAM file when the given info was read (see `info/3`).
+  """
+  @spec missing?(info) :: boolean
+  def missing?(%{digest: {:missing, _hand_ported}}), do: true
+
+  def missing?(_info), do: false
+
+  @doc """
+  Returns the info of an Elixir-named module that the module info PLT doesn't hold, like an ignored
+  module or an Erlang module with such a name. The call graph is never grown by one, so when it has a
+  BEAM file, the info lists no functions, and only tells that the module isn't missing and when its
+  file changes (see `unlisted?/1`). The file needs no debug info. With no BEAM file it's the info that
+  `info/3` returns.
+
+  The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
+  """
+  @spec unlisted_info(module, Path.t(), %{module => charlist}) :: info
+  def unlisted_info(module, erlang_js_dir, consolidated_beams \\ %{}) do
+    clock = System.os_time(:second)
+
+    with {beam_path, _stat} = beam <- find_beam(module, consolidated_beams),
+         {^beam_path, beam_md5, beam_stamp} <- hash_beam(beam, clock) do
+      digest =
+        build_digest(
+          module,
+          beam_path,
+          beam_md5,
+          [],
+          hand_ported_functions(module, erlang_js_dir),
+          manually_ported_functions(module)
+        )
+
+      Map.merge(empty_info(), %{
+        beam_md5: beam_md5,
+        beam_path: beam_path,
+        beam_stamp: beam_stamp,
+        digest: digest,
+        unlisted?: true
+      })
+    else
+      nil -> missing_info(module, erlang_js_dir)
+    end
+  end
+
+  @doc """
+  Returns true if the info is that of a module with a BEAM file that the module info PLT doesn't hold
+  (see `unlisted_info/3`).
+  """
+  @spec unlisted?(info) :: boolean
+  def unlisted?(info), do: Map.has_key?(info, :unlisted?)
 
   # What beam_md5/1 hashes of a BEAM file. A file without the type signatures' chunk (ExCk), like every
   # one of Erlang/OTP, is taken whole: Mix never consolidates it, and decoding its debug info costs
@@ -621,6 +662,23 @@ defmodule Hologram.Compiler.CompiledErlang do
     end
   end
 
+  # The info of a module that lists no functions, without its digest and its BEAM file.
+  defp empty_info do
+    %{
+      beam_md5: nil,
+      beam_path: nil,
+      beam_stamp: nil,
+      compiled: %{},
+      digest: nil,
+      named_types: [],
+      otp_callbacks: [],
+      pause_targets: %{},
+      records?: false,
+      skipped: MapSet.new(),
+      undefined_handler_exports: nil
+    }
+  end
+
   # From a relative code path directory, a module's path is relative until the module is loaded.
   defp expand_path(path) do
     path
@@ -718,6 +776,12 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   defp missing_digest(hand_ported), do: {:missing, Enum.sort(hand_ported)}
+
+  # The info of a module with no BEAM file, which has no functions but its hand ports (see info/3).
+  defp missing_info(module, erlang_js_dir) do
+    hand_ported = hand_ported_functions(module, erlang_js_dir)
+    %{empty_info() | digest: missing_digest(hand_ported), skipped: hand_ported}
+  end
 
   defp original_fun_identity(
          {:make_fun3, {_module, name, total_arity} = mfa, own_index, own_old_uniq, dst, env},

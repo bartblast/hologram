@@ -23,7 +23,8 @@ import Type from "../type.mjs";
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
 // The top frame of an undef's trace can have a hint, a JS string that the error's message adds. It
 // stays out of the boxed entry, which code sees, but hintOf() gives it for the entry, so it also
-// follows an entry that :erlang.raise/3 raises again.
+// follows an entry that :erlang.raise/3 raises again. An undef with an empty trace has the hint itself
+// (see HologramBoxedError's hint).
 //
 // Each process has its own stack. The functions here work on the current one, which the scheduler
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the

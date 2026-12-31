@@ -39,6 +39,7 @@ defmodule HologramFeatureTests.FunctionCalls.UndefinedFunctionPage do
       <button $click="process_missing_function"> Process, missing function </button>
       <button $click="process_missing_module"> Process, missing module </button>
       <button $click="process_waiting_handler"> Process, handler that waits </button>
+      <button $click="process_waiting_missing_module"> Process, waiting for a missing one </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -99,6 +100,12 @@ defmodule HologramFeatureTests.FunctionCalls.UndefinedFunctionPage do
 
   def action(:process_waiting_handler, _params, component) do
     result = run_with_error_handler(fn -> ModuleFixture1.missing_waiting(1) end)
+
+    put_state(component, :result, result)
+  end
+
+  def action(:process_waiting_missing_module, _params, component) do
+    result = run_with_error_handler(fn -> NonexistentModule.missing_waiting(1) end)
 
     put_state(component, :result, result)
   end

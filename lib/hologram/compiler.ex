@@ -857,8 +857,8 @@ defmodule Hologram.Compiler do
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
   that walk returns: the chunks' entry vertices by type and by exception callback, the client protocols,
   the modules built and what it reached.
-  Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
-  Erlang modules are built as in `build_reach!/2`.
+  Erlang modules and Elixir modules that the graph's module info PLT doesn't hold are built as in
+  `build_reach!/2`.
   """
   @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) ::
           CallGraph.chunk_reach()
@@ -1115,6 +1115,8 @@ defmodule Hologram.Compiler do
 
   The IR of every given Elixir module, full or library IR (see `build_missing_module_defs!/3`), is
   built into the IR PLT when it doesn't hold it, since the module's dynamic calls are taken from it.
+  An Elixir module that has no BEAM file or that the graph's module info PLT doesn't hold only gets its
+  info, which says so (see `CompiledErlang.unlisted_info/3`).
   Raises `Hologram.CompileError` naming the module when a module has no debug info.
   """
   @spec build_graph_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
@@ -1122,16 +1124,8 @@ defmodule Hologram.Compiler do
   # the error that says how to compile it (see ServerOnlyDefaults.hide/1), not with the one of
   # build_missing_module_defs!/3.
   def build_graph_modules!(call_graph, ir_plt, modules) do
-    consolidated_beams = CompiledErlang.consolidated_beams(modules)
-
-    infos =
-      TaskUtils.map_concurrently(
-        modules,
-        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
-      )
-
-    elixir_modules = Enum.filter(modules, &Reflection.alias?/1)
-    build_missing_module_defs!(ir_plt, elixir_modules, call_graph.module_info_plt)
+    infos = list_beam_infos(call_graph, modules)
+    build_missing_module_defs!(ir_plt, list_ir_modules(infos), call_graph.module_info_plt)
 
     TaskUtils.map_concurrently(infos, fn {module, info} ->
       build_erlang_graph_module!(call_graph, ir_plt, module, info)
@@ -1638,8 +1632,9 @@ defmodule Hologram.Compiler do
   @doc """
   Grows the call graph until it holds every module the pages, the runtime and the broadcast callers
   reach (see `CallGraph.build_reach/2`), building the IR of each Elixir module the walk asks for into
-  the IR PLT first, and returns the modules built. Those modules are ones the graph's module info PLT
-  holds, so each has a beam to build IR from.
+  the IR PLT first, and returns the modules built. An Elixir module that has no BEAM file or that the
+  module info PLT doesn't hold, which the walk asks for with an Erlang info PLT on the call graph, gets
+  no IR.
 
   With an Erlang info PLT on the call graph, the walk asks for Erlang modules too. Each one's info
   (see `CompiledErlang.info/3`) is put into that PLT, and the edges of its compiled functions into the
@@ -2100,24 +2095,31 @@ defmodule Hologram.Compiler do
   @doc """
   Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
   entry any more (see `CompiledErlang.list_changed/2`), sorted: the edited ones, the ones whose BEAM
-  file is gone, and the ones that have one now and had none.
+  file is gone, and the ones that have one now and had none. An Elixir module that was put into the
+  graph's module info PLT or left it since its entry was made is listed too, since only a module that
+  PLT holds has an entry with its functions (see `CompiledErlang.unlisted_info/3`).
 
   Puts the new stamps of the unchanged modules' BEAM files into their entries, so that the next
   compile doesn't read those files.
   """
   @spec check_erlang_modules(CallGraph.t()) :: [module]
   def check_erlang_modules(%{erlang_info_plt: erlang_info_plt} = call_graph) do
-    {changed_modules, new_stamps} =
-      erlang_info_plt
-      |> list_erlang_digests()
-      |> CompiledErlang.list_changed(call_graph.erlang_js_dir)
+    infos = PLT.get_all(erlang_info_plt)
+    {changed_modules, new_stamps} = CompiledErlang.list_changed(infos, call_graph.erlang_js_dir)
 
     Enum.each(new_stamps, fn {module, beam_stamp} ->
-      info = PLT.get!(erlang_info_plt, module)
-      PLT.put(erlang_info_plt, module, %{info | beam_stamp: beam_stamp})
+      PLT.put(erlang_info_plt, module, %{infos[module] | beam_stamp: beam_stamp})
     end)
 
-    changed_modules
+    relisted_modules =
+      for {module, info} <- infos,
+          not CompiledErlang.missing?(info),
+          CompiledErlang.unlisted?(info) != unlisted_module?(call_graph, module),
+          do: module
+
+    (changed_modules ++ relisted_modules)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   @doc """
@@ -3944,30 +3946,17 @@ defmodule Hologram.Compiler do
   Brings the given modules of the call graph, the ones `check_erlang_modules/1` found and the
   edited and added Elixir modules, in line with their BEAM files as they are now, the Elixir modules
   among them with their definition IR, full or library IR, built into the given IR PLT first when it
-  doesn't hold it (see `build_missing_module_defs!/3` and `CallGraph.patch_erlang_modules/3`).
+  doesn't hold it (see `build_missing_module_defs!/3` and `CallGraph.patch_erlang_modules/3`). An
+  Elixir module that has no BEAM file or that the graph's module info PLT doesn't hold gets no edges, as
+  in `build_graph_modules!/3`.
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do
-    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+    # Before the IR, since reading an info is what reports a module without debug info.
+    infos = list_beam_infos(call_graph, modules)
+    build_missing_module_defs!(ir_plt, list_ir_modules(infos), call_graph.module_info_plt)
 
-    infos =
-      modules
-      |> TaskUtils.map_concurrently(
-        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
-      )
-      |> Map.new()
-
-    # After the infos, since reading an info is what reports a module without debug info. A module
-    # whose BEAM file is gone has no IR to build.
-    ir_modules =
-      for {module, info} <- infos,
-          not match?({:missing, _hand_ported}, info.digest),
-          Reflection.alias?(module),
-          do: module
-
-    build_missing_module_defs!(ir_plt, ir_modules, call_graph.module_info_plt)
-
-    CallGraph.patch_erlang_modules(call_graph, ir_plt, infos)
+    CallGraph.patch_erlang_modules(call_graph, ir_plt, Map.new(infos))
   end
 
   @doc """
@@ -6272,6 +6261,21 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The info of each given module, for the graph to be built from: of an unlisted module, one that lists
+  # no functions (see CompiledErlang.unlisted_info/3).
+  defp list_beam_infos(%{erlang_js_dir: erlang_js_dir} = call_graph, modules) do
+    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+
+    TaskUtils.map_concurrently(modules, fn module ->
+      info =
+        if unlisted_module?(call_graph, module),
+          do: CompiledErlang.unlisted_info(module, erlang_js_dir, consolidated_beams),
+          else: CompiledErlang.info(module, erlang_js_dir, consolidated_beams)
+
+      {module, info}
+    end)
+  end
+
   # The files esbuild read for a bundle, given as its metafile lists them relative to the working
   # dir, with their fingerprints taken against the time esbuild started (see fingerprint_js_inputs/2).
   # The entry file (under the tmp dir) and Hologram's own sources (under the js dir) are left out: the
@@ -6360,6 +6364,15 @@ defmodule Hologram.Compiler do
       end
 
     Enum.sort(digests)
+  end
+
+  # The modules of the given infos that need their IR built: the Elixir ones the call graph is grown by.
+  defp list_ir_modules(infos) do
+    for {module, info} <- infos,
+        Reflection.alias?(module),
+        not CompiledErlang.missing?(info),
+        not CompiledErlang.unlisted?(info),
+        do: module
   end
 
   # Every regular file under the given dir, as its path relative to the dir with its mtime and size,
@@ -9391,6 +9404,13 @@ defmodule Hologram.Compiler do
     do: Enum.any?(items, &match?({:start_option, "UCP", _value}, &1))
 
   defp ucp_start_option?(_ast), do: false
+
+  # Whether the module is an Elixir-named one that the graph's module info PLT doesn't hold, like an
+  # ignored module or an Erlang module with such a name. A graph without that PLT can't tell.
+  defp unlisted_module?(%{module_info_plt: nil}, _module), do: false
+
+  defp unlisted_module?(%{module_info_plt: module_info_plt}, module),
+    do: Reflection.alias?(module) and not PLT.member?(module_info_plt, module)
 
   defp validate_atom_ref(name, occurrences, root_label) do
     # A loop in a branch that doesn't count still repeats the ref whenever that branch renders.
