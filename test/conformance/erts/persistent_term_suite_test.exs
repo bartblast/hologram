@@ -28,8 +28,7 @@ defmodule Hologram.Conformance.ERTS.PersistentTermSuiteTest do
            :purging,
            :sharing
          ]},
-        {"writes a file, which the client can't do yet (#3180), and past that starts another " <>
-           "node, which it can't do", [:init_restart]}
+        {"starts another node, which the client can't do", [:init_restart]}
       ],
       not_run: [
         {"spawns processes that run without end, which block the page until the client can " <>

@@ -16,7 +16,9 @@ defmodule Hologram.Compiler.CompileInputs do
   tells about: the digest of each (see `Hologram.Compiler.CompiledErlang.digest/4`), as the compile
   built the graph from it. For the JavaScript a bundle inlines: every file and fingerprint pair
   the served bundles recorded for the files esbuild read (see `Hologram.Compiler.bundle/4`), so that
-  a file two bundles read at different contents is recorded with both. For the rest of
+  a file two bundles read at different contents is recorded with both. For the applications whose
+  versions the runtime bundle carries: the version of each, as the bundle has it, since a version can
+  change with no module compiled. None while client stack traces are off. For the rest of
   what a bundle is built from: the bundle inputs that need no module (see
   `Hologram.Compiler.build_bundle_inputs/1`), the client config, the files in the static dir and the
   project's own applications, which tell whose exceptions and structs decide the reflection functions
@@ -37,12 +39,13 @@ defmodule Hologram.Compiler.CompileInputs do
   # Also bumped when a dump that the app's boot reads gets a new key the server requires, like the
   # chunk registry's :build_digest. That same VM writes the dump without the key, and the next one
   # would skip the compile that adds it.
-  @dump_version 6
+  @dump_version 7
 
   # The version of the manifests Elixir 1.20 writes (see manifest_content/1).
   @elixir_1_20_manifest_version 35
 
   @type t :: %{
+          app_versions: keyword(term),
           bundle_inputs: map,
           client_config: String.t(),
           erlang_digests: %{module => CompiledErlang.entry()},
@@ -54,8 +57,9 @@ defmodule Hologram.Compiler.CompileInputs do
 
   @doc """
   Builds the record of the world now, without the JavaScript inputs, which the caller takes from the
-  bundles it served, and the Erlang digests, which it takes from the call graph's Erlang info PLT
-  (see `Hologram.Compiler.list_erlang_digests/1`). Takes the compile task's options: `:js_dir` for
+  bundles it served, the application versions, which it takes from what the runtime bundle was built
+  from, and the Erlang digests, which it takes from the call graph's Erlang info PLT (see
+  `Hologram.Compiler.list_erlang_digests/1`). Takes the compile task's options: `:js_dir` for
   the bundle inputs, `:build_lib_dir` for the manifests, `:own_apps` for the project's own applications,
   when given, and `:static_dir` for the files.
   """
@@ -121,8 +125,9 @@ defmodule Hologram.Compiler.CompileInputs do
   Whether the world is as the given record says: the manifests, the bundle inputs, the client config,
   the project's own applications and the static files built again equal the recorded ones, every
   recorded JavaScript file and fingerprint pair still holds (see
-  `Hologram.Compiler.js_inputs_changed?/2`), and every recorded Erlang module has the same digest. A
-  file recorded with two fingerprints, or as `:fresh`, always counts as changed.
+  `Hologram.Compiler.js_inputs_changed?/2`), every recorded application has the same version, compared
+  strictly, since 1 and 1.0 are different versions, and every recorded Erlang module has the same
+  digest. A file recorded with two fingerprints, or as `:fresh`, always counts as changed.
 
   The new stamps of the Erlang modules' BEAM files (see `Hologram.Compiler.CompiledErlang.list_changed/2`)
   aren't saved in the record: this runs outside the compiler lock, so it could put back a record that
@@ -130,8 +135,8 @@ defmodule Hologram.Compiler.CompileInputs do
   """
   @spec unchanged?(t, keyword) :: boolean
   def unchanged?(record, opts) do
-    {js_inputs, record} = Map.pop!(record, :js_inputs)
-    {erlang_digests, rest} = Map.pop!(record, :erlang_digests)
+    %{app_versions: app_versions, erlang_digests: erlang_digests, js_inputs: js_inputs} = record
+    rest = Map.drop(record, [:app_versions, :erlang_digests, :js_inputs])
 
     js_fingerprints =
       js_inputs
@@ -139,7 +144,13 @@ defmodule Hologram.Compiler.CompileInputs do
       |> Enum.uniq()
       |> Compiler.fingerprint_js_inputs(nil)
 
-    rest == build(opts) and not Compiler.js_inputs_changed?(js_inputs, js_fingerprints) and
+    current_app_versions =
+      app_versions
+      |> Keyword.keys()
+      |> Compiler.read_app_versions()
+
+    rest == build(opts) and current_app_versions === app_versions and
+      not Compiler.js_inputs_changed?(js_inputs, js_fingerprints) and
       match?(
         {[], _new_stamps},
         CompiledErlang.list_changed(erlang_digests, Path.join(opts[:js_dir], "erlang"))

@@ -57,6 +57,9 @@ const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
 
+// The client's folder for the app's files, the only one it can write to.
+const FILES_DIR = "/$hologram/files";
+
 // The scopes and the cases of a suite share the page, and with pausable execution off its root process
 // too, while on the BEAM each callback of a scope, and each case with its callbacks, runs in a new
 // process. This clears what the ones before left, like tables, global names, global locks, and the
@@ -414,7 +417,8 @@ function defineTraceSessions() {
 
 // The steps of a case or a scope are written as a generator, which runSteps() runs. It yields each call
 // to make as {module, name, args}, with the names as strings, and gets the call's outcome back, as
-// callRaw returns it. What it returns is the result of the run.
+// callRaw returns it. A step can also be {promise}, which the run waits for, with the value it resolves
+// to or the error it's rejected with as the outcome. What the generator returns is the result of the run.
 //
 // All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. With
 // pausable execution off there is no scheduler, so they run in the root process, where a step that has
@@ -434,16 +438,26 @@ function resumeSteps(steps, outcome) {
   return {isOver: done, yielded: value};
 }
 
-function runStepsInRootProcess(steps) {
+async function runStepsInRootProcess(steps) {
   let {isOver, yielded} = resumeSteps(steps);
 
   while (!isOver) {
-    const {module, name, args} = yielded;
-    const outcome = callRaw(moduleProxy(module), name, args);
+    const outcome = await runStepInRootProcess(yielded);
     ({isOver, yielded} = resumeSteps(steps, outcome));
   }
 
   return yielded;
+}
+
+async function runStepInRootProcess({promise, module, name, args}) {
+  if (promise === undefined) {
+    return callRaw(moduleProxy(module), name, args);
+  }
+
+  return promise.then(
+    (returned) => ({returned}),
+    (error) => ({thrown: error}),
+  );
 }
 
 // Runs the steps in a new process, and returns once it has ended. One that waits forever never ends, so
@@ -487,9 +501,9 @@ async function runStepsInProcess(steps) {
   return run.outcome.returned;
 }
 
-// Ends a block of the steps' process with the call of the next step, or with the result of the run when
-// there is none. The generator runs in the process too. The run waits on the stack for the call's
-// outcome, below everything the call pushes.
+// Ends a block of the steps' process with the call or the wait of the next step, or with the result of
+// the run when there is none. The generator runs in the process too. The run waits on the stack for the
+// step's outcome, below everything a call pushes.
 function enterNextStep(stack, run) {
   const x = ERTS.scheduler.state.x;
 
@@ -503,7 +517,14 @@ function enterNextStep(stack, run) {
     return stack.pop();
   }
 
-  const {module, name, args} = yielded;
+  const {promise, module, name, args} = yielded;
+
+  // A function that catches errors is always pushed with a label. leaveStep doesn't read it.
+  if (promise !== undefined) {
+    stack.push(run, leaveStep, 0);
+    return Scheduler.awaitTerm(promise, stack.pop());
+  }
+
   const proxy = moduleProxy(module);
   const key = `${name}/${args.length}`;
   const fun = proxy[key];
@@ -518,13 +539,12 @@ function enterNextStep(stack, run) {
     x[index] = arg;
   });
 
-  // A function that catches errors is always pushed with a label. This one doesn't read it.
   stack.push(run, leaveStep, 0);
 
   return entry;
 }
 
-// The continuation of a step's call, which gets its result or the error it ended with.
+// The continuation of a step, which gets its result or the error it ended with.
 function leaveStep(stack, _label, thrown) {
   const run = stack.pop();
 
@@ -538,13 +558,57 @@ leaveStep.catches = true;
 
 // A step that calls the function and returns its result, or throws what it throws.
 function* callOrThrow(module, name, args) {
-  const outcome = yield {module, name, args};
+  return yield* resultOrThrow({module, name, args});
+}
+
+// Runs the step and returns its result, or throws what it ended with.
+function* resultOrThrow(step) {
+  const outcome = yield step;
 
   if ("thrown" in outcome) {
     throw outcome.thrown;
   }
 
   return outcome.returned;
+}
+
+// A step that waits for the promise and returns its value, or throws what it's rejected with.
+function* waitFor(promise) {
+  return yield* resultOrThrow({promise});
+}
+
+// Removes the file or the directory with all that is in it, when it's there.
+async function removeTree(path) {
+  const listing = await FileSystem.listDirectory(path);
+
+  if (!Type.isRecordTuple(listing, "ok", 2)) {
+    await FileSystem.deleteFile(path);
+    return;
+  }
+
+  for (const name of Type.listToArray(Type.tupleGet(listing, 1))) {
+    const codepoints = Type.listToArray(name).map(Type.integerToNumber);
+    await removeTree(`${path}/${String.fromCodePoint(...codepoints)}`);
+  }
+
+  await FileSystem.deleteDirectory(path);
+}
+
+// Makes the directory anew, with the ones it's in. It has to be in FILES_DIR.
+async function makeEmptyDirectory(path) {
+  await removeTree(path);
+
+  let current = FILES_DIR;
+  let result;
+
+  for (const name of path.slice(FILES_DIR.length + 1).split("/")) {
+    current += `/${name}`;
+    result = await FileSystem.makeDirectory(current);
+  }
+
+  if (!Type.isRecordTuple(result, "ok", 2)) {
+    throw new Error(`can't make ${path}: ${Interpreter.inspect(result)}`);
+  }
 }
 
 function moduleProxy(module) {
@@ -622,10 +686,48 @@ function* seedRandomNumbers(module, name) {
   yield* callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
 }
 
-// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. Two
-// things ExUnit does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
-// - capture_log has no effect.
+// The path ExUnit gives a test for its files, in the folder of the app's files instead of the project's.
+// It leaves out the hash that ExUnit adds to tell apart the names that are the same once escaped, since
+// the tests run one after another and each gets an empty folder. Like Path.expand/1, it drops trailing
+// slashes and resolves the dots in the tag's path.
+function tmpDirPath(module, name, extraPath) {
+  const names = [module.replace(/^Elixir\./, ""), name].map((part) =>
+    part.replace(/[ [~#%&*{}\\:<>?/+|"\]]/g, "-"),
+  );
+
+  const parts = [];
+
+  for (const part of ["tmp", ...names, ...extraPath.split("/")]) {
+    if (part === "..") {
+      parts.pop();
+    } else if (part !== "" && part !== ".") {
+      parts.push(part);
+    }
+  }
+
+  return [FILES_DIR, ...parts].join("/");
+}
+
+// Makes the folder that the tmp_dir tag asks for and puts its path in the context, as ExUnit does.
+function* withTmpDir(module, name, context) {
+  const key = Type.atom("tmp_dir");
+  const tag = Type.mapHas(context, key)
+    ? Type.mapGet(context, key)
+    : Type.boolean(false);
+
+  if (!Type.isTrue(tag) && !Type.isBinary(tag)) {
+    return context;
+  }
+
+  const extraPath = Type.isBinary(tag) ? Bitstring.toText(tag) : "";
+  const path = tmpDirPath(module, name, extraPath);
+  yield* waitFor(makeEmptyDirectory(path));
+
+  return Type.mapPut(context, key, Type.bitstring(path));
+}
+
+// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. One
+// thing ExUnit does is left out: capture_log has no effect.
 function* testContext(module, name, context) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [
@@ -656,10 +758,12 @@ function* testContext(module, name, context) {
     ]),
   );
 
-  return Type.mapPut(
-    Type.mapMerge(context, tags),
-    Type.atom("test_pid"),
-    yield* callOrThrow("erlang", "self", []),
+  const testPid = yield* callOrThrow("erlang", "self", []);
+
+  return yield* withTmpDir(
+    module,
+    name,
+    Type.mapPut(Type.mapMerge(context, tags), Type.atom("test_pid"), testPid),
   );
 }
 
@@ -783,6 +887,7 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
+// - privDir: the path of the priv_dir in the config of a Common Test suite.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
@@ -810,6 +915,11 @@ export async function closeScope(run, module, group) {
 export async function openScope(run, module, group) {
   clearProcessState();
 
+  // Common Test makes it before the suite starts.
+  if (group === null && run.privDir !== undefined) {
+    await makeEmptyDirectory(run.privDir);
+  }
+
   return runSteps(
     run.kind === "elixir"
       ? openExUnitScope(run, module)
@@ -832,7 +942,7 @@ export async function runCase(run, module, name) {
 // one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
 // included, since the page holds all the functions (see Compiler.render_ported_functions/2).
 export function start(
-  {appVersions, config, pausableExecution, pcre2Version},
+  {config, pausableExecution, pcre2Version},
   portedEntries,
 ) {
   globalThis.Hologram.config = config;
@@ -842,7 +952,6 @@ export function start(
     ERTS.scheduler = Scheduler;
   }
 
-  ERTS.appVersions = appVersions;
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;

@@ -21,26 +21,21 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
         :erlang
       ],
       failing: [
-        {"rename and link files, which the client can't do yet (#3180)",
-         [
-           :"doctest module File.LinkError (1)",
-           :"doctest module File.RenameError (1)"
-         ]},
+        {"links a file, and the client has no links (#3188)",
+         [:"doctest module File.LinkError (1)"]},
+        {"renames a file, which the client can't do yet (#3292)",
+         [:"doctest module File.RenameError (1)"]},
         {"define a module, which the client can't do yet (#3287)",
-         [
-           :"test blaming does not annotate undefined function clause error with callback hints when callback is optional",
-           :"test message/1"
-         ]},
-        {"define a module (#3287) and write it to a file (#3180), which the client can't do yet",
          [
            :"test blaming annotates function clause errors",
            :"test blaming annotates undefined function error with module suggestions",
+           :"test blaming does not annotate undefined function clause error with callback hints when callback is optional",
            :"test blaming handles operators precedence",
+           :"test blaming reverts is_struct macro on guards for blaming",
            :"test blaming unit tests annotates args and clauses from mfa",
-           :"test blaming unit tests annotates clauses errors"
+           :"test blaming unit tests annotates clauses errors",
+           :"test message/1"
          ]},
-        {"defines a module (#3287) and writes it to a file (#3180), which the client can't do yet",
-         [:"test blaming reverts is_struct macro on guards for blaming"]},
         {"evaluates code that defines a module, which the client can't do yet (#3287)",
          [:"test format_stacktrace/1 from module"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that " <>

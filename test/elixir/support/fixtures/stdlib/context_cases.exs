@@ -65,6 +65,13 @@ defmodule Hologram.Test.Fixtures.Stdlib.ContextCases do
     assert Process.get(:my_key) == context.test
   end
 
+  @tag :tmp_dir
+  test "gets a folder for its files: here", context do
+    assert context.tmp_dir ==
+             "/$hologram/files/tmp/Hologram.Test.Fixtures.Stdlib.ContextCases/" <>
+               "test-gets-a-folder-for-its-files--here"
+  end
+
   # The numbers are drawn when the file is compiled, so on the server, with the seed ExUnit gives this
   # test for --seed 0.
   @seed {:erlang.phash2(__MODULE__), :erlang.phash2(:"test draws the server's numbers"), 0}

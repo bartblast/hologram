@@ -20,6 +20,8 @@ defmodule Hologram.Compiler.CompileInputsTest do
   @manifest_dir Path.dirname(@manifest_path)
   @static_file_path Path.join(@static_dir, "page-Module1-ABC.js")
 
+  @versioned_app :compile_inputs_test_versioned_app
+
   setup_all do
     clean_dir(@test_dir)
     File.mkdir_p!(@manifest_dir)
@@ -117,6 +119,12 @@ defmodule Hologram.Compiler.CompileInputsTest do
     |> Map.take([:beam_md5, :beam_stamp, :digest, :named_types])
   end
 
+  # Loads @versioned_app with the given version, in place of an earlier one.
+  defp load_versioned_app(vsn) do
+    :application.unload(@versioned_app)
+    :ok = :application.load({:application, @versioned_app, [vsn: vsn]})
+  end
+
   defp unload(module) do
     :code.purge(module)
     :code.delete(module)
@@ -176,6 +184,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
       record =
         opts
         |> build()
+        |> Map.put(:app_versions, [])
         |> Map.put(:erlang_digests, %{lists: %{digest: "my_digest", named_types: []}})
         |> Map.put(:js_inputs, [])
 
@@ -194,6 +203,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
       record =
         opts
         |> build()
+        |> Map.put(:app_versions, my_app_1: ~c"1.0.0", my_app_2: "1.0.0")
         |> Map.put(:erlang_digests, %{
           lists: %{
             beam_md5: "my_beam_md5",
@@ -267,6 +277,9 @@ defmodule Hologram.Compiler.CompileInputsTest do
 
   describe "unchanged?/2" do
     setup %{opts: opts} do
+      load_versioned_app(1)
+      on_exit(fn -> :application.unload(@versioned_app) end)
+
       js_inputs =
         [@imported_js_path]
         |> Compiler.fingerprint_js_inputs(nil)
@@ -278,6 +291,10 @@ defmodule Hologram.Compiler.CompileInputsTest do
       record =
         opts
         |> build()
+        |> Map.put(:app_versions, [
+          {@versioned_app, 1},
+          {:stdlib, Application.spec(:stdlib, :vsn)}
+        ])
         |> Map.put(:erlang_digests, erlang_digests)
         |> Map.put(:js_inputs, js_inputs)
 
@@ -365,6 +382,27 @@ defmodule Hologram.Compiler.CompileInputsTest do
 
       {:ok, {^module, stripped_binary}} = :beam_lib.strip(binary)
       write_beam(stripped_binary, module, tmp_dir)
+      refute unchanged?(record, opts)
+    end
+
+    test "an application's version changed", %{opts: opts, record: record} do
+      load_versioned_app(2)
+
+      refute unchanged?(record, opts)
+    end
+
+    test "an application's version changed from an integer to the equal float", %{
+      opts: opts,
+      record: record
+    } do
+      load_versioned_app(1.0)
+
+      refute unchanged?(record, opts)
+    end
+
+    test "an application is no longer loaded", %{opts: opts, record: record} do
+      :ok = :application.unload(@versioned_app)
+
       refute unchanged?(record, opts)
     end
 

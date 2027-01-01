@@ -5,9 +5,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
   Always update both together.
   """
 
-  use Hologram.Test.BasicCase, async: true
+  # Not async: loads applications, which the whole VM sees.
+  use Hologram.Test.BasicCase, async: false
 
   @moduletag :consistency
+
+  defp load_app(app, opts) do
+    :ok = :application.load({:application, app, opts})
+    on_exit(fn -> :application.unload(app) end)
+  end
 
   describe "get_application/1" do
     test "module belonging to an application" do
@@ -31,8 +37,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
     end
   end
 
-  # The file is async, so these tests set a key of their own and delete it
-  # afterwards, instead of clearing the env the way the JS tests do.
+  # The env is the one of the running node, so these tests set a key of their own
+  # and delete it afterwards, instead of clearing the env the way the JS tests do.
   describe "get_env/2" do
     setup do
       on_exit(fn -> Application.delete_env(:hologram, :ex_js_consistency_get_env_2) end)
@@ -168,6 +174,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
     test "vsn of a known application" do
       assert {:ok, vsn} = :application.get_key(:hologram, :vsn)
       assert is_list(vsn)
+    end
+
+    test "vsn of an application whose spec has no version" do
+      load_app(:ex_js_consistency_get_key_2_no_version, [])
+
+      assert :application.get_key(:ex_js_consistency_get_key_2_no_version, :vsn) == {:ok, []}
+    end
+
+    test "vsn that is a binary" do
+      load_app(:ex_js_consistency_get_key_2_binary_version, vsn: "1.2.3")
+
+      assert :application.get_key(:ex_js_consistency_get_key_2_binary_version, :vsn) ==
+               {:ok, "1.2.3"}
+    end
+
+    test "vsn that is nil" do
+      load_app(:ex_js_consistency_get_key_2_nil_version, vsn: nil)
+
+      assert :application.get_key(:ex_js_consistency_get_key_2_nil_version, :vsn) == {:ok, nil}
     end
 
     test "vsn of an unknown application" do
