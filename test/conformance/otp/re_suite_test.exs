@@ -12,6 +12,11 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
         {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]}
+      ],
+      not_run: [
+        # TODO: in #2311, take this case off this list, so that it runs again.
+        {"kills a process that runs a slow regex on a string of 600,000 characters, which blocks " <>
+           "the page until the client can preempt it (#2311)", [:kill_yielding]}
       ]
     )
   end
