@@ -37,8 +37,12 @@ describe("PageSnapshots", () => {
   };
 
   // The instance id in the file under the given key.
-  const fileOf = (opfs, snapshotKey) =>
-    Deserializer.deserialize(opfs.files.get(snapshotKey)).instanceId;
+  const fileOf = async (opfs, snapshotKey) => {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const serializedSnapshot = await opfs.files.get(snapshotKey).text();
+
+    return Deserializer.deserialize(serializedSnapshot).instanceId;
+  };
 
   // Settles the held commits newest first, failing the ones of the given writables, until
   // none is held. A write made only once an earlier one settles is held after it, and settled
@@ -211,8 +215,8 @@ describe("PageSnapshots", () => {
 
       await PageSnapshots.moveSessionCopies();
 
-      assert.equal(fileOf(opfs, snapshotKey1), "instance-1");
-      assert.equal(fileOf(opfs, snapshotKey2), "instance-2");
+      assert.equal(await fileOf(opfs, snapshotKey1), "instance-1");
+      assert.equal(await fileOf(opfs, snapshotKey2), "instance-2");
       assert.deepStrictEqual(Object.keys(sessionStorage), ["app_item"]);
     });
 
@@ -289,7 +293,7 @@ describe("PageSnapshots", () => {
       await settleCommitsNewestFirst(opfs);
       await Promise.all([saving, moving]);
 
-      assert.equal(fileOf(opfs, snapshotKey), "saved-instance");
+      assert.equal(await fileOf(opfs, snapshotKey), "saved-instance");
       assert.lengthOf(opfs.writables, 1);
       assert.isNull(sessionStorage.getItem(snapshotKey));
     });
@@ -370,7 +374,7 @@ describe("PageSnapshots", () => {
       await settleCommitsNewestFirst(opfs);
       await Promise.all([firstSaving, moving, secondSaving]);
 
-      assert.equal(fileOf(opfs, snapshotKey), "second-save");
+      assert.equal(await fileOf(opfs, snapshotKey), "second-save");
       assert.equal(sessionCopyOf(snapshotKey), "unload-instance");
     });
 
@@ -576,7 +580,7 @@ describe("PageSnapshots", () => {
 
       assert.lengthOf(opfs.commits, 2);
       assert.deepStrictEqual(opfs.commits, opfs.writables);
-      assert.equal(fileOf(opfs, keyOf("put-7")), "second-save");
+      assert.equal(await fileOf(opfs, keyOf("put-7")), "second-save");
     });
   });
 
@@ -591,8 +595,8 @@ describe("PageSnapshots", () => {
       snapshot.instanceId = "changed";
       await PageSnapshots.putAgain(snapshot);
 
-      assert.equal(fileOf(opfs, keyOf("again-1")), "changed");
-      assert.equal(fileOf(opfs, keyOf("again-2")), "other-save");
+      assert.equal(await fileOf(opfs, keyOf("again-1")), "changed");
+      assert.equal(await fileOf(opfs, keyOf("again-2")), "other-save");
     });
 
     it("stores the snapshot in session storage before it returns when told to", async () => {
