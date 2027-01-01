@@ -1347,6 +1347,29 @@ export function snapshotKeyOf(historyId) {
   return PageSnapshots.key(historyId, ownUrl());
 }
 
+// Stubs the action/3 function of every component with the given body, and returns the stub, which gets
+// the action's name, params and component struct. The functions looked up for anything else are the real
+// ones. A promise the body returns is what starting a process that waits gives. The caller restores
+// Interpreter.namedFunction.
+export function stubActionFunction(body) {
+  const actionStub = sinon.stub().callsFake(body);
+
+  const namedFunctionStub = sinon
+    .stub(Interpreter, "namedFunction")
+    .callsFake((module, functionNameStr, args, context) =>
+      functionNameStr === "action"
+        ? actionStub
+        : namedFunctionStub.wrappedMethod(
+            module,
+            functionNameStr,
+            args,
+            context,
+          ),
+    );
+
+  return actionStub;
+}
+
 export function syncFunFixture(paramNames, body) {
   return clauseFunFixture(
     paramNames.length,

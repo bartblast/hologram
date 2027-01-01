@@ -3361,16 +3361,8 @@ describe("Scheduler", () => {
       );
     });
 
-    it("the root process starts with the one of the standard output devices", () => {
-      StandardDevices.groupLeader = pid1;
-      assert.strictEqual(Scheduler.current().groupLeader, pid1);
-
-      StandardDevices.groupLeader = pid2;
-      assert.strictEqual(Scheduler.current().groupLeader, pid1);
-    });
-
     it("the standard output devices have the user device", () => {
-      StandardDevices.groupLeader = pid1;
+      Scheduler.current().groupLeader = pid1;
 
       for (const pid of [
         StandardDevices.userPid,

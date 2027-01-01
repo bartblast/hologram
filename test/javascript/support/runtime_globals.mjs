@@ -65,6 +65,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
@@ -564,6 +565,9 @@ export function defineRuntimeGlobals() {
     stacktraces: false,
   };
 
+  // The runtime bundle sets it before the scripts of the code table and the code loader hook into it.
+  ERTS.scheduler = Scheduler;
+
   // The script of the file system does this in a browser.
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
@@ -587,7 +591,6 @@ export function defineRuntimeGlobals() {
   CodeLoader.install({
     ERTS,
     HologramBoxedError,
-    HologramInterpreterError,
     Interpreter,
     Type,
   });

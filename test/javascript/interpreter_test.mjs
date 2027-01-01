@@ -5187,13 +5187,6 @@ describe("Interpreter", () => {
       assert.fail("nothing was raised");
     };
 
-    const assertUndefined = (call, calledModule, functionName, arity) =>
-      assertBoxedError(
-        call,
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(calledModule, functionName, arity),
-      );
-
     beforeEach(() => {
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
@@ -5429,19 +5422,6 @@ describe("Interpreter", () => {
       const error = caught(() => Erlang["error/1"](Type.atom("undef")));
 
       assert.notInclude(boxedErrorMessage(error), "error handler");
-    });
-
-    it("isn't asked in a build without the scheduler", () => {
-      defineErrorHandler();
-      setErrorHandler("aaa_handler");
-      ERTS.scheduler = null;
-
-      assertUndefined(
-        () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
-        module,
-        "missing",
-        1,
-      );
     });
 
     it("leaves only the error handler's frame in the stack trace", () => {
@@ -5825,26 +5805,17 @@ describe("Interpreter", () => {
       );
     });
 
-    for (const isSchedulerOn of [true, false]) {
-      it(`raises when it's called in the root process, without calling the port, scheduler ${isSchedulerOn ? "on" : "off"}`, () => {
-        ERTS.scheduler = isSchedulerOn ? Scheduler : null;
+    it("raises when it's called in the root process, without calling the port", () => {
+      const fun = Interpreter.defineWaitingPort("aaa_bbb", "my_fun_a", 1, port);
 
-        const fun = Interpreter.defineWaitingPort(
-          "aaa_bbb",
-          "my_fun_a",
-          1,
-          port,
-        );
+      assertBoxedError(
+        () => fun(Type.integer(1)),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun_a/1"),
+      );
 
-        assertBoxedError(
-          () => fun(Type.integer(1)),
-          "Hologram.MisuseError",
-          buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun_a/1"),
-        );
-
-        sinon.assert.notCalled(port);
-      });
-    }
+      sinon.assert.notCalled(port);
+    });
   });
 
   describe("dotOperator()", () => {
@@ -18585,14 +18556,6 @@ describe("Interpreter", () => {
           ]),
         );
       });
-
-      it("raises when the build doesn't ship the scheduler", () => {
-        assert.throw(
-          Interpreter.missingModule("nomod")["my_fun/2"].entry,
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      });
     });
 
     it("returns the same proxy for the same module", () => {
@@ -21479,14 +21442,6 @@ describe("Interpreter", () => {
 
       assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
     });
-
-    it("does nothing without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
-
-      assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
-    });
   });
 
   describe("receiveMarkerClear()", () => {
@@ -21510,14 +21465,6 @@ describe("Interpreter", () => {
 
       assert.strictEqual(Interpreter.receivePeek(), message1);
     });
-
-    it("does nothing without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
-
-      assert.isUndefined(Interpreter.receiveMarkerClear(ref));
-    });
   });
 
   describe("receiveMarkerReserve()", () => {
@@ -21538,12 +21485,6 @@ describe("Interpreter", () => {
     });
 
     it("returns null when the mailbox is empty", () => {
-      assert.isNull(Interpreter.receiveMarkerReserve());
-    });
-
-    it("returns null without the scheduler", () => {
-      ERTS.scheduler = null;
-
       assert.isNull(Interpreter.receiveMarkerReserve());
     });
   });
@@ -21568,14 +21509,6 @@ describe("Interpreter", () => {
       Interpreter.receiveMarkerUse(ref);
 
       assert.strictEqual(Interpreter.receivePeek(), message2);
-    });
-
-    it("does nothing without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
-
-      assert.isUndefined(Interpreter.receiveMarkerUse(ref));
     });
   });
 
@@ -22063,29 +21996,6 @@ describe("Interpreter", () => {
       assert.isNull(result);
       assert.strictEqual(fun.lambda, lambda);
       assert.equal(fun.name, "-my_fun/0-fun-0-");
-    });
-  });
-
-  describe("scheduler()", () => {
-    afterEach(() => {
-      ERTS.scheduler = null;
-    });
-
-    it("returns the scheduler when the build ships it", () => {
-      const scheduler = class {};
-      ERTS.scheduler = scheduler;
-
-      assert.strictEqual(Interpreter.scheduler(), scheduler);
-    });
-
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => Interpreter.scheduler(),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
     });
   });
 

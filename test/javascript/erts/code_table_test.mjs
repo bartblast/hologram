@@ -220,14 +220,14 @@ describe("CodeTable", () => {
     };
 
     it("gives the table to ERTS", async () => {
-      const {Copy, deps} = await installCopy(null);
+      const {Copy, deps} = await installCopy(Object.create(Scheduler));
 
       assert.equal(deps.ERTS.codeTable, Copy);
       assert.equal(ERTS.codeTable, CodeTable);
     });
 
     it("keeps the digest of the script being defined readable", async () => {
-      const {deps} = await installCopy(null);
+      const {deps} = await installCopy(Object.create(Scheduler));
       assert.isNull(deps.Interpreter.definingScriptDigest);
 
       deps.Interpreter.definingScriptDigest = "AAAAAAAA";
@@ -907,7 +907,7 @@ describe("CodeTable", () => {
     const other = Type.atom(OTHER_NAME);
     const wait = Type.atom("wait");
 
-    // A copy of the table hooked into the scheduler, since the test one was installed without it.
+    // A copy of the table, installed with an ERTS and an interpreter of its own.
     let Copy;
     let InterpreterCopy;
     let originals;

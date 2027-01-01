@@ -459,14 +459,6 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.find(elixirConfig, "read"), table);
     });
 
-    it("in a build without the scheduler", () => {
-      ERTS.scheduler = null;
-      const table = EtsTables.find(elixirConfig, "write");
-
-      assert.instanceOf(table, EtsTable);
-      assert.strictEqual(table.owner, ERTS.INIT_PID);
-    });
-
     it("create() can't take its name", () => {
       assert.isNull(createNamed({name: elixirConfig}));
     });
@@ -875,57 +867,6 @@ describe("EtsTables", () => {
 
       EtsTables.delete(createNamed());
       assert.isNull(EtsTables.whereis(myTable));
-    });
-  });
-
-  describe("in a build without the scheduler", () => {
-    beforeEach(() => {
-      ERTS.scheduler = null;
-    });
-
-    it("the root process owns the tables and has access to them", () => {
-      const table = createNamed({protection: "private"});
-
-      assert.strictEqual(table.owner, ERTS.INIT_PID);
-      assert.isTrue(EtsTables.isOwned(table));
-      assert.strictEqual(EtsTables.find(myTable, "write"), table);
-
-      EtsTables.delete(table);
-
-      assert.strictEqual(EtsTables.find(myTable, "write"), "id");
-    });
-
-    it("the root process fixes the tables", () => {
-      const table = create();
-
-      EtsTables.fix(table, time);
-      assert.deepStrictEqual([...table.fixations], [[ERTS.INIT_PID, 1]]);
-
-      EtsTables.unfix(table);
-      assert.strictEqual(table.fixations.size, 0);
-      assert.strictEqual(EtsTables.fixed.size, 0);
-    });
-
-    it("only the root process is alive", () => {
-      const {node, segments} = ERTS.INIT_PID;
-      const copy = Type.pid(node, segments.slice());
-
-      assert.strictEqual(EtsTables.livePid(copy), ERTS.INIT_PID);
-      assert.isNull(EtsTables.livePid(Scheduler.pidFor(1)));
-      assert.isNull(EtsTables.livePid(myTable));
-    });
-
-    it("only the root process can be an heir", () => {
-      const rootPidCopy = Type.pid(NodeTable.CLIENT_NODE, [
-        0,
-        0,
-        NodeTable.clientCreation,
-      ]);
-      const rootHeir = {pid: rootPidCopy, data: null};
-      const otherHeir = {pid: Scheduler.pidFor(3), data: null};
-
-      assert.strictEqual(create({heir: rootHeir}).heir, rootHeir);
-      assert.isNull(create({heir: otherHeir}).heir);
     });
   });
 });

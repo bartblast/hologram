@@ -197,8 +197,7 @@ import WaitingCall from "./waiting_call.mjs";
 // callers.
 //
 // Each process has a group leader, the PID its output goes to. A spawned process takes the one its
-// parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
-// is the user device unless it was set, and doesn't look there again. The devices have user.
+// parent has at that time. The root process starts with the user device, and the devices have it too.
 //
 // Each process has an origin, the page and the user it works for (see erts/process.mjs), or null when it
 // works for none. start() is given it, and a spawned process takes the one its parent has at that time.
@@ -797,8 +796,7 @@ function getRootProcess() {
     rootProcess.status = "running";
     rootProcess.frames = null;
 
-    // Not ERTS.groupLeader, which would ask for the root process again.
-    rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
+    rootProcess.groupLeader = ERTS.standardDevices.userPid;
 
     // Not null, which says that what it spawns has no origin either (see Scheduler.originForSpawn()).
     rootProcess.origin = undefined;

@@ -2,16 +2,12 @@
 
 import ERTS from "../erts.mjs";
 import EtsTable from "./ets_table.mjs";
-import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
 // All the ETS tables of the client: finding one by its name or reference, which process owns it,
 // who may use it and which processes have it fixed. The objects in a table are EtsTable's job, and
 // checking the arguments and raising the errors is the ports' (erlang/ets.mjs), which reach this
 // through ERTS.etsTables.
-//
-// The scheduler is reached only as ERTS.scheduler, which is null in a build without pausable
-// execution. There, all code runs as the root process, which then owns every table.
 //
 // The table elixir_config, with Elixir's global settings, is there without anything making it. On
 // the BEAM elixir:start/2 makes it when Elixir starts. Here it's made the first time something
@@ -76,10 +72,9 @@ function addToIndex(index, pid, table) {
   }
 }
 
-// The PID object of the running process. Interpreter.scheduler() would throw in a build without
-// pausable execution.
+// The PID object of the running process.
 function currentPid() {
-  return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
+  return ERTS.scheduler.current().pid;
 }
 
 // Returns the objects elixir:start/2 puts in elixir_config. The one it leaves out is
@@ -330,12 +325,6 @@ export default class EtsTables {
   static livePid(term) {
     if (!Type.isPid(term)) {
       return null;
-    }
-
-    if (ERTS.scheduler === null) {
-      return Interpreter.isStrictlyEqual(term, ERTS.INIT_PID)
-        ? ERTS.INIT_PID
-        : null;
     }
 
     return ERTS.scheduler.lookup(term)?.pid ?? null;

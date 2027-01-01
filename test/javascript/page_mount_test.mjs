@@ -11,6 +11,7 @@ import {
   setDevTools,
   sinon,
   snapshotKeyOf,
+  stubActionFunction,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
@@ -3476,24 +3477,11 @@ describe("PageMount", () => {
         rejections = [];
         seenStates = [];
 
-        const callNamedFunctionStub = sinon
-          .stub(Interpreter, "callNamedFunction")
-          .callsFake((module, fun, args, context) => {
-            if (Type.atomToString(fun) !== "action") {
-              return callNamedFunctionStub.wrappedMethod(
-                module,
-                fun,
-                args,
-                context,
-              );
-            }
+        stubActionFunction((name, _params, componentStruct) => {
+          ran.push(`${Type.atomToString(name)} on ${pageName()}`);
 
-            const [name, _params, componentStruct] = Type.listToArray(args);
-
-            ran.push(`${Type.atomToString(name)} on ${pageName()}`);
-
-            return bodies[Type.atomToString(name)](componentStruct);
-          });
+          return bodies[Type.atomToString(name)](componentStruct);
+        });
 
         // The rejection of an action goes on to the "unhandledrejection" listener, which would fail
         // the test here.
@@ -3518,7 +3506,7 @@ describe("PageMount", () => {
       afterEach(() => {
         goToStub.restore();
         sendCommandStub.restore();
-        Interpreter.callNamedFunction.restore();
+        Interpreter.namedFunction.restore();
         Renderer.refreshDerived.restore();
         BackForward.untaggedEntriesMayBeStale = false;
 

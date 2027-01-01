@@ -1009,24 +1009,12 @@ export default class Interpreter {
   // Registers a port that waits: a JS function that takes terms and returns a promise of a term. The
   // module is given by its atom text, also an Elixir one. A process that calls the port waits for the
   // promise, while the other processes go on, and an error the promise is rejected with is thrown
-  // where the process waits. In code that can't wait, and in a build without pausable execution, a
-  // call raises before the port runs.
+  // where the process waits. In code that can't wait, a call raises before the port runs.
   //
   // What the port does before its first await runs as a part of the calling process. After it,
   // another process can be the running one, so the port has to read what it needs of its process, and
   // raise errors that need a stacktrace, before that.
   static defineWaitingPort(moduleExName, functionName, arity, port) {
-    if (ERTS.scheduler === null) {
-      // Without the scheduler all the code runs in the root process.
-      return Interpreter.defineErlangFunction(
-        moduleExName,
-        functionName,
-        arity,
-        () =>
-          Interpreter.raisePortCantWaitError(moduleExName, functionName, arity),
-      );
-    }
-
     return Interpreter.definePausableFunction(
       moduleExName,
       functionName,
@@ -1943,28 +1931,25 @@ export default class Interpreter {
 
   // For compiled receive: ties the marker that receiveMarkerReserve() gave to the reference made after
   // it (the recv_marker_bind instruction).
-  //
-  // Unlike the other receive functions, the marker ones do nothing in a build without the scheduler,
-  // since a function can make a reference there and return without reaching its receive.
   static receiveMarkerBind(marker, ref) {
-    ERTS.scheduler?.bindMarker(marker, ref);
+    ERTS.scheduler.bindMarker(marker, ref);
   }
 
   // For compiled receive: drops the marker of the reference (the recv_marker_clear instruction).
   static receiveMarkerClear(ref) {
-    ERTS.scheduler?.clearMarker(ref);
+    ERTS.scheduler.clearMarker(ref);
   }
 
   // For compiled receive: marks the end of the mailbox before a reference is made (the
   // recv_marker_reserve instruction). Returns the marker, or null when there's nothing to skip.
   static receiveMarkerReserve() {
-    return ERTS.scheduler?.reserveMarker() ?? null;
+    return ERTS.scheduler.reserveMarker();
   }
 
   // For compiled receive: makes the receive skip the messages older than the reference (the
   // recv_marker_use instruction).
   static receiveMarkerUse(ref) {
-    ERTS.scheduler?.useMarker(ref);
+    ERTS.scheduler.useMarker(ref);
   }
 
   // For compiled receive: moves on to the next message (the loop_rec_end instruction).
@@ -2060,15 +2045,8 @@ export default class Interpreter {
     return null;
   }
 
-  // Returns the scheduler's class (see erts/scheduler.mjs), or throws in a build that doesn't ship
-  // it.
+  // Returns the scheduler's class (see erts/scheduler.mjs).
   static scheduler() {
-    if (ERTS.scheduler === null) {
-      throw new HologramInterpreterError(
-        "client processes need pausable execution, which is off",
-      );
-    }
-
     return ERTS.scheduler;
   }
 
@@ -3381,10 +3359,10 @@ export default class Interpreter {
   }
 
   // The error handler module that the current process set with the error_handler flag, or null when it
-  // has the default one. A build without the scheduler has no flags.
+  // has the default one.
   static #errorHandler() {
     const errorHandler =
-      ERTS.scheduler?.current().flags?.get("error_handler") ?? null;
+      ERTS.scheduler.current().flags?.get("error_handler") ?? null;
 
     return errorHandler === null ||
       Type.atomToString(errorHandler) === "error_handler"

@@ -673,18 +673,6 @@ describe("Erlang_Global", () => {
       assert.isFalse(isFree());
     });
 
-    // On the BEAM there's always a process, so this has no Elixir consistency test.
-    it("takes the lock for the root process when there is no scheduler", () => {
-      const nodes = Type.list([clientNode]);
-      ERTS.scheduler = null;
-
-      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
-      assert.isFalse(isFree());
-
-      ERTS.globalNames.releaseOwnedBy(ERTS.INIT_PID);
-      assert.isTrue(isFree());
-    });
-
     // On the BEAM the trace starts at gen_server:mc_send/6, so this has no Elixir consistency test.
     it("is in the trace once when a node is invalid", () => {
       assertPortOnceInTrace(

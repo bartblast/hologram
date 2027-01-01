@@ -181,10 +181,9 @@ defmodule Hologram.Compiler do
   # the Elixir modules whose manually ported functions ship only with it and the struct types it
   # builds itself (see @runtime_struct_modules). The handle is a public static of its owner, null when
   # the module is not shipped: the runtime reads the data layer's, the dev tools', the threads' and the
-  # worker pool's through `?.` or a null check, and gets the scheduler's from
-  # Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so a
-  # module no other runtime module imports is left out of a bundle whose entry file does not import
-  # it either.
+  # worker pool's through `?.` or a null check, and the scheduler's without one, since every build
+  # ships it. The bundler only follows imports, so a module no other runtime module imports is left
+  # out of a bundle whose entry file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -1021,8 +1020,7 @@ defmodule Hologram.Compiler do
   """
   @spec build_code_loader_js(T.file_path()) :: String.t()
   def build_code_loader_js(js_dir) do
-    defs =
-      "CodeLoader.install({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type});"
+    defs = "CodeLoader.install({ERTS, HologramBoxedError, Interpreter, Type});"
 
     """
     "use strict";

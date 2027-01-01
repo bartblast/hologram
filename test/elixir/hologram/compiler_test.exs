@@ -7805,7 +7805,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                result,
-               "CodeLoader.install({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type});"
+               "CodeLoader.install({ERTS, HologramBoxedError, Interpreter, Type});"
              )
     end
 

@@ -615,7 +615,7 @@ const Erlang_Erts_Internal = {
 
     return Type.boolean(
       ERTS.codeTable.isInOldCode(
-        ERTS.scheduler?.current(),
+        ERTS.scheduler.current(),
         Type.atomToString(module),
       ),
     );
@@ -693,7 +693,7 @@ const Erlang_Erts_Internal = {
     // No process, so false, when it has ended.
     const result = Type.boolean(
       ERTS.codeTable.isInOldCode(
-        ERTS.scheduler?.lookup(pid),
+        ERTS.scheduler.lookup(pid),
         Type.atomToString(module),
       ),
     );
@@ -873,7 +873,6 @@ const Erlang_Erts_Internal = {
   // reached. The answer is a message to the caller, sent before the function returns.
   // Start dist_spawn_request/4
   "dist_spawn_request/4": (node, mfa, options, type) => {
-    // First, so that a build without the scheduler raises for bad arguments too.
     const scheduler = Interpreter.scheduler();
 
     const badarg = Type.atom("badarg");
@@ -1040,27 +1039,15 @@ const Erlang_Erts_Internal = {
       ]);
     }
 
-    if (ERTS.scheduler !== null) {
-      const process = ERTS.scheduler.lookup(pid);
+    const process = ERTS.scheduler.lookup(pid);
 
-      if (process === null) {
-        return badarg;
-      }
-
-      process.groupLeader = groupLeader;
-
-      return ok;
+    if (process === null) {
+      return badarg;
     }
 
-    // Without the scheduler only the root process and the standard output devices live. Nothing reads
-    // the group leader of a device, so it isn't kept.
-    if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
-      ERTS.groupLeader = groupLeader;
+    process.groupLeader = groupLeader;
 
-      return ok;
-    }
-
-    return ERTS.standardDevices.isDevice(pid) ? ok : badarg;
+    return ok;
   },
   // End group_leader/2
   // Deps: [:io.put_chars/2]
@@ -1729,7 +1716,6 @@ const Erlang_Erts_Internal = {
   // process runs, so it comes ahead of the process's EXIT and DOWN messages.
   // Start spawn_request/4
   "spawn_request/4": (module, fun, args, options) => {
-    // First, so that a build without the scheduler raises for bad arguments too.
     const scheduler = Interpreter.scheduler();
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {

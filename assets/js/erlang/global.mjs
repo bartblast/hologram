@@ -57,7 +57,7 @@ const Erlang_Global = {
   // Start _for_client_node/4
   "_for_client_node/4": (functionName, id, nodes, action) => {
     const [resourceId, requesterId] = Type.tupleToArray(id);
-    const pid = ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
+    const pid = ERTS.scheduler.current().pid;
 
     let headsLeft = Type.listLength(nodes) - (Type.isProperList(nodes) ? 0 : 1);
 

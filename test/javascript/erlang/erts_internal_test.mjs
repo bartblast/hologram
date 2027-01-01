@@ -2015,24 +2015,6 @@ describe("Erlang_Erts_Internal", () => {
         errorReply(spawnReply, ref, noconnection),
       ]);
     });
-
-    // Client-only
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const callArgs of [
-        [node, mfa, Type.list(), spawnOpt],
-        [node, mfa, Type.list(), spawnRequest],
-        [Type.integer(1), mfa, Type.list(), spawnOpt],
-        [node, mfa, link, spawnRequest],
-      ]) {
-        assert.throw(
-          () => distSpawnRequest(...callArgs),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("garbage_collect/1", () => {
@@ -2110,93 +2092,92 @@ describe("Erlang_Erts_Internal", () => {
       ERTS.scheduler = null;
     });
 
-    for (const [name, scheduler] of [
-      ["with the scheduler", Scheduler],
-      ["without the scheduler", null],
-    ]) {
-      describe(name, () => {
-        beforeEach(() => {
-          StandardDevices.reset();
-          Scheduler.reset();
-          ERTS.scheduler = scheduler;
-        });
+    beforeEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
 
-        it("sets the group leader of the caller", () => {
-          assert.deepStrictEqual(
-            groupLeader(leader, ERTS.INIT_PID),
-            Type.boolean(true),
-          );
+    it("sets the group leader of the caller", () => {
+      assert.deepStrictEqual(
+        groupLeader(leader, ERTS.INIT_PID),
+        Type.boolean(true),
+      );
 
-          assert.strictEqual(ERTS.groupLeader, leader);
-        });
+      assert.strictEqual(Scheduler.current().groupLeader, leader);
+    });
 
-        it("sets a group leader that has ended or is of another creation of the local node", () => {
-          for (const pid of [neverSpawnedPid, otherCreationPid]) {
-            assert.deepStrictEqual(
-              groupLeader(pid, ERTS.INIT_PID),
-              Type.boolean(true),
-            );
+    it("sets a group leader that has ended or is of another creation of the local node", () => {
+      for (const pid of [neverSpawnedPid, otherCreationPid]) {
+        assert.deepStrictEqual(
+          groupLeader(pid, ERTS.INIT_PID),
+          Type.boolean(true),
+        );
 
-            assert.strictEqual(ERTS.groupLeader, pid);
-          }
-        });
+        assert.strictEqual(Scheduler.current().groupLeader, pid);
+      }
+    });
 
-        it("does nothing for a process of another node", () => {
-          assert.deepStrictEqual(
-            groupLeader(leader, remotePid),
-            Type.boolean(true),
-          );
+    it("does nothing for a process of another node", () => {
+      assert.deepStrictEqual(
+        groupLeader(leader, remotePid),
+        Type.boolean(true),
+      );
 
-          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
-        });
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
 
-        // Client-only
-        it("returns true for a standard output device", () => {
-          for (const pid of [
-            StandardDevices.userPid,
-            StandardDevices.standardErrorPid,
-          ]) {
-            assert.deepStrictEqual(
-              groupLeader(leader, pid),
-              Type.boolean(true),
-            );
-          }
+    // Client-only
+    it("returns true for a standard output device", () => {
+      for (const pid of [
+        StandardDevices.userPid,
+        StandardDevices.standardErrorPid,
+      ]) {
+        assert.deepStrictEqual(groupLeader(leader, pid), Type.boolean(true));
+      }
 
-          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
-        });
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
 
-        it("returns badarg for a process that has ended", () => {
-          assert.deepStrictEqual(groupLeader(leader, neverSpawnedPid), badarg);
-        });
+    it("returns badarg for a process that has ended", () => {
+      assert.deepStrictEqual(groupLeader(leader, neverSpawnedPid), badarg);
+    });
 
-        it("returns badarg if the group leader is not a PID", () => {
-          for (const pid of [
-            ERTS.INIT_PID,
-            neverSpawnedPid,
-            otherCreationPid,
-            remotePid,
-          ]) {
-            assert.deepStrictEqual(groupLeader(nonPort, pid), badarg);
-          }
+    it("returns badarg if the group leader is not a PID", () => {
+      for (const pid of [
+        ERTS.INIT_PID,
+        neverSpawnedPid,
+        otherCreationPid,
+        remotePid,
+      ]) {
+        assert.deepStrictEqual(groupLeader(nonPort, pid), badarg);
+      }
 
-          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
-        });
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
 
-        it("returns badarg if the second argument is not a PID", () => {
-          for (const term of [nonPort, closedPort, unknownName]) {
-            assert.deepStrictEqual(groupLeader(leader, term), badarg);
-          }
-        });
+    it("returns badarg if the second argument is not a PID", () => {
+      for (const term of [nonPort, closedPort, unknownName]) {
+        assert.deepStrictEqual(groupLeader(leader, term), badarg);
+      }
+    });
 
-        it("raises ArgumentError for a PID of the local node from another creation", () => {
-          assertBoxedError(
-            () => groupLeader(leader, otherCreationPid),
-            "ArgumentError",
-            "argument error",
-          );
-        });
-      });
-    }
+    it("raises ArgumentError for a PID of the local node from another creation", () => {
+      assertBoxedError(
+        () => groupLeader(leader, otherCreationPid),
+        "ArgumentError",
+        "argument error",
+      );
+    });
 
     it("sets the group leader of another process", () => {
       ERTS.scheduler = Scheduler;
@@ -2209,7 +2190,10 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.strictEqual(process.groupLeader, leader);
-      assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
     });
   });
 
@@ -4697,23 +4681,6 @@ describe("Erlang_Erts_Internal", () => {
         assertBadarg(pid, Type.atom("abc"), unported);
       }
     });
-
-    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => requestSystemTask(ERTS.INIT_PID, inherit, request),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-
-      assertBoxedError(
-        () => requestSystemTask(remotePid, inherit, request),
-        "ArgumentError",
-        "argument error",
-      );
-    });
   });
 
   describe("spawn_request/4", () => {
@@ -5110,23 +5077,6 @@ describe("Erlang_Erts_Internal", () => {
         assert.deepStrictEqual(takeMessages(), []);
       }
     });
-
-    // Client-only
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const callArgs of [
-        [erlang, isAtom, args, Type.list()],
-        [Type.integer(1), isAtom, args, Type.list()],
-        [erlang, isAtom, args, link],
-      ]) {
-        assert.throw(
-          () => spawnRequest(...callArgs),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("suspend_process/2", () => {
@@ -5341,24 +5291,6 @@ describe("Erlang_Erts_Internal", () => {
       for (const options of [...goodOptions, ...badOptions]) {
         assertResult(Type.atom("a"), options, badarg);
       }
-    });
-
-    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
-      const pid = spawnIdle().pid;
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => suspendProcess(pid, Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-
-      assert.deepStrictEqual(
-        suspendProcess(ERTS.INIT_PID, Type.list()),
-        badarg,
-      );
-      assert.deepStrictEqual(suspendProcess(pid, Type.atom("abc")), badopt);
     });
   });
 

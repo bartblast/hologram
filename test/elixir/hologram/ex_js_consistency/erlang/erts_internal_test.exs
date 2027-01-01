@@ -1130,9 +1130,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "dist_spawn_request/4" do
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "nonode@nohost is another node"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     @mfa {:erlang, :is_atom, [:a]}
 
@@ -2713,7 +2712,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   describe "request_system_task/3" do
     # The client-only tests have no counterpart here:
     # "throws for a request that is not ported"
-    # "throws when the build doesn't ship the scheduler, after checking the arguments"
     # "sends the caller false on a page without the code table"
 
     @gc_request {:garbage_collect, 1, :major}
@@ -2857,9 +2855,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "spawn_request/4" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     defp request(options) do
       :erts_internal.spawn_request(:erlang, :is_atom, [:a], options)
     end
@@ -3128,9 +3123,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "suspend_process/2" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, after checking the arguments"
-
     @suspend_tag [:t, 1.5]
 
     @bad_suspend_options [

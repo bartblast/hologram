@@ -474,18 +474,6 @@ describe("CodeLoader", () => {
     });
   });
 
-  describe("prepare()", () => {
-    it("raises a clear error in a build with pausable execution off", () => {
-      ERTS.scheduler = null;
-
-      assert.throws(
-        () => prepare(NAME, "v1"),
-        HologramInterpreterError,
-        "loading a module on the client needs pausable execution, which is off",
-      );
-    });
-  });
-
   describe("preparedCode()", () => {
     it("returns null for terms that aren't prepared code", () => {
       const reference = ERTS.registerNativeObject({});
@@ -617,7 +605,7 @@ describe("CodeLoader", () => {
     const wait = Type.atom("wait");
     const apply = [Type.atom("erlang"), Type.atom("apply")];
 
-    // A copy of the loader hooked into the scheduler, since the test one was installed without it.
+    // A copy of the loader, installed with an ERTS and an interpreter of its own.
     let Copy;
     let originalSpawn;
 
@@ -1772,7 +1760,6 @@ describe("CodeLoader", () => {
       Copy.install({
         ERTS,
         HologramBoxedError,
-        HologramInterpreterError,
         Interpreter,
         Type,
       });
@@ -1787,7 +1774,6 @@ describe("CodeLoader", () => {
         CodeLoader.install({
           ERTS,
           HologramBoxedError,
-          HologramInterpreterError,
           Interpreter,
           Type,
         });
@@ -1831,7 +1817,7 @@ describe("CodeLoader", () => {
             argErrors: {value: new Map()},
             codeLoader: {value: undefined, writable: true},
             codeTable: {value: undefined, writable: true},
-            scheduler: {value: null},
+            scheduler: {value: Object.create(Scheduler)},
           }),
           HologramBoxedError,
           Interpreter: Object.create(Interpreter),
@@ -1839,17 +1825,10 @@ describe("CodeLoader", () => {
         };
 
         const scripts = {
-          loader: ({
-            ERTS,
-            HologramBoxedError,
-            HologramInterpreterError,
-            Interpreter,
-            Type,
-          }) =>
+          loader: ({ERTS, HologramBoxedError, Interpreter, Type}) =>
             LoaderCopy.install({
               ERTS,
               HologramBoxedError,
-              HologramInterpreterError,
               Interpreter,
               Type,
             }),

@@ -1148,23 +1148,6 @@ describe("Erlang_Ets", () => {
         assertRaises(table, a, [1, message], [2, "not a pid"]);
       }
     });
-
-    // There's no Elixir test for it, since the BEAM always has a scheduler.
-    it("always raises in a build without the scheduler", () => {
-      const {process} = runInProcess(() => null);
-      ERTS.scheduler = null;
-      const table = newTable();
-
-      assertRaises(table, process.pid, [
-        2,
-        "the pid refers to a terminated process",
-      ]);
-
-      assertRaises(table, ERTS.INIT_PID, [
-        2,
-        "the process is already the owner of the table",
-      ]);
-    });
   });
 
   describe("info/1", () => {

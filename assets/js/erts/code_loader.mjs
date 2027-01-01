@@ -19,7 +19,6 @@
 
 let ERTS = null;
 let HologramBoxedError = null;
-let HologramInterpreterError = null;
 let Interpreter = null;
 let Type = null;
 
@@ -605,8 +604,7 @@ export default class CodeLoader {
       return;
     }
 
-    ({ERTS, HologramBoxedError, HologramInterpreterError, Interpreter, Type} =
-      deps);
+    ({ERTS, HologramBoxedError, Interpreter, Type} = deps);
 
     const nativeRecordEntry = Interpreter.nativeRecordEntry;
 
@@ -623,24 +621,21 @@ export default class CodeLoader {
         : pageModule.records.get(name);
     };
 
-    // Null in a build with pausable execution off.
-    if (ERTS.scheduler !== null) {
-      const spawn = ERTS.scheduler.spawn;
+    const spawn = ERTS.scheduler.spawn;
 
-      // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
-      // later, so one that starts with a fun of a version runs the version's code from the start.
-      // erlang:spawn/3 doesn't give what it starts, which would make every page that has it bigger.
-      ERTS.scheduler.spawn = (entry, args) => {
-        const process = spawn.call(ERTS.scheduler, entry, args);
-        const marker = startMarker(args);
+    // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
+    // later, so one that starts with a fun of a version runs the version's code from the start.
+    // erlang:spawn/3 doesn't give what it starts, which would make every page that has it bigger.
+    ERTS.scheduler.spawn = (entry, args) => {
+      const process = spawn.call(ERTS.scheduler, entry, args);
+      const marker = startMarker(args);
 
-        if (marker !== undefined) {
-          process.stack.push(marker);
-        }
+      if (marker !== undefined) {
+        process.stack.push(marker);
+      }
 
-        return process;
-      };
-    }
+      return process;
+    };
 
     for (const functionName of ["load_module", "prepare_loading"]) {
       ERTS.argErrors.set(functionName, (args) =>
@@ -664,14 +659,7 @@ export default class CodeLoader {
   }
 
   // Compiles the given BEAM file of the given module, and returns a reference to the prepared code.
-  // Each step of the loading after this one needs the scheduler, so a build without it stops here.
   static prepare(name, beam) {
-    if (ERTS.scheduler === null) {
-      throw new HologramInterpreterError(
-        "loading a module on the client needs pausable execution, which is off",
-      );
-    }
-
     const code = {name, ...CodeLoader.compileModule(beam)};
     preparedCodes.add(code);
 

@@ -3246,9 +3246,6 @@ const Erlang = {
   // list of spawn_opt options, or JS null for spawn_link, which links and takes none.
   // Start _spawn_with_options/5
   "_spawn_with_options/5": (functionName, module, fun, args, options) => {
-    // First, so that a build without the scheduler raises for bad arguments too.
-    Interpreter.scheduler();
-
     const raiseBadarg = (cause) => {
       const errorArgs = [module, fun, args];
 
@@ -3530,7 +3527,7 @@ const Erlang = {
   // so it names only the modules with current code when the page has no table.
   // Start _system_info_report/1
   "_system_info_report/1": (name) => {
-    const {codeTable, erlangTermPrinter, scheduler, standardDevices} = ERTS;
+    const {codeTable, erlangTermPrinter, scheduler} = ERTS;
 
     const moduleNames = () =>
       codeTable?.loadedNames() ?? Interpreter.loadedModuleNames();
@@ -3561,10 +3558,7 @@ const Erlang = {
         return [
           ...indexedTable("atom_tab", Type.atomCount(), 1_048_576),
           ...indexedTable("module_code", moduleNames().length, 65_536),
-          ...hashTable(
-            "process_reg",
-            (scheduler ?? standardDevices).registeredNames().length,
-          ),
+          ...hashTable("process_reg", scheduler.registeredNames().length),
         ];
       },
 
@@ -3601,37 +3595,6 @@ const Erlang = {
           return process.status === "runnable" ? "Scheduled" : "Waiting";
         };
 
-        // links is null for a process whose entry has no list of them.
-        const processLines = (
-          pid,
-          state,
-          registeredName,
-          messageCount,
-          links,
-        ) => [
-          `=proc:${itemText(pid)}`,
-          `State: ${state}`,
-          ...(registeredName === null
-            ? []
-            : [`Name: ${itemText(registeredName)}`]),
-          `Message queue length: ${messageCount}`,
-          ...(links === null ? [] : [`Link list: [${links.join(", ")}]`]),
-          "Reductions: 0",
-        ];
-
-        // Without a scheduler there are only the root process, which runs, and the standard output
-        // devices.
-        if (scheduler === null) {
-          const deviceLines = (pid, deviceName) =>
-            processLines(pid, "Waiting", Type.atom(deviceName), 0, null);
-
-          return [
-            ...processLines(ERTS.INIT_PID, "Running", null, 0, null),
-            ...deviceLines(standardDevices.userPid, "user"),
-            ...deviceLines(standardDevices.standardErrorPid, "standard_error"),
-          ];
-        }
-
         return scheduler.processes().flatMap((process) => {
           const links = [
             ...[...(process.links?.values() ?? [])].map(({pid}) =>
@@ -3659,13 +3622,16 @@ const Erlang = {
                 Type.integerToBigInt(value) > 0n,
             );
 
-          return processLines(
-            process.pid,
-            stateText(process),
-            process.registeredName,
-            process.mailbox.length,
-            hasLinkList ? links : null,
-          );
+          return [
+            `=proc:${itemText(process.pid)}`,
+            `State: ${stateText(process)}`,
+            ...(process.registeredName === null
+              ? []
+              : [`Name: ${itemText(process.registeredName)}`]),
+            `Message queue length: ${process.mailbox.length}`,
+            ...(hasLinkList ? [`Link list: [${links.join(", ")}]`] : []),
+            "Reductions: 0",
+          ];
         });
       },
     };
@@ -7703,13 +7669,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "is_process_alive", [pid]);
     }
 
-    // Without a scheduler the root process is the only one that lives.
-    const isAlive =
-      ERTS.scheduler === null
-        ? Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)
-        : ERTS.scheduler.lookup(pid) !== null;
-
-    return Type.boolean(isAlive);
+    return Type.boolean(ERTS.scheduler.lookup(pid) !== null);
   },
   // End is_process_alive/1
   // Deps: []
@@ -9540,29 +9500,7 @@ const Erlang = {
       "trace",
     ];
 
-    const lookupProcess = () => {
-      if (scheduler !== null) {
-        return scheduler.lookup(pid);
-      }
-
-      if (!Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
-        return null;
-      }
-
-      // Without a scheduler the function answers only for the root process, since the standard
-      // output devices have a PID but aren't in a process table then. Nothing can link to the root
-      // process, register it, send it a message or set its flags.
-      return {
-        links: null,
-        mailbox: {length: 0, toArray: () => []},
-        registeredName: null,
-        status: "running",
-        trapExit: false,
-      };
-    };
-
-    const isCurrent = (process) =>
-      scheduler === null || process === scheduler.current();
+    const isCurrent = (process) => process === scheduler.current();
 
     const dictionaryOf = (process) =>
       isCurrent(process)
@@ -9652,7 +9590,7 @@ const Erlang = {
     }
 
     // A PID of the client's node from another creation has no process, as on the BEAM.
-    const process = lookupProcess();
+    const process = scheduler.lookup(pid);
 
     if (process === null) {
       return Type.atom("undefined");
@@ -9852,14 +9790,9 @@ const Erlang = {
   // End register/2
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so only the standard output devices have a
-  // name.
   // Start registered/0
   "registered/0": () => {
-    // The scheduler has the standard output devices too.
-    const names = ERTS.scheduler ?? ERTS.standardDevices;
-
-    return Type.list(names.registeredNames());
+    return Type.list(ERTS.scheduler.registeredNames());
   },
   // End registered/0
   // Deps: []
@@ -9929,9 +9862,8 @@ const Erlang = {
   // Deps: []
 
   // Start self/0
-  // A build without pausable execution has no scheduler and runs everything in the root process.
   "self/0": () => {
-    return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
+    return ERTS.scheduler.current().pid;
   },
   // End self/0
   // Deps: []
@@ -10914,13 +10846,9 @@ const Erlang = {
         case "port_limit":
           return Type.integer(65_536);
 
-        // The processes of the thread that asks. Without the scheduler there are only the root process
-        // and the standard output devices.
+        // The processes of the thread that asks.
         case "process_count":
-          return Type.integer(
-            ERTS.scheduler?.processCount() ??
-              ERTS.standardDevices.registeredNames().length + 1,
-          );
+          return Type.integer(ERTS.scheduler.processCount());
 
         case "scheduler_bind_type":
           return Type.atom("unbound");
@@ -11596,8 +11524,6 @@ const Erlang = {
   // End unregister/1
   // Deps: [:io.put_chars/2]
 
-  // A build without pausable execution has no scheduler, so only the standard output devices have a
-  // name.
   // Start whereis/1
   "whereis/1": (name) => {
     if (!Type.isAtom(name)) {

@@ -244,7 +244,7 @@ export default class ActionRunner {
       return;
     }
 
-    if (ERTS.scheduler?.isBusy()) {
+    if (ERTS.scheduler.isBusy()) {
       queueMicrotask(() => $.run());
       return;
     }
@@ -592,16 +592,6 @@ export default class ActionRunner {
   // The process works for the action's page and the user of now, which run() has just checked the
   // action is for. The count the action was stamped with can be an older one (see PageUser.isCurrent).
   static #callAction(componentModule, args, context, batch, epoch) {
-    // TODO: in #2305, remove this branch and give the unit tests that need it a scheduler.
-    if (ERTS.scheduler === null) {
-      return Interpreter.callNamedFunction(
-        componentModule,
-        Type.atom("action"),
-        Type.list(args),
-        context,
-      );
-    }
-
     const actionFun = Interpreter.namedFunction(
       componentModule,
       "action",

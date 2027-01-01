@@ -6,6 +6,7 @@ import AwaitingActions from "../../../assets/js/awaiting_actions.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import LeftPageStores from "../../../assets/js/left_page_stores.mjs";
 import PendingActions from "../../../assets/js/pending_actions.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 
 // The client numbers atoms by when it first compares them (see AtomOrder), and a flat map sorts its
 // top-level atom keys by those numbers. Numbering these atoms here, before any test file loads,
@@ -217,6 +218,9 @@ export const mochaHooks = {
   beforeEach() {
     currentTest = this.currentTest;
     testStartSync = currentSync();
+
+    // Every build ships the scheduler.
+    ERTS.scheduler = Scheduler;
   },
 
   afterEach() {

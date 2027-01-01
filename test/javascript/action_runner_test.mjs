@@ -13,6 +13,7 @@ import {
   runInProcess,
   setDataLayer,
   sinon,
+  stubActionFunction,
   syncFunFixture,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -64,7 +65,7 @@ const CANT_AWAIT_MESSAGE = buildCantWaitHereErrorMsg(
 
 describe("ActionRunner", () => {
   describe("execute()", () => {
-    let callNamedFunctionStub, flushStub, originalNavigationCount, renderStub;
+    let actionStub, flushStub, originalNavigationCount, renderStub;
 
     const actionFor = (target) =>
       Type.actionStruct({
@@ -82,7 +83,9 @@ describe("ActionRunner", () => {
       flush: () => null,
       isRenderedForPreviousUser: false,
       openBatch: () => null,
+      resumeBatch: () => null,
       rowsChangedSinceRender: () => false,
+      suspendBatch: () => null,
     });
 
     beforeEach(() => {
@@ -90,11 +93,9 @@ describe("ActionRunner", () => {
       Batches.reset();
       originalNavigationCount = Navigation.count;
 
-      callNamedFunctionStub = sinon
-        .stub(Interpreter, "callNamedFunction")
-        .callsFake((_module, _fun, _args, _context) =>
-          Type.componentStruct({state: Type.map()}),
-        );
+      actionStub = stubActionFunction(() =>
+        Type.componentStruct({state: Type.map()}),
+      );
 
       // Sending is the queue's own business, specified in batches_test.mjs. Left real, every batch
       // sealed here would go to a fetch that rejects, and the retry that arms would outlive the test.
@@ -139,7 +140,7 @@ describe("ActionRunner", () => {
 
     // Whatever the action wrote, as a DB verb would leave it on the open batch.
     const writing = (id) =>
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
+      actionStub.callsFake(() => {
         Batches.current().append({
           entity_id: id,
           entity_type: "MyApp.Task",
@@ -151,7 +152,7 @@ describe("ActionRunner", () => {
       });
 
     // The registry answers with plain null for a cid it does not hold, and null reaching
-    // callNamedFunction faults on reading a module name off it.
+    // namedFunction faults on reading a module name off it.
     it("raises for a target the registry does not hold", () => {
       assertBoxedError(
         () => ActionRunner.execute(actionFor(Type.bitstring("nonexistent"))),
@@ -267,7 +268,7 @@ describe("ActionRunner", () => {
 
       beforeEach(() => {
         clock = sinon.useFakeTimers();
-        callNamedFunctionStub.restore();
+        Interpreter.namedFunction.restore();
 
         Scheduler.reset();
         ERTS.scheduler = Scheduler;
@@ -493,7 +494,7 @@ describe("ActionRunner", () => {
         // Asserted on in the case above - what matters here is what didn't run.
       }
 
-      sinon.assert.notCalled(callNamedFunctionStub);
+      sinon.assert.notCalled(actionStub);
     });
 
     // A frame can change rows while the render it scheduled waits for an animation frame, and the
@@ -507,7 +508,7 @@ describe("ActionRunner", () => {
       ActionRunner.execute(actionFor(registered(cid1)));
 
       sinon.assert.calledOnceWithExactly(refreshStub, cid1);
-      sinon.assert.callOrder(refreshStub, callNamedFunctionStub);
+      sinon.assert.callOrder(refreshStub, actionStub);
     });
 
     it("leaves the target's derived fields as the last render computed them when no rows changed", () => {
@@ -532,7 +533,7 @@ describe("ActionRunner", () => {
       ActionRunner.execute(actionFor(cid1));
 
       sinon.assert.calledOnceWithExactly(refreshStub, cid1);
-      sinon.assert.callOrder(refreshStub, callNamedFunctionStub);
+      sinon.assert.callOrder(refreshStub, actionStub);
     });
 
     it("computes the target's derived fields again first when the render after its last action didn't reach it", () => {
@@ -542,7 +543,7 @@ describe("ActionRunner", () => {
       ActionRunner.execute(actionFor(cid1));
 
       sinon.assert.calledOnceWithExactly(refreshStub, cid1);
-      sinon.assert.callOrder(callNamedFunctionStub, refreshStub);
+      sinon.assert.callOrder(actionStub, refreshStub);
     });
 
     it("leaves the target's derived fields as the last render computed them when the render after its last action reached it", () => {
@@ -565,8 +566,8 @@ describe("ActionRunner", () => {
 
       let settle, started;
 
-      callNamedFunctionStub.callsFake((_module, _fun, args, _context) => {
-        started = Type.listToArray(args)[2];
+      actionStub.callsFake((_name, _params, componentStruct) => {
+        started = componentStruct;
         return new Promise((resolve) => (settle = resolve));
       });
 
@@ -654,12 +655,7 @@ describe("ActionRunner", () => {
 
         sinon.assert.calledTwice(renderStub);
 
-        sinon.assert.callOrder(
-          renderStub,
-          refreshStub,
-          callNamedFunctionStub,
-          renderStub,
-        );
+        sinon.assert.callOrder(renderStub, refreshStub, actionStub, renderStub);
       });
 
       it("hands the action the component as that render left it", () => {
@@ -676,10 +672,7 @@ describe("ActionRunner", () => {
 
         ActionRunner.execute(actionFor(cid1));
 
-        assert.strictEqual(
-          Type.listToArray(callNamedFunctionStub.firstCall.args[2])[2],
-          struct,
-        );
+        assert.strictEqual(actionStub.firstCall.args[2], struct);
       });
 
       it("reaches a target that only the new user's page holds", () => {
@@ -690,7 +683,7 @@ describe("ActionRunner", () => {
 
         ActionRunner.execute(actionFor(cid1));
 
-        sinon.assert.calledOnce(callNamedFunctionStub);
+        sinon.assert.calledOnce(actionStub);
       });
 
       it("renders first only once", () => {
@@ -707,7 +700,7 @@ describe("ActionRunner", () => {
         ActionRunner.execute(actionFor(registered(cid1)));
 
         sinon.assert.calledOnce(refreshStub);
-        sinon.assert.calledOnce(callNamedFunctionStub);
+        sinon.assert.calledOnce(actionStub);
       });
 
       // Cleared only by a render that finishes.
@@ -720,10 +713,10 @@ describe("ActionRunner", () => {
         assert.isTrue(DataLayer.isRenderedForPreviousUser);
 
         renderStub.resetHistory();
-        callNamedFunctionStub.resetHistory();
+        actionStub.resetHistory();
 
         assert.throws(() => ActionRunner.execute(actionFor(cid1)), "boom");
-        sinon.assert.callOrder(renderStub, callNamedFunctionStub);
+        sinon.assert.callOrder(renderStub, actionStub);
       });
     });
 
@@ -749,21 +742,10 @@ describe("ActionRunner", () => {
         DataLayer.isRenderedForPreviousUser = false;
       });
 
-      // Building the next page's path calls the page's module, so only the actions are stubbed.
       const returning = (fields, isAsync) => {
         let isParent = true;
 
-        callNamedFunctionStub.callsFake((module, fun, args, context) => {
-          if (Type.atomToString(fun) !== "action") {
-            return callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            );
-          }
-
+        actionStub.callsFake(() => {
           const result = Type.componentStruct(
             isParent ? {state: Type.map(), ...fields} : {state: Type.map()},
           );
@@ -776,10 +758,7 @@ describe("ActionRunner", () => {
       };
 
       const executedActionNames = () =>
-        callNamedFunctionStub
-          .getCalls()
-          .filter((call) => Type.atomToString(call.args[1]) === "action")
-          .map((call) => Type.atomToString(Type.listHead(call.args[2])));
+        actionStub.getCalls().map((call) => Type.atomToString(call.args[0]));
 
       // Answers the error that executing the action raised, or rejected with.
       const execute = async () => {
@@ -874,7 +853,7 @@ describe("ActionRunner", () => {
       ActionRunner.execute(actionFor(registered(cid1)));
 
       sinon.assert.calledOnce(renderStub);
-      sinon.assert.callOrder(callNamedFunctionStub, renderStub);
+      sinon.assert.callOrder(actionStub, renderStub);
     });
 
     it("dispatches to a registered target", () => {
@@ -888,14 +867,15 @@ describe("ActionRunner", () => {
 
       ActionRunner.execute(actionFor(cid1));
 
-      sinon.assert.calledOnce(callNamedFunctionStub);
+      sinon.assert.calledOnce(actionStub);
       sinon.assert.calledOnce(renderStub);
 
-      assert.deepStrictEqual(callNamedFunctionStub.firstCall.args[0], module7);
-
-      assert.deepStrictEqual(
-        callNamedFunctionStub.firstCall.args[1],
-        Type.atom("action"),
+      sinon.assert.calledOnceWithExactly(
+        Interpreter.namedFunction,
+        module7,
+        "action",
+        sinon.match.array,
+        sinon.match.object,
       );
     });
 
@@ -956,7 +936,7 @@ describe("ActionRunner", () => {
         );
 
         // The transaction goes through the check that refuses a spawned process.
-        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
+        actionStub.callsFake(() => {
           Elixir_Hologram_DB["transaction/2"](fun, Type.list([]));
 
           return Type.componentStruct({state: Type.map()});
@@ -1030,7 +1010,7 @@ describe("ActionRunner", () => {
       });
 
       it("takes back what an action wrote before it raised", () => {
-        callNamedFunctionStub.callsFake(() => {
+        actionStub.callsFake(() => {
           Batches.current().append({
             entity_id: "t1",
             entity_type: "MyApp.Task",
@@ -1052,7 +1032,7 @@ describe("ActionRunner", () => {
       });
 
       it("seals an async action's batch when its promise resolves", async () => {
-        callNamedFunctionStub.callsFake(() => {
+        actionStub.callsFake(() => {
           Batches.current().append({
             entity_id: "t1",
             entity_type: "MyApp.Task",
@@ -1076,7 +1056,7 @@ describe("ActionRunner", () => {
       it("seals an async action's batch when its page has been left before it resolves", async () => {
         let settle;
 
-        callNamedFunctionStub.callsFake(() => {
+        actionStub.callsFake(() => {
           Batches.current().append({
             entity_id: "t1",
             entity_type: "MyApp.Task",
@@ -1110,7 +1090,7 @@ describe("ActionRunner", () => {
       it("sends an async action's writes when its page has been left before it resolves", async () => {
         let settle;
 
-        callNamedFunctionStub.callsFake(() => {
+        actionStub.callsFake(() => {
           Batches.current().append({
             entity_id: "t1",
             entity_type: "MyApp.Task",
@@ -1140,7 +1120,7 @@ describe("ActionRunner", () => {
       });
 
       it("takes back what an async action wrote before it rejected", async () => {
-        callNamedFunctionStub.callsFake(() => {
+        actionStub.callsFake(() => {
           Batches.current().append({
             entity_id: "t1",
             entity_type: "MyApp.Task",
@@ -1288,14 +1268,14 @@ describe("ActionRunner", () => {
           actionFuns = {};
           starts = [];
 
-          sinon
-            .stub(Interpreter, "namedFunction")
-            .callsFake((_module, _name, [name], _context) => {
+          Interpreter.namedFunction.callsFake(
+            (_module, _name, [name], _context) => {
               const text = Type.atomToString(name);
               starts.push(text);
 
               return actionFuns[text];
-            });
+            },
+          );
         });
 
         afterEach(() => {
@@ -2065,7 +2045,7 @@ describe("ActionRunner", () => {
 
         ActionRunner.execute(actionFor(registered(cid1)));
 
-        sinon.assert.calledOnce(callNamedFunctionStub);
+        sinon.assert.calledOnce(actionStub);
         sinon.assert.notCalled(opening);
         assert.deepStrictEqual(Batches.pending, []);
       });
@@ -2094,7 +2074,7 @@ describe("ActionRunner", () => {
         ]),
       );
 
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
+      actionStub.callsFake(() =>
         Promise.resolve(
           Type.componentStruct({nextAction: Type.nil(), state: Type.map()}),
         ),
@@ -2129,7 +2109,7 @@ describe("ActionRunner", () => {
         .stub(Client, "sendCommand")
         .callsFake(() => null);
 
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
+      actionStub.callsFake(() =>
         Type.componentStruct({
           nextAction: Type.actionStruct({
             name: Type.atom("the_next_action"),
@@ -2173,18 +2153,7 @@ describe("ActionRunner", () => {
         ]),
       );
 
-      // Only the action is stubbed: building the next page's path calls the page's module.
-      callNamedFunctionStub.callsFake((module, fun, args, context) =>
-        Type.atomToString(fun) === "action"
-          ? Type.componentStruct({nextPage: module7})
-          : callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            ),
-      );
+      actionStub.callsFake(() => Type.componentStruct({nextPage: module7}));
 
       try {
         ActionRunner.execute(actionFor(cid1));
@@ -2212,18 +2181,7 @@ describe("ActionRunner", () => {
         ]),
       );
 
-      // Only the action is stubbed: building the next page's path calls the page's module.
-      callNamedFunctionStub.callsFake((module, fun, args, context) =>
-        Type.atomToString(fun) === "action"
-          ? Type.componentStruct({nextPage: module7})
-          : callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            ),
-      );
+      actionStub.callsFake(() => Type.componentStruct({nextPage: module7}));
 
       try {
         ActionRunner.execute(actionFor(cid1));
@@ -2277,18 +2235,7 @@ describe("ActionRunner", () => {
         nextPage: module7,
       });
 
-      // Only the action is stubbed: building the next page's path calls the page's module.
-      callNamedFunctionStub.callsFake((module, fun, args, context) =>
-        Type.atomToString(fun) === "action"
-          ? result
-          : callNamedFunctionStub.wrappedMethod.call(
-              Interpreter,
-              module,
-              fun,
-              args,
-              context,
-            ),
-      );
+      actionStub.callsFake(() => result);
 
       ActionRunner.execute(actionFor(cid1));
 
@@ -2315,21 +2262,10 @@ describe("ActionRunner", () => {
 
       let isNextPagePut = false;
 
-      // The first action puts the next page, the second returns the struct it was given. Building
-      // the next page's path calls the page's module, so it isn't stubbed.
-      callNamedFunctionStub.callsFake((module, fun, args, context) => {
-        if (Type.atomToString(fun) !== "action") {
-          return callNamedFunctionStub.wrappedMethod.call(
-            Interpreter,
-            module,
-            fun,
-            args,
-            context,
-          );
-        }
-
+      // The first action puts the next page, the second returns the struct it was given.
+      actionStub.callsFake((_name, _params, componentStruct) => {
         if (isNextPagePut) {
-          return Type.listToArray(args)[2];
+          return componentStruct;
         }
 
         isNextPagePut = true;
@@ -2362,7 +2298,7 @@ describe("ActionRunner", () => {
         ]),
       );
 
-      callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
+      actionStub.callsFake(() =>
         Promise.resolve(
           Type.componentStruct({
             state: Type.map([[Type.atom("undeclared"), Type.integer(1)]]),
@@ -2408,9 +2344,7 @@ describe("ActionRunner", () => {
         Type.componentStruct({nextAction: nextAction, state: Type.map()});
 
       const executedActionNames = () =>
-        callNamedFunctionStub
-          .getCalls()
-          .map((call) => Type.listHead(call.args[2]));
+        actionStub.getCalls().map((call) => call.args[0]);
 
       beforeEach(() => {
         // The fake clock would hold a microtask until it ticks, and a zero-delay next action runs
@@ -2434,9 +2368,7 @@ describe("ActionRunner", () => {
         );
 
         // Only the parent puts a next action, so a next action that runs ends the chain.
-        callNamedFunctionStub.callsFake((_module, _fun, _args, _context) =>
-          resultWith(Type.nil()),
-        );
+        actionStub.callsFake(() => resultWith(Type.nil()));
 
         scheduleActionStub = sinon
           .stub(ActionScheduler, "schedule")
@@ -2455,9 +2387,7 @@ describe("ActionRunner", () => {
       // client has reached by the time its timer fires, which is how a delayed continuation would
       // land on a page that never produced it.
       it("a delayed next action does not take the epoch current when it is scheduled", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(delayedNextActionStruct));
+        actionStub.onFirstCall().returns(resultWith(delayedNextActionStruct));
 
         PageEpochs.domEpoch = 3;
         PageEpochs.registryEpoch = 3;
@@ -2479,9 +2409,7 @@ describe("ActionRunner", () => {
 
       // A delay is a request to wait, so the browser may paint before the action runs.
       it("a delayed next action goes on a timer with its parent's epoch", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(delayedNextActionStruct));
+        actionStub.onFirstCall().returns(resultWith(delayedNextActionStruct));
 
         ActionRunner.execute(actionFor(cid1), 7);
 
@@ -2503,7 +2431,7 @@ describe("ActionRunner", () => {
 
         let settle;
 
-        callNamedFunctionStub
+        actionStub
           .onFirstCall()
           .returns(new Promise((resolve) => (settle = resolve)));
 
@@ -2529,7 +2457,7 @@ describe("ActionRunner", () => {
 
         let settle;
 
-        callNamedFunctionStub
+        actionStub
           .onFirstCall()
           .returns(new Promise((resolve) => (settle = resolve)));
 
@@ -2553,9 +2481,7 @@ describe("ActionRunner", () => {
       });
 
       it("a zero-delay next action inherits its parent's epoch", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
+        actionStub.onFirstCall().returns(resultWith(nextActionStruct));
 
         ActionRunner.execute(actionFor(cid1), 7);
 
@@ -2573,7 +2499,7 @@ describe("ActionRunner", () => {
       // The parent's promise resolves when no walk is running, so the next action needs a walk of
       // its own, started before the browser can paint.
       it("a zero-delay next action of an asynchronous parent runs before any timer", async () => {
-        callNamedFunctionStub
+        actionStub
           .onFirstCall()
           .returns(Promise.resolve(resultWith(nextActionStruct)));
 
@@ -2598,11 +2524,11 @@ describe("ActionRunner", () => {
           nextActionRan = resolve;
         });
 
-        callNamedFunctionStub
+        actionStub
           .onFirstCall()
           .returns(Promise.resolve(resultWith(nextActionStruct)));
 
-        callNamedFunctionStub.onSecondCall().callsFake(() => {
+        actionStub.onSecondCall().callsFake(() => {
           nextActionRan();
           return resultWith(Type.nil());
         });
@@ -2619,9 +2545,7 @@ describe("ActionRunner", () => {
       });
 
       it("a zero-delay next action runs before any timer", async () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
+        actionStub.onFirstCall().returns(resultWith(nextActionStruct));
 
         ActionRunner.execute(actionFor(cid1));
         await Promise.resolve();
@@ -2637,9 +2561,7 @@ describe("ActionRunner", () => {
       // The ordinary case, a parent dispatched from the DOM: its own walk takes the next action
       // once the parent is done, on the dispatch's stack.
       it("a zero-delay next action runs on the walk that ran its parent", () => {
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
+        actionStub.onFirstCall().returns(resultWith(nextActionStruct));
 
         ActionScheduler.enqueue(actionFor(cid1), 0);
 
@@ -2656,11 +2578,9 @@ describe("ActionRunner", () => {
       it("an asynchronous zero-delay next action leaves its parent's render on screen while it awaits", async () => {
         let settle;
 
-        callNamedFunctionStub
-          .onFirstCall()
-          .returns(resultWith(nextActionStruct));
+        actionStub.onFirstCall().returns(resultWith(nextActionStruct));
 
-        callNamedFunctionStub.onSecondCall().returns(
+        actionStub.onSecondCall().returns(
           new Promise((resolve) => {
             settle = resolve;
           }),
@@ -2669,7 +2589,7 @@ describe("ActionRunner", () => {
         ActionRunner.execute(actionFor(cid1));
         await Promise.resolve();
 
-        sinon.assert.calledTwice(callNamedFunctionStub);
+        sinon.assert.calledTwice(actionStub);
         sinon.assert.calledOnce(renderStub);
 
         settle(resultWith(Type.nil()));
@@ -2712,7 +2632,7 @@ describe("ActionRunner", () => {
       });
 
       it("sends a next command with its parent's epoch", () => {
-        callNamedFunctionStub.returns(resultWith(commandFor(cid1)));
+        actionStub.returns(resultWith(commandFor(cid1)));
 
         ActionRunner.execute(actionFor(cid1), 7);
 
@@ -2732,9 +2652,7 @@ describe("ActionRunner", () => {
 
         let settle;
 
-        callNamedFunctionStub.returns(
-          new Promise((resolve) => (settle = resolve)),
-        );
+        actionStub.returns(new Promise((resolve) => (settle = resolve)));
 
         const result = ActionRunner.execute(actionFor(cid1), 7);
 
@@ -2752,7 +2670,7 @@ describe("ActionRunner", () => {
       });
 
       it("sends a next command with no target to its parent's target", () => {
-        callNamedFunctionStub.returns(resultWith(commandFor(Type.nil())));
+        actionStub.returns(resultWith(commandFor(Type.nil())));
 
         ActionRunner.execute(actionFor(cid1), 7);
 
@@ -2838,14 +2756,11 @@ describe("ActionRunner", () => {
           ]),
         );
 
-        // Only the action awaits. Everything else goes through, the router helper a next page's
-        // path is built with among them.
-        callNamedFunctionStub.callsFake((module, fun, args, context) =>
-          Type.atomToString(fun) === "action"
-            ? new Promise((resolve) => {
-                settle = resolve;
-              })
-            : callNamedFunctionStub.wrappedMethod(module, fun, args, context),
+        actionStub.callsFake(
+          () =>
+            new Promise((resolve) => {
+              settle = resolve;
+            }),
         );
 
         enqueueSpy = sinon.spy(ActionQueue, "enqueue");
@@ -3145,17 +3060,8 @@ describe("ActionRunner", () => {
           restorableStub.withArgs(0).returns([{}]);
 
           // The first two actions wait, so that both can be on their way at once.
-          callNamedFunctionStub.callsFake((module, fun, args, context) => {
-            if (Type.atomToString(fun) !== "action") {
-              return callNamedFunctionStub.wrappedMethod(
-                module,
-                fun,
-                args,
-                context,
-              );
-            }
-
-            const name = Type.atomToString(Type.listHead(args));
+          actionStub.callsFake((nameAtom) => {
+            const name = Type.atomToString(nameAtom);
 
             if (name.startsWith("awaiting")) {
               return new Promise((resolve) => settles.set(name, resolve));
@@ -3206,15 +3112,11 @@ describe("ActionRunner", () => {
           await settleWith(Type.componentStruct({state: writtenState}));
           restorePage(2);
 
-          callNamedFunctionStub.resetHistory();
+          actionStub.resetHistory();
           ActionQueue.enqueue(actionFor(cid1), 2, 0);
 
           assert.throws(() => ActionRunner.run(), "render failed");
-          assert.isTrue(
-            callNamedFunctionStub
-              .getCalls()
-              .some((call) => Type.atomToString(call.args[1]) === "action"),
-          );
+          sinon.assert.called(actionStub);
           await settleWith(Type.componentStruct({state: writtenState}));
         });
       });
@@ -4108,9 +4010,9 @@ describe("ActionRunner", () => {
         sinon.stub(PageRender, "render");
         sinon.stub(Renderer, "refreshDerived");
 
-        sinon
-          .stub(Interpreter, "callNamedFunction")
-          .callsFake((_module, _fun, args) => Type.listToArray(args)[2]);
+        stubActionFunction(
+          (_name, _params, componentStruct) => componentStruct,
+        );
 
         executeActionStub.callThrough();
 

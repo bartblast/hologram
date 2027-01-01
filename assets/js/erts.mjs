@@ -189,19 +189,9 @@ export default class ERTS {
     granularity: "grapheme",
   });
 
-  // The PID of the current process's group leader. Without the scheduler there is only the root process,
-  // and the standard output devices keep its group leader.
+  // The PID of the current process's group leader.
   static get groupLeader() {
-    return $.scheduler === null
-      ? $.standardDevices.groupLeader
-      : $.scheduler.current().groupLeader;
-  }
-
-  static set groupLeader(pid) {
-    const owner =
-      $.scheduler === null ? $.standardDevices : $.scheduler.current();
-
-    owner.groupLeader = pid;
+    return $.scheduler.current().groupLeader;
   }
 
   // The offset :erlang.time_offset/0 gives, in nanoseconds, or null before its first call. Kept because
@@ -247,10 +237,9 @@ export default class ERTS {
     low: Utils.randomUint32(),
   };
 
-  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
-  // pausable execution on and null otherwise. Public because the entry file sets it. Ported Erlang
-  // functions reach it here through Interpreter.scheduler(). Not imported in this file, which would
-  // put it in every build.
+  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file, and null
+  // until then. Public because the entry file sets it. Ported Erlang functions reach it here through
+  // Interpreter.scheduler().
   static scheduler = null;
 
   // The standard output devices, user and standard_error.
@@ -409,12 +398,9 @@ export default class ERTS {
     );
   }
 
-  // The PID registered under the name (an atom), or null when nobody has it. Without the scheduler only
-  // the standard output devices have names.
+  // The PID registered under the name (an atom), or null when nobody has it.
   static lookupName(name) {
-    return $.scheduler === null
-      ? $.standardDevices.lookup(name)
-      : ($.scheduler.lookupName(name)?.pid ?? null);
+    return $.scheduler.lookupName(name)?.pid ?? null;
   }
 
   // Erlang's monotonic time in milliseconds, see :erlang.monotonic_time/0. It stands still while this

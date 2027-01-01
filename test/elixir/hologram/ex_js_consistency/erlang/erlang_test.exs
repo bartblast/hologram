@@ -2816,9 +2816,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "alias/1" do
-    # The client-only tests have no counterparts here:
+    # The client-only test has no counterpart here:
     # "keeps whether priority was given"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     # Sends two messages to an alias made with the options, and returns how many of them came.
     defp count_delivered(opts) do
@@ -7284,9 +7283,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "cancel_timer/1" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "returns the milliseconds left and stops the timer" do
       ref_1 = :erlang.send_after(60_000, self(), @message)
 
@@ -7386,9 +7382,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "cancel_timer/2" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     setup do
       [ref: :erlang.send_after(60_000, self(), @message)]
@@ -8937,9 +8930,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "demonitor/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes away a monitor that hasn't fired, so it never fires" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
       ref = :erlang.monitor(:process, pid)
@@ -9008,9 +8998,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "demonitor/2" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
     defp fired_monitor do
       pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -10134,7 +10121,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client-only tests have no counterpart here:
     # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
     # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
     # message it gets.
@@ -10609,9 +10595,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "exit/3" do
     @valid_options [[], [:priority], [:priority, :priority]]
 
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
 
     test "sends each reason to the caller and to another process, by PID and alias, with each option" do
       for options <- @valid_options do
@@ -10673,9 +10658,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "exit_signal/2" do
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
 
     test "sends each reason to the caller and to another process, by PID and alias" do
       assert_exit_signals(:exit_signal, [], false)
@@ -10707,9 +10691,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     describe "exit_signal/3" do
       @valid_options [[], [:priority], [:priority, :priority]]
 
-      # The client-only tests have no counterpart here:
+      # The client-only test has no counterpart here:
       # "is in the trace once, above its caller"
-      # "throws when the build doesn't ship the scheduler"
 
       test "sends each reason to the caller and to another process, by PID and alias, with each option" do
         for options <- @valid_options do
@@ -12677,8 +12660,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
-    # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set, with and without the scheduler"
+    # "returns the user device by default"
+    # "returns the group leader that was set"
     # "returns the group leader of the spawned process that calls it"
 
     test "returns the PID of the group leader" do
@@ -13711,10 +13694,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only tests have no counterpart here:
-    # - "only the root process is alive when the build doesn't ship the scheduler"
-    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
-
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
     end
@@ -14020,7 +13999,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client-only tests have no counterpart here:
     # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
     # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     test "links the caller and the process with the PID" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
@@ -14155,9 +14133,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "link/2" do
     @valid_options [[], [:priority], [:priority, :priority]]
 
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
 
     test "links the caller and the process with the PID, with each option" do
       for options <- @valid_options do
@@ -17836,9 +17813,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "monitor/2" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "monitors a live process, which sends DOWN with its exit reason when it ends" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -18056,9 +18030,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "monitor/3" do
-    # The client-only tests have no counterparts here:
+    # The client-only test has no counterpart here:
     # "keeps whether priority was given, on the monitor and not on its alias"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     @monitor_alias_modes [:explicit_unalias, :demonitor, :reply_demonitor]
 
@@ -20422,7 +20395,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client-only tests have no counterpart here:
     # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
     # "raises ArgumentError if the flag is the name of a monitor_nodes counter"
-    # "throws when the build doesn't ship the scheduler, also for an invalid flag"
 
     test "sets trap_exit and gives its old value" do
       assert :erlang.process_flag(:trap_exit, true) === false
@@ -20762,8 +20734,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "dictionary and {dictionary, Key}: the root process while another process runs"
     # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
+    # "takes a copy of the root process's PID"
     # "throws the error of a function that isn't ported for the other valid items"
-    # "when the build doesn't ship the scheduler", with all its tests
 
     @invalid_item_msg build_argument_error_msg(2, "invalid item or item list")
 
@@ -21514,9 +21486,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "read_timer/1" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "returns the milliseconds left and keeps the timer running" do
       ref = :erlang.send_after(100, self(), @message)
 
@@ -21548,9 +21517,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "read_timer/2" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
 
     setup do
       [ref: :erlang.send_after(60_000, self(), @message)]
@@ -21638,9 +21604,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "registers a process under a standard output device's name once it's unregistered"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
 
@@ -21860,7 +21825,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client-only tests have no counterpart here:
     # "leaves out the unregistered name of a standard output device"
     # "returns only the standard output devices when no process has a name"
-    # "returns only the standard output devices when the build doesn't ship the scheduler"
 
     test "includes the standard output devices" do
       result = :erlang.registered()
@@ -21987,9 +21951,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "resume_process/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, after checking the argument"
-
     @not_suspended_msg "process is not suspended or is not alive"
 
     defp spawn_idle_process, do: spawn_link(fn -> Process.sleep(:infinity) end)
@@ -22190,9 +22151,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "self/0" do
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "returns the root process's PID outside a spawned process"
-    # "throws when the build doesn't ship the scheduler"
 
     test "returns the process's own PID inside a spawned process" do
       parent = self()
@@ -22205,9 +22165,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "send/2" do
     @message {:my_message, 1}
 
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "an error has no frame of the private port"
-    # "throws when the build doesn't ship the scheduler, also for an invalid destination"
 
     test "sends to the process itself" do
       assert :erlang.send(self(), @message) === @message
@@ -22416,9 +22375,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       [:noconnect, :nosuspend, :priority, :noconnect]
     ]
 
-    # The client-only tests have no counterpart here:
+    # The client-only test has no counterpart here:
     # "an error has no frame of the private port"
-    # "throws when the build doesn't ship the scheduler"
 
     test "sends to each kind of local destination, with each option" do
       :erlang.register(:my_name_to_send_3_to_1, self())
@@ -22571,9 +22529,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "send_after/3" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "sends the message itself at the given time, not before" do
       start_time = System.monotonic_time()
       ref = :erlang.send_after(100, self(), @message)
@@ -22725,9 +22680,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "send_after/4" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     # Sets a timer with the given time and options, and returns the milliseconds it has left.
     defp send_after_time_left(time, options) do
@@ -23048,7 +23000,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "runs the fun after the current process when called from inside a process"
     # "ends the process with the fun's result"
     # "fails only the spawned process if the fun waits"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     test "returns a new PID each time" do
       pid_1 = :erlang.spawn(fn -> :ok end)
@@ -23132,7 +23083,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client-only tests have no counterpart here:
     # "runs the function after the caller, on a microtask, and ends with its result"
     # "fails only the spawned process if the function waits"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     test "calls the function with the args in a new process" do
       pid = :erlang.spawn(:erlang, :send, [self(), :my_message])
@@ -23209,9 +23159,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn_link/3" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "links the new process to the caller before it runs" do
       # It sleeps, so the link is still there when it's read.
       pid = :erlang.spawn_link(:timer, :sleep, [:infinity])
@@ -23312,7 +23259,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client-only tests have no counterpart here:
     # "raises ArgumentError for a min size past the largest heap size"
     # "raises ArgumentError for a scheduler other than 0 and 1"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     test "with no options spawns the process without a link or a monitor" do
       pid = :erlang.spawn_opt(:erlang, :is_atom, [:a], [])
@@ -23866,9 +23812,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "start_timer/3" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends a {timeout, ref, message} tuple at the given time, not before" do
       start_time = System.monotonic_time()
       ref = :erlang.start_timer(100, self(), @message)
@@ -23915,9 +23858,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "start_timer/4" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
 
     test "sends a {timeout, ref, message} tuple after a relative time if there are no options" do
       ref = :erlang.start_timer(100, self(), @message, [])
@@ -26147,9 +26087,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unalias/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes the alias away, so messages to it are dropped" do
       ref = :erlang.alias([])
       send(ref, 1)
@@ -26503,9 +26440,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unlink/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes the link away from both ends" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       on_exit(fn -> Process.exit(pid, :kill) end)
@@ -26566,9 +26500,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unregister/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "returns true and frees the name" do
       :erlang.register(:my_name_to_unregister_1, self())
 
@@ -26654,10 +26585,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "whereis/1" do
-    # The client-only tests have no counterpart here:
-    # "finds only the standard output devices when the build doesn't ship the scheduler"
-    # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
-
     test "returns the PID of the process itself" do
       :erlang.register(:my_name_to_find_1, self())
 
