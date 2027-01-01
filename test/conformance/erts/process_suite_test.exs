@@ -34,7 +34,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :spawn_request_monitor_demonitor,
              :spawn_request_reply_option
            ]},
-          {"asks for details of a process that the client doesn't have yet (#2312)",
+          {"asks for details of a process that the client doesn't have yet (#3346)",
            [
              :otp_4725,
              :process_info_garbage_collection,

@@ -155,6 +155,7 @@ export default class RemoteProcesses {
           ),
         groupLeader: terms.groupLeader,
         origin: origin,
+        parent: ERTS.scheduler.pidFor(parentNumber),
       });
 
       // Before the process runs.

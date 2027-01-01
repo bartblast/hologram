@@ -4138,7 +4138,8 @@ export default class Scheduler {
   }
 
   // Starts a process that runs the described entry (see spawnDescribed()), with the given fields (see
-  // createProcess()) but the initial call, which the entry gives, and returns it. Here for the processes that other threads spawn on this one too.
+  // createProcess()) but the initial call, which the entry gives, and returns it. Here for the processes
+  // that other threads spawn on this one too.
   static startDescribed(entry, fields) {
     // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
     // later, so one that starts with a fun of a loaded version runs the version's code from the start. This

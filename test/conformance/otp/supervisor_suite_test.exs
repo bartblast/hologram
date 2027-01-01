@@ -21,7 +21,7 @@ defmodule Hologram.Conformance.OTP.SupervisorSuiteTest do
         {"needs the logger's process, handlers and table, which the client doesn't have (#3219)",
          [:external_start_no_progress_log]},
         {"needs the logger's process, handlers and table, which the client doesn't have (#3219), " <>
-           "and past that the real heap size of a process (#2312)",
+           "and past that the real heap size of a process (#3346)",
          [:simple_one_for_one_corruption]},
         {"traces processes, which the client can't do yet (#2329)", [:order_of_children]},
         {"starts an application from files on the disk, which the browser doesn't have",

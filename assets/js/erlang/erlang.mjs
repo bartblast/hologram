@@ -9463,7 +9463,7 @@ const Erlang = {
   // End process_flag/2
   // Deps: [:erlang._process_flag_value/2]
 
-  // TODO: in #2312, port the other items, and give real values for heap_size and stack_size, which
+  // TODO: in #3346, port the other items, and give real values for heap_size and stack_size, which
   // are the same for every process here.
   // TODO: in #2311, give the real reductions, which are 0 for every process here.
   // The links and the monitors, both ways, come in the order they were made, while the BEAM gives them
