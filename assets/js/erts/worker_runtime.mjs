@@ -23,7 +23,7 @@ import Utils from "../utils.mjs";
 // messages to it, plain objects with a type:
 //
 //   * start - the worker's slot, the page's values, and the scripts it has loaded so far, each as
-//     {digest, outdatedAt, path} (see WorkerPool.scripts)
+//     {digest, isOutdated, path} (see WorkerPool.scripts)
 //   * connect - the worker's ports, each with its peer slot, and the page's times (see Threads.times()),
 //     once the worker is ready
 //
@@ -36,8 +36,6 @@ import Utils from "../utils.mjs";
 //         needn't keep the functions that define them either
 //       * load - a script whose functions the page has defined since the start, for the first time or
 //         again, given as in start
-//       * release - the digests of scripts whose waiting copies plain definitions replace from now on: the
-//         ones a live reload rebuilt or deleted, or the ones outdated by a move to another build
 //       * slot - the new state of a slot
 //       * rules - the rules a server enforces in place of the bundle's
 //       * atoms, env, appEnv and persistentTerm - see SharedState
@@ -143,10 +141,6 @@ export default class WorkerRuntime {
 
       case "load":
         $.#loadScript(entry.script);
-        break;
-
-      case "release":
-        $.#releaseCopies(entry.digests);
         break;
 
       case "rules":
@@ -279,48 +273,21 @@ export default class WorkerRuntime {
     }
   }
 
-  // Loads a script the page has just defined. Its copies are held or let go first, as on the page: a
-  // script that is outdated already was defined there with its copies let go.
+  // Loads a script the page has just defined.
   static #loadScript(script) {
-    if (script.outdatedAt !== null) {
-      $.#releaseCopies([script.digest]);
+    if (script.isOutdated) {
       $.#loadOutdatedScript(script);
-      return;
+    } else {
+      $.#failOnError([script.digest], () => $.#runOrImport(script));
     }
-
-    Interpreter.holdScriptCopies(script.digest);
-    $.#failOnError([script.digest], () => $.#runOrImport(script));
   }
 
   // Loads the scripts the page had loaded when it started the worker, in runs of neighbours with the
-  // same outdatedAt, and returns whether the worker has all the current ones.
-  //
-  // Each run is defined with the same copies let go as on the page, where the number tells the order: the
-  // copies of a script with a lower number were let go by then, and the ones of a script with a higher
-  // number, or with none, were still held. Otherwise a copy of one build could stay in place of a plain
-  // function that a later build defined, or the other way round (see Interpreter.holdScriptCopies()).
+  // same isOutdated, and returns whether the worker has all the current ones.
   static #loadStartScripts(scripts) {
-    // The outdated scripts defined so far whose copies are still held.
-    let heldScripts = [];
-
-    const releaseOutdatedBefore = (number) => {
-      const isReleased = ({outdatedAt}) => outdatedAt < number;
-
-      $.#releaseCopies(
-        heldScripts.filter(isReleased).map(({digest}) => digest),
-      );
-
-      heldScripts = heldScripts.filter((script) => !isReleased(script));
-    };
-
     for (const run of $.#splitIntoRuns(scripts)) {
-      const {outdatedAt} = run[0];
-
-      releaseOutdatedBefore(outdatedAt ?? Infinity);
-
-      if (outdatedAt !== null) {
+      if (run[0].isOutdated) {
         run.forEach((script) => $.#loadOutdatedScript(script));
-        heldScripts.push(...run);
         continue;
       }
 
@@ -330,8 +297,6 @@ export default class WorkerRuntime {
         return false;
       }
     }
-
-    releaseOutdatedBefore(Infinity);
 
     return true;
   }
@@ -360,7 +325,7 @@ export default class WorkerRuntime {
 
     globalThis.Hologram.assetManifest = assetManifest;
 
-    // Before the data layer's functions, which include the struct functions of the model's entity types.
+    // Before the data layer's set-up, which defines the struct functions of the model's entity types.
     // The runtime of a build without a data layer sets the constants to null itself.
     if (globalThis.Hologram.sync === undefined) {
       $.#importScripts([assetManifest["hologram/data-model.js"]]);
@@ -369,17 +334,13 @@ export default class WorkerRuntime {
 
     // Before the scripts, so that a script's own functions replace them, as on the page.
     PortedFunctions.define();
-    $.dataLayer?.defineManuallyPortedFunctions();
+    $.dataLayer?.prepareRuntime();
 
     // There are none in an app without a data layer.
     sharedState.rules.forEach((frame) => $.dataLayer.enforceRules(frame));
 
     AssetPathRegistry.populate(assetManifest);
     SharedState.restore(sharedState);
-  }
-
-  static #releaseCopies(digests) {
-    digests.forEach((digest) => Interpreter.releaseScriptCopies(digest));
   }
 
   // Defines the script's functions with the function the worker kept for it, without an import, or
@@ -406,14 +367,14 @@ export default class WorkerRuntime {
     ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
   }
 
-  // Splits the scripts, in order, into arrays of neighbours with the same outdatedAt.
+  // Splits the scripts, in order, into arrays of neighbours with the same isOutdated.
   static #splitIntoRuns(scripts) {
     const runs = [];
 
     for (const script of scripts) {
       const run = runs.at(-1);
 
-      if (run?.[0].outdatedAt === script.outdatedAt) {
+      if (run?.[0].isOutdated === script.isOutdated) {
         run.push(script);
       } else {
         runs.push([script]);

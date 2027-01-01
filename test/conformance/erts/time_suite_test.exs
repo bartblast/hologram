@@ -20,8 +20,7 @@ defmodule Hologram.Conformance.ERTS.TimeSuiteTest do
         {"loops until a timer fires, which blocks the page, so the timer never fires until the " <>
            "client can preempt the loop (#2311)",
          [:monotonic_time_monotonicity, :time_unit_conversion]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

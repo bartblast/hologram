@@ -17,7 +17,8 @@ import {
   syncFunFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Hologram_JS, {
+import * as Elixir_Hologram_JS from "../../../../assets/js/elixir/hologram/js.mjs";
+import {
   resolveBinding,
   unbox,
 } from "../../../../assets/js/elixir/hologram/js.mjs";
@@ -28,7 +29,7 @@ import Bitstring from "../../../../assets/js/bitstring.mjs";
 import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../../assets/js/element_ref_registry.mjs";
-import Elixir_Task from "../../../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../../../assets/js/elixir/task.mjs";
 import HologramBoxedError from "../../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import JsError from "../../../../assets/js/errors/js_error.mjs";
@@ -633,7 +634,7 @@ describe("unbox()", () => {
 
       beforeEach(() => {
         ERTS.scheduler = Scheduler;
-        globalThis.Elixir_Task = Elixir_Task;
+        globalThis.Elixir_Task = {...Elixir_Task};
       });
 
       afterEach(() => {

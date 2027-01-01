@@ -5,15 +5,15 @@
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
-import Elixir_Code from "../../../assets/js/elixir/code.mjs";
-import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
+import * as Elixir_Code from "../../../assets/js/elixir/code.mjs";
+import * as Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
-import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
-import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
-import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
-import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
-import Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/parallel_checker.mjs";
-import Elixir_String_Tokenizer from "../../../assets/js/elixir/string/tokenizer.mjs";
+import * as Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
+import * as Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import * as Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
+import * as Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
+import * as Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/parallel_checker.mjs";
+import * as Elixir_String_Tokenizer from "../../../assets/js/elixir/string/tokenizer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import Erlang_Application_Controller from "../../../assets/js/erlang/application_controller.mjs";
@@ -70,6 +70,7 @@ import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 import {PROPERTY_NAMES} from "./regex_property_names.mjs";
 import {buildRegexUnicode} from "./regex_unicode.mjs";
@@ -542,9 +543,7 @@ function defineGlobalModule(moduleJsName, moduleObj) {
   // The define functions of the interpreter, which a bundle uses, register these names as atoms.
   Type.registerAtoms([
     atomTextOfModule(moduleJsName),
-    ...exportedKeys.map((key) =>
-      key.slice(0, key.lastIndexOf("/")).replace(/@async$/, ""),
-    ),
+    ...exportedKeys.map((key) => key.slice(0, key.lastIndexOf("/"))),
   ]);
 }
 
@@ -596,7 +595,13 @@ export function defineRuntimeGlobals() {
   });
 
   // The error bundle does this in a browser.
-  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+  ErrorPorts.provideDeps({
+    Bitstring,
+    HologramBoxedError,
+    Interpreter,
+    Type,
+    WaitingCall,
+  });
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
@@ -695,7 +700,7 @@ export function defineRuntimeGlobals() {
     defineElixirTermErrorModule("no case clause matching:"),
   );
 
-  defineGlobalModule("Elixir_Code", Elixir_Code);
+  defineGlobalModule("Elixir_Code", {...Elixir_Code});
 
   defineGlobalModule("Elixir_CondClauseError", {
     // Mirrors CondClauseError.message/1 (fixed text, no fields).
@@ -732,7 +737,9 @@ export function defineRuntimeGlobals() {
     "format_stacktrace/1": Elixir_Exception["format_stacktrace/1"],
   });
 
-  defineGlobalModule("Elixir_FunctionClauseError", Elixir_FunctionClauseError);
+  defineGlobalModule("Elixir_FunctionClauseError", {
+    ...Elixir_FunctionClauseError,
+  });
 
   defineGlobalModule(
     "Elixir_Hologram_Router_Helpers",
@@ -747,7 +754,7 @@ export function defineRuntimeGlobals() {
         : Erlang_Unicode["characters_to_binary/2"](chardata, Type.atom("utf8")),
   });
 
-  defineGlobalModule("Elixir_Kernel", Elixir_Kernel);
+  defineGlobalModule("Elixir_Kernel", {...Elixir_Kernel});
 
   defineGlobalModule("Elixir_KeyError", {
     // Mirrors KeyError.message/1: an eager message passes through, otherwise
@@ -779,21 +786,20 @@ export function defineRuntimeGlobals() {
     },
   });
 
-  defineGlobalModule("Elixir_Macro", Elixir_Macro);
+  defineGlobalModule("Elixir_Macro", {...Elixir_Macro});
 
   defineGlobalModule(
     "Elixir_MatchError",
     defineElixirTermErrorModule("no match of right hand side value:"),
   );
 
-  defineGlobalModule(
-    "Elixir_Module_ParallelChecker",
-    Elixir_Module_ParallelChecker,
-  );
+  defineGlobalModule("Elixir_Module_ParallelChecker", {
+    ...Elixir_Module_ParallelChecker,
+  });
 
   defineGlobalModule("Elixir_String_Chars", defineElixirStringCharsModule());
 
-  defineGlobalModule("Elixir_String_Tokenizer", Elixir_String_Tokenizer);
+  defineGlobalModule("Elixir_String_Tokenizer", {...Elixir_String_Tokenizer});
 
   defineGlobalModule(
     "Elixir_TryClauseError",

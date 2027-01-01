@@ -12,7 +12,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   # Takes the functions as {module, name, arity} => what each calls, or :pauses, and what differs in
   # the infos by module, also for modules without such functions, and returns the listed ones, sorted.
-  defp list_pausable(functions, async_mfas \\ [], infos \\ %{}, waiting_ports \\ []) do
+  defp list_pausable(functions, infos \\ %{}, waiting_ports \\ []) do
     items =
       functions
       |> Enum.group_by(
@@ -26,7 +26,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       |> Enum.map(fn {module, info} -> {module, Map.merge(info, Map.get(infos, module, %{}))} end)
 
     plt = PLT.start(items: items)
-    result = list(plt, MapSet.new(async_mfas), waiting_ports)
+    result = list(plt, waiting_ports)
     PLT.stop(plt)
 
     Enum.sort(result)
@@ -52,7 +52,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   defp targets(mfas), do: MapSet.new(mfas)
 
-  describe "list/3" do
+  describe "list/2" do
     test "function that calls nothing" do
       assert list_pausable(%{{:m, :a, 0} => []}) == []
     end
@@ -89,7 +89,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         {:m, :c, 0} => [{:n, :port, 2}]
       }
 
-      assert list_pausable(functions, [], %{}, [{:n, :port, 1}]) == [{:m, :a, 0}, {:m, :b, 0}]
+      assert list_pausable(functions, %{}, [{:n, :port, 1}]) == [{:m, :a, 0}, {:m, :b, 0}]
     end
 
     test "function that calls itself, and its caller" do
@@ -127,7 +127,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         {:m, :b, 0} => [{:missing, :f, 0}]
       }
 
-      assert list_pausable(functions, [], %{m: %{skipped: MapSet.new(ported: 0)}}) == []
+      assert list_pausable(functions, %{m: %{skipped: MapSet.new(ported: 0)}}) == []
     end
 
     test "call of a function its module doesn't define" do
@@ -149,7 +149,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       calls = MapSet.new([{:local, {:a, 0}}, {:n, :missing, 0}, {:module, Module1}, :callback])
       infos = %{m: %{compiled: %{{:a, 0} => calls}}, n: %{}}
 
-      assert list_pausable(functions, [], infos) == [{:m, :a, 0}, {:n, :missing, 0}]
+      assert list_pausable(functions, infos) == [{:m, :a, 0}, {:n, :missing, 0}]
     end
 
     test "call of a missing function from one whose compiled code isn't used" do
@@ -161,14 +161,14 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         n: %{}
       }
 
-      assert list_pausable(%{}, [], infos) == []
+      assert list_pausable(%{}, infos) == []
     end
 
     test "call of a skipped function" do
       functions = %{{:m, :a, 0} => [{:n, :skipped, 0}]}
       infos = %{n: %{skipped: MapSet.new(skipped: 0)}}
 
-      assert list_pausable(functions, [], infos) == []
+      assert list_pausable(functions, infos) == []
     end
 
     test "call of a private function by its module's name" do
@@ -192,7 +192,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       }
 
       # The function itself stays plain, and so does the one that calls it locally.
-      assert list_pausable(functions, [], infos) == [
+      assert list_pausable(functions, infos) == [
                {:call_ext, {:n, :private, 0}},
                {:m, :a, 0}
              ]
@@ -218,7 +218,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         exports: MapSet.new("$handle_undefined_function": 2, exported: 0)
       }
 
-      assert list_pausable(functions, [], %{n: info}) == []
+      assert list_pausable(functions, %{n: info}) == []
     end
 
     test "private function captured by its module's name in a function that pauses anyway" do
@@ -229,7 +229,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         n: %{exports: MapSet.new()}
       }
 
-      assert list_pausable(functions, [], infos) == [
+      assert list_pausable(functions, infos) == [
                {:call_ext, {:n, :private, 0}},
                {:m, :a, 0}
              ]
@@ -246,13 +246,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         }
       }
 
-      assert list_pausable(functions, [], infos) == []
-    end
-
-    test "missing function of the async set" do
-      functions = %{{:m, :a, 0} => [{:n, :missing, 0}]}
-
-      assert list_pausable(functions, [{:n, :missing, 0}], %{n: %{}}) == [{:m, :a, 0}]
+      assert list_pausable(functions, infos) == []
     end
 
     test "real infos of missing, hand-ported, server-only and missing modules' functions" do
@@ -277,7 +271,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
       own_mfas =
         functions
-        |> list_pausable([], Map.new(infos))
+        |> list_pausable(Map.new(infos))
         |> Enum.filter(fn {module, name, _arity} -> module == :m or name == :missing end)
 
       assert own_mfas == [
@@ -317,20 +311,10 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       assert list_pausable(functions) == []
     end
 
-    test "leaves the async set out, but not the callers of its functions" do
-      functions = %{
-        {:m, :a, 0} => [{:m, :b, 0}],
-        {:m, :b, 0} => :pauses,
-        {:m, :c, 0} => []
-      }
-
-      assert list_pausable(functions, [{:m, :b, 0}, {:m, :c, 0}]) == [{:m, :a, 0}]
-    end
-
     test "real modules" do
       items = for module <- [:lists, :orddict], do: {module, info(module, @erlang_js_dir)}
       plt = PLT.start(items: items)
-      result = list(plt, MapSet.new())
+      result = list(plt)
       PLT.stop(plt)
 
       # Calls itself.
@@ -352,7 +336,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
         infos = for module <- [protocol, impl], do: {module, info(module, @erlang_js_dir)}
 
         plt = PLT.start(items: [{:m, caller_info} | infos])
-        result = list(plt, MapSet.new())
+        result = list(plt)
         PLT.stop(plt)
 
         assert MapSet.member?(result, {protocol, :run, 1})

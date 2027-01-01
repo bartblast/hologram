@@ -41,6 +41,7 @@ import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageMount from "../../assets/js/page_mount.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
+import PortedFunctions from "../../assets/js/ported_functions.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
@@ -439,12 +440,13 @@ describe("Hologram", () => {
     });
 
     // A document starts once per copy of the module, so each of these tests starts one of its own.
-    const startFreshDocument = async (copyName) => {
+    const startFreshDocument = async (copyName, dataLayer = null) => {
       const {default: FreshHologram} = await import(
         `../../assets/js/hologram.mjs?${copyName}`
       );
 
       IdentityTracker.init(bootData.identityTag, bootData.userSeal);
+      FreshHologram.dataLayer = dataLayer;
       FreshHologram.run();
       await waitForEventLoop();
     };
@@ -629,6 +631,34 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnce(install);
       sinon.assert.callOrder(shareState, install);
+    });
+
+    it("defines the ported functions, then prepares the data layer, then defines the scripts", async () => {
+      const events = [];
+
+      sandbox
+        .stub(PortedFunctions, "define")
+        .callsFake(() => events.push("define ported functions"));
+
+      sandbox.stub(IdentityBroadcast, "start");
+
+      globalThis.Hologram.pendingScripts = [
+        {
+          define: () => events.push("define script"),
+          digest: "document-error-page",
+        },
+      ];
+
+      await startFreshDocument("with-data-layer", {
+        boot: () => Promise.resolve(),
+        prepareRuntime: () => events.push("prepare data layer"),
+      });
+
+      assert.deepStrictEqual(events, [
+        "define ported functions",
+        "prepare data layer",
+        "define script",
+      ]);
     });
 
     it("tells the pool of workers about the document's own scripts and the later ones", async () => {

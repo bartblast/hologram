@@ -23,7 +23,7 @@ defmodule HologramFeatureTests.Actions.Page24 do
   def template do
     ~HOLO"""
     <script>
-      Hologram.dispatchAction("append_from_script", "page");
+      Hologram.dispatchAction("page", "append_from_script");
     </script>
     <h1>Page 24 title</h1>
     <p>

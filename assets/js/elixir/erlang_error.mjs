@@ -5,13 +5,27 @@ import {
   HologramBoxedError,
   Interpreter,
   Type,
+  WaitingCall,
 } from "./error_deps.mjs";
 
-// The frame that stays under the one of a private function's or another module's failed clause.
-const NORMALIZE_CALLER = {
+// The call stack frames of the functions the port stands for besides its own (see
+// Interpreter.withFrame()).
+const ERROR_INFO_FRAME = {
   module: "ErlangError",
-  function: "normalize",
-  arityOrArgs: 2,
+  moduleIsAtom: false,
+  function: "error_info",
+  arityOrArgs: 3,
+  file: null,
+  line: null,
+  errorInfo: null,
+  hidden: false,
+  site: 0,
+};
+
+const KEYWORD_PUT_FRAME = {
+  ...ERROR_INFO_FRAME,
+  module: "Keyword",
+  function: "put",
 };
 
 // The exceptions of the {tag, term} reasons whose only field is the term.
@@ -71,11 +85,10 @@ const badApplyMessage = (frame) => {
   return `${start} on ${Interpreter.inspect(module)}. Modules (the first argument of apply) must always be an atom`;
 };
 
-// Based on: ErlangError.error_info/3. Asks the formatter that the top frame's error_info names what
-// was wrong with the call. Returns the details as a binary and the formatter's own reason (undefined
-// when it gives none), or null when there are no details.
-// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
-const errorDetails = (reason, stacktrace, frame) => {
+// The call of the formatter that the top frame's error_info names, as its module, function and args, or
+// null when there is none.
+// Deps: [:lists.keyfind/3]
+const formatterCall = (reason, stacktrace, frame) => {
   if (frame === null) return null;
 
   const {arityOrArgs, functionName, location, module} = frame;
@@ -107,28 +120,17 @@ const errorDetails = (reason, stacktrace, frame) => {
     Type.listTail(stacktrace),
   );
 
-  const previous = HologramBoxedError.deferring;
-  let fragments;
+  return [
+    Type.mapGet(errorInfo, Type.atom("module")) ?? module,
+    Type.mapGet(errorInfo, Type.atom("function")) ?? Type.atom("format_error"),
+    Type.list([reason, fullStacktrace]),
+  ];
+};
 
-  HologramBoxedError.deferring = true;
-
-  try {
-    fragments = Interpreter.applySync(
-      Type.mapGet(errorInfo, Type.atom("module")) ?? module,
-      Type.mapGet(errorInfo, Type.atom("function")) ??
-        Type.atom("format_error"),
-      Type.list([reason, fullStacktrace]),
-    );
-  } catch (error) {
-    if (!HologramBoxedError.isError(error)) {
-      throw HologramBoxedError.settle(error, previous);
-    }
-
-    fragments = Type.map();
-  } finally {
-    HologramBoxedError.deferring = previous;
-  }
-
+// What the formatter's result says was wrong with the call. Returns the details as a binary and the
+// formatter's own reason (undefined when it gives none), or null when there are no details.
+// Deps: [:erlang.error/1, :erlang.length/1, IO.chardata_to_string/1, String.Chars.to_string/1]
+const readFragments = (fragments, arityOrArgs) => {
   const arity = Type.integerToNumber(
     Type.isInteger(arityOrArgs) ? arityOrArgs : Erlang["length/1"](arityOrArgs),
   );
@@ -171,6 +173,71 @@ const errorDetails = (reason, stacktrace, frame) => {
       Elixir_IO["chardata_to_string/1"](general),
     ]),
   };
+};
+
+// Based on: ErlangError.error_info/3. Asks the formatter what was wrong with the call, and returns the
+// details (see readFragments()), or null when there are none. With canWait it returns a WaitingCall
+// that gives them when there is a formatter to ask. An error of the formatter gives no details, but a
+// throw or an exit goes on to the caller, and so does an error of its result, like a term that isn't a
+// map. Runs under ERROR_INFO_FRAME.
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+const askFormatter = (reason, stacktrace, frame, canWait) => {
+  const call = formatterCall(reason, stacktrace, frame);
+
+  if (call === null) return null;
+
+  const finish = (fragments) => readFragments(fragments, frame.arityOrArgs);
+
+  if (canWait) {
+    return new WaitingCall(
+      (scheduler) => scheduler.apply(...call),
+      finish,
+      (error) => {
+        if (!HologramBoxedError.isError(error)) throw error;
+
+        return finish(Type.map());
+      },
+    );
+  }
+
+  const previous = HologramBoxedError.deferring;
+  let fragments;
+
+  HologramBoxedError.deferring = true;
+
+  try {
+    fragments = Interpreter.applySync(...call);
+  } catch (error) {
+    if (!HologramBoxedError.isError(error)) {
+      throw HologramBoxedError.settle(error, previous);
+    }
+
+    fragments = Type.map();
+  } finally {
+    HologramBoxedError.deferring = previous;
+  }
+
+  return finish(fragments);
+};
+
+// Returns what buildException gives for the details of askFormatter(), or with canWait a WaitingCall that
+// gives it. On the server the details come from a private function, so only that step has its frame.
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+const withErrorDetails = (
+  reason,
+  stacktrace,
+  frame,
+  canWait,
+  buildException,
+) => {
+  const step = () => askFormatter(reason, stacktrace, frame, canWait);
+
+  return canWait
+    ? new WaitingCall(
+        (scheduler) => scheduler.waitingStep(ERROR_INFO_FRAME, step),
+        buildException,
+      )
+    : buildException(Interpreter.withFrame(ERROR_INFO_FRAME, step));
 };
 
 const exception = (aliasStr, fields) =>
@@ -225,24 +292,23 @@ const ordinal = (number) =>
   `${number}${["st", "nd", "rd"][number - 1] ?? "th"}`;
 
 // Based on: Keyword.put/3, which puts the error_info in the frame's options on the server.
-const putErrorInfo = (options, errorInfo) => {
-  const key = Type.atom("error_info");
+const putErrorInfo = (options, errorInfo) =>
+  Interpreter.withFrame(KEYWORD_PUT_FRAME, () => {
+    const key = Type.atom("error_info");
 
-  if (!Type.isList(options)) {
-    Interpreter.raiseFunctionClauseError(
-      "Keyword",
-      "put",
-      3,
-      [options, key, errorInfo],
-      NORMALIZE_CALLER,
+    if (!Type.isList(options)) {
+      Interpreter.raiseFunctionClauseError("Keyword", "put", 3, [
+        options,
+        key,
+        errorInfo,
+      ]);
+    }
+
+    return Type.cons(
+      Type.tuple([key, errorInfo]),
+      Interpreter.keywordDeleteKey(options, key, KEYWORD_PUT_FRAME),
     );
-  }
-
-  return Type.cons(
-    Type.tuple([key, errorInfo]),
-    Interpreter.keywordDeleteKey(options, key, NORMALIZE_CALLER),
-  );
-};
+  });
 
 const topFrame = (stacktrace) => {
   if (!Type.isNonemptyList(stacktrace)) return null;
@@ -257,22 +323,26 @@ const topFrame = (stacktrace) => {
   return {arityOrArgs, functionName, location, module};
 };
 
-// The exception of a reason that is an atom, or null when no clause matches it.
-const normalizeAtom = (reason, stacktrace, frame) => {
+// The exception of a reason that is an atom, or null when no clause matches it. With canWait it can be a
+// WaitingCall that gives the exception.
+const normalizeAtom = (reason, stacktrace, frame, canWait) => {
   switch (Type.atomToString(reason)) {
     case "badarg": {
       const applyMessage = badApplyMessage(frame);
 
-      const message =
-        applyMessage === null
-          ? messageWithDetails(
-              errorDetails(reason, stacktrace, frame),
-              "errors were found at the given arguments",
-              "argument error",
-            )
-          : Type.bitstring(applyMessage);
+      if (applyMessage !== null) {
+        return Type.errorStruct("ArgumentError", applyMessage);
+      }
 
-      return exception("ArgumentError", {message});
+      return withErrorDetails(reason, stacktrace, frame, canWait, (details) =>
+        exception("ArgumentError", {
+          message: messageWithDetails(
+            details,
+            "errors were found at the given arguments",
+            "argument error",
+          ),
+        }),
+      );
     }
 
     case "badarith":
@@ -293,13 +363,15 @@ const normalizeAtom = (reason, stacktrace, frame) => {
       });
 
     case "system_limit":
-      return exception("SystemLimitError", {
-        message: messageWithDetails(
-          errorDetails(reason, stacktrace, frame),
-          "a system limit has been reached due to errors at the given arguments",
-          "a system limit has been reached",
-        ),
-      });
+      return withErrorDetails(reason, stacktrace, frame, canWait, (details) =>
+        exception("SystemLimitError", {
+          message: messageWithDetails(
+            details,
+            "a system limit has been reached due to errors at the given arguments",
+            "a system limit has been reached",
+          ),
+        }),
+      );
 
     case "undef":
       return exception("UndefinedFunctionError", {
@@ -373,8 +445,10 @@ const normalizeTriple = (tag, term1, term2) => {
   }
 };
 
-const normalizeKnown = (reason, stacktrace, frame) => {
-  if (Type.isAtom(reason)) return normalizeAtom(reason, stacktrace, frame);
+const normalizeKnown = (reason, stacktrace, frame, canWait) => {
+  if (Type.isAtom(reason)) {
+    return normalizeAtom(reason, stacktrace, frame, canWait);
+  }
 
   if (!Type.isTuple(reason) || Type.tupleSize(reason) < 2) return null;
 
@@ -395,24 +469,23 @@ const normalizeKnown = (reason, stacktrace, frame) => {
 
 // Hand-ported, not compiled: the compiled form would bring the functions only it needs into the error
 // bundle. They took about 1.8 KB (Brotli) when this code was still in the runtime bundle.
-const Elixir_ErlangError = {
-  // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
-  // let a formatter named by an error_info await a task. Until then its details are left out, as
-  // applySync() raises for it and an error of a formatter is ignored.
-  // Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
-  "normalize/2": (reason, stacktrace) => {
-    const frame = topFrame(stacktrace);
-    const known = normalizeKnown(reason, stacktrace, frame);
+// The scheduler's entry block of this function gives it one more argument, canWait. When it's true, it
+// returns a WaitingCall (erts/waiting_call.mjs) in place of the result when the error may name a
+// formatter, which can wait. Without it, it makes a plain call, and the details of a formatter that
+// waits are left out, since waiting raises there and an error of a formatter gives no details.
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+const normalize = (reason, stacktrace, canWait) => {
+  const frame = topFrame(stacktrace);
+  const known = normalizeKnown(reason, stacktrace, frame, canWait);
 
-    if (known !== null) return known;
+  if (known !== null) return known;
 
-    const details = errorDetails(reason, stacktrace, frame);
-
-    return exception("ErlangError", {
+  return withErrorDetails(reason, stacktrace, frame, canWait, (details) =>
+    exception("ErlangError", {
       original: reason,
       reason: details?.content ?? Type.nil(),
-    });
-  },
+    }),
+  );
 };
 
-export default Elixir_ErlangError;
+export {normalize as "normalize/2"};

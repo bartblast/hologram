@@ -192,23 +192,12 @@ export default class PageCode {
   }
 
   // Marks every script the tab knows outdated, as its page code moves to another build (see
-  // ScriptRegistry.outdateScripts), and lets go of their waiting copies, so that the new build's
-  // plain definitions replace them (see Interpreter.releaseScriptCopies()). That goes for the chunks
-  // of struct types too, whose copies would block a plain definition just the same. The web workers do
-  // the same (see WorkerPool.outdateScripts).
+  // ScriptRegistry.outdateScripts). The web workers do the same (see WorkerPool.outdateScripts).
   //
   // For a tab whose first page has mounted. Called before the scripts of the new build's page are
   // required (see MountGate.require) and requested, since they'd be outdated as well otherwise.
   static outdateScripts() {
     const {forgotten, outdated} = ScriptRegistry.outdateScripts();
-
-    outdated.forEach((digest) => Interpreter.releaseScriptCopies(digest));
-
-    // A forgotten script that was set aside is as if the tab never heard of it, so the copies it
-    // defines when it's fetched again are held like any other's.
-    forgotten
-      .filter((digest) => !ScriptRegistry.isOutdated(digest))
-      .forEach((digest) => Interpreter.holdScriptCopies(digest));
 
     ERTS.workerPool?.outdateScripts({forgotten: forgotten, outdated: outdated});
   }
@@ -337,13 +326,6 @@ export default class PageCode {
   // the tab has are defined again before this returns, over what other builds' scripts defined since,
   // and the rest are fetched.
   static #requestPageScripts(scripts) {
-    // One still on its way is held too, as it's defined when it arrives.
-    for (const {digest} of scripts) {
-      if (ScriptRegistry.isOutdated(digest)) {
-        Interpreter.holdScriptCopies(digest);
-      }
-    }
-
     const renewedDigests = ScriptRegistry.renew(scripts);
 
     if (renewedDigests.length > 0) {
@@ -352,10 +334,6 @@ export default class PageCode {
 
     // One that was defined again just now and raised is failed, and isn't to be fetched by the same
     // call.
-    //
-    // Its copies stay held, as for any script that fails to define, since the server named it for the
-    // current build. The workers hear only of scripts that loaded, so its copies stay let go there,
-    // until the script loads after all or the tab moves to another build.
     ScriptRegistry.request(
       scripts.filter(({digest}) => !renewedDigests.includes(digest)),
     );

@@ -5,13 +5,11 @@ import {createHash} from "node:crypto";
 import {
   assert,
   assertBoxedError,
-  assertBoxedErrorAsync,
   assertBoxedFalse,
   assertBoxedStrictEqual,
   assertBoxedTrue,
   assertCallbackCantWaitError,
   assertPortOnceInTrace,
-  asyncFunFixture,
   clauseFunFixture,
   loadVersion,
   waitingFunFixture,
@@ -19,7 +17,6 @@ import {
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildBadMapErrorMsg,
-  buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -51,7 +48,7 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
-import Elixir_Task from "../../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
@@ -5814,7 +5811,7 @@ describe("Erlang", () => {
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
-      const fun = waitingFunFixture(["elem"], (_context) => Type.integer(0));
+      const fun = waitingFunFixture(["elem"]);
 
       assertCallbackCantWaitError(() =>
         Erlang["apply/2"](fun, Type.list([Type.integer(1)])),
@@ -6013,244 +6010,6 @@ describe("Erlang", () => {
         () => apply(fun, Type.list()),
         "BadArityError",
         buildBadArityErrorMsg(fun, []),
-      );
-    });
-  });
-
-  // The server has no async version, so these have no Elixir consistency
-  // tests: the sync version's tests cover the behavior the two share.
-  describe("apply@async/2", () => {
-    const apply = Erlang["apply@async/2"];
-
-    const body = (context) => Erlang["+/2"](context.vars.a, context.vars.b);
-    const args = Type.list([Type.integer(1), Type.integer(2)]);
-
-    it("calls a callback that returns a value", async () => {
-      const fun = syncFunFixture(["a", "b"], body);
-
-      assert.deepStrictEqual(await apply(fun, args), Type.integer(3));
-    });
-
-    it("waits for a callback that returns a promise", async () => {
-      const fun = asyncFunFixture(["a", "b"], body);
-
-      assert.deepStrictEqual(await apply(fun, args), Type.integer(3));
-    });
-
-    it("raises BadFunctionError if the first argument is not a function", async () => {
-      await assertBoxedErrorAsync(
-        () => apply(Type.atom("not_a_function"), Type.list()),
-        "BadFunctionError",
-        buildBadFunctionErrorMsg(Type.atom("not_a_function")),
-      );
-    });
-
-    it("raises ArgumentError if the second argument is not a proper list", async () => {
-      const fun = asyncFunFixture(["a", "b"], body);
-
-      await assertBoxedErrorAsync(
-        () => apply(fun, Type.improperList([Type.integer(1), Type.integer(2)])),
-        "ArgumentError",
-        "argument error",
-      );
-    });
-
-    it("raises ArgumentError if both arguments are invalid", async () => {
-      for (const args of [
-        Type.atom("bad"),
-        Type.improperList([Type.integer(1), Type.integer(2)]),
-      ]) {
-        await assertBoxedErrorAsync(
-          () => apply(Type.atom("not_a_function"), args),
-          "ArgumentError",
-          "argument error",
-        );
-      }
-    });
-
-    it("raises SystemLimitError if there are 1023 arguments, also when the first one is not a function", async () => {
-      const args = Type.list(Array(1023).fill(integer1));
-
-      for (const fun of [asyncFunFixture(["a", "b"], body), atomA]) {
-        await assertBoxedErrorAsync(
-          () => apply(fun, args),
-          "SystemLimitError",
-          "a system limit has been reached",
-        );
-      }
-    });
-
-    it("raises BadArityError if there are 1022 arguments", async () => {
-      const fun = asyncFunFixture(["a", "b"], body);
-      const args = Array(1022).fill(integer1);
-
-      await assertBoxedErrorAsync(
-        () => apply(fun, Type.list(args)),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    it("raises BadArityError if arity doesn't match", async () => {
-      const fun = asyncFunFixture(["a", "b"], body);
-      const oneArg = Type.list([Type.integer(1)]);
-
-      await assertBoxedErrorAsync(
-        () => apply(fun, oneArg),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, Type.listToArray(oneArg)),
-      );
-    });
-
-    it("calls a compiled fun whose code is registered after it was restored", async () => {
-      const fun = pendingFunFixture("apply_async_test_registered");
-      defineLambdaFixture("apply_async_test_registered", 12345);
-
-      assert.deepStrictEqual(
-        await apply(fun, Type.list([Type.integer(1)])),
-        Type.tuple([Type.integer(1), Type.atom("a")]),
-      );
-    });
-
-    it("raises BadFunctionError when only another version of the fun's module is there", async () => {
-      const fun = pendingFunFixture("apply_async_test_other_version");
-      defineLambdaFixture("apply_async_test_other_version", 54321);
-
-      const callerFrame = buildFrame("my_module", "my_fun", true);
-      CallStack.push(callerFrame);
-
-      try {
-        await assertBoxedErrorAsync(
-          () => apply(fun, Type.list([Type.integer(1)])),
-          "BadFunctionError",
-          buildBadFunctionErrorMsg(fun),
-        );
-      } finally {
-        CallStack.reset();
-      }
-
-      assert.isFalse(callerFrame.hidden);
-    });
-
-    it("raises UndefinedFunctionError when the fun's code isn't there", async () => {
-      const fun = pendingFunFixture("apply_async_test_no_module");
-
-      const callerFrame = buildFrame("my_module", "my_fun", true);
-      CallStack.push(callerFrame);
-
-      try {
-        await assertBoxedErrorAsync(
-          () => apply(fun, Type.list([Type.integer(1)])),
-          "UndefinedFunctionError",
-          "undefined function",
-        );
-      } finally {
-        CallStack.reset();
-      }
-
-      assert.isTrue(callerFrame.hidden);
-    });
-
-    it("shows no frame of its own while the fun runs", async () => {
-      let framesDuringCall;
-
-      const fun = syncFunFixture(["a", "b"], (_context) => {
-        framesDuringCall = CallStack.snapshot();
-        return Type.atom("ok");
-      });
-
-      const callerFrame = buildFrame("my_module", "my_fun");
-      CallStack.push(callerFrame);
-      globalThis.Hologram.config.stacktraces = true;
-
-      try {
-        Interpreter.defineAsyncErlangFunction(
-          "erlang",
-          "apply",
-          2,
-          Erlang["apply@async/2"],
-        );
-
-        await globalThis.Erlang["apply@async/2"](fun, args);
-      } finally {
-        globalThis.Erlang["apply@async/2"] = apply;
-        globalThis.Hologram.config.stacktraces = false;
-        CallStack.reset();
-      }
-
-      assert.notInclude(
-        framesDuringCall.map((frame) => frame.function),
-        "apply",
-      );
-
-      assert.equal(framesDuringCall.at(-1), callerFrame);
-    });
-
-    it("keeps the caller a tail call hid when the fun's arity doesn't match", async () => {
-      const callerFrame = buildFrame("my_module", "my_fun", true);
-      const fun = asyncFunFixture(["a", "b"], body);
-
-      CallStack.push(callerFrame);
-      globalThis.Hologram.config.stacktraces = true;
-
-      let error;
-
-      try {
-        Interpreter.defineAsyncErlangFunction(
-          "erlang",
-          "apply",
-          2,
-          Erlang["apply@async/2"],
-        );
-
-        await globalThis.Erlang["apply@async/2"](
-          fun,
-          Type.list([Type.integer(1)]),
-        );
-      } catch (caught) {
-        error = caught;
-      } finally {
-        globalThis.Erlang["apply@async/2"] = apply;
-        globalThis.Hologram.config.stacktraces = false;
-        CallStack.reset();
-      }
-
-      assert.deepStrictEqual(
-        error.stacktrace.map((frame) => frame.function),
-        ["my_fun"],
-      );
-    });
-
-    it("keeps the frame the caller returns to when a tail call hid the caller", async () => {
-      CallStack.push(buildFrame("my_module", "my_outer_fun"));
-      CallStack.push(buildFrame("my_module", "my_fun", true));
-      globalThis.Hologram.config.stacktraces = true;
-
-      let error;
-
-      try {
-        Interpreter.defineAsyncErlangFunction(
-          "erlang",
-          "apply",
-          2,
-          Erlang["apply@async/2"],
-        );
-
-        await globalThis.Erlang["apply@async/2"](
-          Type.atom("not_a_function"),
-          Type.list(),
-        );
-      } catch (caught) {
-        error = caught;
-      } finally {
-        globalThis.Erlang["apply@async/2"] = apply;
-        globalThis.Hologram.config.stacktraces = false;
-        CallStack.reset();
-      }
-
-      assert.deepStrictEqual(
-        error.stacktrace.map((frame) => frame.function),
-        ["my_fun", "my_outer_fun"],
       );
     });
   });
@@ -41232,18 +40991,14 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only: nothing on the server waits. The promise never settles, since a function given up
-    // on would otherwise run on.
+    // Client-only: nothing on the server waits.
     it("fails only the spawned process if the fun waits", () => {
-      const fun = syncFunFixture([], (_context) => new Promise(() => {}));
+      const fun = waitingFunFixture([]);
 
       assertFailsOnlySpawned(
         spawn(fun),
         "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in MyModule",
-          "it was called from code that can't wait for it",
-        ),
+        buildCantWaitHereErrorMsg("wait for a message"),
       );
     });
 
@@ -41417,23 +41172,19 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only: nothing on the server waits. The promise never settles, since a function given up
-    // on would otherwise run on.
+    // Client-only: nothing on the server waits.
     it("fails only the spawned process if the function waits", () => {
       Interpreter.defineErlangFunction(
         "spawn_test",
         "wait",
         0,
-        () => new Promise(() => {}),
+        waitingFunFixture([]).lambda,
       );
 
       assertFailsOnlySpawned(
         spawn(Type.atom("spawn_test"), Type.atom("wait"), Type.list()),
         "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          ":spawn_test.wait/0",
-          "it was called from code that can't wait for it",
-        ),
+        buildCantWaitHereErrorMsg("wait for a message"),
       );
     });
 
@@ -41452,7 +41203,7 @@ describe("Erlang", () => {
 
     // Client-only: a process that awaits a JS promise.
     it("runs Task.await/1 as pausable code", async () => {
-      globalThis.Elixir_Task = Elixir_Task;
+      globalThis.Elixir_Task = {...Elixir_Task};
 
       try {
         const pid = spawn(

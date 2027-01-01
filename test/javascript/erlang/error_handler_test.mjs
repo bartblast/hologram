@@ -5,7 +5,7 @@ import {
   assertBoxedError,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
-  buildCantWaitErrorMsg,
+  buildCantWaitHereErrorMsg,
   buildUndefinedFunctionErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
@@ -256,16 +256,18 @@ describe("Erlang_Error_Handler", () => {
         }
       });
 
-      it("raises if the function awaits a task", () => {
-        defineFunction("my_fun", 1, () => Promise.resolve(integer));
+      it("raises if the function has to wait", () => {
+        Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun",
+          1,
+          async () => integer,
+        );
 
         assertBoxedError(
           () => undefined_function(module, Type.atom("my_fun"), args),
           "Hologram.MisuseError",
-          buildCantWaitErrorMsg(
-            ":aaa_bbb.my_fun/1",
-            "it was called from code that can't wait for it",
-          ),
+          buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun/1"),
         );
       });
     });

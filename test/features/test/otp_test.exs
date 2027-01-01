@@ -31,6 +31,13 @@ defmodule HologramFeatureTests.OtpTest do
     |> assert_text(css("#result"), "{:aborted, true}")
   end
 
+  feature "global name server", %{session: session} do
+    session
+    |> visit(OtpPage)
+    |> click(button("Use name server"))
+    |> assert_text(css("#result"), "{:ok, [], []}")
+  end
+
   feature "Supervisor restarts a killed child", %{session: session} do
     session
     |> visit(OtpPage)

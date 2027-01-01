@@ -4,9 +4,7 @@ defmodule Hologram.Conformance.Elixir.Kernel.QuoteTest do
   test "kernel/quote_test.exs", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:elixir, "kernel/quote_test"}, tmp_dir,
       failing: [
-        {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compile it, which the client can't do " <>
-           "yet either (#2330)",
+        {"define a module, which the client can't do yet (#3287)",
          [
            :"test nested bind quoted",
            :"test nested quoted",

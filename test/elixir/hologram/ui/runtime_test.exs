@@ -104,8 +104,8 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram._pendingJsInteropActions = [];
                  globalThis.Hologram.cspNonce = "test-csp-nonce-67890";
 
-                 globalThis.Hologram.dispatchAction = function(actionName, target, params) {
-                   globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
+                 globalThis.Hologram.dispatchAction = function(target, actionName, params) {
+                   globalThis.Hologram._pendingJsInteropActions.push([target, actionName, params]);
                  }
 
                  globalThis.Hologram._failedScripts = [];
@@ -167,8 +167,8 @@ defmodule Hologram.UI.RuntimeTest do
                  globalThis.Hologram._pendingJsInteropActions = [];
                  
 
-                 globalThis.Hologram.dispatchAction = function(actionName, target, params) {
-                   globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
+                 globalThis.Hologram.dispatchAction = function(target, actionName, params) {
+                   globalThis.Hologram._pendingJsInteropActions.push([target, actionName, params]);
                  }
 
                  globalThis.Hologram._failedScripts = [];

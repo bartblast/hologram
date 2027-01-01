@@ -69,11 +69,6 @@ export default class WorkerPool {
   // Made public to make tests easier
   static nextCallId = 0;
 
-  // The last number given as a script's outdatedAt (see scripts).
-  //
-  // Made public to make tests easier
-  static outdatedCount = 0;
-
   // The digests of the scripts that a live reload rebuilt or deleted, see releaseScripts().
   //
   // Made public to make tests easier
@@ -82,12 +77,8 @@ export default class WorkerPool {
   // What a worker runs. Here for the runtime entry file, which imports only this class.
   static runtime = WorkerRuntime;
 
-  // The scripts the page has loaded, each as {digest, outdatedAt, path}, in the order they were last
+  // The scripts the page has loaded, each as {digest, isOutdated, path}, in the order they were last
   // defined. A new worker loads them all, but goes on without an outdated one it can't load.
-  //
-  // outdatedAt is null for a current script. The scripts that one move to another build outdated share a
-  // number, and a script that was outdated already when it was defined has one of its own. The numbers go
-  // up with time, so a new worker can tell whose waiting copies were let go when each script was defined.
   //
   // Made public to make tests easier
   static scripts = [];
@@ -112,7 +103,7 @@ export default class WorkerPool {
 
     const script = {
       digest: digest,
-      outdatedAt: isOutdated ? ++$.outdatedCount : null,
+      isOutdated: isOutdated,
       path: path,
     };
 
@@ -155,30 +146,20 @@ export default class WorkerPool {
   }
 
   // Takes what ScriptRegistry.outdateScripts() returned when the page's code moved to another build: the
-  // digests of the scripts that became outdated, and of the ones forgotten. The workers let go of the
-  // waiting copies of the outdated ones, as the page does.
+  // digests of the scripts that became outdated, and of the ones forgotten.
   //
   // A worker started later still loads the outdated ones, since the page goes on with every function that
   // nothing replaced. It doesn't load the forgotten ones, so it can lack functions the page still has.
-  //
-  // A script that has a number keeps it: when the page tried to define it again and that raised, it's
-  // outdated anew there, but its functions here are still the ones from before.
   static outdateScripts({forgotten, outdated}) {
-    const outdatedAt = ++$.outdatedCount;
-
     $.scripts = $.scripts
       .filter(({digest}) => !forgotten.includes(digest))
       .map((script) =>
-        script.outdatedAt === null && outdated.includes(script.digest)
-          ? {...script, outdatedAt: outdatedAt}
+        outdated.includes(script.digest)
+          ? {...script, isOutdated: true}
           : script,
       );
 
     $.failures = $.failures.filter((digests) => $.#isStopping(digests));
-
-    if (outdated.length > 0) {
-      Threads.postEntry({kind: "release", digests: outdated});
-    }
 
     if (forgotten.length > 0) {
       Threads.postEntry({kind: "forget", digests: forgotten});
@@ -189,15 +170,11 @@ export default class WorkerPool {
   // about to go, so a worker started later can't load them, and doesn't have to: the page they belong
   // to is loaded from the server when it's visited again, and that ends the workers.
   static releaseScripts(digests) {
-    const released = [...digests];
-
-    released.forEach((digest) => $.releasedDigests.add(digest));
+    digests.forEach((digest) => $.releasedDigests.add(digest));
 
     $.scripts = $.scripts.filter(({digest}) => !$.releasedDigests.has(digest));
 
     $.failures = $.failures.filter((digests) => $.#isStopping(digests));
-
-    Threads.postEntry({kind: "release", digests: released});
   }
 
   // Gives the rules of a sync_rules frame that the page has just applied to every worker, also to the ones
@@ -415,7 +392,7 @@ export default class WorkerPool {
   static #isStopping(digests) {
     return digests.every((digest) =>
       $.scripts.some(
-        (script) => script.digest === digest && script.outdatedAt === null,
+        (script) => script.digest === digest && !script.isOutdated,
       ),
     );
   }

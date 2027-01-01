@@ -9,17 +9,18 @@ import Type from "../type.mjs";
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
-// The client doesn't run the global_name_server process, and keeps the global names in a registry of
-// its own (see ERTS.globalNames). So these functions are hand-ported, not compiled: OTP's versions
-// send the process a request or read its ETS tables. The process would also add 70 KB gzipped to
-// each page with a GenServer, since gen_server calls global for a name of the form {global, Name}.
+// The client keeps the global names in a registry of its own (see ERTS.globalNames), not in its
+// global_name_server process (see lib/hologram/global_name_server.ex). So these functions are
+// hand-ported, not compiled: OTP's versions send the process a request or read its ETS tables. OTP's
+// process would also add 70 KB gzipped to each page with a GenServer, since gen_server calls global
+// for a name of the form {global, Name}.
 //
-// The process keeps the global locks too, so the two functions that ask it to take and to free one are
-// hand-ported as well, with the locks in the same registry. They never wait: the functions that retry
-// until a lock is free, like set_lock/3 and trans/4, are compiled and call them. The client is the only
-// node that can answer, so a lock on other nodes alone keeps nobody out. Unlike on the BEAM, the
-// functions that register and unregister names don't wait while other code holds a lock on the resource
-// global, which OTP's docs of set_lock/3 say not to use.
+// On the BEAM the process keeps the global locks too, so the two functions that ask it to take and to
+// free one are hand-ported as well, with the locks in the same registry. They never wait: the
+// functions that retry until a lock is free, like set_lock/3 and trans/4, are compiled and call them.
+// The client is the only node that can answer, so a lock on other nodes alone keeps nobody out. Unlike
+// on the BEAM, the functions that register and unregister names don't wait while other code holds a
+// lock on the resource global, which OTP's docs of set_lock/3 say not to use.
 const Erlang_Global = {
   // Raises for the public port with the given name (a JS string) when its args are invalid. The
   // resolver itself is never called: it picks one of two processes that took the name on different
@@ -166,7 +167,7 @@ const Erlang_Global = {
 
   // Undocumented in OTP, for the processes of a C node. Unlike register_name/3, it takes any resolver
   // and gives a process a second name without an error. On the BEAM the global_name_server process
-  // also links to the PID, which the client can't show, since it doesn't run that process.
+  // also links to the PID. The client's doesn't, since the names aren't kept in it.
   // Start register_name_external/3
   "register_name_external/3": (name, pid, resolver) => {
     if (!Type.isPid(pid)) {

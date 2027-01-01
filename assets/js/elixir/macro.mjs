@@ -2,7 +2,9 @@
 
 import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
+import * as ManuallyPortedElixirStringTokenizer from "./string/tokenizer.mjs";
 import Type from "../type.mjs";
+import WaitingCall from "../erts/waiting_call.mjs";
 
 // The operators and special forms the server quotes only as the name of a remote call.
 const NOT_CALLABLE_NAMES = new Set("% %{} {} <<>> ... .. . ..// ->".split(" "));
@@ -28,7 +30,9 @@ const classify = (name) => {
   if (OPERATORS.has(name)) return "identifier";
   if (Inspector.isAliasName(name)) return "alias";
 
-  const result = Elixir_String_Tokenizer["tokenize/1"](Type.charlist(name));
+  const result = ManuallyPortedElixirStringTokenizer["tokenize/1"](
+    Type.charlist(name),
+  );
 
   // An error, or a name with characters left after the identifier
   if (
@@ -67,73 +71,81 @@ const isUnquoted = (kind, sourceFormat) => {
 
 // Hand-ported, not compiled: with the functions only it needs, the compiled form would add about
 // 2.3 KB (Brotli) to every page.
-const Elixir_Macro = {
-  // Deps: [:erlang.iolist_to_binary/1, :lists.keyfind/3, String.Tokenizer.tokenize/1]
-  "inspect_atom/3": (format, atom, opts) => {
-    const sourceFormat = Type.isAtom(format) ? Type.atomToString(format) : null;
+// The scheduler's entry block of this function gives it one more argument, canWait. When it's true, it
+// returns a WaitingCall (erts/waiting_call.mjs) in place of the result when it has to call the given
+// escape function, which can wait. Without it, it makes a plain call.
+// Deps: [:erlang.iolist_to_binary/1, :lists.keyfind/3, String.Tokenizer.tokenize/1]
+const inspectAtom = (format, atom, opts, canWait) => {
+  const sourceFormat = Type.isAtom(format) ? Type.atomToString(format) : null;
 
-    if (!SOURCE_FORMATS.includes(sourceFormat) || !Type.isAtom(atom)) {
-      Interpreter.raiseFunctionClauseError("Macro", "inspect_atom", 3, [
-        format,
-        atom,
-        opts,
-      ]);
-    }
-
-    const name = Type.atomToString(atom);
-    const isLiteral = sourceFormat === "literal";
-
-    if (isLiteral && (Type.isNil(atom) || Type.isBoolean(atom))) {
-      return Type.bitstring(name);
-    }
-
-    const kind = classify(name);
-
-    if (isLiteral && kind === "alias") {
-      return Type.bitstring(Inspector.inspectAtom(atom));
-    }
-
-    const prefix = isLiteral ? ":" : "";
-    const suffix = sourceFormat === "key" ? ":" : "";
-
-    if (isUnquoted(kind, sourceFormat)) {
-      return Type.bitstring(`${prefix}${name}${suffix}`);
-    }
-
-    // Such names have nothing to escape, and the server doesn't call the given function for them.
-    if (kind === "alias" || kind === "not_callable") {
-      return Type.bitstring(`"${name}"${suffix}`);
-    }
-
-    const escape = Interpreter.accessKeywordListElement(
+  if (!SOURCE_FORMATS.includes(sourceFormat) || !Type.isAtom(atom)) {
+    Interpreter.raiseFunctionClauseError("Macro", "inspect_atom", 3, [
+      format,
+      atom,
       opts,
-      Type.atom("escape"),
-      Type.nil(),
-    );
+    ]);
+  }
 
-    if (Type.isFalsy(escape)) {
-      return Type.bitstring(
-        `${prefix}"${Inspector.escapeText(name)}"${suffix}`,
-      );
-    }
+  const name = Type.atomToString(atom);
+  const isLiteral = sourceFormat === "literal";
 
-    // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
-    // hand over to Elixir's compiled code for a given escape function, so it can await a task. Until
-    // then an escape function that awaits a task raises here, since a port can't wait for it.
-    const escaped = Interpreter.callAnonymousFunctionSync(
-      escape,
-      [Type.bitstring(name), Type.integer(34)],
-      "Macro.inspect_atom/3",
-    );
+  if (isLiteral && (Type.isNil(atom) || Type.isBoolean(atom))) {
+    return Type.bitstring(name);
+  }
 
-    return Erlang["iolist_to_binary/1"](
+  const kind = classify(name);
+
+  if (isLiteral && kind === "alias") {
+    return Type.bitstring(Inspector.inspectAtom(atom));
+  }
+
+  const prefix = isLiteral ? ":" : "";
+  const suffix = sourceFormat === "key" ? ":" : "";
+
+  if (isUnquoted(kind, sourceFormat)) {
+    return Type.bitstring(`${prefix}${name}${suffix}`);
+  }
+
+  // Such names have nothing to escape, and the server doesn't call the given function for them.
+  if (kind === "alias" || kind === "not_callable") {
+    return Type.bitstring(`"${name}"${suffix}`);
+  }
+
+  const escape = Interpreter.accessKeywordListElement(
+    opts,
+    Type.atom("escape"),
+    Type.nil(),
+  );
+
+  if (Type.isFalsy(escape)) {
+    return Type.bitstring(`${prefix}"${Inspector.escapeText(name)}"${suffix}`);
+  }
+
+  const escapeArgs = [Type.bitstring(name), Type.integer(34)];
+
+  const quote = (escaped) =>
+    Erlang["iolist_to_binary/1"](
       Type.list([
         Type.bitstring(`${prefix}"`),
         escaped,
         Type.bitstring(`"${suffix}`),
       ]),
     );
-  },
+
+  if (canWait) {
+    return new WaitingCall(
+      (scheduler) => scheduler.callFun(escape, escapeArgs),
+      quote,
+    );
+  }
+
+  return quote(
+    Interpreter.callAnonymousFunctionSync(
+      escape,
+      escapeArgs,
+      "Macro.inspect_atom/3",
+    ),
+  );
 };
 
-export default Elixir_Macro;
+export {inspectAtom as "inspect_atom/3"};

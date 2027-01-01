@@ -603,9 +603,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # A module of the test build that no page and no runtime function reaches.
   @unreached_module Hologram.Test.Fixtures.Compiler.CallGraph.Module9
 
-  # A page no other page's bundle holds, whose copies the tests fake a change of.
-  @copy_page Hologram.Test.Fixtures.UI.Link.Module3
-
   # A module no page reaches that writes queries on an entity type, and the need of its read.
   @query_shape_module Hologram.Test.Fixtures.Compiler.QueryChains.Module6
   @query_shape_need %{
@@ -1615,6 +1612,22 @@ defmodule Mix.Tasks.Compile.HologramTest do
     cache_state().chunks.bundle_infos[@runtime_atoms_signature].static_bundle_path
   end
 
+  # The manually ported functions the JS of the kept runtime and error bundles defines.
+  defp list_shipped_ports do
+    runtime = cache_state().runtime
+
+    js =
+      Enum.map_join(
+        [runtime.bundle_info, runtime.error_bundle_info],
+        "\n",
+        &File.read!(&1.static_bundle_path)
+      )
+
+    Enum.filter(CallGraph.manually_ported_elixir_mfas(), fn {module, function, arity} ->
+      js =~ ~s'["#{inspect(module)}","#{function}/#{arity}",'
+    end)
+  end
+
   # The files bundled into the runtime, as its source map lists them.
   defp runtime_sources do
     bundle_sources(cache_state().runtime.bundle_info)
@@ -1629,7 +1642,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     [digest] = items[{:type, :file_system}]
 
     for {key, digests} <- items,
-        key not in [:build_digest, :chunks_digest, {:type, :file_system}],
+        key not in [
+          :build_digest,
+          :chunks_digest,
+          :ported_functions,
+          :ported_functions_digest,
+          {:type, :file_system}
+        ],
         digest in digests,
         do: key
   end
@@ -1640,20 +1659,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
     run(Keyword.put(opts, :bundles_built, record_built))
 
     List.flatten(recorded_built.())
-  end
-
-  # Adds the MFA to the kept async MFAs, as if it waited for a task in an earlier compile.
-  defp put_kept_async_mfa(mfa) do
-    %{encoding_inputs: encoding_inputs} = cache_state()
-    async_mfas = MapSet.put(encoding_inputs.async_mfas, mfa)
-    Cache.put_encoding_inputs(%{encoding_inputs | async_mfas: async_mfas})
-  end
-
-  # Adds the MFA to the kept copy MFAs, as if an earlier compile had listed a copy of it.
-  defp put_kept_copy_mfa(mfa) do
-    %{encoding_inputs: encoding_inputs} = cache_state()
-    copy_mfas = MapSet.put(encoding_inputs.async_copy_mfas, mfa)
-    Cache.put_encoding_inputs(%{encoding_inputs | async_copy_mfas: copy_mfas})
   end
 
   # Adds one to each kept chunk size, as if every chunk had been sized a byte larger, and returns the
@@ -2291,6 +2296,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert Enum.sort(chunk_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
     assert items[:build_digest] == static_dir_build_digest(opts)
+
+    test_registered_ported_functions(opts)
+  end
+
+  # The chunk registry dump names the ported functions of the runtime that is served, which has their
+  # digest.
+  defp test_registered_ported_functions(opts) do
+    items = load_chunk_registry_items(opts)
+    runtime = cache_state().runtime
+
+    assert items[:ported_functions] ==
+             Compiler.list_runtime_ported_function_names(runtime.subsystems, runtime.ported_mfas)
+
+    assert items[:ported_functions_digest] ==
+             Compiler.ported_functions_digest(items[:ported_functions])
+
+    assert File.read!(runtime.bundle_info.static_bundle_path) =~ items[:ported_functions_digest]
   end
 
   defp test_dirs(opts) do
@@ -5048,7 +5070,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       %{chunks: chunks} = cache_state()
-      Cache.put_chunks(%{chunks | held_types: MapSet.new()})
+      Cache.put_chunks(%{chunks | held_types: MapSet.new(), ported_mfas: []})
 
       assert count_calls({Compiler, :merge_held_chunks, 2}, fn -> run(opts) end) == 1
 
@@ -5056,6 +5078,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert new_chunks.held_types == chunks.held_types
       assert new_chunks.mfas_by_signature == chunks.mfas_by_signature
+
+      # The regroup's walk lists the reached ported functions again too.
+      assert new_chunks.ported_mfas == chunks.ported_mfas
     end
 
     test "groups the chunks again when the types any page can hold moved on an unchanged graph",
@@ -7021,84 +7046,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert cache_state().chunks.sizes == bumped_sizes
     end
 
-    test "changed async MFAs drop the kept chunk sizes", %{opts: opts} do
-      run(opts)
-
-      {sizes, bumped_sizes} = bump_kept_chunk_sizes()
-      put_kept_async_mfa({@copy_page, :waiting, 0})
-
-      # The chunks are folded again only when the graph changes, so a page is edited.
-      fake_edit(Module1)
-      run(opts)
-
-      assert sizes != bumped_sizes
-      assert cache_state().chunks.sizes == sizes
-    end
-
-    test "changed copy MFAs rebuild the bundles that hold a module whose copies changed only", %{
-      opts: opts
-    } do
-      run(opts)
-
-      put_kept_copy_mfa({@copy_page, :copied, 0})
-      fake_edit(Module1)
-
-      # The edited page and the page whose copies changed. Without the copy change the edit
-      # rebuilds one bundle (see the test below).
-      assert count_built_bundles(fn -> run(opts) end) == 2
-
-      test_page_bundles(opts)
-    end
-
-    test "changed async MFAs rebuild the bundles that hold a module of theirs only", %{
-      opts: opts
-    } do
-      run(opts)
-
-      put_kept_async_mfa({@copy_page, :waiting, 0})
-      fake_edit(Module1)
-
-      {record_built, recorded_built} = record_calls()
-      run(Keyword.put(opts, :bundles_built, record_built))
-
-      # The edited page and the page whose async MFAs changed.
-      built_entries =
-        recorded_built.()
-        |> List.flatten()
-        |> Enum.sort()
-
-      assert built_entries == Enum.sort([@copy_page, Module1])
-      test_page_bundles(opts)
-    end
-
-    test "changed copy MFAs of a runtime module rebuild the runtime bundle", %{opts: opts} do
-      run(opts)
-
-      {module, _function, _arity} =
-        Enum.find(cache_state().runtime.mfas, fn {module, _function, _arity} ->
-          Reflection.alias?(module)
-        end)
-
-      put_kept_copy_mfa({module, :copied, 0})
-      fake_edit(Module1)
-
-      assert count_calls({Compiler, :create_runtime_entry_file, 5}, fn -> run(opts) end) == 1
-    end
-
-    test "changed copy MFAs of a chunk module rebuild the chunk bundles that hold it", %{
-      opts: opts
-    } do
-      run(opts)
-
-      module = Enum.min(cache_state().chunks.modules)
-
-      put_kept_copy_mfa({module, :copied, 0})
-      fake_edit(Module1)
-
-      assert count_calls({Compiler, :create_chunk_entry_files, 4}, fn -> run(opts) end) == 1
-    end
-
-    test "an edit with the copy MFAs unchanged rebuilds only the bundles the edit reaches", %{
+    test "an edit rebuilds only the bundles it reaches", %{
       opts: opts
     } do
       run(opts)
@@ -7128,13 +7076,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps what the JavaScript of the bundles was made with", %{opts: opts} do
       run(opts)
 
-      assert %{
-               async_copy_mfas: %MapSet{},
-               async_mfas: %MapSet{},
-               client_stacktraces?: stacktraces?
-             } = cache_state().encoding_inputs
-
-      assert stacktraces? == Hologram.client_stacktraces?()
+      assert cache_state().encoding_inputs == %{
+               client_stacktraces?: Hologram.client_stacktraces?()
+             }
     end
 
     test "drops the IR of a module no page reaches, and keeps the others", %{opts: opts} do
@@ -7726,7 +7670,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {15, compile_state} = load_compile_state_dump(opts)
+      {18, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7749,7 +7693,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {15, compile_state} = load_compile_state_dump(opts)
+      {18, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7968,7 +7912,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 2 + num_chunk_bundles()
 
-      assert {15, _compile_state} = load_compile_state_dump(opts)
+      assert {18, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -8081,7 +8025,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {15, compile_state} = load_compile_state_dump(opts)
+      {18, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8463,6 +8407,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         :gen,
         :gen_event,
         :gen_server,
+        :hologram_global_name_server,
         :hologram_kernel,
         :hologram_logger,
         :logger,
@@ -8589,6 +8534,131 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert recorded_built.() == [[:runtime]]
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
       test_runtime_bundle(opts)
+    end
+
+    test "rebuilds only the runtime when the ported functions it was built with differ",
+         %{opts: opts} do
+      run(opts)
+
+      runtime = cache_state().runtime
+      assert runtime.ported_mfas == cache_state().chunks.ported_mfas
+
+      runtime
+      |> Map.update!(:ported_mfas, &tl/1)
+      |> Cache.put_runtime()
+
+      assert run_recording_built(opts) == [:runtime]
+      assert cache_state().runtime == runtime
+      test_runtime_bundle(opts)
+    end
+
+    # An edit that makes the app reach one more ported function leaves the kept runtime without it.
+    test "the chunk registry names the kept runtime's ported functions until the first batch replaces it",
+         %{opts: opts} do
+      run(opts)
+
+      test_chunk_registry_plt(opts)
+      new_items = load_chunk_registry_items(opts)
+
+      runtime = cache_state().runtime
+      [added_mfa | _rest] = Compiler.list_runtime_ported_mfas([], runtime.ported_mfas)
+      old_mfas = List.delete(runtime.ported_mfas, added_mfa)
+
+      old_names = Compiler.list_runtime_ported_function_names(runtime.subsystems, old_mfas)
+      old_digest = Compiler.ported_functions_digest(old_names)
+
+      Cache.put_runtime(%{runtime | ported_mfas: old_mfas})
+      Cache.put_pending_pages([Module1])
+
+      {record_items, recorded_items} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        items = load_chunk_registry_items(opts)
+        record_items.({items[:ported_functions], items[:ported_functions_digest]})
+        MapSet.to_list(remaining_pages)
+      end
+
+      run(Keyword.put(opts, :next_batch, next_batch))
+
+      assert hd(recorded_items.()) == {old_names, old_digest}
+
+      assert length(new_items[:ported_functions]) == length(old_names) + 1
+      assert load_chunk_registry_items(opts) == new_items
+      test_chunk_registry_plt(opts)
+    end
+
+    # No runtime is kept after a compile that failed while rebuilding it.
+    test "the chunk registry names no ported functions until the first batch when no runtime state is kept",
+         %{opts: opts} do
+      run(opts)
+
+      Cache.put_runtime(nil)
+      Cache.put_pending_pages([Module1])
+
+      {record_names, recorded_names} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        record_names.(load_chunk_registry_items(opts)[:ported_functions])
+        MapSet.to_list(remaining_pages)
+      end
+
+      run(Keyword.put(opts, :next_batch, next_batch))
+
+      assert hd(recorded_names.()) == []
+      test_chunk_registry_plt(opts)
+    end
+
+    test "renders the same runtime from the kept chunks when no runtime state is kept",
+         %{opts: opts} do
+      run(opts)
+
+      runtime = cache_state().runtime
+      Cache.put_runtime(nil)
+
+      assert count_calls({CallGraph, :list_reached_ported_mfas, 2}, fn ->
+               assert :runtime in run_recording_built(opts)
+             end) == 0
+
+      assert cache_state().runtime == runtime
+      test_runtime_bundle(opts)
+    end
+
+    test "ships every ported function that a function of a bundle calls", %{opts: opts} do
+      run_rebuilding(opts, list_test_pages())
+
+      %{
+        call_graph: call_graph,
+        chunks: chunks,
+        page_mfas_plt: page_mfas_plt,
+        runtime: runtime
+      } = cache_state()
+
+      mfas_by_page = PLT.get_all(page_mfas_plt)
+
+      listed_pages =
+        mfas_by_page
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert listed_pages == Enum.sort(list_test_pages())
+
+      bundled_mfas =
+        [runtime.mfas | Map.values(chunks.mfas_by_signature) ++ Map.values(mfas_by_page)]
+        |> Enum.concat()
+        |> MapSet.new()
+
+      ported_mfas = MapSet.new(CallGraph.manually_ported_elixir_mfas())
+
+      called_ports =
+        for {from_vertex, to_vertex} <- CallGraph.edges(call_graph),
+            to_vertex in ported_mfas,
+            caller = CallGraph.calling_vertex(from_vertex),
+            caller in bundled_mfas,
+            uniq: true,
+            do: to_vertex
+
+      assert {Hologram.Auth, :can?, 3} in called_ports
+      assert called_ports -- list_shipped_ports() == []
     end
 
     test "keeps the bundles of the pages it doesn't rebuild", %{opts: opts} do
@@ -10368,9 +10438,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  :lists_atoms?,
                  :looks_up_atoms?,
                  :modules,
-                 :reached_copies,
-                 :shared_bundle_infos,
-                 :waiting_mfas
+                 :shared_bundle_infos
                ]
       end)
 
@@ -10428,7 +10496,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       keys_with = fn info ->
         keys =
           for {key, digests} <- registry_items,
-              key not in [:build_digest, :chunks_digest],
+              key not in [
+                :build_digest,
+                :chunks_digest,
+                :ported_functions,
+                :ported_functions_digest
+              ],
               info.digest in digests,
               do: key
 
@@ -10462,7 +10535,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       keys_with_it =
         for {key, digests} <- items,
-            key not in [:build_digest, :chunks_digest],
+            key not in [
+              :build_digest,
+              :chunks_digest,
+              :ported_functions,
+              :ported_functions_digest
+            ],
             digest in digests,
             do: key
 
@@ -12353,7 +12431,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           {step, build_from_scratch(opts)}
         end)
 
-      # Each edit changes the bundles it is there to change, and no others.
+      # Each edit changes the bundles it is there to change, and no others. The protocol isn't
+      # consolidated, so its dispatcher calls Code.ensure_compiled/1, a ported function that the runtime
+      # has only while the template of Page2 calls the protocol.
       {changed_bundles, _last_record} =
         Enum.map_reduce(scratch_records, initial_record, fn {step, record}, previous_record ->
           {{step, list_changed_bundles(previous_record, record)}, record}
@@ -12371,13 +12451,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
                ],
                remove_called_module: [{:page, IncrementalBuild.Page2}],
                restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
-               call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
+               call_init_code_from_template: [:runtime, {:page, IncrementalBuild.Page2}],
                add_struct_types: [
                  {:chunk, [IncrementalBuild.Plain]},
                  {:chunk, [IncrementalBuild.QuotaError]},
                  {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
                ],
-               drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
+               drop_init_code_from_template: [:runtime, {:page, IncrementalBuild.Page2}]
              ]
 
       # Page2 ships the implementation and what only it calls while its template calls the protocol,
@@ -12784,6 +12864,42 @@ defmodule Mix.Tasks.Compile.HologramTest do
       test_repo_changes({:chunk, [IncrementalBuild.Struct1]}, opts)
     end
 
+    @tag timeout: 600_000
+    test "ship a ported function in the runtime only while client code calls it", %{opts: opts} do
+      port = {String, :trim, 1}
+
+      initial_record = restore_initial_build(opts)
+      assert run(opts) == :ok
+      refute port in list_shipped_ports()
+
+      edit_incremental_source(
+        IncrementalBuild.Shared,
+        shared_source("{String.trim(Process.get(:my_text))}")
+      )
+
+      added_record = build_incrementally(opts)
+      assert port in list_shipped_ports()
+      assert "String.trim/1" in load_chunk_registry_items(opts)[:ported_functions]
+      test_registered_ported_functions(opts)
+      assert :runtime in list_changed_bundles(added_record, initial_record)
+
+      # Nothing changed, so every bundle is kept.
+      write_incremental_manifest()
+      unchanged_record = build_incrementally(opts)
+      assert unchanged_record.built == expected_built([])
+      assert unchanged_record.bundles == added_record.bundles
+      test_registered_ported_functions(opts)
+
+      assert list_changed_bundles(added_record, build_from_scratch(opts)) == []
+
+      edit_incremental_source(IncrementalBuild.Shared, shared_source("shared"))
+      removed_record = build_incrementally(opts)
+      refute port in list_shipped_ports()
+      test_registered_ported_functions(opts)
+
+      assert list_changed_bundles(removed_record, initial_record) == []
+    end
+
     # No page reaches the function that makes the call, but its module is in the graph.
     @tag timeout: 600_000
     test "have the app versions of a build from scratch after the only call to another app is added or removed",
@@ -13052,9 +13168,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
           build_incrementally(opts)
         end)
 
-      # A protocol's dispatcher always counts as able to pause, so no edit changes the page's bundle.
-      chunk_built = expected_built([{:chunk, [IncrementalBuild.Struct1]}])
-      assert Enum.map(records, & &1.built) == List.duplicate(chunk_built, 3)
+      # A protocol's dispatcher always counts as able to pause, so no edit changes the page's bundle. The
+      # runtime has the port of Task.await/1 only while the implementation calls it, so it's built for the
+      # edits that add and remove the call.
+      chunk = {:chunk, [IncrementalBuild.Struct1]}
+
+      assert Enum.map(records, & &1.built) == [
+               expected_built([:runtime, chunk]),
+               expected_built([chunk]),
+               expected_built([:runtime, chunk])
+             ]
 
       changed_bundles =
         impl_codes
@@ -13098,6 +13221,77 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a function a page calls starts or stops calling a fun",
+         %{opts: opts} do
+      on_exit(fn ->
+        Enum.each([IncrementalBuild.PausingPage, IncrementalBuild.PausingHelper], &unload/1)
+      end)
+
+      edit_helper = fn text_code ->
+        edit_incremental_source(IncrementalBuild.PausingHelper, """
+        defmodule Hologram.Test.IncrementalBuild.PausingHelper do
+          def text(value), do: #{text_code}
+        end
+        """)
+      end
+
+      edit_helper.("{value}")
+
+      # The params are passed whole, since params.value can be a call of a module's function, which
+      # would make the action pausable whatever the helper does.
+      edit_incremental_source(
+        IncrementalBuild.PausingPage,
+        waiting_page_source(
+          "PausingPage",
+          "pausing",
+          "IncrementalBuild.PausingHelper.text(params)"
+        )
+      )
+
+      opts = put_incremental_pages(opts)
+      page = {:page, IncrementalBuild.PausingPage}
+
+      # Whether the page's bundle has the helper and the action that calls it as pausable functions.
+      find_pausable = fn ->
+        js = bundle_js(page)
+
+        %{
+          action?:
+            defined_in_minified?(
+              js,
+              "definePausableFunction",
+              IncrementalBuild.PausingPage,
+              "action",
+              3
+            ),
+          helper?:
+            defined_in_minified?(
+              js,
+              "definePausableFunction",
+              IncrementalBuild.PausingHelper,
+              "text",
+              1
+            )
+        }
+      end
+
+      initial_record = build_from_scratch(opts)
+      assert find_pausable.() == %{action?: false, helper?: false}
+
+      edit_helper.("value.(:text)")
+      edited_record = build_incrementally(opts)
+      assert find_pausable.() == %{action?: true, helper?: true}
+      assert edited_record.built == expected_built([page])
+
+      edit_helper.("{value}")
+      restored_record = build_incrementally(opts)
+      assert find_pausable.() == %{action?: false, helper?: false}
+      assert list_changed_bundles(restored_record, initial_record) == []
+
+      edit_helper.("value.(:text)")
+      assert list_changed_bundles(edited_record, build_from_scratch(opts)) == []
+    end
+
     test "load the file system only on a page while its client code reads files", %{opts: opts} do
       on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
 

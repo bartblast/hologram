@@ -14,14 +14,14 @@ import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
 import DevTools from "../../../assets/js/dev_tools.mjs";
-import Elixir_Inspect_Any from "../../../assets/js/elixir/inspect/any.mjs";
-import Elixir_Inspect_Atom from "../../../assets/js/elixir/inspect/atom.mjs";
-import Elixir_Inspect_BitString from "../../../assets/js/elixir/inspect/bit_string.mjs";
-import Elixir_Inspect_Integer from "../../../assets/js/elixir/inspect/integer.mjs";
-import Elixir_Inspect_List from "../../../assets/js/elixir/inspect/list.mjs";
-import Elixir_Inspect_Map from "../../../assets/js/elixir/inspect/map.mjs";
-import Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.mjs";
-import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
+import * as Elixir_Inspect_Any from "../../../assets/js/elixir/inspect/any.mjs";
+import * as Elixir_Inspect_Atom from "../../../assets/js/elixir/inspect/atom.mjs";
+import * as Elixir_Inspect_BitString from "../../../assets/js/elixir/inspect/bit_string.mjs";
+import * as Elixir_Inspect_Integer from "../../../assets/js/elixir/inspect/integer.mjs";
+import * as Elixir_Inspect_List from "../../../assets/js/elixir/inspect/list.mjs";
+import * as Elixir_Inspect_Map from "../../../assets/js/elixir/inspect/map.mjs";
+import * as Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.mjs";
+import * as Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
@@ -183,19 +183,16 @@ export function assertBoxedTrue(boxed) {
   assert.isTrue(Type.isTrue(boxed));
 }
 
-// Asserts that the call raises the error code that can't wait gives when it gets the promise a
-// fun built by asyncFunFixture() returns, called from the given caller, or from code that names
-// none.
+// Asserts that the call raises the error that waiting gives in a fun built by waitingFunFixture(),
+// called from the given caller, or from code that names none.
 export function assertCallbackCantWaitError(callable, caller = null) {
-  const reason =
-    caller === null
-      ? "it was called from code that can't wait for it"
-      : `it was called from ${caller}, which can't wait for it`;
-
   assertBoxedError(
     callable,
     "Hologram.MisuseError",
-    buildCantWaitErrorMsg("the anonymous function in MyModule", reason),
+    buildCantWaitHereErrorMsg(
+      "wait for a message",
+      caller === null ? null : `a callback passed to ${caller}`,
+    ),
   );
 }
 
@@ -451,57 +448,6 @@ export function assertWriteRefusedInProcess(callable, verb) {
   assertRefused();
 }
 
-// An anonymous function whose body waits without setting a timer, for tests
-// that check code which can't wait raises and so never waits for the fun.
-export function waitingFunFixture(paramNames, body) {
-  return clauseFunFixture(
-    paramNames.length,
-    [
-      {
-        params: (_context) =>
-          paramNames.map((name) => Type.variablePattern(name)),
-        guards: [],
-        body: async (context) => {
-          await Promise.resolve();
-          return body(context);
-        },
-      },
-    ],
-    contextFixture(),
-  );
-}
-
-// Builds an anonymous function whose body returns a promise. The earlier an
-// integer 1-3 first argument is in a list, the later the promise resolves, so a
-// port that doesn't wait for each callback before the next one gets the order
-// wrong. Each call logs its start and end to calls.
-export function asyncFunFixture(paramNames, body, calls = []) {
-  return clauseFunFixture(
-    paramNames.length,
-    [
-      {
-        params: (_context) =>
-          paramNames.map((name) => Type.variablePattern(name)),
-        guards: [],
-        body: async (context) => {
-          const first = context.vars[paramNames[0]];
-          calls.push(["start", first]);
-
-          const delay = Type.isInteger(first)
-            ? 4 - Type.integerToNumber(first)
-            : 0;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-
-          calls.push(["end", first]);
-
-          return body(context);
-        },
-      },
-    ],
-    contextFixture(),
-  );
-}
-
 export function buildArgumentErrorMsg(argumentIndex, message) {
   return buildMultiArgumentErrorMsg([[argumentIndex, message]]);
 }
@@ -514,17 +460,6 @@ export function buildBadFunctionErrorMsg(term) {
 // Keep this message in sync with build_bad_map_error_msg in Hologram.Commons.TestUtils.
 export function buildBadMapErrorMsg(arg) {
   return "expected a map, got:\n\n    " + Interpreter.inspect(arg) + "\n";
-}
-
-// Keep this message in sync with Interpreter.raiseCantWaitError().
-export function buildCantWaitErrorMsg(waiter, reason) {
-  return (
-    `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
-    "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
-    "or a function called in a way the compiler can't follow, like apply/3 or a function " +
-    "capture passed around. Await the task in an action instead, or use a for comprehension " +
-    "in place of the callback."
-  );
 }
 
 // Keep this message in sync with Interpreter.raiseCantWaitHereError().
@@ -988,17 +923,17 @@ export function defineInspectFixture({
           Type.list([term, opts]),
         ),
     },
-    Elixir_Inspect_Any,
-    Elixir_Inspect_Atom,
-    Elixir_Inspect_BitString,
+    Elixir_Inspect_Any: {...Elixir_Inspect_Any},
+    Elixir_Inspect_Atom: {...Elixir_Inspect_Atom},
+    Elixir_Inspect_BitString: {...Elixir_Inspect_BitString},
     Elixir_Inspect_Error: {"exception/1": buildInspectError},
-    Elixir_Inspect_Integer,
-    Elixir_Inspect_List,
+    Elixir_Inspect_Integer: {...Elixir_Inspect_Integer},
+    Elixir_Inspect_List: {...Elixir_Inspect_List},
     Elixir_Inspect_Map: {
       ...Elixir_Inspect_Map,
       "inspect_as_struct/4": inspectAsStruct,
     },
-    Elixir_Inspect_Tuple,
+    Elixir_Inspect_Tuple: {...Elixir_Inspect_Tuple},
   };
 
   for (const [type, implementation] of Object.entries(implementationsByType)) {
@@ -1432,6 +1367,13 @@ export function syncFunFixture(paramNames, body) {
 // to run on the next tick of the event loop.
 export function waitForEventLoop() {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// Builds an anonymous function that waits for a message, which code called from JS can't do.
+export function waitingFunFixture(paramNames) {
+  return syncFunFixture(paramNames, () =>
+    Scheduler.callEntry(() => Scheduler.waitForMessage(null), []),
+  );
 }
 
 // Calls the function with a query term and the struct it stands for, while Inspector converts the term

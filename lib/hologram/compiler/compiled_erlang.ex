@@ -316,9 +316,6 @@ defmodule Hologram.Compiler.CompiledErlang do
   has no file there.
 
   With pausable execution on, the ports used only without it are left out.
-
-  An async version of a port (see `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`)
-  isn't a ported function of its own.
   """
   @spec hand_ported_functions(module, Path.t()) :: MapSet.t({atom, arity})
   # The names come from the port files shipped with the library, never from a request. They may not
@@ -335,7 +332,7 @@ defmodule Hologram.Compiler.CompiledErlang do
       end
 
     ported =
-      ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
+      ~r/\/\/ Start (.+?)\/(\d+)/
       |> Regex.scan(content)
       |> MapSet.new(fn [_full, name, arity] ->
         # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom

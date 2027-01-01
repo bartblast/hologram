@@ -4,8 +4,7 @@ defmodule Hologram.Conformance.OTP.SupervisorBridgeSuiteTest do
   test "supervisor_bridge_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "supervisor_bridge_SUITE"}, tmp_dir,
       called: [:supervisor_bridge_SUITE],
-      case_timeout: 15_000,
-      own_process: true
+      case_timeout: 15_000
     )
   end
 end

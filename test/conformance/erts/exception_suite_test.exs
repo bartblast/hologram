@@ -12,8 +12,7 @@ defmodule Hologram.Conformance.ERTS.ExceptionSuiteTest do
         {"expects as many entries in a stack trace as the depth it sets, up to 8, but a case has " <>
            "fewer callers on the page", [:backtrace_depth]},
         {"starts another node, which the client can't do", [:error_info]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

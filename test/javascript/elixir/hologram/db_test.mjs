@@ -5,7 +5,6 @@ import {
   assertBatchLimit,
   assertBoxedError,
   assertWriteRefusedInProcess,
-  buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
@@ -23,11 +22,10 @@ import Clock from "../../../../assets/js/clock.mjs";
 import Config from "../../../../assets/js/config.mjs";
 import DataLayer from "../../../../assets/js/data_layer.mjs";
 import Deltas from "../../../../assets/js/deltas.mjs";
-import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
-import Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
-import Elixir_Hologram_Query_Stage, {
-  structFromTerm,
-} from "../../../../assets/js/elixir/hologram/query/stage.mjs";
+import * as Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
+import * as Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
+import * as Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
+import {structFromTerm} from "../../../../assets/js/elixir/hologram/query/stage.mjs";
 import {deriveGrantId} from "../../../../assets/js/elixir/hologram/auth.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
@@ -3681,29 +3679,7 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
-    it("raises for a function that waits, and takes back its writes", () => {
-      assertBoxedError(
-        () =>
-          transaction(
-            fun(async () => {
-              creating("alpha");
-
-              return Type.atom("ok");
-            }),
-            noOpts,
-          ),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in MyModule",
-          "it was called from Hologram.DB.transaction/2, which can't wait for it",
-        ),
-      );
-
-      assert.deepStrictEqual(Batches.current().writes, []);
-      assert.isNull(LocalDatabase.getRow(TASK, ID_1));
-    });
-
-    it("raises for compiled code that waits, and takes back its writes", async () => {
+    it("raises for a function that waits, and takes back its writes", async () => {
       const waitingCallback = fun(() => {
         creating("alpha");
 

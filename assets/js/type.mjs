@@ -260,9 +260,7 @@ export default class Type {
   // of the module version the lambda is of, as a binary term (see
   // Interpreter.defineCompiledLambda()), or null when it isn't known (a fun built by hand). oldIndex
   // is the old index a decoded fun was encoded with, which fun_info reports as its index, and null
-  // on any other fun, whose index serves as both. asyncLambda is the lambda's waiting copy, called
-  // the same way by waiting code, or null when the fun was made outside waiting code or its function
-  // has no waiting copy.
+  // on any other fun, whose index serves as both.
   // The context is built directly, since Interpreter.buildContext() turns any module into an
   // Elixir alias.
   static compiledFunction(
@@ -275,7 +273,6 @@ export default class Type {
     lambda,
     newUniq = null,
     oldIndex = null,
-    asyncLambda = null,
   ) {
     return {
       type: "anonymous_function",
@@ -284,7 +281,6 @@ export default class Type {
       capturedModule: null,
       context: {module: module, vars: {}},
       name: name,
-      asyncLambda: asyncLambda,
       env: env,
       index: index,
       lambda: lambda,
@@ -296,8 +292,8 @@ export default class Type {
 
   // A fun made of a lambda Interpreter.defineCompiledLambda() registered, given as the entry it
   // returned. The lambda takes the fun's args followed by env, so the env values make up the rest of
-  // its arity. See compiledFunction() for env and asyncLambda.
-  static compiledFunctionOf(definition, env, asyncLambda = null) {
+  // its arity. See compiledFunction() for env.
+  static compiledFunctionOf(definition, env) {
     return Type.compiledFunction(
       definition.module,
       definition.name,
@@ -307,8 +303,6 @@ export default class Type {
       env,
       definition.lambda,
       definition.newUniq,
-      null,
-      asyncLambda,
     );
   }
 
@@ -468,9 +462,8 @@ export default class Type {
     return float.value;
   }
 
-  // A capture of a named function. A call runs the function itself, or its waiting version in
-  // waiting code (see Interpreter.asyncCallAnonymousFunction()), so the capture has no body. When
-  // the context has a module, the capture can call that module's private functions.
+  // A capture of a named function. A call runs the function itself, so the capture has no body.
+  // When the context has a module, the capture can call that module's private functions.
   static functionCapture(capturedModule, capturedFunction, arity, context) {
     return {
       type: "anonymous_function",

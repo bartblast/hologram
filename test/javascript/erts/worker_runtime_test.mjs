@@ -44,19 +44,19 @@ describe("WorkerRuntime", () => {
 
   const scriptA = {
     digest: "AAAAAAAA",
-    outdatedAt: null,
+    isOutdated: false,
     path: "/hologram/page-A-AAAAAAAA.js",
   };
 
   const scriptB = {
     digest: "BBBBBBBB",
-    outdatedAt: null,
+    isOutdated: false,
     path: "/hologram/chunk-BBBBBBBB.js",
   };
 
   const scriptC = {
     digest: "CCCCCCCC",
-    outdatedAt: null,
+    isOutdated: false,
     path: "/hologram/chunk-CCCCCCCC.js",
   };
 
@@ -217,17 +217,6 @@ describe("WorkerRuntime", () => {
     restoreSaved();
   });
 
-  // Records when the copies of each script are held and let go, among the other events.
-  const recordCopyChanges = () => {
-    sinon
-      .stub(Interpreter, "holdScriptCopies")
-      .callsFake((digest) => events.push(`hold ${digest}`));
-
-    sinon
-      .stub(Interpreter, "releaseScriptCopies")
-      .callsFake((digest) => events.push(`release ${digest}`));
-  };
-
   const assertFailed = (reason, digests) =>
     assert.deepStrictEqual(posted().at(-1), {
       type: "failed",
@@ -340,8 +329,7 @@ describe("WorkerRuntime", () => {
       delete globalThis.Hologram.sync;
 
       WorkerRuntime.dataLayer = {
-        defineManuallyPortedFunctions: () =>
-          events.push("define data layer functions"),
+        prepareRuntime: () => events.push("prepare data layer"),
       };
 
       start({scripts: [scriptB, scriptA]});
@@ -350,7 +338,7 @@ describe("WorkerRuntime", () => {
         `import ${DATA_MODEL_PATH}`,
         "define data model",
         "define ported functions",
-        "define data layer functions",
+        "prepare data layer",
         `import ${scriptB.path} ${scriptA.path}`,
         "define b BBBBBBBB",
         "define a AAAAAAAA",
@@ -378,7 +366,7 @@ describe("WorkerRuntime", () => {
 
       delete globalThis.Hologram.sync;
       WorkerRuntime.dataLayer = {
-        defineManuallyPortedFunctions: defineStructFunctions,
+        prepareRuntime: defineStructFunctions,
       };
 
       try {
@@ -543,28 +531,27 @@ describe("WorkerRuntime", () => {
     describe("with outdated scripts", () => {
       const scriptD = {
         digest: "DDDDDDDD",
-        outdatedAt: null,
+        isOutdated: false,
         path: "/hologram/chunk-DDDDDDDD.js",
       };
 
       const scriptE = {
         digest: "EEEEEEEE",
-        outdatedAt: null,
+        isOutdated: false,
         path: "/hologram/chunk-EEEEEEEE.js",
       };
 
       beforeEach(() => {
-        recordCopyChanges();
         scriptBodies[scriptD.path] = announcing("d");
         scriptBodies[scriptE.path] = announcing("e");
       });
 
-      it("imports them one at a time and lets go of the copies of each move's before the next, then the current ones together", () => {
+      it("imports them one at a time, then the current ones together", () => {
         start({
           scripts: [
-            {...scriptA, outdatedAt: 1},
-            {...scriptB, outdatedAt: 1},
-            {...scriptC, outdatedAt: 2},
+            {...scriptA, isOutdated: true},
+            {...scriptB, isOutdated: true},
+            {...scriptC, isOutdated: true},
             scriptD,
             scriptE,
           ],
@@ -576,39 +563,11 @@ describe("WorkerRuntime", () => {
           "define a AAAAAAAA",
           `import ${scriptB.path}`,
           "define b BBBBBBBB",
-          "release AAAAAAAA",
-          "release BBBBBBBB",
           `import ${scriptC.path}`,
           "define c CCCCCCCC",
-          "release CCCCCCCC",
           `import ${scriptD.path} ${scriptE.path}`,
           "define d DDDDDDDD",
           "define e EEEEEEEE",
-          "post ready",
-        ]);
-      });
-
-      // B was outdated already when the page defined it, and A and C were outdated by a later move.
-      it("holds the copies of one that was outdated only after the next was defined", () => {
-        start({
-          scripts: [
-            {...scriptA, outdatedAt: 3},
-            {...scriptB, outdatedAt: 2},
-            {...scriptC, outdatedAt: 3},
-          ],
-        });
-
-        assert.deepStrictEqual(events, [
-          "define ported functions",
-          `import ${scriptA.path}`,
-          "define a AAAAAAAA",
-          `import ${scriptB.path}`,
-          "define b BBBBBBBB",
-          "release BBBBBBBB",
-          `import ${scriptC.path}`,
-          "define c CCCCCCCC",
-          "release AAAAAAAA",
-          "release CCCCCCCC",
           "post ready",
         ]);
       });
@@ -627,9 +586,9 @@ describe("WorkerRuntime", () => {
 
         start({
           scripts: [
-            {...scriptA, outdatedAt: 1},
-            {...scriptB, outdatedAt: 1},
-            {...scriptC, outdatedAt: 1},
+            {...scriptA, isOutdated: true},
+            {...scriptB, isOutdated: true},
+            {...scriptC, isOutdated: true},
             scriptD,
           ],
         });
@@ -648,59 +607,11 @@ describe("WorkerRuntime", () => {
           throw new Error("my_error");
         };
 
-        start({scripts: [{...scriptA, outdatedAt: 1}, scriptB]});
+        start({scripts: [{...scriptA, isOutdated: true}, scriptB]});
 
         assert.lengthOf(posted(), 1);
         assertFailed("Error: my_error", ["BBBBBBBB"]);
       });
-    });
-
-    // With the real copies, whose digests stay released for the other tests.
-    it("doesn't keep a copy of an earlier build in place of a later build's function", () => {
-      const oldScript = {
-        digest: "worker_runtime_old_digest",
-        outdatedAt: 1,
-        path: "/hologram/chunk-old.js",
-      };
-
-      const newScript = {
-        digest: "worker_runtime_new_digest",
-        outdatedAt: 2,
-        path: "/hologram/chunk-new.js",
-      };
-
-      const definePlain = (result) =>
-        Interpreter.defineErlangFunction(
-          "worker_runtime_start_test",
-          "my_fun",
-          0,
-          () => Type.atom(result),
-        );
-
-      scriptBodies[oldScript.path] = () =>
-        announce(() => {
-          definePlain("old");
-
-          Interpreter.defineErlangFunctionCopy(
-            "worker_runtime_start_test",
-            "my_fun",
-            0,
-            () => Type.atom("old copy"),
-          );
-        });
-
-      scriptBodies[newScript.path] = () => announce(() => definePlain("new"));
-
-      try {
-        start({scripts: [oldScript, newScript]});
-
-        const proxy = globalThis.Erlang_Worker_Runtime_Start_Test;
-
-        assert.deepStrictEqual(proxy["my_fun/0"](), Type.atom("new"));
-        assert.isFalse("my_fun@async/0" in proxy);
-      } finally {
-        delete globalThis.Erlang_Worker_Runtime_Start_Test;
-      }
     });
   });
 
@@ -788,23 +699,21 @@ describe("WorkerRuntime", () => {
   describe("load of a script the worker may have already", () => {
     beforeEach(() => {
       start({scripts: [scriptA]});
-      recordCopyChanges();
       events = [];
       globalThis.postMessage.resetHistory();
     });
 
-    it("defines it again without an import, with its copies held", () => {
+    it("defines it again without an import", () => {
       applyEntry({kind: "load", script: scriptA});
 
-      assert.deepStrictEqual(events, ["hold AAAAAAAA", "define a AAAAAAAA"]);
+      assert.deepStrictEqual(events, ["define a AAAAAAAA"]);
       assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
     });
 
-    it("imports one the worker doesn't have, with its copies held", () => {
+    it("imports one the worker doesn't have", () => {
       applyEntry({kind: "load", script: scriptB});
 
       assert.deepStrictEqual(events, [
-        "hold BBBBBBBB",
         `import ${scriptB.path}`,
         "define b BBBBBBBB",
       ]);
@@ -815,20 +724,17 @@ describe("WorkerRuntime", () => {
       applyEntry({kind: "load", script: scriptA});
 
       assert.deepStrictEqual(events, [
-        "hold AAAAAAAA",
         `import ${scriptA.path}`,
         "define a AAAAAAAA",
       ]);
     });
 
-    it("lets go of the copies of one that is outdated already before it defines it", () => {
-      applyEntry({kind: "load", script: {...scriptA, outdatedAt: 1}});
-      applyEntry({kind: "load", script: {...scriptB, outdatedAt: 2}});
+    it("defines one that is outdated already", () => {
+      applyEntry({kind: "load", script: {...scriptA, isOutdated: true}});
+      applyEntry({kind: "load", script: {...scriptB, isOutdated: true}});
 
       assert.deepStrictEqual(events, [
-        "release AAAAAAAA",
         "define a AAAAAAAA",
-        "release BBBBBBBB",
         `import ${scriptB.path}`,
         "define b BBBBBBBB",
       ]);
@@ -839,7 +745,7 @@ describe("WorkerRuntime", () => {
         throw new Error("my_error");
       };
 
-      applyEntry({kind: "load", script: {...scriptB, outdatedAt: 1}});
+      applyEntry({kind: "load", script: {...scriptB, isOutdated: true}});
 
       assert.deepStrictEqual(posted(), []);
       assert.isNull(WorkerRuntime.failureReason);
@@ -873,10 +779,7 @@ describe("WorkerRuntime", () => {
       applyEntry({kind: "load", script: scriptB});
       applyEntry({kind: "load", script: scriptA});
 
-      assert.deepStrictEqual(events.slice(-2), [
-        "hold AAAAAAAA",
-        "define a AAAAAAAA",
-      ]);
+      assert.equal(events.at(-1), "define a AAAAAAAA");
 
       assert.notInclude(events, "define b BBBBBBBB");
     });
@@ -1368,14 +1271,6 @@ describe("WorkerRuntime", () => {
     });
   });
 
-  it("release", () => {
-    const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
-
-    applyEntry({kind: "release", digests: ["AAAAAAAA", "BBBBBBBB"]});
-
-    assert.deepStrictEqual(releaseStub.args, [["AAAAAAAA"], ["BBBBBBBB"]]);
-  });
-
   it("assets", () => {
     start();
 
@@ -1438,9 +1333,9 @@ describe("WorkerRuntime", () => {
 
       delete globalThis.Hologram.sync;
 
-      // The rest of the data layer's functions would stay defined for the other test files.
+      // The rest of the data layer's set-up would stay in place for the other test files.
       WorkerRuntime.dataLayer = {
-        defineManuallyPortedFunctions: defineStructFunctions,
+        prepareRuntime: defineStructFunctions,
         enforceRules: DataLayer.enforceRules,
       };
     });

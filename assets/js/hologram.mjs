@@ -199,7 +199,7 @@ export default class Hologram {
     // A web worker defines them itself.
     Type.ignoringNewAtoms(() => {
       PortedFunctions.define();
-      $.dataLayer?.defineManuallyPortedFunctions();
+      $.dataLayer?.prepareRuntime();
     });
 
     // PageRender.virtualDocument stays null here: the first PageRender.render() mirrors itself onto

@@ -211,7 +211,10 @@ defmodule Hologram.Controller do
   The digest of the whole build and the one of its chunks (see
   `Hologram.Assets.ChunkRegistry.lookup_build_digest/0` and
   `Hologram.Assets.ChunkRegistry.lookup_chunks_digest/0`) name the build that served the page, which
-  can be newer than the one the client's document came from.
+  can be newer than the one the client's document came from. When the build's runtime defines other
+  manually ported Elixir functions than the client's, the payload also carries the names of the build's
+  (see `Hologram.Assets.ChunkRegistry.lookup_ported_functions/0`). The client loads the page as a new
+  document when its runtime lacks one of them, since the page's code can call it.
 
   An error page's payload also carries the page that was asked for, its module and params, which tell
   the client that an error page is shown in that page's place. One shown for an exception carries the
@@ -249,10 +252,11 @@ defmodule Hologram.Controller do
 
   # The wire format for the tree, and the 112 alternatives it was measured against.
   # See: docs/navigation_payload_wire_format.md
-  def build_page_data_payload(%{tree: tree} = fields) do
+  def build_page_data_payload(%{ported_functions: ported_functions, tree: tree} = fields) do
     fields
     |> page_fields()
     |> Map.merge(%{tree: Renderer.encode_tree(tree), type: "page"})
+    |> put_ported_functions(ported_functions)
   end
 
   @doc """
@@ -994,7 +998,7 @@ defmodule Hologram.Controller do
 
   defp handle_page_request_payload(conn, page_module, payload) do
     {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id,
-     switch_number, last_grant} =
+     switch_number, last_grant, ported_functions_digest} =
       extract_page_request_payload(payload)
 
     instance_token = Map.get(payload, "instance_token")
@@ -1004,6 +1008,7 @@ defmodule Hologram.Controller do
       initial_page?: false,
       instance_id: instance_id,
       last_grant: last_grant,
+      ported_functions_digest: ported_functions_digest,
       prefetch?: prefetch?,
       switch_number: switch_number
     ]
@@ -1025,7 +1030,7 @@ defmodule Hologram.Controller do
           params,
           client_claimed_sub_keys,
           renderer_opts,
-          &build_subsequent_page_response/1
+          &build_subsequent_page_response(&1, renderer_opts)
         )
     end
   end
@@ -1936,7 +1941,7 @@ defmodule Hologram.Controller do
 
   # The response to a navigation: the page described as data, or what the terminal response comes to
   # for the client.
-  defp build_subsequent_page_response({:rendered, conn, result}) do
+  defp build_subsequent_page_response({:rendered, conn, result}, renderer_opts) do
     # The values a first page carries in its boot data block travel as payload fields here.
     # Nothing is interpolated into the tree: this path renders no block to interpolate, and the
     # client reads the state from the payload before it patches.
@@ -1945,6 +1950,7 @@ defmodule Hologram.Controller do
         chunk_digests: result.chunk_digests,
         mount_data: result.mount_data,
         page_digest: PageDigestRegistry.lookup(result.page_module),
+        ported_functions: list_other_ported_functions(renderer_opts[:ported_functions_digest]),
         requested_page: result.requested_page,
         self_echoes: result.self_echoes,
         server_error: result.server_error,
@@ -1956,7 +1962,7 @@ defmodule Hologram.Controller do
     put_page_data(conn, payload)
   end
 
-  defp build_subsequent_page_response({:terminal, conn, server_struct}) do
+  defp build_subsequent_page_response({:terminal, conn, server_struct}, _renderer_opts) do
     put_terminal_page_data(conn, server_struct)
   end
 
@@ -2317,8 +2323,9 @@ defmodule Hologram.Controller do
   # tab runs, which a tab with no data layer doesn't send, whether the page is only prefetched,
   # which a client sends just for a prefetch, the replica whose batches the page says it includes,
   # which a client sends just while it has some queued, the number of the subscription switch (see
-  # `extract_switch_number/1`), and the last grant the client had heard of (see
-  # `extract_last_grant/1`). The last four come under string keys (see
+  # `extract_switch_number/1`), the last grant the client had heard of (see `extract_last_grant/1`),
+  # and the digest of the ported functions the tab's runtime defines, nil for a client on an earlier
+  # release (see `list_other_ported_functions/1`). All but the first three come under string keys (see
   # `Client.buildPageRequestPayload`).
   defp extract_page_request_payload(payload) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} = payload
@@ -2332,9 +2339,10 @@ defmodule Hologram.Controller do
     client_replica_id = client_replica_id(Map.get(payload, "replica_id"))
     switch_number = extract_switch_number(payload)
     last_grant = extract_last_grant(payload)
+    ported_functions_digest = Map.get(payload, "ported_functions_digest")
 
     {instance_id, client_claimed_sub_keys, client_build, prefetch?, client_replica_id,
-     switch_number, last_grant}
+     switch_number, last_grant, ported_functions_digest}
   end
 
   # The last subscription granted from outside a handler that the client had heard of when it sent a
@@ -2480,6 +2488,17 @@ defmodule Hologram.Controller do
       {key, :delete}, acc -> MapSet.delete(acc, key)
     end)
     |> MapSet.to_list()
+  end
+
+  # The names of the manually ported functions the build's runtime defines, given the digest of the ones
+  # the tab's runtime defines. Nil when the two are the same, so that an ordinary navigation carries no
+  # list, and for a client on an earlier release, which sends no digest.
+  defp list_other_ported_functions(nil), do: nil
+
+  defp list_other_ported_functions(client_digest) do
+    if client_digest != ChunkRegistry.lookup_ported_functions_digest() do
+      ChunkRegistry.lookup_ported_functions()
+    end
   end
 
   defp log_error_page_exception(message, kind, reason, stacktrace) do
@@ -2925,6 +2944,11 @@ defmodule Hologram.Controller do
   defp put_response(conn, server) do
     Plug.Conn.resp(conn, server.status, server.response_body || "")
   end
+
+  # The names of the functions the build's runtime defines, only for a tab whose runtime defines others.
+  defp put_ported_functions(payload, nil), do: payload
+
+  defp put_ported_functions(payload, names), do: Map.put(payload, :portedFunctions, names)
 
   # The text of the exception an error page was rendered for.
   defp put_server_error(fields, nil), do: fields

@@ -3,18 +3,22 @@
 import {
   assert,
   assertBoxedError,
+  assertCallbackCantWaitError,
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
+  sinon,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
-import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
+import * as Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -198,6 +202,62 @@ describe("Elixir_Macro", () => {
       const result = inspectAtom(Type.atom("key"), Type.atom("a\nb"), opts);
 
       assert.deepStrictEqual(result, Type.bitstring('"a\\nb":'));
+    });
+
+    // Client-only: on the BEAM an escape function can wait in any call.
+    it("raises for an escape function that waits, when it can't wait for it", () => {
+      const opts = Type.keywordList([
+        [Type.atom("escape"), waitingFunFixture(["name", "char"])],
+      ]);
+
+      assertCallbackCantWaitError(
+        () => inspectAtom(Type.atom("key"), Type.atom("a b"), opts),
+        "Macro.inspect_atom/3",
+      );
+    });
+
+    // Client-only: only the scheduler gives canWait.
+    describe("with canWait", () => {
+      const escape = Type.atom("my_escape");
+      const opts = Type.keywordList([[Type.atom("escape"), escape]]);
+
+      it("returns the call of the escape function, and quotes its result", () => {
+        const result = inspectAtom(
+          Type.atom("key"),
+          Type.atom("a b"),
+          opts,
+          true,
+        );
+
+        assert.instanceOf(result, WaitingCall);
+        assert.isNull(result.recover);
+
+        const callFun = sinon.stub().returns("my block");
+
+        assert.equal(result.enter({callFun}), "my block");
+
+        sinon.assert.calledOnceWithExactly(callFun, escape, [
+          Type.bitstring("a b"),
+          Type.integer(34),
+        ]);
+
+        assert.deepStrictEqual(
+          result.finish(Type.bitstring("A")),
+          Type.bitstring('"A":'),
+        );
+      });
+
+      it("returns the text at once when there is no escape function to call", () => {
+        const inspectKey = (name, keyOpts) =>
+          inspectAtom(Type.atom("key"), Type.atom(name), keyOpts, true);
+
+        assert.deepStrictEqual(inspectKey("a", opts), Type.bitstring("a:"));
+
+        assert.deepStrictEqual(
+          inspectKey("a b", Type.list()),
+          Type.bitstring('"a b":'),
+        );
+      });
     });
 
     it("raises FunctionClauseError if the format isn't one of the three", () => {

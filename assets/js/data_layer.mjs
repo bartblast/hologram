@@ -8,19 +8,14 @@ import Durability from "./durability.mjs";
 import ERTS from "./erts.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Inspector from "./inspector.mjs";
-import Interpreter from "./interpreter.mjs";
 import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
-import ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
-import ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
-import ManuallyPortedElixirHologramEntity, {
+import {
   defineStructFunctions,
   entityFieldNames,
 } from "./elixir/hologram/entity.mjs";
-import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
-import ManuallyPortedElixirHologramQueryStage, {
-  structFromTerm,
-} from "./elixir/hologram/query/stage.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
+import {structFromTerm} from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
 import OldDatabases from "./old_databases.mjs";
 import PageAnswers from "./page_answers.mjs";
@@ -361,425 +356,6 @@ export default class DataLayer {
           identityTag: SyncStream.followedTag,
           protocolVersion: globalThis.Hologram.sync.protocolVersion,
         };
-  }
-
-  // Defines the hand-written client versions of the Hologram.Auth, Hologram.DB, Hologram.Entity,
-  // Hologram.Job and Hologram.Query.Stage functions as the functions of their modules. No bundle
-  // carries their Elixir originals. With them, the struct functions of the model's entity types,
-  // before any chunk's definitions run, so that a chunk's own functions replace them.
-  // It also gives the inspector what it needs to print the query terms the stages build, and ERTS the
-  // field names of the entity types.
-  static defineManuallyPortedFunctions() {
-    defineStructFunctions();
-
-    ERTS.entityFieldNames = entityFieldNames;
-    Inspector.structFromQueryTerm = structFromTerm;
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "can?/3",
-      "public",
-      ManuallyPortedElixirHologramAuth["can?/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "can?/4",
-      "public",
-      ManuallyPortedElixirHologramAuth["can?/4"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "grant_role/2",
-      "public",
-      ManuallyPortedElixirHologramAuth["grant_role/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "grant_role/3",
-      "public",
-      ManuallyPortedElixirHologramAuth["grant_role/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "grant_role/4",
-      "public",
-      ManuallyPortedElixirHologramAuth["grant_role/4"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "has_role?/2",
-      "public",
-      ManuallyPortedElixirHologramAuth["has_role?/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "has_role?/3",
-      "public",
-      ManuallyPortedElixirHologramAuth["has_role?/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "revoke_role/2",
-      "public",
-      ManuallyPortedElixirHologramAuth["revoke_role/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "revoke_role/3",
-      "public",
-      ManuallyPortedElixirHologramAuth["revoke_role/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Auth",
-      "revoke_role/4",
-      "public",
-      ManuallyPortedElixirHologramAuth["revoke_role/4"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "create!/1",
-      "public",
-      ManuallyPortedElixirHologramDB["create!/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "create/1",
-      "public",
-      ManuallyPortedElixirHologramDB["create/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "delete!/1",
-      "public",
-      ManuallyPortedElixirHologramDB["delete!/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "delete!/2",
-      "public",
-      ManuallyPortedElixirHologramDB["delete!/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "delete/1",
-      "public",
-      ManuallyPortedElixirHologramDB["delete/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "delete/2",
-      "public",
-      ManuallyPortedElixirHologramDB["delete/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "read/1",
-      "public",
-      ManuallyPortedElixirHologramDB["read/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "read/2",
-      "public",
-      ManuallyPortedElixirHologramDB["read/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "rollback/1",
-      "public",
-      ManuallyPortedElixirHologramDB["rollback/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "transaction/1",
-      "public",
-      ManuallyPortedElixirHologramDB["transaction/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "transaction/2",
-      "public",
-      ManuallyPortedElixirHologramDB["transaction/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "update!/1",
-      "public",
-      ManuallyPortedElixirHologramDB["update!/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "update!/3",
-      "public",
-      ManuallyPortedElixirHologramDB["update!/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "update/1",
-      "public",
-      ManuallyPortedElixirHologramDB["update/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.DB",
-      "update/3",
-      "public",
-      ManuallyPortedElixirHologramDB["update/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Entity",
-      "generate_id/0",
-      "public",
-      ManuallyPortedElixirHologramEntity["generate_id/0"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Entity",
-      "new/1",
-      "public",
-      ManuallyPortedElixirHologramEntity["new/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Entity",
-      "new/2",
-      "public",
-      ManuallyPortedElixirHologramEntity["new/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Entity",
-      "validate/1",
-      "public",
-      ManuallyPortedElixirHologramEntity["validate/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Entity",
-      "validate/2",
-      "public",
-      ManuallyPortedElixirHologramEntity["validate/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "add_relationship/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["add_relationship/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "count/1",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["count/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "decrement/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["decrement/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "delete_relationship/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["delete_relationship/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "filter/2",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["filter/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "filter/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["filter/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "include/2",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["include/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "include/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["include/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "increment/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["increment/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "normalize/1",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["normalize/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "one/1",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["one/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "pinned_value/1",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["pinned_value/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "put_attribute/2",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["put_attribute/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "put_attribute/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["put_attribute/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "skip/2",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["skip/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "sort/2",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["sort/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "sort/3",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["sort/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "take/2",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["take/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Query.Stage",
-      "trust/1",
-      "public",
-      ManuallyPortedElixirHologramQueryStage["trust/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "cancel/1",
-      "public",
-      ManuallyPortedElixirHologramJob["cancel/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "cancel/2",
-      "public",
-      ManuallyPortedElixirHologramJob["cancel/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "create!/1",
-      "public",
-      ManuallyPortedElixirHologramJob["create!/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "create!/2",
-      "public",
-      ManuallyPortedElixirHologramJob["create!/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "create!/3",
-      "public",
-      ManuallyPortedElixirHologramJob["create!/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "create/1",
-      "public",
-      ManuallyPortedElixirHologramJob["create/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "create/2",
-      "public",
-      ManuallyPortedElixirHologramJob["create/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "create/3",
-      "public",
-      ManuallyPortedElixirHologramJob["create/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Job",
-      "framework_field_names/0",
-      "public",
-      ManuallyPortedElixirHologramJob["framework_field_names/0"],
-    );
   }
 
   // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is the
@@ -1431,6 +1007,17 @@ export default class DataLayer {
     return [...LocalDatabase.countEntries($.#shownCounts), ...$.#unfiledCounts];
   }
 
+  // Sets up what the rest of the runtime needs from the data layer before any script's functions are
+  // defined: the struct functions of the model's entity types, which a chunk's own functions replace,
+  // what the inspector needs to print the query terms the stages build, and the field names of the
+  // entity types, which ERTS reads.
+  static prepareRuntime() {
+    defineStructFunctions();
+
+    ERTS.entityFieldNames = entityFieldNames;
+    Inspector.structFromQueryTerm = structFromTerm;
+  }
+
   // The replica to name when asking for a page, or null with no write queued and none kept on top of a
   // page's answer: the page then says up to which of the replica's batches its rows include (see
   // Batches.landIncluded and PageAnswers.file).
@@ -1671,8 +1258,7 @@ export default class DataLayer {
     Batches.clearReplicaCookie();
   }
 
-  // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see
-  // ActionLock).
+  // Puts the batch of an action in the slot as its process is switched in (see Batches.resume).
   static resumeBatch(batch) {
     Batches.resume(batch);
   }
@@ -1790,8 +1376,8 @@ export default class DataLayer {
     OldDatabases.beat();
   }
 
-  // Takes the batch of an action that stops at Task.await/1 out of the slot, since another action
-  // may run in full before this one resumes (see ActionLock).
+  // Takes the batch of an action out of the slot as its process is switched out (see
+  // Batches.suspend).
   static suspendBatch() {
     Batches.suspend();
   }
