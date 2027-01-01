@@ -687,12 +687,17 @@ export default class HologramBoxedError extends Error {
 
   // The text that names what a derivation failed with, or what code that ran under no derivation did,
   // for which the derivation is null. It's worked out without the app's code, as an Inspect
-  // implementation can throw the struct it's for, and printing that one would throw again.
+  // implementation can throw the struct it's for, and printing that one would throw again. An exception
+  // that was thrown or exited with is a value like any other, so only a raised one gives its message.
   static #faultText(error, derivation) {
     if ($.is(error)) {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const value = error.value;
-      const message = Type.isException(value) ? $.#ownMessage(value) : null;
+
+      const message =
+        $.isError(error) && Type.isException(value)
+          ? $.#ownMessage(value)
+          : null;
 
       // Printing an unusual atom runs transpiled code, which can raise the same error again.
       return $.#runDerivation(derivation, () =>

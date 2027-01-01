@@ -998,6 +998,44 @@ describe("Erlang_Logger", () => {
         }
       });
 
+      for (const kind of ["throw", "exit"]) {
+        it(`doesn't show the message of an exception the custom default inspect_fun ends with by ${kind}`, () => {
+          fail = () => {
+            throw new HologramBoxedError(
+              Type.errorStruct("MyRaisedType", "my secret"),
+              atom(kind),
+            );
+          };
+
+          const key = tuple([Type.alias("Inspect.Opts"), atom("inspect_fun")]);
+
+          const fun = Type.compiledFunction(
+            atom("my_module"),
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            12345,
+            [],
+            (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+          );
+
+          Erlang_Persistent_Term["put/2"](key, fun);
+
+          try {
+            const text = `a value that can't be inspected (message derivation failed: ** (${kind}) a value that can't be inspected)`;
+
+            const reason = tuple([value, Type.list([frame])]);
+
+            assert.equal(
+              logError(terminateReport({reason, state: value})),
+              terminateText(`** (stop) ${text}\n${frameLine}`, text),
+            );
+          } finally {
+            Erlang_Persistent_Term["erase/1"](key);
+          }
+        });
+      }
+
       const faultyFrame = tuple([
         atom("my_module"),
         atom("my_fun"),

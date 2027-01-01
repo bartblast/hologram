@@ -1779,6 +1779,47 @@ describe("HologramBoxedError", () => {
       undefineInspectFixture();
     });
 
+    for (const kind of ["throw", "exit"]) {
+      describe(`that ends with an exception by ${kind}`, () => {
+        const exception = Type.errorStruct("MyRaisedType", "my secret");
+
+        beforeEach(() => {
+          undefineInspectFixture();
+
+          undefineInspectFixture = defineInspectFixture({
+            implementations: {
+              "MyApp.Faulty": () => {
+                throw new HologramBoxedError(exception, Type.atom(kind));
+              },
+            },
+            structFields: {"MyApp.Faulty": ["a"]},
+          });
+        });
+
+        it("names the kind and the exception as a map", () => {
+          const error = new HologramBoxedError(struct, Type.atom("throw"));
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(throw) ${structText} (message derivation failed: ** (${kind}) %{__struct__: MyRaisedType, __exception__: true, message: "my secret"})`,
+          );
+        });
+
+        it("doesn't show the exception's message with a custom default inspect_fun", () => {
+          putDefaultInspectFun((term, opts) =>
+            globalThis.Elixir_Inspect["inspect/2"](term, opts),
+          );
+
+          const error = new HologramBoxedError(struct, Type.atom("throw"));
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(throw) ${uninspectable} (message derivation failed: ** (${kind}) ${uninspectable})`,
+          );
+        });
+      });
+    }
+
     for (const [kind, value, type, text] of [
       [
         "error",
