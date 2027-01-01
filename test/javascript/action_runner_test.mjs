@@ -220,6 +220,7 @@ describe("ActionRunner", () => {
     describe("for a target whose module has no action of the name", () => {
       const moduleExName = "ActionRunnerTest.Search";
       const missingModuleExName = "ActionRunnerTest.WithoutAction";
+      const sharedModuleExName = "ActionRunnerTest.Shared";
 
       const hint =
         'The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "search", params)';
@@ -279,7 +280,54 @@ describe("ActionRunner", () => {
           },
         ]);
 
+        // None of these functions has a clause for the action's name.
+        for (const [functionName, arity] of [
+          ["action", 2],
+          ["action", 3],
+          ["helper", 3],
+        ]) {
+          defineFunctionFixture(
+            sharedModuleExName,
+            functionName,
+            arity,
+            "public",
+            [
+              {
+                params: (_context) => [
+                  Type.atom("known"),
+                  ...Array.from({length: arity - 1}, () =>
+                    Type.matchPlaceholder(),
+                  ),
+                ],
+                guards: [],
+                body: (_context) => Type.atom("ok"),
+              },
+            ],
+          );
+        }
+
+        // A clause that calls the function of the shared module with the action's own name first.
+        const handingOver = (name, functionName, arity) =>
+          clause(name, (_context) =>
+            globalThis.Elixir_ActionRunnerTest_Shared[
+              `${functionName}/${arity}`
+            ](...[Type.atom(name), Type.map(), Type.nil()].slice(0, arity)),
+          );
+
         defineFunctionFixture(moduleExName, "action", 3, "public", [
+          handingOver("handing_over", "action", 3),
+          handingOver("calling_action_2", "action", 2),
+          handingOver("calling_helper_3", "helper", 3),
+          // Raises another reason from the frame that action/3 has when it lacks the clause.
+          clause("raising_badarg", (_context) =>
+            Interpreter.raiseBifError(
+              "badarg",
+              moduleExName,
+              "action",
+              [Type.atom("raising_badarg"), Type.map(), Type.nil()],
+              null,
+            ),
+          ),
           clause("calling_helper", (_context) =>
             globalThis.Elixir_ActionRunnerTest_Search["helper/1"](
               Type.atom("page"),
@@ -307,6 +355,7 @@ describe("ActionRunner", () => {
         ERTS.scheduler = null;
         globalThis.Hologram.config.stacktraces = false;
         delete globalThis.Elixir_ActionRunnerTest_Search;
+        delete globalThis.Elixir_ActionRunnerTest_Shared;
         delete globalThis.Elixir_ActionRunnerTest_WithoutAction;
       });
 
@@ -355,6 +404,23 @@ describe("ActionRunner", () => {
         });
       }
 
+      it("says it when the action handed over to another module's action/3", () => {
+        registeredAs("handing_over", moduleExName);
+
+        const error = errorOf(dispatched("search", "handing_over"));
+
+        assert.match(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.text,
+          /^no function clause matching in ActionRunnerTest\.Shared\.action\/3\n/,
+        );
+
+        assert.include(
+          error.message,
+          'look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("handing_over", "search", params)',
+        );
+      });
+
       const assertNoHint = (action, type) => {
         const error = errorOf(action);
 
@@ -384,6 +450,30 @@ describe("ActionRunner", () => {
           dispatched("search", "calling_helper"),
           "FunctionClauseError",
         );
+      });
+
+      it("doesn't say it when another function with 3 args, the name first, has no clause", () => {
+        registeredAs("calling_helper_3", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_helper_3"),
+          "FunctionClauseError",
+        );
+      });
+
+      it("doesn't say it when an action function with 2 args has no clause", () => {
+        registeredAs("calling_action_2", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_action_2"),
+          "FunctionClauseError",
+        );
+      });
+
+      it("doesn't say it when action/3 raised another reason", () => {
+        registeredAs("raising_badarg", moduleExName);
+
+        assertNoHint(dispatched("search", "raising_badarg"), "ArgumentError");
       });
 
       it("doesn't say it when the action called action/3 with another name", () => {

@@ -143,7 +143,7 @@ export default class ActionRunner {
       Hologram.dataLayer?.discardBatch(batch);
 
       // Both errors it's for come before the action can wait, so a promise never rejects with one.
-      if ($.#isUnhandledActionError(error, componentModule, name)) {
+      if ($.#isUnhandledActionError(error, name)) {
         const hint = $.#swappedArgumentsHint(action);
 
         if (hint !== null) {
@@ -728,10 +728,11 @@ export default class ActionRunner {
     Hologram.dataLayer?.flush();
   }
 
-  // Whether the action failed because its component's action/3 has no clause for its name, or its
-  // module has no action/3. The raising frame tells such an error from the same one raised by a
-  // function the action called, or by an action/3 that was called with another name.
-  static #isUnhandledActionError(error, componentModule, name) {
+  // Whether the action failed because an action/3 has no clause for its name, or doesn't exist. The
+  // raising frame tells such an error from the same one raised by another function the action called,
+  // or by an action/3 that was called with another name. The frame's module can be another one than the
+  // component's, whose action/3 can hand over to the action/3 of a module it shares with others.
+  static #isUnhandledActionError(error, name) {
     if (!HologramBoxedError.isError(error)) {
       return false;
     }
@@ -750,7 +751,6 @@ export default class ActionRunner {
 
     return (
       frame !== null &&
-      Interpreter.isStrictlyEqual(frame.module, componentModule) &&
       Interpreter.isStrictlyEqual(frame.function, Type.atom("action")) &&
       Type.isProperList(frame.arityOrArgs) &&
       Type.listLength(frame.arityOrArgs) === 3 &&
@@ -943,32 +943,17 @@ export default class ActionRunner {
   }
 
   // What to tell about an action that failed when the Hologram.dispatchAction call it came from looks
-  // like one in the order before Hologram 0.14, with the action's name first, or null. Such a call
-  // has a component's cid where the action's name goes.
+  // like one with swapped arguments (see ActionScheduler.swappedArgumentsHint), or null.
   // Deps: [:maps.get/2]
   static #swappedArgumentsHint(action) {
     if (!ActionScheduler.isFromJsInterop(action)) {
       return null;
     }
 
-    const name = Type.atomToString(
-      Erlang_Maps["get/2"](Type.atom("name"), action),
+    return ActionScheduler.swappedArgumentsHint(
+      Type.atomToString(Erlang_Maps["get/2"](Type.atom("name"), action)),
+      Erlang_Maps["get/2"](Type.atom("target"), action),
     );
-
-    // JavaScript can pass anything as the name, or leave it out.
-    if (typeof name !== "string") {
-      return null;
-    }
-
-    const cid = Type.bitstring(name);
-
-    if (!ComponentRegistry.isCidRegistered(cid)) {
-      return null;
-    }
-
-    const target = Erlang_Maps["get/2"](Type.atom("target"), action);
-
-    return `The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction(${Interpreter.inspect(cid)}, ${Interpreter.inspect(target)}, params)`;
   }
 
   // Says why an action was dropped rather than run. Only once for the actions of one origin, since a

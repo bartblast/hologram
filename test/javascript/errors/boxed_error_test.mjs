@@ -2640,6 +2640,20 @@ describe("HologramBoxedError", () => {
       }
     });
 
+    it("has settle() build a report that was already built again when the note is added while deferring", () => {
+      const error = new HologramBoxedError(struct);
+      HologramBoxedError.deferring = true;
+
+      try {
+        error.addNote("My note.");
+        HologramBoxedError.settle(error, false);
+
+        assert.include(error.message, "my message\n\nMy note.");
+      } finally {
+        HologramBoxedError.deferring = false;
+      }
+    });
+
     it("keeps the note when rederived", () => {
       const error = new HologramBoxedError(struct);
       error.addNote("My note.");

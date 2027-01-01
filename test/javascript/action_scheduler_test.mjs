@@ -32,6 +32,37 @@ defineRuntimeGlobals();
 registerWebApis();
 
 const cid1 = Type.bitstring("my_component_1");
+const longName = "a".repeat(256);
+
+const swappedArgumentsHint = `The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("${longName}", "my_action", params)`;
+
+// assertBoxedError() reads the message of the error's struct, which has no note.
+const assertSystemLimitError = (callable, hint) => {
+  let error = null;
+
+  try {
+    callable();
+  } catch (thrown) {
+    error = thrown;
+  }
+
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  assert.equal(error?.type, "SystemLimitError");
+
+  assert.equal(
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    error.text,
+    hint === null
+      ? "a system limit has been reached"
+      : `a system limit has been reached\n\n${hint}`,
+  );
+
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  assert.include(error.message, error.text);
+};
+
+const registerLongCid = () =>
+  ComponentRegistry.putEntry(Type.bitstring(longName), Type.map());
 
 describe("ActionScheduler", () => {
   describe("dispatch()", () => {
@@ -112,6 +143,44 @@ describe("ActionScheduler", () => {
 
       assert.equal(clock.countTimers(), 0);
       assert.deepStrictEqual(ActionQueue.entries, []);
+    });
+
+    describe("with a component whose cid has 256 characters", () => {
+      beforeEach(() => {
+        registerLongCid();
+      });
+
+      afterEach(() => {
+        ComponentRegistry.clear();
+      });
+
+      it("says that the arguments look swapped when the cid is the action name", () => {
+        assertSystemLimitError(
+          () => ActionScheduler.dispatch("my_action", longName),
+          swappedArgumentsHint,
+        );
+      });
+
+      it("doesn't say it when another name has 256 characters", () => {
+        assertSystemLimitError(
+          () => ActionScheduler.dispatch("my_action", "b".repeat(256)),
+          null,
+        );
+      });
+
+      it("doesn't say it when the cid is a params key", () => {
+        assertSystemLimitError(
+          () => ActionScheduler.dispatch("page", "my_action", {[longName]: 1}),
+          null,
+        );
+      });
+
+      it("doesn't say it when the target isn't a string", () => {
+        assertSystemLimitError(
+          () => ActionScheduler.dispatch(undefined, longName),
+          null,
+        );
+      });
     });
 
     // The JS that dispatches can keep the error, like in a rejected promise, while the Elixir code that
@@ -860,6 +929,28 @@ describe("ActionScheduler", () => {
         }
       } finally {
         clock.restore();
+      }
+    });
+
+    it("says that the arguments look swapped only for an action name that is a cid", () => {
+      const clock = sinon.useFakeTimers();
+      registerLongCid();
+
+      try {
+        ActionScheduler.pendingJsInteropActions = [
+          ["my_action", longName, undefined],
+          ["my_action", "b".repeat(256), undefined],
+          ["page", "my_action", {[longName]: 1}],
+        ];
+
+        ActionScheduler.queuePendingJsInterop();
+
+        for (const hint of [swappedArgumentsHint, null, null]) {
+          assertSystemLimitError(() => clock.next(), hint);
+        }
+      } finally {
+        clock.restore();
+        ComponentRegistry.clear();
       }
     });
   });

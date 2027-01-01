@@ -451,6 +451,24 @@ export default class ActionScheduler {
     }
   }
 
+  // What to tell about a Hologram.dispatchAction call that failed when it looks like one in the order
+  // before Hologram 0.14, with the action's name first, or null. Such a call has a component's cid
+  // where the action's name goes. Takes the name as JavaScript gave it, and the boxed target.
+  static swappedArgumentsHint(actionName, target) {
+    // JavaScript can pass anything as the name, or leave it out.
+    if (typeof actionName !== "string") {
+      return null;
+    }
+
+    const cid = Type.bitstring(actionName);
+
+    if (!ComponentRegistry.isCidRegistered(cid)) {
+      return null;
+    }
+
+    return `The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction(${Interpreter.inspect(cid)}, ${Interpreter.inspect(target)}, params)`;
+  }
+
   // Takes over what the shim buffered while the runtime was starting (see queuePendingJsInterop).
   static takeOverShim() {
     $.pendingJsInteropActions = globalThis.Hologram._pendingJsInteropActions;
@@ -461,7 +479,7 @@ export default class ActionScheduler {
   // here, since the shim stores undefined for a call without them (see queuePendingJsInterop).
   static #buildJsInteropAction(target, actionName, params = {}) {
     const action = Type.actionStruct({
-      name: JsInterop.atomFromName(actionName),
+      name: $.#jsInteropActionName(target, actionName),
       params: JsInterop.boxActionParam(params),
       target: Type.bitstring(target),
     });
@@ -531,6 +549,26 @@ export default class ActionScheduler {
       ActionRunner.run();
     } else if (PendingActions.has(epoch, entry)) {
       ActionRunner.dropUnlessSaved(epoch, entry);
+    }
+  }
+
+  // The atom of the action's name in a Hologram.dispatchAction call. A cid can be longer than an atom,
+  // so a call with swapped arguments can fail here already.
+  static #jsInteropActionName(target, actionName) {
+    try {
+      return JsInterop.atomFromName(actionName);
+    } catch (error) {
+      // JavaScript can pass anything as the target too, and only a string can be boxed as one.
+      const hint =
+        typeof target === "string"
+          ? $.swappedArgumentsHint(actionName, Type.bitstring(target))
+          : null;
+
+      if (hint !== null) {
+        error.addNote(hint);
+      }
+
+      throw error;
     }
   }
 
