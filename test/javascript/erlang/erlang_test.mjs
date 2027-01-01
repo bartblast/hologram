@@ -587,6 +587,7 @@ describe("Erlang", () => {
   });
 
   // The expected bytes are what :erlang.term_to_binary/1,2 gives on OTP 29.2.
+  // Client-only: a private function of the port.
   describe("_encode_external_term/2", () => {
     const decode = (bytes) =>
       Erlang["binary_to_term/1"](Bitstring.fromBytes(bytes));
@@ -1904,6 +1905,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_existing_atom/1", () => {
     const existingAtom = Erlang["_existing_atom/1"];
 
@@ -2037,6 +2039,7 @@ describe("Erlang", () => {
   });
 
   // The accepted options and their errors are covered by the term_to_binary/2 tests.
+  // Client-only: a private function of the port.
   describe("_external_term_options/1", () => {
     const externalTermOptions = Erlang["_external_term_options/1"];
 
@@ -2078,6 +2081,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_local_term_hash/1", () => {
     const localTermHash = Erlang["_local_term_hash/1"];
     const seed = ERTS.localTermHashSeed;
@@ -10233,6 +10237,7 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
       it("raises ArgumentError for NEW_REFERENCE_EXT without ID words", () => {
         // NEW_REFERENCE_EXT (114), Len=0, Node=ATOM "n", Creation=0
         const binary = Bitstring.fromBytes([131, 114, 0, 0, 100, 0, 1, 110, 0]);
@@ -10281,7 +10286,7 @@ describe("Erlang", () => {
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
       });
 
-      // Client-only mechanics, no Elixir consistency test counterpart
+      // Client-only: the BEAM has no native JS objects.
       it("keeps the native object of a decoded reference after the first reference is gone", async () => {
         // Term to binary, by hand: 131 - VERSION_NUMBER, 90 - NEWER_REFERENCE_EXT, 0, 3 - number of
         // ID words, 119 - SMALL_ATOM_UTF8_EXT, node name length, node name, creation (4 bytes), ID
@@ -10470,6 +10475,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the objects that hold references are internal to the client.
       it("gives the original object for the reference of an ETS table", () => {
         const ref = ERTS.etsTables.create({
           heir: null,
@@ -10632,6 +10638,8 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the BEAM the tests run on isn't distributed, so its creation is 0 and this is
+      // its own PID.
       it("decodes PID_EXT with the client's node and an ID over 28 bits, as the PID of another creation", () => {
         const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
 
@@ -11403,8 +11411,7 @@ describe("Erlang", () => {
         );
       });
 
-      // Client only from here: the BEAM's funs of loaded modules are in the funs_test run tests.
-
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("decodes NEW_FUN_EXT of a fun whose code the page holds", () => {
         Interpreter.defineCompiledLambda(
           "erlang_test_fun_registered",
@@ -11433,6 +11440,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("decodes NEW_FUN_EXT with another old index and old uniq as the fun of the code the page holds", () => {
         const lambda = (x) => x;
 
@@ -11469,6 +11477,7 @@ describe("Erlang", () => {
         assert.isTrue(Interpreter.isStrictlyEqual(fun, original));
       });
 
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("keeps the old index and old uniq of a decoded fun whose code the page gets later", () => {
         const binary = newFunBinary("erlang_test_fun_registered_later", 21, {
           oldIndex: [97, 9],
@@ -11496,6 +11505,7 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(funInfoItem(fun, "uniq"), Type.integer(124));
       });
 
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("decodes NEW_FUN_EXT of another version of a module the page holds", () => {
         Interpreter.defineCompiledLambda(
           "erlang_test_fun_other_version",
@@ -11643,6 +11653,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the definition objects of records are internal to the client.
       it("decodes records of one type into records that share a definition", () => {
         // [#my_mod:my_rec{x = 1}, #my_mod:my_rec{x = 2}]
         const binary = Bitstring.fromBytes([
@@ -11660,6 +11671,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the definition objects of records are internal to the client.
       it("decodes a record into one that shares its definition with a record from the server's JSON", () => {
         const fromJson = Deserializer.deserialize(
           '[4,{"t":"nr","m":"amy_mod","n":"amy_rec","e":"atrue","d":[["ax","i1"]]}]',
@@ -12004,6 +12016,7 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, expectedList);
       });
 
+      // Client-only: the BEAM has no promises.
       it("returns the term, not a promise", () => {
         // :erlang.term_to_binary(String.duplicate("hello", 100), [compressed: 9])
         const binary = Bitstring.fromBytes([
@@ -12180,10 +12193,17 @@ describe("Erlang", () => {
           Type.map([[atomA, Type.list([integer1, Type.bitstring("abc")])]]),
         ]);
 
-        const bytes = Erlang["_encode_external_term/2"](term, {local: true});
-        const result = binary_to_term(Bitstring.fromBytes(bytes));
+        const binary = Erlang["term_to_binary/2"](
+          term,
+          Type.list([Type.atom("local")]),
+        );
 
-        assertBoxedStrictEqual(result, term);
+        assert.deepStrictEqual(
+          [...Bitstring.toBytes(binary).slice(0, 2)],
+          [131, 121],
+        );
+
+        assertBoxedStrictEqual(binary_to_term(binary), term);
       });
 
       it("reads an omitted node in every identifier format", () => {
@@ -12291,7 +12311,7 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, Type.tuple([ownPid]));
       });
 
-      it("nested more deeply than the JS stack allows", () => {
+      it("deeply nested", () => {
         // Only the innermost hash is checked, so the outer ones can be 0
         const opening = Array(DEEP_NESTING).fill([121, 0, 0, 0, 0]);
 
@@ -12318,6 +12338,7 @@ describe("Erlang", () => {
         }
       });
 
+      // Client-only: the seed of the hash is internal to the client.
       it("raises ArgumentError for a term another page load encoded", () => {
         const bytes = local(ownPidBytes);
         const seed = ERTS.localTermHashSeed;
@@ -12331,6 +12352,7 @@ describe("Erlang", () => {
         }
       });
 
+      // Client-only: the BEAM decodes the local form of its own node.
       it("raises ArgumentError for a term the BEAM encoded", () => {
         const seed = ERTS.localTermHashSeed;
         ERTS.localTermHashSeed = 0;
@@ -12370,7 +12392,10 @@ describe("Erlang", () => {
       });
 
       it("raises ArgumentError for compressed data inside a local form", () => {
-        assertRaises(local([80, 0, 0, 0, 2]));
+        // <<97, 1>> compressed with :zlib.compress/1
+        assertRaises(
+          local([80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99]),
+        );
       });
     });
 
@@ -12630,7 +12655,8 @@ describe("Erlang", () => {
         assertRefused([131, 113, ...known, ...unknown, 97, 2]);
       });
 
-      // The BEAM refuses it, as no such function exists.
+      // Client-only: the BEAM refuses it, as no such function exists, but the client doesn't know
+      // which functions the server has.
       it("accepts an external fun of atoms that exist, whose function doesn't exist", () => {
         Type.atom("lists");
         Type.atom("map");
@@ -12661,19 +12687,25 @@ describe("Erlang", () => {
         assertRefused([131, 90, 0, 1, ...node, 0, 0, 0, 5, 0, 0, 0, 1]);
       });
 
-      it("accepts a PID of the client itself", () => {
+      it("accepts a PID and a reference of this node", () => {
         const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
           1,
           0,
           ERTS.nodeTable.clientCreation,
         ]);
 
-        const binary = Erlang["term_to_binary/1"](pid);
+        for (const term of [pid, ERTS.uniqueReference()]) {
+          const binary = Erlang["term_to_binary/1"](term);
 
-        assertBoxedStrictEqual(binary_to_term(binary, Type.list([safe])), pid);
+          assertBoxedStrictEqual(
+            binary_to_term(binary, Type.list([safe])),
+            term,
+          );
+        }
       });
 
       // The bytes are written by hand, as term_to_binary/1 would make the node's atom.
+      // Client-only: on the BEAM the node of an identifier is an atom that exists.
       it("accepts a PID, port or reference whose node the client knows only from an identifier", () => {
         const node1 = `${freshAtomName()}@host`;
         const node2 = `${freshAtomName()}@host`;
@@ -44346,6 +44378,7 @@ describe("Erlang", () => {
       assertRoundTrip(integer1);
     });
 
+    // Client-only: the BEAM has no page loads.
     it("identifiers of this page load", () => {
       const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
 
@@ -44355,6 +44388,7 @@ describe("Erlang", () => {
       assertRoundTrip(ERTS.uniqueReference());
     });
 
+    // Client-only: the BEAM has no page loads.
     describe("a PID saved by an earlier page load", () => {
       const clientCreation = ERTS.nodeTable.clientCreation;
 
@@ -44580,6 +44614,8 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(term_to_binary(fun), expected);
     });
 
+    // Client-only: the BEAM has a fun of a module that isn't loaded only when it decodes one, which
+    // the binary_to_term/1 tests cover.
     it("compiled fun with a new uniq", () => {
       // fun(X) -> {X, A} end in a(A) of the Erlang module u
       const fun = Type.compiledFunction(
@@ -44704,6 +44740,7 @@ describe("Erlang", () => {
       226,
     ];
 
+    // Client-only: the BEAM has no page loads.
     it("local, with identifiers of this page load", () => {
       const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
 
@@ -44724,15 +44761,39 @@ describe("Erlang", () => {
     });
 
     describe("compressed", () => {
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       it("uses level 6 by default", () => {
         assertBytes(compressible, [compressed], compressedBytes(156));
       });
 
       it("gives a term that decodes back", () => {
         const result = term_to_binary(compressible, Type.list([compressed]));
+
+        assert.deepStrictEqual(
+          [...Bitstring.toBytes(result).slice(0, 6)],
+          [131, 80, 0, 0, 0, 71],
+        );
+
         assertBoxedStrictEqual(binary_to_term(result), compressible);
       });
 
+      it("gives a term that decodes back at each level", () => {
+        for (let value = 1; value <= 9; value++) {
+          const result = term_to_binary(
+            compressible,
+            Type.list([level(value)]),
+          );
+
+          assert.deepStrictEqual(
+            [...Bitstring.toBytes(result).slice(0, 6)],
+            [131, 80, 0, 0, 0, 71],
+          );
+
+          assertBoxedStrictEqual(binary_to_term(result), compressible);
+        }
+      });
+
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       for (const [value, secondByte] of [
         [1, 1],
         [2, 94],
@@ -44750,6 +44811,7 @@ describe("Erlang", () => {
         });
       }
 
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       describe("on a term whose levels 7 and 9 differ", () => {
         // 2000 bytes of "a" and "b" in a fixed pseudo-random order.
         const chars = [];
@@ -44792,12 +44854,25 @@ describe("Erlang", () => {
 
       it("keeps the uncompressed form when the compressed one would be larger", () => {
         assertBytes(
+          Type.bitstring("abcdefghijklmn"),
+          [compressed],
+          [
+            131, 109, 0, 0, 0, 14, 97, 98, 99, 100, 101, 102, 103, 104, 105,
+            106, 107, 108, 109, 110,
+          ],
+        );
+      });
+
+      // Client-only: how long the BEAM's compressed form is depends on the zlib it's linked to.
+      it("keeps the uncompressed form when the compressed one would be one byte larger", () => {
+        assertBytes(
           Type.bitstring("a".repeat(14)),
           [compressed],
           [131, 109, 0, 0, 0, 14, ...new Array(14).fill(97)],
         );
       });
 
+      // Client-only: how long the BEAM's compressed form is depends on the zlib it's linked to.
       it("uses the compressed form when both are equally long", () => {
         assertBytes(
           Type.bitstring("a".repeat(15)),
@@ -44878,6 +44953,7 @@ describe("Erlang", () => {
     });
 
     describe("repeated options", () => {
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       it("the last compression level wins", () => {
         assertBytes(compressible, [level(1), level(9)], compressedBytes(218));
       });
@@ -44887,6 +44963,21 @@ describe("Erlang", () => {
       });
 
       it("compressed after level 0", () => {
+        const result = term_to_binary(
+          compressible,
+          Type.list([level(0), compressed]),
+        );
+
+        assert.deepStrictEqual(
+          [...Bitstring.toBytes(result).slice(0, 6)],
+          [131, 80, 0, 0, 0, 71],
+        );
+
+        assertBoxedStrictEqual(binary_to_term(result), compressible);
+      });
+
+      // Client-only: what the BEAM compresses to depends on the zlib it's linked to.
+      it("compressed after level 0 compresses at the default level", () => {
         assertBytes(compressible, [level(0), compressed], compressedBytes(156));
       });
 
@@ -44976,8 +45067,7 @@ describe("Erlang", () => {
       );
     });
 
-    // The BEAM gives several binaries here.
-    // Client-only
+    // Client-only: the BEAM gives several binaries here.
     it("gives one binary for a term with a large binary", () => {
       const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
 

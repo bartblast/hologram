@@ -13,6 +13,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @moduletag :consistency
 
+  # A term that takes 71 bytes without the version byte, and fewer when it's compressed.
+  @compressible List.duplicate("hologram", 5)
+
   # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
   @deep_nesting 50_000
 
@@ -4403,15 +4406,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "binary_to_term/1" do
-    # Tests are organised into the same groups as the JS test file
-    # (test/javascript/erlang/erlang_test.mjs binary_to_term/1 describe block).
-    # ExUnit does not support nested describe blocks, so groups are marked with
-    # comment headers. Within each group: happy-paths, then parameterised tests,
-    # then group-specific errors.
-
-    # === integers ===
-
+  describe "binary_to_term/1, integers" do
     test "decodes small positive integer (SMALL_INTEGER_EXT)" do
       binary = :erlang.term_to_binary(42)
 
@@ -4526,9 +4521,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.binary_to_term(binary) == -42
     end
+  end
 
-    # === atoms ===
-
+  describe "binary_to_term/1, atoms" do
     test "decodes UTF-8 atom (ATOM_UTF8_EXT)" do
       name = "élixir"
       binary = <<131, 118, byte_size(name)::16, name::binary>>
@@ -4690,9 +4685,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       assert :erlang.binary_to_term(binary) == String.to_atom(name)
     end
+  end
 
-    # === binaries ===
-
+  describe "binary_to_term/1, binaries" do
     test "decodes binary string (BINARY_EXT)" do
       binary = :erlang.term_to_binary("hello")
 
@@ -4733,9 +4728,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === tuples ===
-
+  describe "binary_to_term/1, tuples" do
     test "decodes small tuple (SMALL_TUPLE_EXT)" do
       binary = :erlang.term_to_binary({1, 2, 3})
 
@@ -4797,9 +4792,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === lists ===
-
+  describe "binary_to_term/1, lists" do
     test "decodes empty list (NIL_EXT)" do
       binary = :erlang.term_to_binary([])
 
@@ -4882,9 +4877,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === maps ===
-
+  describe "binary_to_term/1, maps" do
     test "decodes empty map" do
       binary = :erlang.term_to_binary(%{})
 
@@ -4962,8 +4957,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
-    # === floats ===
+    test "decodes a map holding both 0.0 and -0.0 keys" do
+      # MAP_EXT (116) arity=2, each key is a NEW_FLOAT_EXT (70)
+      binary = <<131, 116, 2::32, 70, -0.0::float, 97, 2, 70, 0.0::float, 97, 1>>
+      result = :erlang.binary_to_term(binary)
 
+      assert map_size(result) == 2
+      assert :erlang.map_get(+0.0, result) == 1
+      assert :erlang.map_get(-0.0, result) == 2
+    end
+
+    test ~S'decodes a map holding both {:a, :b} and {:"a),atom(b"} keys' do
+      binary =
+        <<131, 116, 2::32, 104, 1, 119, 9, "a),atom(b", 97, 2, 104, 2, 119, 1, "a", 119, 1, "b",
+          97, 1>>
+
+      assert :erlang.binary_to_term(binary) == %{{:a, :b} => 1, {:"a),atom(b"} => 2}
+    end
+  end
+
+  describe "binary_to_term/1, floats" do
     test "decodes NEW_FLOAT_EXT (IEEE 754 double)" do
       binary = :erlang.term_to_binary(3.14159)
 
@@ -4990,165 +5003,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = <<131, 99, padded::binary>>
 
       assert :erlang.binary_to_term(binary) == 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1.5" do
-      padded = String.pad_trailing("1.5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1.50000000000000000000e+00" do
-      padded = String.pad_trailing("1.50000000000000000000e+00", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text -0.0" do
-      padded = String.pad_trailing("-0.0", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -0.0
-    end
-
-    test "decodes FLOAT_EXT text 1.0e5" do
-      padded = String.pad_trailing("1.0e5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 100_000.0
-    end
-
-    test "decodes FLOAT_EXT text +1.5" do
-      padded = String.pad_trailing("+1.5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1.5E+00" do
-      padded = String.pad_trailing("1.5E+00", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 01.5" do
-      padded = String.pad_trailing("01.5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1,5" do
-      padded = String.pad_trailing("1,5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text -1,5e3" do
-      padded = String.pad_trailing("-1,5e3", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -1500.0
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1\"" do
-      padded = String.pad_trailing("1", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \" 1.5\"" do
-      padded = String.pad_trailing(" 1.5", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.5x\"" do
-      padded = String.pad_trailing("1.5x", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.5e\"" do
-      padded = String.pad_trailing("1.5e", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \".5\"" do
-      padded = String.pad_trailing(".5", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"0x10\"" do
-      padded = String.pad_trailing("0x10", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.5   \"" do
-      padded = String.pad_trailing("1.5   ", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1_0.0\"" do
-      padded = String.pad_trailing("1_0.0", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1e5\"" do
-      padded = String.pad_trailing("1e5", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"inf\"" do
-      padded = String.pad_trailing("inf", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.\"" do
-      padded = String.pad_trailing("1.", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "decodes FLOAT_EXT text, ignoring what follows the NUL" do
-      padded = String.pad_trailing("1.5\0xyz", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
     end
 
     test "raises ArgumentError for FLOAT_EXT with truncated data" do
@@ -5205,9 +5059,190 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === bitstrings ===
+  describe "binary_to_term/1, floats, FLOAT_EXT text" do
+    test "accepts 1.5" do
+      padded = String.pad_trailing("1.5", 31, <<0>>)
 
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 1.50000000000000000000e+00" do
+      padded = String.pad_trailing("1.50000000000000000000e+00", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts -0.0" do
+      padded = String.pad_trailing("-0.0", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -0.0
+    end
+
+    test "accepts 1.0e5" do
+      padded = String.pad_trailing("1.0e5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 100_000.0
+    end
+
+    test "accepts +1.5" do
+      padded = String.pad_trailing("+1.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 1.5E+00" do
+      padded = String.pad_trailing("1.5E+00", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 01.5" do
+      padded = String.pad_trailing("01.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 1,5" do
+      padded = String.pad_trailing("1,5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts -1,5e3" do
+      padded = String.pad_trailing("-1,5e3", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -1500.0
+    end
+
+    test "ignores everything after the first NUL" do
+      padded = String.pad_trailing("1.5\0\nabc", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts a NUL in the last byte" do
+      zeros = String.duplicate("0", 27)
+
+      assert :erlang.binary_to_term(<<131, 99, "1.5", zeros::binary, 0>>) === 1.5
+    end
+
+    test "refuses text with no NUL" do
+      zeros = String.duplicate("0", 28)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [<<131, 99, "1.5", zeros::binary>>]}
+    end
+
+    test "refuses \"1\"" do
+      padded = String.pad_trailing("1", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \" 1.5\"" do
+      padded = String.pad_trailing(" 1.5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.5x\"" do
+      padded = String.pad_trailing("1.5x", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.5e\"" do
+      padded = String.pad_trailing("1.5e", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \".5\"" do
+      padded = String.pad_trailing(".5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"0x10\"" do
+      padded = String.pad_trailing("0x10", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.5   \"" do
+      padded = String.pad_trailing("1.5   ", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1_0.0\"" do
+      padded = String.pad_trailing("1_0.0", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1e5\"" do
+      padded = String.pad_trailing("1e5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"inf\"" do
+      padded = String.pad_trailing("inf", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.\"" do
+      padded = String.pad_trailing("1.", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "ignores what follows the NUL" do
+      padded = String.pad_trailing("1.5\0xyz", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+  end
+
+  describe "binary_to_term/1, bitstrings" do
     test "decodes BIT_BINARY_EXT with partial byte" do
       # Bitstring with 5 bits
       bitstring = <<1::5>>
@@ -5250,9 +5285,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === references ===
-
+  describe "binary_to_term/1, references" do
     test "decodes REFERENCE_EXT" do
       binary = <<131, 101, 119, 13, "nonode@nohost", 0, 0, 0, 42, 1>>
       result = :erlang.binary_to_term(binary)
@@ -5373,6 +5408,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
     end
 
+    test "decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends" do
+      # NEWER_REFERENCE_EXT of nonode@nohost, Len=3, Creation=0, ID words 1, 2 and 3
+      binary = <<131, 90, 3::16, 119, 13, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
+
+      # The text has the ID words from the last one to the first.
+      assert :erlang.binary_to_term(binary) === :erlang.list_to_ref(~c"#Ref<0.3.2.1>")
+    end
+
     test "raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node" do
       # NEWER_REFERENCE_EXT (90), Len=1, Node=SMALL_INTEGER_EXT 1 (not an
       # atom), Creation=0 (4 bytes), ID=1
@@ -5463,9 +5506,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert to_string(:erlang.ref_to_list(ref)) =~ ~r/^#Ref<\d+\.262144>$/
     end
+  end
 
-    # === PIDs ===
-
+  describe "binary_to_term/1, PIDs" do
     test "decodes PID_EXT" do
       # Manually construct PID_EXT binary
       # 131 - VERSION, 103 - PID_EXT, then node atom, ID, Serial, Creation
@@ -5569,9 +5612,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :binary_to_term, [binary]}
       end
     end
+  end
 
-    # === ports ===
-
+  describe "binary_to_term/1, ports" do
     test "decodes PORT_EXT" do
       # Manually construct PORT_EXT binary
       # 131 - VERSION, 102 - PORT_EXT, then node atom, ID, Creation
@@ -5597,6 +5640,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+    end
+
+    test "decodes a V4_PORT_EXT id over 2^53 exactly" do
+      # ID = 2^53 + 1, Creation = 0
+      binary = <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_993::64, 0::32>>
+      result = :erlang.binary_to_term(binary)
+
+      assert :erlang.port_to_list(result) == ~c"#Port<0.9007199254740993>"
+    end
+
+    test "decodes V4_PORT_EXT ids either side of 2^53 into different ports" do
+      # IDs 2^53 and 2^53 + 1, Creation = 0
+      binary_1 = <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_992::64, 0::32>>
+      binary_2 = <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_993::64, 0::32>>
+
+      refute :erlang.binary_to_term(binary_1) === :erlang.binary_to_term(binary_2)
     end
 
     test "decodes the same V4_PORT_EXT twice into equal ports" do
@@ -5648,9 +5707,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert to_string(:erlang.port_to_list(port)) =~ ~r/^#Port<\d+\.1152921504606846976>$/
     end
+  end
 
-    # === exports (function captures) ===
-
+  describe "binary_to_term/1, exports (function captures)" do
     test "decodes EXPORT_EXT (function capture)" do
       # Create a function capture and encode/decode it
       fun = &Enum.map/2
@@ -5750,9 +5809,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === local funs ===
-
+  describe "binary_to_term/1, local funs" do
     test "decodes NEW_FUN_EXT of a fun with no env" do
       binary = new_fun_binary("erlang_test_fun_no_env", 1)
       fun = :erlang.binary_to_term(binary)
@@ -5911,8 +5970,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [truncated]}
     end
 
-    # === native records ===
+    test "encodes a decoded fun to the same bytes, but for the pid" do
+      pid = <<88, 119, 13, "nonode@nohost", 5::32, 6::32, 0::32>>
+      binary = new_fun_binary("erlang_test_fun_reencoded", 20, env: [1], pid: pid)
+      expected = new_fun_binary("erlang_test_fun_reencoded", 20, env: [1])
 
+      result =
+        binary
+        |> :erlang.binary_to_term()
+        |> :erlang.term_to_binary()
+
+      assert result == expected
+    end
+  end
+
+  describe "binary_to_term/1, native records" do
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do
       test "decodes RECORD_EXT of an exported record, fields in declaration order" do
@@ -6015,9 +6087,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :binary_to_term, [binary]}
       end
     end
+  end
 
-    # === complex nested structures ===
-
+  describe "binary_to_term/1, complex nested structures" do
     test "decodes Code.fetch_docs/1 style tuple" do
       term = {:docs_v1, 1, :elixir, "text/markdown", %{}, %{}, []}
       binary = :erlang.term_to_binary(term)
@@ -6034,9 +6106,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.binary_to_term(binary) == term
     end
+  end
 
-    # === deeply nested terms ===
-
+  describe "binary_to_term/1, deeply nested terms" do
     test "improperList" do
       term = nest_deeply(1, &[&1 | 1])
       binary = :erlang.term_to_binary(term)
@@ -6102,8 +6174,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == nest_deeply(1, &%{&1 => 1, 5 => 6})
     end
 
-    # === compressed terms ===
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "RECORD_EXT" do
+        # my_mod:my_rec with a field x, not exported
+        opening =
+          :binary.copy(
+            <<67, 0, 0, 0, 1, 0, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x">>,
+            @deep_nesting
+          )
 
+        expected =
+          nest_deeply(1, &Hologram.NativeRecord.from_parts(:my_mod, :my_rec, false, x: &1))
+
+        assert :erlang.binary_to_term(<<131, opening::binary, 97, 1>>) == expected
+      end
+    end
+  end
+
+  describe "binary_to_term/1, compressed terms" do
     test "decodes compressed term (COMPRESSED tag 80) with repeated string" do
       # Real Erlang-generated compressed term for String.duplicate("hello", 100)
       # Generated with: :erlang.term_to_binary(String.duplicate("hello", 100), [compressed: 9])
@@ -6197,33 +6286,84 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === local form ===
+  describe "binary_to_term/1, local form" do
+    test "gives back what the encoder wrote" do
+      term =
+        {self(), hd(Port.list()), make_ref(), build_pid(:nonode@nohost, 1, 2, 3),
+         build_pid(:n, 1, 2, 3), build_port(:n, 5, 3), build_ref(:n, 3, [1, 2]), %{a: [1, "abc"]}}
 
-    test "local form gives back the term" do
-      term = {self(), hd(Port.list()), make_ref(), %{a: [1, "abc"]}}
       binary = :erlang.term_to_binary(term, [:local])
 
       assert <<131, 121, _hash::32, _rest::binary>> = binary
       assert :erlang.binary_to_term(binary) == term
-      assert :erlang.binary_to_term(binary <> <<1, 2>>) == term
     end
 
-    test "local form leaves out the node of its own PID" do
+    test "reads an omitted node in every identifier format" do
       own_pid = pid("0.5.6")
-      binary = :erlang.term_to_binary(own_pid, [:local])
+      own_port = port("0.5")
+      own_ref = build_ref(:nonode@nohost, 0, [7, 0, 0])
 
-      assert <<131, 121, _hash::32, 88, 106, 5::32, 6::32, 0::32>> = binary
+      for {bytes, expected} <- [
+            {<<103, 106, 5::32, 6::32, 0>>, own_pid},
+            {<<88, 106, 5::32, 6::32, 0::32>>, own_pid},
+            {<<102, 106, 5::32, 0>>, own_port},
+            {<<89, 106, 5::32, 0::32>>, own_port},
+            {<<120, 106, 5::64, 0::32>>, own_port},
+            {<<101, 106, 7::32, 0>>, own_ref},
+            {<<114, 1::16, 106, 0, 7::32>>, own_ref},
+            {<<90, 1::16, 106, 0::32, 7::32>>, own_ref}
+          ] do
+        binary = local_form_binary(bytes)
+
+        assert :erlang.binary_to_term(binary) == {expected, 1}
+      end
     end
 
-    test "local form nested in a tuple, with terms around it" do
+    test "ignores the creation when the node is omitted" do
+      binary = local_form_binary(<<88, 106, 5::32, 6::32, 9::32>>)
+
+      assert :erlang.binary_to_term(binary) == {pid("0.5.6"), 1}
+    end
+
+    test "raises ArgumentError for a creation over 3 in an old format when the node is omitted" do
+      assert_invalid_term(local_form_binary(<<103, 106, 5::32, 6::32, 4>>))
+    end
+
+    test "raises ArgumentError for a too large ID when the node is omitted" do
+      # PID ID=2^28, port ID=2^60
+      assert_invalid_term(local_form_binary(<<88, 106, 268_435_456::32, 6::32, 0::32>>))
+
+      assert_invalid_term(local_form_binary(<<120, 106, 1_152_921_504_606_846_976::64, 0::32>>))
+    end
+
+    test "ignores trailing bytes" do
+      binary = :erlang.term_to_binary(self(), [:local])
+
+      assert :erlang.binary_to_term(binary <> <<1, 2>>) == self()
+    end
+
+    test "nested in a tuple, with terms around it" do
       <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
       binary = <<131, 104, 4, 97, 1, local::binary, local::binary, 97, 2>>
 
       assert :erlang.binary_to_term(binary) == {1, self(), self(), 2}
     end
 
-    test "local form inside compressed data, with bytes after it" do
+    test "as a map key and value and a list's tail" do
+      <<131, key::binary>> = :erlang.term_to_binary(self(), [:local])
+      <<131, value::binary>> = :erlang.term_to_binary(1, [:local])
+      <<131, tail::binary>> = :erlang.term_to_binary([2], [:local])
+
+      assert :erlang.binary_to_term(<<131, 116, 1::32, key::binary, value::binary>>) ==
+               %{self() => 1}
+
+      # LIST_EXT of 1 item, with STRING_EXT [2] as the tail
+      assert :erlang.binary_to_term(<<131, 108, 1::32, 97, 1, tail::binary>>) == [1, 2]
+    end
+
+    test "inside compressed data, with bytes after it" do
       <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
       payload = local <> <<9>>
       binary = <<131, 80, byte_size(payload)::32, :zlib.compress(payload)::binary>>
@@ -6239,24 +6379,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == {self()}
     end
 
-    test "raises ArgumentError for a local form with a wrong hash" do
-      <<prefix::binary-size(2), hash::32, rest::binary>> =
-        :erlang.term_to_binary(self(), [:local])
+    test "deeply nested" do
+      # Only the innermost hash is checked, so the outer ones can be 0
+      opening = :binary.copy(<<121, 0::32>>, @deep_nesting)
+      <<131, local::binary>> = :erlang.term_to_binary(1, [:local])
 
-      binary = <<prefix::binary, hash + 1::32, rest::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
+      assert :erlang.binary_to_term(<<131, opening::binary, local::binary>>) == 1
     end
 
-    test "raises ArgumentError for a local form with a changed term" do
-      <<prefix::binary-size(6), _tag, _value>> = :erlang.term_to_binary(5, [:local])
-      binary = <<prefix::binary, 97, 6>>
+    test "raises ArgumentError for an omitted node after a nested local form" do
+      <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
 
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
+      # NEW_PID_EXT (88), Node=NIL_EXT, ID=5, Serial=6, Creation=0
+      assert_invalid_term(
+        <<131, 121, 0::32, 104, 2, local::binary, 88, 106, 5::32, 6::32, 0::32>>
+      )
+    end
+
+    test "raises ArgumentError for a wrong hash" do
+      <<131, 121, hash::32, rest::binary>> = :erlang.term_to_binary(self(), [:local])
+      local = <<121, hash + 1::32, rest::binary>>
+
+      assert_invalid_term(<<131, local::binary>>)
+      assert_invalid_term(<<131, 104, 1, local::binary>>)
+    end
+
+    test "raises ArgumentError when any byte of the hash or the term changed" do
+      binary = :erlang.term_to_binary(self(), [:local])
+
+      for index <- 2..(byte_size(binary) - 1) do
+        <<prefix::binary-size(^index), byte, rest::binary>> = binary
+
+        assert_invalid_term(<<prefix::binary, Bitwise.bxor(byte, 1), rest::binary>>)
+      end
     end
 
     test "raises ArgumentError for an omitted node outside a local form" do
@@ -6274,14 +6429,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "raises ArgumentError for a local form where only an atom is accepted" do
+    test "raises ArgumentError where only an atom is accepted" do
       <<131, atom::binary>> = :erlang.term_to_binary(:x, [:local])
 
-      # PID node, then module and function of a capture
+      # PID node, then module and function of a capture, then field name of a native record
       for binary <- [
             <<131, 88, atom::binary, 5::32, 0::32, 1::32>>,
             <<131, 113, atom::binary, 119, 1, ?x, 97, 0>>,
-            <<131, 113, 119, 1, ?x, atom::binary, 97, 0>>
+            <<131, 113, 119, 1, ?x, atom::binary, 97, 0>>,
+            <<131, 67, 1::32, 0, 119, 1, ?x, 119, 1, ?x, atom::binary, 97, 1>>
           ] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid external representation of a term"),
@@ -6297,8 +6453,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # === error handling ===
+    test "raises ArgumentError for compressed data inside a local form" do
+      # <<97, 1>> compressed with :zlib.compress/1
+      stream = <<120, 156, 75, 100, 4, 0, 0, 197, 0, 99>>
 
+      assert_invalid_term(local_form_binary(<<80, 2::32, stream::binary>>))
+    end
+  end
+
+  describe "binary_to_term/1, error handling" do
     test "raises ArgumentError if argument is not a binary" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -6376,135 +6539,126 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "no options" do
       assert :erlang.binary_to_term(<<131, 97, 42, 99>>, []) == 42
     end
+  end
 
-    # === used ===
-
-    test "used, plain term" do
+  describe "binary_to_term/2, used" do
+    test "plain term" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:used]) == {42, 3}
     end
 
-    test "used, nested term" do
+    test "nested term" do
       binary = :erlang.term_to_binary({1, "ab"})
 
       assert :erlang.binary_to_term(binary, [:used]) == {{1, "ab"}, 12}
     end
 
-    test "used doesn't count the bytes after the term" do
+    test "doesn't count the bytes after the term" do
       assert :erlang.binary_to_term(<<131, 97, 42, 99, 99, 99>>, [:used]) == {42, 3}
     end
 
-    test "used, compressed term" do
+    test "compressed term" do
       # <<97, 1>> compressed with :zlib.compress/1
       binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99>>
 
       assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
     end
 
-    test "used doesn't count the bytes after the compressed data" do
+    test "doesn't count the bytes after the compressed data" do
       binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, "zz">>
 
       assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
     end
 
-    test "used counts the whole compressed data when it has bytes after the term" do
+    test "counts the whole compressed data when it has bytes after the term" do
       # <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
       binary = <<131, 80, 5::32, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0, 126, "zz">>
 
       assert :erlang.binary_to_term(binary, [:used]) == {1, 19}
     end
 
-    test "used, repeated" do
+    test "repeated" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:used, :used]) == {42, 3}
     end
+  end
 
-    # === safe ===
-
-    test "safe, alone" do
+  describe "binary_to_term/2, safe" do
+    test "alone" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe]) == 42
     end
 
-    test "safe, with used" do
+    test "with used" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe, :used]) == {42, 3}
     end
 
-    test "safe, atoms that exist" do
+    test "atoms that exist" do
       assert :erlang.binary_to_term(<<131, 119, 3, "abc">>, [:safe]) == :abc
       assert :erlang.binary_to_term(<<131, 104, 2, 119, 3, "abc", 97, 1>>, [:safe]) == {:abc, 1}
     end
 
-    test "safe, refuses names that don't exist as atoms, and doesn't make them" do
-      # No atom has the name of a new reference.
+    # No atom has the name of a new reference.
+
+    test "refuses an atom that doesn't exist, and doesn't make it" do
+      name = inspect(make_ref())
+      unknown = <<119, byte_size(name), name::binary>>
+
+      assert_unsafe_term(<<131, unknown::binary>>)
+      assert_unsafe_term(<<131, unknown::binary>>, [:safe, :used])
+      assert_unsafe_term(<<131, 104, 2, 97, 1, unknown::binary>>)
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+    end
+
+    test "refuses an atom that doesn't exist in each atom format" do
       name = inspect(make_ref())
       size = byte_size(name)
-      unknown = <<119, size, name::binary>>
+
+      assert_unsafe_term(<<131, 100, size::16, name::binary>>)
+      assert_unsafe_term(<<131, 115, size, name::binary>>)
+      assert_unsafe_term(<<131, 118, size::16, name::binary>>)
+      assert_unsafe_term(<<131, 119, size, name::binary>>)
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+    end
+
+    test "makes an atom that doesn't exist without the option" do
+      name_1 = inspect(make_ref())
+      name_2 = inspect(make_ref())
+
+      for name <- [name_1, name_2] do
+        assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+      end
+
+      result_1 = :erlang.binary_to_term(<<131, 119, byte_size(name_1), name_1::binary>>, [])
+      result_2 = :erlang.binary_to_term(<<131, 119, byte_size(name_2), name_2::binary>>)
+
+      assert :erlang.binary_to_existing_atom(name_1, :utf8) == result_1
+      assert :erlang.binary_to_existing_atom(name_2, :utf8) == result_2
+    end
+
+    test "refuses an external fun whose module or function doesn't exist as an atom" do
+      name = inspect(make_ref())
+      unknown = <<119, byte_size(name), name::binary>>
       known = <<119, 5, "lists">>
 
-      binaries = [
-        # each atom format
-        <<131, 100, size::16, name::binary>>,
-        <<131, 115, size, name::binary>>,
-        <<131, 118, size::16, name::binary>>,
-        <<131, unknown::binary>>,
-        # a tuple's item
-        <<131, 104, 2, 97, 1, unknown::binary>>,
-        # an external fun's module and function
-        <<131, 113, unknown::binary, known::binary, 97, 2>>,
-        <<131, 113, known::binary, unknown::binary, 97, 2>>,
-        # a fun's module
-        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, unknown::binary, 97, 0, 97, 0, 103,
-          known::binary, 1::32, 0::32, 0>>,
-        # the node of a PID, a port and a reference
-        <<131, 88, unknown::binary, 1::32, 0::32, 5::32>>,
-        <<131, 120, unknown::binary, 1::64, 5::32>>,
-        <<131, 90, 1::16, unknown::binary, 5::32, 1::32>>
-      ]
-
-      for binary <- binaries do
-        assert_error ArgumentError,
-                     build_argument_error_msg(
-                       1,
-                       "invalid or unsafe external representation of a term"
-                     ),
-                     {:erlang, :binary_to_term, [binary, [:safe]]}
-      end
-
-      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+      assert_unsafe_term(<<131, 113, unknown::binary, known::binary, 97, 2>>)
+      assert_unsafe_term(<<131, 113, known::binary, unknown::binary, 97, 2>>)
     end
 
-    if String.to_integer(System.otp_release()) >= 29 do
-      test "safe, refuses a native record whose module, name or field doesn't exist as an atom" do
-        name = inspect(make_ref())
-        unknown = <<119, byte_size(name), name::binary>>
-        known = <<119, 5, "lists">>
-
-        binaries = [
-          <<131, 67, 0::32, 0, unknown::binary, known::binary>>,
-          <<131, 67, 0::32, 0, known::binary, unknown::binary>>,
-          <<131, 67, 1::32, 0, known::binary, known::binary, unknown::binary, 97, 1>>
-        ]
-
-        for binary <- binaries do
-          assert_error ArgumentError,
-                       build_argument_error_msg(
-                         1,
-                         "invalid or unsafe external representation of a term"
-                       ),
-                       {:erlang, :binary_to_term, [binary, [:safe]]}
-        end
-      end
+    @tag server_only: "the client doesn't know which functions the server has, so it accepts it"
+    test "refuses an external fun of atoms that exist, whose function doesn't exist" do
+      assert_unsafe_term(<<131, 113, 119, 5, "lists", 119, 3, "map", 97, 77>>)
     end
 
-    test "makes an atom that doesn't exist without safe" do
+    test "refuses a PID, port or reference whose node doesn't exist as an atom" do
       name = inspect(make_ref())
+      node = <<119, byte_size(name), name::binary>>
 
-      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
-
-      result = :erlang.binary_to_term(<<131, 119, byte_size(name), name::binary>>, [])
-
-      assert :erlang.binary_to_existing_atom(name, :utf8) == result
+      assert_unsafe_term(<<131, 88, node::binary, 1::32, 0::32, 5::32>>)
+      assert_unsafe_term(<<131, 120, node::binary, 1::64, 5::32>>)
+      assert_unsafe_term(<<131, 90, 1::16, node::binary, 5::32, 1::32>>)
     end
 
-    test "safe, PIDs and references of this node" do
+    test "accepts a PID and a reference of this node" do
       for term <- [self(), make_ref()] do
         binary = :erlang.term_to_binary(term)
 
@@ -6512,21 +6666,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # === errors ===
+    test "refuses a fun whose module doesn't exist as an atom" do
+      name = inspect(make_ref())
+      unknown = <<119, byte_size(name), name::binary>>
+      known = <<119, 5, "lists">>
 
-    test "raises ArgumentError if the options aren't a list" do
+      # NEW_FUN_EXT with no free vars, and a PID_EXT at the end
+      fun_binary = fn module ->
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, module::binary, 97, 0, 97, 0, 103,
+          known::binary, 1::32, 0::32, 0>>
+      end
+
+      known_binary = fun_binary.(known)
+
+      assert is_function(:erlang.binary_to_term(known_binary, [:safe]), 1)
+      assert_unsafe_term(fun_binary.(unknown))
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "refuses a native record whose module, name or field doesn't exist as an atom" do
+        name = inspect(make_ref())
+        unknown = <<119, byte_size(name), name::binary>>
+        known = <<119, 5, "lists">>
+
+        assert_unsafe_term(<<131, 67, 0::32, 0, unknown::binary, known::binary>>)
+        assert_unsafe_term(<<131, 67, 0::32, 0, known::binary, unknown::binary>>)
+
+        assert_unsafe_term(
+          <<131, 67, 1::32, 0, known::binary, known::binary, unknown::binary, 97, 1>>
+        )
+      end
+    end
+  end
+
+  describe "binary_to_term/2, errors" do
+    test "options not a list" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a list"),
                    {:erlang, :binary_to_term, [<<131, 97, 42>>, :used]}
     end
 
-    test "raises ArgumentError if the options aren't a proper list" do
+    test "options not a proper list" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a proper list"),
                    {:erlang, :binary_to_term, [<<131, 97, 42>>, [:used | :a]]}
     end
 
-    test "raises ArgumentError for an invalid option" do
+    test "invalid option" do
       for opt <- [{:used, true}, :unsafe] do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
@@ -6540,13 +6726,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [<<1>>, [:a]]}
     end
 
-    test "raises ArgumentError for an invalid option next to a non-binary" do
+    test "invalid option next to a non-binary" do
       assert_error ArgumentError,
                    "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
                    {:erlang, :binary_to_term, [:a, [:a]]}
     end
 
-    test "raises ArgumentError if the first argument is not a binary" do
+    test "not a binary" do
       for term <- [:a, <<1::1, 0::1, 1::1>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "not a binary"),
@@ -6554,7 +6740,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "raises ArgumentError for invalid content" do
+    test "invalid content" do
       for binary <- [<<>>, <<1>>, <<131>>, <<131, 80, 2::32, 1>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid external representation of a term"),
@@ -6562,7 +6748,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "raises ArgumentError for invalid content with safe" do
+    test "invalid content with safe" do
       assert_error ArgumentError,
                    build_argument_error_msg(
                      1,
@@ -10788,19 +10974,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "local", %{term: term} do
       assert :erlang.external_size(term, [:local]) == 222
     end
+  end
 
-    test "raises ArgumentError on an invalid option" do
-      for opts <- [
-            [:bad],
-            [:deterministic, :local],
-            [minor_version: 3],
-            [compressed: 10],
-            [compressed: -1],
-            [{:minor_version, 1, 2}]
-          ] do
+  describe "external_size/2, error handling" do
+    for {title, opts} <- [
+          {"unknown atom", [:bad]},
+          {"deterministic with local", [:deterministic, :local]},
+          {"minor version above 2", [minor_version: 3]},
+          {"compression level above 9", [compressed: 10]},
+          {"compression level below 0", [compressed: -1]},
+          {"a tuple of another size", [{:minor_version, 1, 2}]}
+        ] do
+      @opts opts
+
+      test "raises ArgumentError on #{title}" do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
-                     {:erlang, :external_size, [1, opts]}
+                     {:erlang, :external_size, [1, @opts]}
       end
     end
 
@@ -25099,58 +25289,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # What the BEAM compresses to depends on the zlib it's linked to, so compressed bytes aren't
-  # compared here.
   describe "term_to_binary/2" do
-    @compressible List.duplicate("hologram", 5)
-
     test "no options" do
       assert :erlang.term_to_binary(1, []) == <<131, 97, 1>>
-    end
-
-    test "compressed" do
-      result = :erlang.term_to_binary(@compressible, [:compressed])
-
-      assert <<131, 80, 71::32, _stream::binary>> = result
-      assert :erlang.binary_to_term(result) == @compressible
-    end
-
-    test "compressed with a level" do
-      for level <- 1..9 do
-        result = :erlang.term_to_binary(@compressible, compressed: level)
-
-        assert <<131, 80, 71::32, _stream::binary>> = result
-        assert :erlang.binary_to_term(result) == @compressible
-      end
-    end
-
-    test "compressed with level 0 doesn't compress" do
-      assert :erlang.term_to_binary(@compressible, compressed: 0) ==
-               :erlang.term_to_binary(@compressible)
-    end
-
-    test "compressed keeps the uncompressed form when the compressed one would be larger" do
-      assert :erlang.term_to_binary("abcdefghijklmn", [:compressed]) ==
-               <<131, 109, 14::32, "abcdefghijklmn">>
-    end
-
-    test "compressed keeps a term of a few bytes uncompressed" do
-      assert :erlang.term_to_binary([], [:compressed]) == <<131, 106>>
-    end
-
-    test "minor_version 0" do
-      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 0) ==
-               <<131, 104, 2, 100, 1::16, 233, 99, "1.50000000000000000000e+00", 0::40>>
-    end
-
-    test "minor_version 1" do
-      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 1) ==
-               <<131, 104, 2, 100, 1::16, 233, 70, 1.5::float>>
-    end
-
-    test "minor_version 2" do
-      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 2) ==
-               <<131, 104, 2, 119, 2, "é", 70, 1.5::float>>
     end
 
     test "deterministic" do
@@ -25159,8 +25300,61 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.term_to_binary(map, [:deterministic]) == <<131, 116, 40::32, pairs::binary>>
     end
+  end
 
-    test "local" do
+  # What the BEAM compresses to depends on the zlib it's linked to, so compressed bytes aren't
+  # compared here.
+  describe "term_to_binary/2, compressed" do
+    test "gives a term that decodes back" do
+      result = :erlang.term_to_binary(@compressible, [:compressed])
+
+      assert <<131, 80, 71::32, _stream::binary>> = result
+      assert :erlang.binary_to_term(result) == @compressible
+    end
+
+    test "gives a term that decodes back at each level" do
+      for level <- 1..9 do
+        result = :erlang.term_to_binary(@compressible, compressed: level)
+
+        assert <<131, 80, 71::32, _stream::binary>> = result
+        assert :erlang.binary_to_term(result) == @compressible
+      end
+    end
+
+    test "level 0 doesn't compress" do
+      assert :erlang.term_to_binary(@compressible, compressed: 0) ==
+               :erlang.term_to_binary(@compressible)
+    end
+
+    test "keeps the uncompressed form when the compressed one would be larger" do
+      assert :erlang.term_to_binary("abcdefghijklmn", [:compressed]) ==
+               <<131, 109, 14::32, "abcdefghijklmn">>
+    end
+
+    test "keeps a term of a few bytes uncompressed" do
+      assert :erlang.term_to_binary([], [:compressed]) == <<131, 106>>
+    end
+  end
+
+  describe "term_to_binary/2, minor_version" do
+    test "0" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 0) ==
+               <<131, 104, 2, 100, 1::16, 233, 99, "1.50000000000000000000e+00", 0::40>>
+    end
+
+    test "1" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 1) ==
+               <<131, 104, 2, 100, 1::16, 233, 70, 1.5::float>>
+    end
+
+    test "2" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 2) ==
+               <<131, 104, 2, 119, 2, "é", 70, 1.5::float>>
+    end
+  end
+
+  describe "term_to_binary/2, local" do
+    test "gives the local form, which decodes back" do
       term = {self(), 1}
       result = :erlang.term_to_binary(term, [:local])
 
@@ -25168,50 +25362,65 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(result) == term
     end
 
-    test "local with compressed" do
+    test "leaves out the node of its own PID" do
+      own_pid = pid("0.5.6")
+      binary = :erlang.term_to_binary(own_pid, [:local])
+
+      assert <<131, 121, _hash::32, 88, 106, 5::32, 6::32, 0::32>> = binary
+    end
+
+    test "together with compressed, decodes back" do
       term = [self(), @compressible]
       result = :erlang.term_to_binary(term, [:local, :compressed])
 
       assert <<131, 80, _rest::binary>> = result
       assert :erlang.binary_to_term(result) == term
     end
+  end
 
-    test "repeated compressed, the last one wins" do
-      uncompressed = :erlang.term_to_binary(@compressible)
-
+  describe "term_to_binary/2, repeated options" do
+    test "level 0 after compressed" do
       assert :erlang.term_to_binary(@compressible, [:compressed, {:compressed, 0}]) ==
-               uncompressed
-
-      assert <<131, 80, _rest::binary>> =
-               :erlang.term_to_binary(@compressible, [{:compressed, 0}, :compressed])
+               :erlang.term_to_binary(@compressible)
     end
 
-    test "repeated minor_version, the last one wins" do
+    test "compressed after level 0" do
+      result = :erlang.term_to_binary(@compressible, [{:compressed, 0}, :compressed])
+
+      assert <<131, 80, 71::32, _stream::binary>> = result
+      assert :erlang.binary_to_term(result) == @compressible
+    end
+
+    test "the last minor version wins" do
       assert :erlang.term_to_binary(:é, minor_version: 2, minor_version: 1) ==
                <<131, 100, 1::16, 233>>
     end
+  end
 
-    test "raises ArgumentError on an invalid option" do
-      for opts <- [
-            [:bad],
-            [bad: 1],
-            [1],
-            [{:compressed}],
-            [local: true],
-            [compressed: -1],
-            [compressed: 10],
-            [compressed: 18_446_744_073_709_551_617],
-            [compressed: 1.0],
-            [minor_version: -1],
-            [minor_version: 3],
-            [minor_version: 1.0],
-            [{:compressed, 10}, :compressed],
-            [:deterministic, :local],
-            [:local, :deterministic]
-          ] do
+  describe "term_to_binary/2, error handling" do
+    for {title, opts} <- [
+          {"unknown atom", [:bad]},
+          {"unknown option in a tuple", [bad: 1]},
+          {"an option that isn't an atom or a tuple", [1]},
+          {"a tuple of another size", [{:compressed}]},
+          {"a flag given as a tuple", [local: true]},
+          {"compression level below 0", [compressed: -1]},
+          {"compression level above 9", [compressed: 10]},
+          {"compression level over 64 bits", [compressed: 18_446_744_073_709_551_617]},
+          {"float compression level", [compressed: 1.0]},
+          {"minor version below 0", [minor_version: -1]},
+          {"minor version above 2", [minor_version: 3]},
+          {"float minor version", [minor_version: 1.0]},
+          {"bad option before a valid one", [{:compressed, 10}, :compressed]},
+          {"deterministic with local", [:deterministic, :local]},
+          {"local with deterministic", [:local, :deterministic]}
+        ] do
+      @opts opts
+
+      test "raises ArgumentError on #{title}" do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
-                     {:erlang, :term_to_binary, [1, opts]}
+                     {:erlang, :term_to_binary, [1, @opts]}
       end
     end
 
@@ -25225,6 +25434,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a proper list"),
                    {:erlang, :term_to_binary, [1, [:compressed | :local]]}
+    end
+
+    test "error frame carries args and error_info" do
+      opts = wrap_term([:bad])
+
+      top_frame =
+        try do
+          :erlang.term_to_binary(1, opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :term_to_binary, [1, [:bad]], @erts_info}
     end
   end
 
@@ -25278,19 +25500,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert result == :erlang.term_to_binary(term, [:local])
     end
+  end
 
-    test "raises ArgumentError on an invalid option" do
-      for opts <- [
-            [:bad],
-            [:deterministic, :local],
-            [minor_version: 3],
-            [compressed: 10],
-            [compressed: -1],
-            [{:minor_version, 1, 2}]
-          ] do
+  describe "term_to_iovec/2, error handling" do
+    for {title, opts} <- [
+          {"unknown atom", [:bad]},
+          {"deterministic with local", [:deterministic, :local]},
+          {"minor version above 2", [minor_version: 3]},
+          {"compression level above 9", [compressed: 10]},
+          {"compression level below 0", [compressed: -1]},
+          {"a tuple of another size", [{:minor_version, 1, 2}]}
+        ] do
+      @opts opts
+
+      test "raises ArgumentError on #{title}" do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
-                     {:erlang, :term_to_iovec, [1, opts]}
+                     {:erlang, :term_to_iovec, [1, @opts]}
       end
     end
 
@@ -26233,6 +26459,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Asserts that binary_to_term/1 refuses the binary.
+  defp assert_invalid_term(binary) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(1, "invalid external representation of a term"),
+                 {:erlang, :binary_to_term, [binary]}
+  end
+
   defp assert_term_to_binary_round_trip(term) do
     result =
       term
@@ -26240,6 +26473,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       |> :erlang.binary_to_term()
 
     assert result === term
+  end
+
+  # Asserts that binary_to_term/2 refuses the binary with the safe option.
+  defp assert_unsafe_term(binary, opts \\ [:safe]) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(
+                   1,
+                   "invalid or unsafe external representation of a term"
+                 ),
+                 {:erlang, :binary_to_term, [binary, opts]}
   end
 
   # Builds a PID of another node from its NEW_PID_EXT fields, so no cluster is needed.
@@ -26269,6 +26512,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       <<131, 90, length(id_words)::16, 119, byte_size(node_name), node_name::binary, creation::32,
         words::binary>>
     )
+  end
+
+  # Gives the binary of {term, 1} in the local form, with the bytes of the term written by hand. Only
+  # the BEAM can hash them, but it doesn't check the hash of a local form that holds another one, so
+  # the 1 is in a local form of its own.
+  defp local_form_binary(term_bytes) do
+    <<131, local::binary>> = :erlang.term_to_binary(1, [:local])
+
+    <<131, 121, 0::32, 104, 2, term_bytes::binary, local::binary>>
   end
 
   # Builds the NEW_FUN_EXT bytes of a fun of the module, which isn't loaded, with each of the 16 new
