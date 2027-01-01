@@ -48,7 +48,9 @@ const Elixir_IO = {
   // can't read them either, without the line of the source.
   // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
   // that function.
-  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, :unicode.characters_to_binary/2]
+  // Only a file needs String.to_charlist/1, and warn/1 and warn_once/3 never give one, so just the
+  // callers of this one ship it (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph).
+  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, String.to_charlist/1, :unicode.characters_to_binary/2]
   "warn/2": (message, stacktraceInfo, canWait) => {
     if (isEnv(stacktraceInfo)) {
       const envValue = (key) =>
@@ -152,6 +154,15 @@ function browserDevicePid(device) {
   return pid !== null && ERTS.standardDevices.isDevice(pid) ? pid : null;
 }
 
+function byteStringToBytes(text) {
+  return Uint8Array.from(text, (char) => char.charCodeAt(0));
+}
+
+// A string with a character for each byte, so that text functions work on bytes that aren't UTF-8.
+function bytesToByteString(bytes) {
+  return Array.from(bytes, (byte) => String.fromCharCode(byte)).join("");
+}
+
 // What Process.info(self(), :current_stacktrace) gives to a function of this module, or an empty list
 // with client stacktraces off, since there are no frames then. The entry of Process.info/2, which the
 // client doesn't call, counts towards the most entries a stacktrace has.
@@ -247,7 +258,6 @@ function emitWarning(position, file, chardata, stacktrace, canWait) {
 }
 
 // Based on: String.to_charlist/1 of Path.relative_to_cwd/1
-// The browser has no working directory, so the path stays as it is.
 function fileToCharlist(file) {
   if (!Type.isBinary(file) && !Type.isList(file)) {
     Interpreter.raiseFunctionClauseError(
@@ -260,19 +270,33 @@ function fileToCharlist(file) {
     );
   }
 
-  const text = Type.isBinary(file) ? Bitstring.toText(file) : false;
+  // A list is turned into text or raises before the path is made relative.
+  const path = Type.isList(file)
+    ? Elixir_String_Chars["to_string/1"](file)
+    : file;
+
+  const text = Bitstring.toText(path);
 
   if (text !== false) {
-    return Type.charlist(text);
+    return Type.charlist(relativeToWorkingDirectory(text));
   }
 
-  // A list is turned into text or raises here. Invalid UTF-8 raises with the same message inside a
-  // list.
-  const chardata = Type.isList(file) ? file : Type.list([file]);
-
-  return Type.charlist(
-    Bitstring.toText(Elixir_String_Chars["to_string/1"](chardata)),
+  // A binary is made relative before its UTF-8 is checked, so invalid bytes can be gone by then.
+  const relativePath = Bitstring.fromBytes(
+    byteStringToBytes(
+      relativeToWorkingDirectory(
+        bytesToByteString(Bitstring.toBytes(path)),
+        bytesToByteString(new TextEncoder().encode(ERTS.workingDirectory)),
+      ),
+    ),
   );
+
+  const relativeText = Bitstring.toText(relativePath);
+
+  // Invalid UTF-8 raises in the function the server calls.
+  return relativeText === false
+    ? Elixir_String["to_charlist/1"](relativePath)
+    : Type.charlist(relativeText);
 }
 
 function inspect(device, term, opts, canWait) {
@@ -533,6 +557,44 @@ function raiseInvalidMessage(message, locationEntry) {
     ],
     null,
   );
+}
+
+// Based on: Path.relative_to_cwd/1
+// Written by hand, because the compiled one would ship the code of Path with every app that warns.
+function relativeToWorkingDirectory(
+  path,
+  workingDirectory = ERTS.workingDirectory,
+) {
+  const isAbsolute = path.startsWith("/");
+  const names = [];
+
+  for (const name of path.split("/")) {
+    if (name === "..") {
+      if (names.length > 0 && names.at(-1) !== "..") {
+        names.pop();
+      } else if (!isAbsolute) {
+        names.push(name);
+      }
+    } else if (name !== "" && name !== ".") {
+      names.push(name);
+    }
+  }
+
+  const expanded = names.join("/");
+
+  if (!isAbsolute) {
+    return expanded || ".";
+  }
+
+  const absolute = `/${expanded}`;
+
+  if (absolute === workingDirectory) {
+    return ".";
+  }
+
+  const prefix = workingDirectory.replace(/\/?$/, "/");
+
+  return absolute.startsWith(prefix) ? absolute.slice(prefix.length) : absolute;
 }
 
 // The text of each entry. An improper tail raises only after the entries before it, as a list

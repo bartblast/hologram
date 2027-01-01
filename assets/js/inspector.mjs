@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import CallStack from "./erts/call_stack.mjs";
 import Config from "./config.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import ERTS from "./erts.mjs";
@@ -849,14 +850,10 @@ export default class Inspector {
   // Based on Inspect.Opts.default_inspect_fun/0
   // Deps: [:persistent_term.get/2]
   static #defaultInspectFun() {
-    const protocolFun = Inspector.#protocolInspectFun();
-
-    return HologramBoxedError.isRawForm
-      ? protocolFun
-      : Erlang_Persistent_Term["get/2"](
-          Type.tuple([Type.alias("Inspect.Opts"), Type.atom("inspect_fun")]),
-          protocolFun,
-        );
+    return Erlang_Persistent_Term["get/2"](
+      Type.tuple([Type.alias("Inspect.Opts"), Type.atom("inspect_fun")]),
+      Inspector.#protocolInspectFun(),
+    );
   }
 
   // Spells a byte that isn't a part of a valid UTF-8 character, or a character below 0x100 that isn't
@@ -896,9 +893,13 @@ export default class Inspector {
               // An error raised while another one's message is worked out may have no struct
               error.struct ??
                 // eslint-disable-next-line hologram/no-term-field-access -- not a term
-                Interpreter.normalizeError(error.value, stacktrace),
+                Interpreter.normalizeError(error.value, stacktrace, error.hint),
             ],
-            [Type.atom("stacktrace"), stacktrace],
+            [
+              Type.atom("stacktrace"),
+              // The text has no nameless frame, like the report of an error, but code gets it
+              isSafe ? CallStack.dropNamelessEntries(stacktrace) : stacktrace,
+            ],
             [
               Type.atom("inspected_struct"),
               Type.bitstring(Inspector.#structTextAsMap(struct, opts)),

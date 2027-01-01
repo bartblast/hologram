@@ -1,0 +1,483 @@
+"use strict";
+
+// Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
+// them would put a second copy of the runtime's state in it.
+let Bitstring = null;
+let DroppedFileRegistry = null;
+let ERTS = null;
+let Type = null;
+
+// The client's files, behind the ports of Erlang's file module. All of them are under /$hologram, so a
+// path of the client is easy to tell from one of the OS:
+//
+//   - /$hologram/files has the app's own files. They are in the browser's private file system (OPFS), so
+//     all the tabs of the origin share them.
+//   - /$hologram/drops has what was dropped on the page (see DroppedFileRegistry). It's held in memory
+//     and read-only.
+//
+// The directories above them are held in memory and read-only too, and have nothing else in them. There
+// are no links anywhere.
+//
+// A path is given as a JS string, not empty, without null characters. A byte of a binary path that
+// isn't valid UTF-8 is a lone surrogate in it (see Bitstring.toJoinableText()). A path that isn't
+// absolute starts at the working directory (see ERTS.workingDirectory). The functions that read
+// take the one from the time of the call, as they get it before the first await.
+//
+// The functions that read give a promise of {ok, Value} or {error, Reason} terms, like the file module.
+export default class FileSystem {
+  // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
+  // AbortError for a file, and Chrome a NotFoundError.
+  static #DELETED_ERRORS = ["AbortError", "NotFoundError"];
+
+  // The directory in /$hologram with what was dropped on the page.
+  static #DROPS_NAME = "drops";
+
+  // The directory in /$hologram with the app's files.
+  static #FILES_NAME = "files";
+
+  // The times the BEAM gives are never before 1902-01-01 00:00:00 or after 9999-12-31 23:59:59, in
+  // seconds since the epoch.
+  static #MAX_TIME = 253402300799;
+  static #MIN_TIME = -2145916800;
+
+  // The directory in the root of OPFS that is /$hologram/files. The page snapshots are beside it, so the
+  // app can't reach them. The first write makes it, and until then /$hologram/files is empty.
+  static #OPFS_NAME = "hologram_files";
+
+  // By the name of the DOMException a browser gives.
+  static #REASONS = {
+    InvalidModificationError: "eexist",
+    NoModificationAllowedError: "ebusy",
+    NotAllowedError: "eacces",
+    NotFoundError: "enoent",
+    QuotaExceededError: "enospc",
+    SecurityError: "eacces",
+    TypeMismatchError: "enotdir",
+  };
+
+  // The only directory in "/".
+  static #TOP_NAME = "$hologram";
+
+  // Settles after the last change of the working directory.
+  static #workingDirectoryChange = Promise.resolve();
+
+  // Gives the file_info record of a file or a directory, with the times in seconds since the epoch.
+  // The browser gives only the time a file was last modified, in OPFS and for a dropped file, and no
+  // time for a directory, which gets the epoch.
+  static info(path) {
+    return $.#attempt(async () => {
+      const {file, handle, names} = await $.#locate(path);
+      const readOnly = names[1] !== $.#FILES_NAME;
+      const mode = file ? 0o100644 : 0o40755;
+
+      const content = file ? await handle.getFile() : null;
+
+      if (content && names[1] === $.#DROPS_NAME) {
+        await $.#checkDroppedFile(content);
+      }
+
+      await handle.checkFolder?.();
+
+      const {lastModified, size} = content ?? {lastModified: 0, size: 0};
+
+      const seconds = Math.floor(lastModified / 1000);
+
+      const time = Type.integer(
+        Math.min($.#MAX_TIME, Math.max($.#MIN_TIME, seconds)),
+      );
+
+      return Type.tuple([
+        Type.atom("file_info"),
+        Type.integer(size),
+        Type.atom(file ? "regular" : "directory"),
+        Type.atom(readOnly ? "read" : "read_write"),
+        // The times of the last access, modification and change.
+        time,
+        time,
+        time,
+        // The mode, without the write permission of the owner when it's read-only.
+        Type.integer(readOnly ? mode & ~0o200 : mode),
+        // The number of links.
+        Type.integer(1),
+        // The two device numbers, the inode, the user id and the group id.
+        ...Array(5).fill(Type.integer(0)),
+      ]);
+    });
+  }
+
+  // Gives the names of the entries of a directory, as charlists, in no particular order.
+  static listDirectory(path) {
+    return $.#attempt(async () => {
+      const {file, handle} = await $.#locate(path);
+
+      if (file) {
+        throw $.#error("enotdir");
+      }
+
+      const directory = await $.#open(handle);
+      const names = [];
+
+      for await (const name of directory.keys()) {
+        names.push(Type.charlist(name));
+      }
+
+      return Type.list(names);
+    });
+  }
+
+  // Gives the class the runtime's classes it uses, before its first use.
+  static provideDeps(deps) {
+    ({Bitstring, DroppedFileRegistry, ERTS, Type} = deps);
+  }
+
+  static readFile(path) {
+    return $.#attempt(async () => {
+      const {file, handle, names} = await $.#locate(path);
+
+      if (!file) {
+        throw $.#error("eisdir");
+      }
+
+      const content = await handle.getFile();
+
+      const buffer =
+        names[1] === $.#DROPS_NAME
+          ? await $.#readDroppedFile(content)
+          : await content.arrayBuffer();
+
+      return Bitstring.fromBytes(new Uint8Array(buffer));
+    });
+  }
+
+  // Gives a promise of {ok, Path} with the new working directory. The changes are made one after
+  // another, as on the BEAM, so the last call counts, and a relative path starts at the directory that
+  // the call before it set.
+  static setWorkingDirectory(path) {
+    const change = $.#workingDirectoryChange.then(() =>
+      $.#changeWorkingDirectory(path),
+    );
+
+    $.#workingDirectoryChange = change.catch(() => {});
+
+    return change;
+  }
+
+  // Calls a method of the Entries API, which takes callbacks, and gives a promise.
+  static #callEntry(target, method, ...args) {
+    return new Promise((resolve, reject) =>
+      target[method](...args, resolve, reject),
+    );
+  }
+
+  static #changeWorkingDirectory(path) {
+    return $.#attempt(async () => {
+      const {file, handle, names} = await $.#locate(path);
+
+      if (file) {
+        throw $.#error("enotdir");
+      }
+
+      await handle.checkFolder?.();
+
+      ERTS.workingDirectory = `/${names.join("/")}`;
+
+      return Type.charlist(ERTS.workingDirectory);
+    });
+  }
+
+  // Throws "enoent" for a dropped file that was deleted. Firefox still gives a File for it, with the size
+  // and time from the drop, and only reading it fails, so this reads the first byte. A file that was
+  // empty has no byte to read, so in Firefox it's still there after it was deleted.
+  static async #checkDroppedFile(file) {
+    try {
+      await $.#readDroppedFile(file.slice(0, 1));
+    } catch (error) {
+      // A file that can't be read for another reason, like its permissions, is there.
+      if (!(error instanceof DOMException)) {
+        throw error;
+      }
+    }
+  }
+
+  // Throws "enoent" for a dropped folder that was deleted. The entry from the drop is kept, so only reading
+  // the folder shows it. The first batch of its entries is enough.
+  static async #checkDroppedFolder(folder) {
+    try {
+      await $.#readEntries(folder.createReader());
+    } catch (error) {
+      // A folder that can't be read for another reason, like its permissions, is there.
+      if (!(error instanceof DOMException)) {
+        throw error;
+      }
+    }
+  }
+
+  static async #attempt(operation) {
+    try {
+      return Type.tuple([Type.atom("ok"), await operation()]);
+    } catch (error) {
+      // An error of our own code isn't one of the file system.
+      if (!error.reason && !(error instanceof DOMException)) {
+        throw error;
+      }
+
+      const reason = error.reason ?? $.#REASONS[error.name] ?? "eio";
+
+      return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+    }
+  }
+
+  // Gives the handle of a dropped file or folder, or of one inside a dropped folder. A file is given
+  // as an entry or as a File (see DroppedFileRegistry). An entry reads the content the file has now, but
+  // its size and time can stay the ones from the drop, as in Firefox.
+  static #droppedHandle(value) {
+    if (value.isDirectory) {
+      return $.#folderHandle(value);
+    }
+
+    return {
+      getFile: value.isFile
+        ? () => $.#callEntry(value, "file")
+        : async () => value,
+      isFile: true,
+    };
+  }
+
+  // Gives the handle of /$hologram/drops. Each thing dropped is in a directory of its own there, named
+  // by its id.
+  static #dropsHandle() {
+    const {entries} = DroppedFileRegistry;
+
+    return $.#memoryHandle({
+      get: (id) => {
+        const value = entries.get(id);
+
+        return (
+          value &&
+          $.#memoryHandle(
+            new Map([
+              [DroppedFileRegistry.pathName(value), $.#droppedHandle(value)],
+            ]),
+          )
+        );
+      },
+      keys: () => entries.keys(),
+    });
+  }
+
+  static #error(reason) {
+    return Object.assign(new Error(reason), {reason});
+  }
+
+  // Gives the handle of /$hologram/files. OPFS is used only once the handle is opened (see #open()), as
+  // the directory is there without OPFS too.
+  static #filesHandle() {
+    return {
+      open: async () => {
+        // A page without a secure context has no navigator.storage.
+        if (!navigator.storage?.getDirectory) {
+          throw $.#error("enotsup");
+        }
+
+        const storage = await navigator.storage.getDirectory();
+
+        try {
+          return await storage.getDirectoryHandle($.#OPFS_NAME);
+        } catch (error) {
+          if (error.name === "NotFoundError") {
+            return $.#memoryHandle(new Map());
+          }
+
+          throw error;
+        }
+      },
+    };
+  }
+
+  // Gives the entries of a dropped folder.
+  static async #folderEntries(folder) {
+    const reader = folder.createReader();
+    const entries = [];
+    let batch;
+
+    // The browser gives the entries in batches, and an empty one after the last.
+    do {
+      batch = await $.#readEntries(reader);
+      entries.push(...batch);
+    } while (batch.length > 0);
+
+    return entries;
+  }
+
+  // Gives the handle of a dropped folder, or of one inside it, from its FileSystemDirectoryEntry. The
+  // methods of the entry fail with the same exceptions as the ones of an OPFS handle.
+  static #folderHandle(folder) {
+    const getHandle = async (name, handleMethod, entryMethod) => {
+      // The Entries API doesn't have to accept a backslash, though a name can have one outside Windows.
+      if (name.includes("\\")) {
+        const entries = await $.#folderEntries(folder);
+
+        const handles = new Map(
+          entries.map((entry) => [entry.name, $.#droppedHandle(entry)]),
+        );
+
+        return $.#memoryHandle(handles)[handleMethod](name);
+      }
+
+      return $.#droppedHandle(
+        await $.#callEntry(folder, entryMethod, name, {}),
+      );
+    };
+
+    return {
+      checkFolder: () => $.#checkDroppedFolder(folder),
+      getDirectoryHandle: (name) =>
+        getHandle(name, "getDirectoryHandle", "getDirectory"),
+      getFileHandle: (name) => getHandle(name, "getFileHandle", "getFile"),
+      keys: async function* () {
+        yield* (await $.#folderEntries(folder)).map(({name}) => name);
+      },
+    };
+  }
+
+  // Calls the method of a directory that gives the handle of an entry.
+  static async #handle(directory, method, name) {
+    try {
+      return await directory[method](name);
+    } catch (error) {
+      // The browser doesn't accept the name.
+      throw error instanceof TypeError ? $.#error("einval") : error;
+    }
+  }
+
+  // Walks the path from the root, one component at a time, as POSIX does. Gives whether it leads to
+  // a file, the handle, and the names on the way there. The handle of what's in /$hologram/files is the
+  // one of OPFS. Any other is an object with the same methods for reading, but the one of
+  // /$hologram/files itself has them only once it's opened (see #open()).
+  static async #locate(path) {
+    const absolutePath = path.startsWith("/")
+      ? path
+      : `${ERTS.workingDirectory}/${path}`;
+
+    const components = absolutePath.split("/");
+    // The handles of the names, so "/" has none here.
+    const handles = [];
+    const names = [];
+    let file = false;
+
+    for (const [index, name] of components.entries()) {
+      // An empty component is one too, as only a directory can have a slash after it.
+      if (file) {
+        throw $.#error("enotdir");
+      }
+
+      if (name === "" || name === ".") {
+        continue;
+      }
+
+      if (name === "..") {
+        // The parent of a directory that is gone can't be reached through it.
+        await handles.at(-1)?.checkFolder?.();
+
+        // The parent of "/" is "/".
+        handles.pop();
+        names.pop();
+
+        continue;
+      }
+
+      const directory = await $.#open(handles.at(-1) ?? $.#rootHandle());
+
+      // No entry has a name with an invalid byte, and OPFS would look for one with U+FFFD in its place.
+      if (!name.isWellFormed()) {
+        throw $.#error("enoent");
+      }
+
+      let handle;
+
+      if (index === components.length - 1) {
+        try {
+          handle = await $.#handle(directory, "getFileHandle", name);
+          file = true;
+        } catch (error) {
+          if (error.name !== "TypeMismatchError") {
+            throw error;
+          }
+        }
+      }
+
+      // The error for a file that isn't the last component is the one of "enotdir".
+      handles.push(
+        handle ?? (await $.#handle(directory, "getDirectoryHandle", name)),
+      );
+      names.push(name);
+    }
+
+    return {file, handle: handles.at(-1) ?? $.#rootHandle(), names};
+  }
+
+  // Gives the handle of a directory held in memory, from a map of the handles of its entries.
+  static #memoryHandle(entries) {
+    const getHandle = async (name, isFile) => {
+      const handle = entries.get(name);
+
+      if (!handle) {
+        throw $.#error("enoent");
+      }
+
+      if (Boolean(handle.isFile) !== isFile) {
+        throw new DOMException("", "TypeMismatchError");
+      }
+
+      return handle;
+    };
+
+    return {
+      getDirectoryHandle: (name) => getHandle(name, false),
+      getFileHandle: (name) => getHandle(name, true),
+      keys: () => entries.keys(),
+    };
+  }
+
+  // Gives the handle of a directory whose entries can be used. Only the one of /$hologram/files has to be
+  // looked up for that.
+  static async #open(handle) {
+    return handle.open ? handle.open() : handle;
+  }
+
+  // Gives the content of a dropped file, or of a part of it.
+  static async #readDroppedFile(blob) {
+    try {
+      return await blob.arrayBuffer();
+    } catch (error) {
+      throw $.#DELETED_ERRORS.includes(error.name) ? $.#error("enoent") : error;
+    }
+  }
+
+  // Gives the next batch of a dropped folder's entries. Firefox gives an InvalidStateError for any folder
+  // it can't list, so there a folder without read permission counts as deleted too.
+  static async #readEntries(reader) {
+    try {
+      return await $.#callEntry(reader, "readEntries");
+    } catch (error) {
+      throw error.name === "InvalidStateError" ||
+        $.#DELETED_ERRORS.includes(error.name)
+        ? $.#error("enoent")
+        : error;
+    }
+  }
+
+  // Gives the handle of "/".
+  static #rootHandle() {
+    const top = $.#memoryHandle(
+      new Map([
+        [$.#DROPS_NAME, $.#dropsHandle()],
+        [$.#FILES_NAME, $.#filesHandle()],
+      ]),
+    );
+
+    return $.#memoryHandle(new Map([[$.#TOP_NAME, top]]));
+  }
+}
+
+const $ = FileSystem;

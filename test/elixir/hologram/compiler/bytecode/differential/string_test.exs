@@ -41,6 +41,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
     assert_module_runs_like_beam(String, tmp_dir,
       args: %{
         {:count, 2} => [["", %Regex{re_pattern: ~c")="}]],
+        # IO.warn/2, which is a port, gives it a file name that isn't valid UTF-8.
+        {:to_charlist, 1} => [["aé全"], [<<"a", 255>>], [<<"a", 0xC5>>]],
         {:valid?, 1} => [[<<1::4>>]]
       },
       only: only,

@@ -14,6 +14,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
@@ -1995,12 +1996,6 @@ defmodule Hologram.Compiler.BytecodeTest do
       ]
 
       assert info_calls(attributes) == info_calls([])
-
-      {:zlib, binary, _path} = :code.get_object_code(:zlib)
-      beam_file = BeamFile.read(binary)
-      info = %{beam_file.info | attributes: [custom: [&String.upcase/1]]}
-
-      assert list_calls(%{beam_file | info: info}) == list_calls(beam_file)
     end
 
     test "signs that a function can need option code" do
@@ -2353,7 +2348,6 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "has the running VM's values for a preloaded module" do
       {:zlib, binary, _path} = :code.get_object_code(:zlib)
       beam_file = BeamFile.read(binary)
-      assert beam_file.info.attributes != []
 
       [js] =
         beam_file
@@ -2361,10 +2355,63 @@ defmodule Hologram.Compiler.BytecodeTest do
         |> String.split("\n")
         |> Enum.filter(&(&1 =~ "defineModuleInfo"))
 
+      vm_info = :zlib.module_info()
+      attributes = Keyword.delete(vm_info[:attributes], :external_resource)
+      compile_info = Keyword.take(vm_info[:compile], [:version])
       md5 = :zlib.module_info(:md5)
-      md5_js = Constant.encode(md5)
 
-      assert String.ends_with?(js, "() => [Type.list([]), Type.list([]), #{md5_js}]);")
+      terms_js = Enum.map_join([attributes, compile_info, md5], ", ", &Constant.encode/1)
+
+      assert String.ends_with?(js, "() => [#{terms_js}]);")
+    end
+  end
+
+  describe "undefined function handler" do
+    @handler {:"$handle_undefined_function", 2}
+
+    # The BEAM file exports the given functions and defines them and the private ones.
+    defp handler_beam_file(exports, private \\ []) do
+      %{info_beam_file(exports ++ private, nil) | exports: MapSet.new(exports)}
+    end
+
+    defp handler_js(beam_file, opts \\ []) do
+      beam_file
+      |> compile(@families, opts)
+      |> String.split("\n")
+      |> Enum.filter(&(&1 =~ "defineUndefinedFunctionHandler"))
+    end
+
+    test "registers all the exports, sorted, also the ones left out of the output" do
+      beam_file = handler_beam_file([{:"g \"x\"", 2}, {:f, 1}, @handler, {:f, 0}], priv: 1)
+
+      expected = [
+        ~S|Interpreter.defineUndefinedFunctionHandler(m, ["$handle_undefined_function/2", "f/0", "f/1", "g \"x\"/2"]);|
+      ]
+
+      assert handler_js(beam_file) == expected
+      assert handler_js(beam_file, functions: MapSet.new([@handler])) == expected
+      assert handler_js(beam_file, skip: MapSet.new(f: 0)) == expected
+    end
+
+    test "registers nothing when the handler isn't among the functions" do
+      beam_file = handler_beam_file([{:f, 0}, @handler])
+
+      assert handler_js(handler_beam_file(f: 0)) == []
+      assert handler_js(beam_file, functions: MapSet.new(f: 0)) == []
+      assert handler_js(beam_file, external: MapSet.new([@handler])) == []
+    end
+
+    test "registers nothing when the handler is private" do
+      assert handler_js(handler_beam_file([f: 0], [@handler])) == []
+    end
+
+    test "adds no atoms for the functions left out of the output" do
+      js =
+        compile(handler_beam_file([{:f, 0}, @handler]), @families,
+          functions: MapSet.new([@handler])
+        )
+
+      assert BodyAtoms.list(js) == []
     end
   end
 

@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
+  alias Hologram.Test.FilesFixture
   alias Hologram.Test.MadeFun
   alias Hologram.UI.Link
 
@@ -725,8 +726,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
-  # garbage_collect/0,1,2 and suspend_process/1,2, which call one. The args are made on the BEAM, so
-  # they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
+  # alloc_info/1, alloc_sizes/1, garbage_collect/0,1,2 and suspend_process/1,2, which call one.
+  # memory/0,1 give another result on the client, so memory_test.exs runs them. The args are made on the
+  # BEAM, so they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
   # here. receives_test.exs and suspended_processes_test.exs run the calls that succeed.
   # set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes the
   # BEAM of the other tests. cpu_topology_test.exs runs it.
@@ -752,6 +754,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       assert_module_runs_like_beam(:erlang, tmp_dir,
         args: erlang_args(),
         only: [
+          alloc_info: 1,
+          alloc_sizes: 1,
           atom_to_binary: 1,
           binary_to_atom: 1,
           binary_to_integer: 1,
@@ -1641,9 +1645,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:filename, tmp_dir,
       args: filename_args(),
       known: %{
-        # matches {ok, Cwd} against file:get_cwd/0, which gives {error, enoent} on the client, as it
-        # has no file system
-        {:absname, 1} => "#1532",
+        # starts at the working directory, which is "/$hologram/files" on the client
+        {:absname, 1} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 2} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
@@ -1660,32 +1663,114 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     # The run calls each function on the BEAM too, even a skipped one, and these create the directories
     # they're given.
     writing = [ensure_dir: 1, ensure_path: 1]
-    only = :filelib.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ writing)
+
+    not_run = [module_info: 0, module_info: 1] ++ writing ++ filelib_waiting_functions()
 
     assert_runs_like_beam_in_both_modes(:filelib, tmp_dir,
-      only: only,
+      only: :filelib.module_info(:exports) -- not_run,
       args: filelib_args(),
-      other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
-      skipped: [
-        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
-        # client lacks (#1532)
-        find_file: 2,
-        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
-        # or ordsets:new/0, which the run doesn't compile
-        find_source: 1,
-        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
-        # or ordsets:new/0, which the run doesn't compile
-        find_source: 2,
-        # every call that doesn't raise reaches file:list_dir/1, which the client lacks (#1532)
-        fold_files: 5,
-        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
-        # client lacks (#1532)
-        wildcard: 1,
-        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
-        # client lacks (#1532)
-        wildcard: 2
-      ]
+      other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util]
     )
+  end
+
+  # These wait for the file system, which raises in code that can't wait, so they run only as pausable
+  # code. test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs has the results whose
+  # order is up to the system.
+  @tag :skip_on_windows
+  test ":filelib functions that read files", %{tmp_dir: tmp_dir} do
+    dir = FilesFixture.create!(tmp_dir)
+    otp_opts = BytecodeRunner.otp_module_opts([:file, :re])
+
+    run =
+      assert_module_runs_like_beam(:filelib, tmp_dir,
+        pausable: :listed,
+        only: filelib_waiting_functions(),
+        args: filelib_waiting_args(dir),
+        # lists the working directory, which is "/$hologram/files" on the client
+        known: %{{:wildcard, 1} => "by design"},
+        other_modules: [
+          :file,
+          :filename,
+          :gb_sets,
+          :lists,
+          :ordsets,
+          :os,
+          :re,
+          :unicode,
+          :unicode_util
+        ],
+        ported: Keyword.fetch!(otp_opts, :ported),
+        setup_js: BytecodeRunner.files_js(dir)
+      )
+
+    # A pattern that starts with the directory gives the same files on both sides.
+    refute Enum.any?(run.known, fn {{:wildcard, [pattern]}, _beam, _js} ->
+             List.starts_with?(pattern, String.to_charlist(dir))
+           end)
+  end
+
+  # The run calls each function on the BEAM too, so the ones that write aren't here, and neither are the
+  # ones that open a file, which the client can't do yet (#3184).
+  # test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs has the ones that give a
+  # file's info or change the working directory.
+  @tag :skip_on_windows
+  test ":file", %{tmp_dir: tmp_dir} do
+    dir = FilesFixture.create!(tmp_dir)
+    files = FilesFixture.file_paths(dir)
+    directories = FilesFixture.directory_paths(dir)
+    paths = files ++ directories ++ FilesFixture.wrong_paths(dir)
+    args = Enum.map(paths, &[&1])
+
+    waiting_args = %{
+      {:altname, 1} => args,
+      {:list_dir, 1} => args,
+      {:list_dir_all, 1} => args,
+      {:read_file, 1} => args,
+      {:read_file, 2} =>
+        for(path <- paths, opts <- [[], [:raw], [:other], :raw], do: [path, opts])
+    }
+
+    otp_opts = BytecodeRunner.otp_module_opts([:file])
+
+    opts = [
+      other_modules: [:erl_posix_msg, :filename, :lists, :unicode],
+      ported: Keyword.fetch!(otp_opts, :ported),
+      setup_js: BytecodeRunner.files_js(dir)
+    ]
+
+    # These wait for the file system, which raises in code that can't wait.
+    assert_module_runs_like_beam(
+      :file,
+      tmp_dir,
+      [only: Map.keys(waiting_args), args: waiting_args, pausable: :listed] ++ opts
+    )
+
+    run =
+      assert_runs_like_beam_in_both_modes(
+        :file,
+        tmp_dir,
+        [
+          only: [get_cwd: 0, get_cwd: 1, native_name_encoding: 0, read_link: 1, read_link_all: 1],
+          args: %{
+            {:get_cwd, 1} => [[~c"c:"], [~c"/"], [:c], [1]],
+            {:read_link, 1} => args,
+            {:read_link_all, 1} => args
+          },
+          known: %{
+            # the working directory starts as "/$hologram/files" on the client
+            {:get_cwd, 0} => "by design",
+            # doesn't look whether there is anything at the path
+            {:read_link, 1} => "#3188",
+            # doesn't look whether there is anything at the path
+            {:read_link_all, 1} => "#3188"
+          }
+        ] ++ opts
+      )
+
+    assert Enum.all?(run.known, fn
+             {{:get_cwd, []}, _beam, js} -> js == {:ok, {:ok, ~c"/$hologram/files"}}
+             {_read_link, _beam, js} -> js == {:ok, {:error, :einval}}
+           end)
   end
 
   test ":uri_string", %{tmp_dir: tmp_dir} do
@@ -2485,12 +2570,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       assert Keyword.keys(info[:compile]) == [:version]
     end
 
-    # The server answers for it differently from its BEAM file.
+    # The server can answer for it differently from its BEAM file.
     test "preloaded module with NIFs", %{tmp_dir: tmp_dir} do
       info = client_module_info(:erl_tracer, tmp_dir)
+      server_compile = :erl_tracer.module_info(:compile)
 
-      assert info[:attributes] == []
-      assert info[:compile] == []
+      assert info[:attributes] == :erl_tracer.module_info(:attributes)
+      assert info[:compile] == Keyword.take(server_compile, [:version])
     end
   end
 
@@ -2734,6 +2820,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         long_binaries ++ invalid_utf8()
 
     %{
+      # Only the allocators that are the same on every BEAM and on the client. alloc_info/1 has more
+      # options for sys_alloc on Linux.
+      {:alloc_info, 1} => [[:test_alloc], [[:test_alloc]], [:foo], [[]]],
+      {:alloc_sizes, 1} => [[[:sys_alloc, :test_alloc]], [:sys_alloc], [:foo], [[]]],
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
       {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
       {:binary_to_integer, 1} =>
@@ -2867,6 +2957,90 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       {:safe_relative_path, 2} =>
         for(path <- paths ++ charlists ++ [:a, 123], cwd <- cwds, do: [path, cwd]) ++
           [["nonexistent_path", ""], [~c"nonexistent_path", ~c""], ["a", 123]]
+    }
+  end
+
+  defp filelib_waiting_functions do
+    [
+      file_size: 1,
+      find_file: 2,
+      find_file: 3,
+      find_source: 1,
+      find_source: 2,
+      find_source: 3,
+      fold_files: 5,
+      is_dir: 1,
+      is_file: 1,
+      is_regular: 1,
+      last_modified: 1,
+      wildcard: 1,
+      wildcard: 2
+    ]
+  end
+
+  # The paths lead to the files of FilesFixture in the given directory.
+  defp filelib_waiting_args(dir) do
+    files = FilesFixture.file_paths(dir)
+    wrong_paths = FilesFixture.wrong_paths(dir)
+
+    paths = files ++ FilesFixture.directory_paths(dir) ++ wrong_paths
+    args = Enum.map(paths, &[&1])
+
+    charlist_dir = String.to_charlist(dir)
+    many = charlist_dir ++ ~c"/many"
+    one = charlist_dir ++ ~c"/one"
+    rules = [{~c"/one", ~c"/many"}, {~c"", ~c""}]
+    source_rules = [{~c".beam", ~c".erl", rules}]
+
+    patterns = [
+      ~c"*",
+      ~c"many/*",
+      ~c"**/*.txt",
+      ~c"{one,many}/a.*",
+      ~c"m*/[ab].???",
+      ~c"x*"
+    ]
+
+    # A directory has no time on the client, and its size there is made up.
+    %{
+      {:file_size, 1} => Enum.map(files ++ wrong_paths, &[&1]),
+      {:find_file, 2} => [
+        [~c"a.txt", one],
+        [~c"a.txt", many],
+        [~c"b.erl", one],
+        [~c"c.txt", many]
+      ],
+      {:find_file, 3} => [
+        [~c"a.txt", one, []],
+        [~c"b.erl", one, rules],
+        [~c"b.erl", one, []],
+        [~c"missing", one, rules]
+      ],
+      {:find_source, 1} => [[many ++ ~c"/b.beam"], [one ++ ~c"/b.beam"], [many ++ ~c"/a.txt"]],
+      {:find_source, 2} => [[~c"b.beam", many], [~c"b.beam", one], [~c"missing.beam", many]],
+      {:find_source, 3} => [
+        [~c"b.beam", many, source_rules],
+        [~c"b.beam", one, source_rules],
+        [~c"b.beam", one, []]
+      ],
+      {:fold_files, 5} =>
+        for(
+          path <- [one, many ++ ~c"/sub", charlist_dir ++ ~c"/empty", ~c"/missing_dir"],
+          pattern <- [~c".*", ~c"^a", ~c"^b"],
+          recursive? <- [true, false],
+          do: [path, pattern, recursive?, MadeFun.build(2, {:args}), :none]
+        ),
+      {:is_dir, 1} => args,
+      {:is_file, 1} => args,
+      {:is_regular, 1} => args,
+      {:last_modified, 1} => Enum.map(files ++ wrong_paths, &[&1]),
+      {:wildcard, 1} => [[~c"*"] | Enum.map(patterns, &[charlist_dir ++ ~c"/" ++ &1])],
+      {:wildcard, 2} =>
+        for(
+          pattern <- [~c"*", ~c"many/*", ~c"**", ~c"*/a.txt", ~c"many/.*", ~c"../files/one/*"],
+          cwd <- [charlist_dir, dir, one],
+          do: [pattern, cwd]
+        )
     }
   end
 

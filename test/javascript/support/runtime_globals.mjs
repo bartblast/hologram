@@ -4,6 +4,7 @@
 // or helpers.mjs, which are slow to load.
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
@@ -29,6 +30,7 @@ import Erlang_Elixir_Errors from "../../../assets/js/erlang/elixir_errors.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Error_Handler from "../../../assets/js/erlang/error_handler.mjs";
 import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import Erlang_Erts_Debug from "../../../assets/js/erlang/erts_debug.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
@@ -56,6 +58,7 @@ import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -561,6 +564,10 @@ export function defineRuntimeGlobals() {
     stacktraces: false,
   };
 
+  // The script of the file system does this in a browser.
+  FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
+  ERTS.fileSystem = FileSystem;
+
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";
 
@@ -613,6 +620,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
+  defineGlobalModule("Erlang_Error_Handler", Erlang_Error_Handler);
   defineGlobalModule("Erlang_Erts_Code_Purger", Erlang_Erts_Code_Purger);
   defineGlobalModule("Erlang_Erts_Debug", Erlang_Erts_Debug);
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);

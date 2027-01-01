@@ -22,9 +22,19 @@ describe("ScriptRegistry", () => {
   const requestedScripts = () =>
     Array.from(document.head.querySelectorAll("script[src^='/hologram/']"));
 
+  // Has the script with the given digest run, and its functions defined with the given function.
+  const arrive = (digest, define = () => null) => {
+    globalThis.Hologram.pendingScripts = [{define: define, digest: digest}];
+
+    return ScriptRegistry.defineLoaded(deps);
+  };
+
   beforeEach(() => {
+    ScriptRegistry.defineFunctions.clear();
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.loadHandler = null;
+    ScriptRegistry.neededDigests.clear();
+    ScriptRegistry.outdatedDigests.clear();
     ScriptRegistry.paths.clear();
     ScriptRegistry.reportedLoads.clear();
     ScriptRegistry.unsettledRequests.clear();
@@ -35,8 +45,11 @@ describe("ScriptRegistry", () => {
   });
 
   afterEach(() => {
+    ScriptRegistry.defineFunctions.clear();
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.loadHandler = null;
+    ScriptRegistry.neededDigests.clear();
+    ScriptRegistry.outdatedDigests.clear();
     ScriptRegistry.paths.clear();
     ScriptRegistry.reportedLoads.clear();
     ScriptRegistry.unsettledRequests.clear();
@@ -224,6 +237,152 @@ describe("ScriptRegistry", () => {
       ]);
     });
 
+    it("keeps the define function of each script, but not of one whose definitions raise", () => {
+      const define = () => null;
+
+      arrive("AAAAAAAA", define);
+
+      assert.throws(
+        () =>
+          arrive("BBBBBBBB", () => {
+            throw new Error("my error");
+          }),
+        "my error",
+      );
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.defineFunctions), [
+        ["AAAAAAAA", define],
+      ]);
+    });
+
+    it("keeps the define function of a loaded script when another run of it raises", () => {
+      arrive("AAAAAAAA");
+
+      assert.throws(
+        () =>
+          arrive("AAAAAAAA", () => {
+            throw new Error("my error");
+          }),
+        "my error",
+      );
+
+      assert.isTrue(ScriptRegistry.defineFunctions.has("AAAAAAAA"));
+    });
+
+    describe("with an outdated script", () => {
+      const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
+      const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
+
+      let define, failureHandler, loadHandler;
+
+      beforeEach(() => {
+        define = sinon.spy();
+        failureHandler = sinon.spy();
+        loadHandler = sinon.spy();
+        ScriptRegistry.failureHandler = failureHandler;
+        ScriptRegistry.loadHandler = loadHandler;
+      });
+
+      it("keeps its define function instead of calling it, reports nothing and leaves it out of the returned digests", () => {
+        ScriptRegistry.markRequested([scriptA]);
+        ScriptRegistry.outdateScripts();
+
+        globalThis.Hologram.pendingScripts = [
+          {define: define, digest: "AAAAAAAA", isSharedPageCode: true},
+          {define: () => null, digest: "BBBBBBBB"},
+        ];
+
+        assert.deepStrictEqual(ScriptRegistry.defineLoaded(deps), ["BBBBBBBB"]);
+
+        sinon.assert.notCalled(define);
+        sinon.assert.notCalled(failureHandler);
+        sinon.assert.notCalled(loadHandler);
+
+        assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+          ["AAAAAAAA", "kept"],
+          ["BBBBBBBB", "loaded"],
+        ]);
+
+        assert.equal(ScriptRegistry.defineFunctions.get("AAAAAAAA"), define);
+        assert.isTrue(ScriptRegistry.isSharedPageCode("AAAAAAAA"));
+        assert.isFalse(ScriptRegistry.unsettledRequests.has("AAAAAAAA"));
+      });
+
+      it("leaves a loaded one loaded when a second copy of it runs, without defining it", () => {
+        arrive("AAAAAAAA");
+        ScriptRegistry.outdateScripts();
+
+        assert.deepStrictEqual(arrive("AAAAAAAA", define), []);
+
+        sinon.assert.notCalled(define);
+        assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      });
+
+      it("defines one that a promise waits for, and leaves it outdated", async () => {
+        ScriptRegistry.markRequested([scriptA]);
+        const promise = ScriptRegistry.whenLoaded(["AAAAAAAA"]);
+        ScriptRegistry.outdateScripts();
+
+        assert.deepStrictEqual(arrive("AAAAAAAA", define), ["AAAAAAAA"]);
+        await promise;
+
+        sinon.assert.calledOnceWithExactly(define, deps);
+        sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+        assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+        assert.isTrue(ScriptRegistry.outdatedDigests.has("AAAAAAAA"));
+      });
+
+      it("defines one that was requested since it became outdated, and leaves it outdated", () => {
+        ScriptRegistry.markRequested([scriptA]);
+        ScriptRegistry.outdateScripts();
+        ScriptRegistry.request([scriptA]);
+
+        arrive("AAAAAAAA", define);
+
+        sinon.assert.calledOnceWithExactly(define, deps);
+        assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+        assert.isTrue(ScriptRegistry.outdatedDigests.has("AAAAAAAA"));
+        assert.deepStrictEqual(requestedScripts(), []);
+      });
+
+      it("defines one that failed and was fetched again since it became outdated", () => {
+        ScriptRegistry.statuses.set("AAAAAAAA", "failed");
+        ScriptRegistry.outdateScripts();
+        ScriptRegistry.request([scriptA]);
+
+        arrive("AAAAAAAA", define);
+
+        assert.lengthOf(requestedScripts(), 1);
+        sinon.assert.calledOnceWithExactly(define, deps);
+      });
+
+      it("keeps one that loaded for a request, was marked failed later and runs once more", () => {
+        ScriptRegistry.request([scriptA]);
+        ScriptRegistry.outdateScripts();
+        ScriptRegistry.request([scriptA]);
+
+        // A copy of the script's element from another tool runs before the registry's own element fails.
+        arrive("AAAAAAAA");
+        requestedScripts()[0].onerror();
+        assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+
+        assert.deepStrictEqual(arrive("AAAAAAAA", define), []);
+
+        sinon.assert.notCalled(define);
+        assert.isTrue(ScriptRegistry.isKept("AAAAAAAA"));
+      });
+
+      it("defines a script nobody requested, which the tab never heard of", () => {
+        ScriptRegistry.markRequested([scriptB]);
+        ScriptRegistry.outdateScripts();
+
+        arrive("AAAAAAAA", define);
+
+        sinon.assert.calledOnceWithExactly(define, deps);
+        assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      });
+    });
+
     describe("with a load handler", () => {
       const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
       const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
@@ -377,6 +536,7 @@ describe("ScriptRegistry", () => {
       ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
       ScriptRegistry.statuses.set("BBBBBBBB", "requested");
       ScriptRegistry.statuses.set("CCCCCCCC", "failed");
+      ScriptRegistry.statuses.set("EEEEEEEE", "kept");
     });
 
     it("a failed script among the given ones", () => {
@@ -389,9 +549,22 @@ describe("ScriptRegistry", () => {
       );
     });
 
+    it("a kept script given", () => {
+      assert.isFalse(ScriptRegistry.hasFailed(["EEEEEEEE"]));
+    });
+
     it("no script given", () => {
       assert.isFalse(ScriptRegistry.hasFailed([]));
     });
+  });
+
+  it("isKept()", () => {
+    ScriptRegistry.statuses.set("AAAAAAAA", "kept");
+    ScriptRegistry.statuses.set("BBBBBBBB", "loaded");
+
+    assert.isTrue(ScriptRegistry.isKept("AAAAAAAA"));
+    assert.isFalse(ScriptRegistry.isKept("BBBBBBBB"));
+    assert.isFalse(ScriptRegistry.isKept("CCCCCCCC"));
   });
 
   describe("isLoaded()", () => {
@@ -410,6 +583,12 @@ describe("ScriptRegistry", () => {
       assert.isFalse(ScriptRegistry.isLoaded(["AAAAAAAA", "CCCCCCCC"]));
     });
 
+    it("a kept script among the given ones", () => {
+      ScriptRegistry.statuses.set("EEEEEEEE", "kept");
+
+      assert.isFalse(ScriptRegistry.isLoaded(["AAAAAAAA", "EEEEEEEE"]));
+    });
+
     it("a script with no status among the given ones", () => {
       assert.isFalse(ScriptRegistry.isLoaded(["AAAAAAAA", "EEEEEEEE"]));
     });
@@ -421,6 +600,16 @@ describe("ScriptRegistry", () => {
     it("no script given", () => {
       assert.isTrue(ScriptRegistry.isLoaded([]));
     });
+  });
+
+  it("isOutdated()", () => {
+    arrive("AAAAAAAA");
+    ScriptRegistry.outdateScripts();
+    arrive("BBBBBBBB");
+
+    assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
+    assert.isFalse(ScriptRegistry.isOutdated("BBBBBBBB"));
+    assert.isFalse(ScriptRegistry.isOutdated("CCCCCCCC"));
   });
 
   it("isSharedPageCode()", () => {
@@ -511,16 +700,19 @@ describe("ScriptRegistry", () => {
       ]);
     });
 
-    it("leaves a loaded or failed script as it is", () => {
+    it("leaves a loaded, failed or kept script as it is", () => {
       ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
       ScriptRegistry.statuses.set("BBBBBBBB", "failed");
+      ScriptRegistry.statuses.set("CCCCCCCC", "kept");
 
       ScriptRegistry.markFailedUnlessAnnounced("AAAAAAAA");
       ScriptRegistry.markFailedUnlessAnnounced("BBBBBBBB");
+      ScriptRegistry.markFailedUnlessAnnounced("CCCCCCCC");
 
       assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
         ["AAAAAAAA", "loaded"],
         ["BBBBBBBB", "failed"],
+        ["CCCCCCCC", "kept"],
       ]);
     });
   });
@@ -566,6 +758,284 @@ describe("ScriptRegistry", () => {
       );
 
       sinon.assert.calledOnceWithExactly(failureHandler, "BBBBBBBB");
+    });
+  });
+
+  describe("outdateScripts()", () => {
+    const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
+    const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
+
+    it("outdates every script that has a status, and returns the ones that weren't outdated yet", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
+      ScriptRegistry.statuses.set("BBBBBBBB", "requested");
+      ScriptRegistry.statuses.set("CCCCCCCC", "failed");
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: [],
+        outdated: ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"],
+      });
+
+      ScriptRegistry.statuses.set("DDDDDDDD", "loaded");
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: [],
+        outdated: ["DDDDDDDD"],
+      });
+
+      assert.deepStrictEqual(
+        Array.from(ScriptRegistry.outdatedDigests.keys()),
+        ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC", "DDDDDDDD"],
+      );
+    });
+
+    it("forgets a loaded script at the third move, once, and leaves it loaded and outdated", () => {
+      ScriptRegistry.markRequested([scriptA]);
+      arrive("AAAAAAAA");
+
+      ScriptRegistry.outdateScripts();
+      ScriptRegistry.outdateScripts();
+      assert.isTrue(ScriptRegistry.defineFunctions.has("AAAAAAAA"));
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: ["AAAAAAAA"],
+        outdated: [],
+      });
+
+      assert.isFalse(ScriptRegistry.defineFunctions.has("AAAAAAAA"));
+      assert.isFalse(ScriptRegistry.reportedLoads.has("AAAAAAAA"));
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.isTrue(ScriptRegistry.outdatedDigests.has("AAAAAAAA"));
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: [],
+        outdated: [],
+      });
+    });
+
+    it("forgets a kept script at the third move, as if the tab never heard of it", () => {
+      ScriptRegistry.markRequested([scriptA]);
+      ScriptRegistry.outdateScripts();
+      arrive("AAAAAAAA");
+
+      ScriptRegistry.outdateScripts();
+      assert.isTrue(ScriptRegistry.isKept("AAAAAAAA"));
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: ["AAAAAAAA"],
+        outdated: [],
+      });
+
+      assert.isFalse(ScriptRegistry.defineFunctions.has("AAAAAAAA"));
+      assert.isFalse(ScriptRegistry.outdatedDigests.has("AAAAAAAA"));
+      assert.isFalse(ScriptRegistry.statuses.has("AAAAAAAA"));
+
+      ScriptRegistry.request([scriptA]);
+      assert.lengthOf(requestedScripts(), 1);
+    });
+
+    it("leaves a script still on its way at the third move as it is", () => {
+      ScriptRegistry.markRequested([scriptA]);
+
+      ScriptRegistry.outdateScripts();
+      ScriptRegistry.outdateScripts();
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: [],
+        outdated: [],
+      });
+
+      arrive("AAAAAAAA");
+      assert.isTrue(ScriptRegistry.isKept("AAAAAAAA"));
+    });
+
+    it("doesn't forget a script that a payload named in between", () => {
+      arrive("AAAAAAAA");
+      arrive("BBBBBBBB");
+
+      ScriptRegistry.outdateScripts();
+      ScriptRegistry.renew([scriptB]);
+      ScriptRegistry.defineLoaded(deps);
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: [],
+        outdated: ["BBBBBBBB"],
+      });
+
+      assert.deepStrictEqual(ScriptRegistry.outdateScripts(), {
+        forgotten: ["AAAAAAAA"],
+        outdated: [],
+      });
+
+      assert.isTrue(ScriptRegistry.defineFunctions.has("BBBBBBBB"));
+    });
+  });
+
+  describe("renew()", () => {
+    const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
+    const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
+
+    it("has a loaded script's kept function run again, with no script element", () => {
+      const define = sinon.spy();
+      arrive("AAAAAAAA", define);
+      ScriptRegistry.outdateScripts();
+
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA]), ["AAAAAAAA"]);
+      assert.deepStrictEqual(ScriptRegistry.defineLoaded(deps), ["AAAAAAAA"]);
+
+      sinon.assert.calledTwice(define);
+      sinon.assert.alwaysCalledWithExactly(define, deps);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.isFalse(ScriptRegistry.outdatedDigests.has("AAAAAAAA"));
+      assert.deepStrictEqual(requestedScripts(), []);
+    });
+
+    it("has a kept script's function run and its load reported, with no script element", () => {
+      const define = sinon.spy();
+      const loadHandler = sinon.spy();
+      ScriptRegistry.loadHandler = loadHandler;
+      ScriptRegistry.markRequested([scriptA]);
+      ScriptRegistry.outdateScripts();
+      arrive("AAAAAAAA", define);
+
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA]), ["AAAAAAAA"]);
+      ScriptRegistry.defineLoaded(deps);
+
+      sinon.assert.calledOnceWithExactly(define, deps);
+      sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.deepStrictEqual(requestedScripts(), []);
+    });
+
+    it("puts the scripts back in the order given, after the ones that ran, and keeps what they said of themselves", () => {
+      const define = () => null;
+
+      globalThis.Hologram.pendingScripts = [
+        {define: define, digest: "AAAAAAAA", isSharedPageCode: true},
+        {define: define, digest: "BBBBBBBB"},
+      ];
+
+      ScriptRegistry.defineLoaded(deps);
+      ScriptRegistry.outdateScripts();
+
+      const ranScript = {define: define, digest: "CCCCCCCC"};
+      globalThis.Hologram.pendingScripts = [ranScript];
+
+      ScriptRegistry.renew([scriptB, scriptA]);
+
+      assert.deepStrictEqual(globalThis.Hologram.pendingScripts, [
+        ranScript,
+        {define: define, digest: "BBBBBBBB", isSharedPageCode: false},
+        {define: define, digest: "AAAAAAAA", isSharedPageCode: true},
+      ]);
+    });
+
+    it("has a script still on its way defined when it arrives", () => {
+      const define = sinon.spy();
+      ScriptRegistry.markRequested([scriptA]);
+      ScriptRegistry.outdateScripts();
+
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA]), []);
+      ScriptRegistry.request([scriptA]);
+      assert.deepStrictEqual(requestedScripts(), []);
+
+      arrive("AAAAAAAA", define);
+
+      sinon.assert.calledOnceWithExactly(define, deps);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+    });
+
+    it("leaves a failed script to be fetched again", () => {
+      ScriptRegistry.statuses.set("AAAAAAAA", "failed");
+      ScriptRegistry.outdateScripts();
+
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA]), []);
+      assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+
+      ScriptRegistry.request([scriptA]);
+      assert.lengthOf(requestedScripts(), 1);
+    });
+
+    it("leaves a loaded script that was forgotten to be fetched again, and its load to be reported again", () => {
+      const loadHandler = sinon.spy();
+      ScriptRegistry.loadHandler = loadHandler;
+      ScriptRegistry.markRequested([scriptA]);
+      arrive("AAAAAAAA");
+
+      for (let move = 0; move < 3; ++move) {
+        ScriptRegistry.outdateScripts();
+      }
+
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA]), []);
+      assert.isFalse(ScriptRegistry.statuses.has("AAAAAAAA"));
+
+      ScriptRegistry.request([scriptA]);
+      assert.lengthOf(requestedScripts(), 1);
+
+      arrive("AAAAAAAA");
+      assert.deepStrictEqual(loadHandler.args, [[scriptA], [scriptA]]);
+    });
+
+    it("leaves a script that isn't outdated, or that the tab never heard of, as it is", () => {
+      arrive("AAAAAAAA");
+
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA, scriptB]), []);
+
+      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
+        ["AAAAAAAA", "loaded"],
+      ]);
+
+      assert.deepStrictEqual(globalThis.Hologram.pendingScripts, []);
+    });
+
+    it("has the script's load reported again, once", () => {
+      const loadHandler = sinon.spy();
+      ScriptRegistry.loadHandler = loadHandler;
+      ScriptRegistry.markRequested([scriptA]);
+      arrive("AAAAAAAA");
+      ScriptRegistry.outdateScripts();
+
+      ScriptRegistry.renew([scriptA]);
+      ScriptRegistry.defineLoaded(deps);
+      arrive("AAAAAAAA");
+
+      assert.deepStrictEqual(loadHandler.args, [[scriptA], [scriptA]]);
+    });
+
+    it("has a script whose definitions raise this time marked failed and reported, and its define function dropped", () => {
+      const defineError = new Error("my error");
+      const define = sinon.stub();
+      const failureHandler = sinon.spy();
+      define.onSecondCall().throws(defineError);
+      ScriptRegistry.failureHandler = failureHandler;
+
+      arrive("AAAAAAAA", define);
+      ScriptRegistry.outdateScripts();
+      ScriptRegistry.renew([scriptA]);
+
+      assertRaisedLater(
+        () =>
+          assert.throws(() => ScriptRegistry.defineLoaded(deps), defineError),
+        HologramRuntimeError,
+        "Failed to define script: /hologram/chunk-AAAAAAAA.js",
+      );
+
+      assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+      assert.isFalse(ScriptRegistry.defineFunctions.has("AAAAAAAA"));
+      sinon.assert.calledOnceWithExactly(failureHandler, "AAAAAAAA");
+    });
+
+    it("has a script that becomes outdated again on its way kept, also when it was requested while it was outdated before", () => {
+      const define = sinon.spy();
+      ScriptRegistry.markRequested([scriptA]);
+      ScriptRegistry.outdateScripts();
+      ScriptRegistry.request([scriptA]);
+      ScriptRegistry.renew([scriptA]);
+      ScriptRegistry.outdateScripts();
+
+      arrive("AAAAAAAA", define);
+
+      sinon.assert.notCalled(define);
+      assert.isTrue(ScriptRegistry.isKept("AAAAAAAA"));
     });
   });
 
@@ -647,6 +1117,41 @@ describe("ScriptRegistry", () => {
       assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
         ["AAAAAAAA", "requested"],
       ]);
+    });
+
+    it("puts a kept script back to be defined, with no script element, and leaves it outdated", () => {
+      const define = sinon.spy();
+      const loadHandler = sinon.spy();
+      ScriptRegistry.loadHandler = loadHandler;
+      ScriptRegistry.markRequested([scriptA]);
+      ScriptRegistry.outdateScripts();
+      arrive("AAAAAAAA", define);
+
+      assert.isTrue(ScriptRegistry.request([scriptA]));
+      assert.deepStrictEqual(ScriptRegistry.defineLoaded(deps), ["AAAAAAAA"]);
+
+      sinon.assert.calledOnceWithExactly(define, deps);
+      sinon.assert.calledOnceWithExactly(loadHandler, scriptA);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.isTrue(ScriptRegistry.outdatedDigests.has("AAAAAAAA"));
+      assert.deepStrictEqual(requestedScripts(), []);
+
+      // A payload that names it later still has it run again.
+      assert.deepStrictEqual(ScriptRegistry.renew([scriptA]), ["AAAAAAAA"]);
+    });
+
+    it("doesn't run an outdated loaded script again", () => {
+      arrive("AAAAAAAA");
+      ScriptRegistry.outdateScripts();
+
+      assert.isFalse(ScriptRegistry.request([scriptA]));
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.deepStrictEqual(globalThis.Hologram.pendingScripts, []);
+      assert.deepStrictEqual(requestedScripts(), []);
+    });
+
+    it("answers that no script was put back when it fetches them", () => {
+      assert.isFalse(ScriptRegistry.request([scriptA, scriptB]));
     });
 
     it("marks each script requested", () => {
@@ -894,6 +1399,39 @@ describe("ScriptRegistry", () => {
     });
   });
 
+  // What a web worker calls, with no request or path.
+  describe("runAgain()", () => {
+    it("puts the script back to be defined, marked requested, and reports nothing", () => {
+      const define = sinon.spy();
+      const failureHandler = sinon.spy();
+      const loadHandler = sinon.spy();
+      ScriptRegistry.failureHandler = failureHandler;
+      ScriptRegistry.loadHandler = loadHandler;
+      arrive("AAAAAAAA", define);
+
+      assert.isTrue(ScriptRegistry.runAgain("AAAAAAAA"));
+      assert.equal(ScriptRegistry.statuses.get("AAAAAAAA"), "requested");
+
+      ScriptRegistry.defineLoaded(deps);
+
+      sinon.assert.calledTwice(define);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      sinon.assert.notCalled(failureHandler);
+      sinon.assert.notCalled(loadHandler);
+    });
+
+    it("does nothing once the script's define function was dropped", () => {
+      arrive("AAAAAAAA");
+
+      assert.isTrue(ScriptRegistry.dropDefineFunction("AAAAAAAA"));
+      assert.isFalse(ScriptRegistry.dropDefineFunction("AAAAAAAA"));
+
+      assert.isFalse(ScriptRegistry.runAgain("AAAAAAAA"));
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.deepStrictEqual(globalThis.Hologram.pendingScripts, []);
+    });
+  });
+
   describe("whenLoaded()", () => {
     const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
     const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
@@ -902,20 +1440,13 @@ describe("ScriptRegistry", () => {
     const flushPromises = () =>
       new Promise((resolve) => setTimeout(resolve, 0));
 
-    const announce = (digest) => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: digest},
-      ];
-      ScriptRegistry.defineLoaded(deps);
-    };
-
     it("forgets a promise once it is settled", async () => {
       ScriptRegistry.request([scriptA, scriptB]);
 
       const promise = ScriptRegistry.whenLoaded(["AAAAAAAA"]);
       const otherPromise = ScriptRegistry.whenLoaded(["BBBBBBBB"]);
 
-      announce("AAAAAAAA");
+      arrive("AAAAAAAA");
       await promise;
 
       assert.deepStrictEqual(
@@ -923,7 +1454,7 @@ describe("ScriptRegistry", () => {
         [["BBBBBBBB"]],
       );
 
-      announce("BBBBBBBB");
+      arrive("BBBBBBBB");
       await otherPromise;
 
       assert.deepStrictEqual(ScriptRegistry.waiters, []);
@@ -950,12 +1481,31 @@ describe("ScriptRegistry", () => {
       ScriptRegistry.request([scriptA, scriptB]);
       ScriptRegistry.whenLoaded(["AAAAAAAA", "BBBBBBBB"]).then(onResolved);
 
-      announce("AAAAAAAA");
+      arrive("AAAAAAAA");
       await flushPromises();
 
       sinon.assert.notCalled(onResolved);
 
-      announce("BBBBBBBB");
+      arrive("BBBBBBBB");
+      await flushPromises();
+
+      sinon.assert.calledOnce(onResolved);
+    });
+
+    it("resolves for a kept script once it's requested and defined, and not before", async () => {
+      const onResolved = sinon.spy();
+
+      ScriptRegistry.markRequested([scriptA]);
+      ScriptRegistry.outdateScripts();
+      arrive("AAAAAAAA");
+
+      ScriptRegistry.whenLoaded(["AAAAAAAA"]).then(onResolved);
+      await flushPromises();
+
+      sinon.assert.notCalled(onResolved);
+
+      ScriptRegistry.request([scriptA]);
+      ScriptRegistry.defineLoaded(deps);
       await flushPromises();
 
       sinon.assert.calledOnce(onResolved);

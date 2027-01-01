@@ -14,6 +14,7 @@ describe("PortedFunctions", () => {
   const MODULES = [
     "Elixir_Code",
     "Elixir_Exception",
+    "Elixir_Hologram",
     "Elixir_Hologram_JS",
     "Elixir_Hologram_Router_Helpers",
     "Elixir_IO",
@@ -73,8 +74,15 @@ describe("PortedFunctions", () => {
       );
     });
 
-    // Nothing checks what a port returns for a promise, so one would pass on as a term.
-    it("defines no port that is an async function", () => {
+    // Only the ports the compiler registers with Interpreter.defineWaitingPort(), and the helpers they
+    // call, can return a promise. Nothing checks what any other port returns for one, so it would pass
+    // on as a term.
+    it("defines no port that is an async function, except the ones that wait", () => {
+      const waitingPorts = [
+        "Erlang_File._with_path/2",
+        "Erlang_File.altname/1",
+      ];
+
       const spy = sinon.spy(Interpreter, "defineManuallyPortedFunction");
 
       try {
@@ -109,7 +117,7 @@ describe("PortedFunctions", () => {
         .filter(([_name, port]) => port?.constructor?.name === "AsyncFunction")
         .map(([name, _port]) => name);
 
-      assert.deepStrictEqual(asyncPorts, []);
+      assert.sameMembers(asyncPorts, waitingPorts);
     });
   });
 });

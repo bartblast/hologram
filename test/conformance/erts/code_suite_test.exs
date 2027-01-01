@@ -5,10 +5,10 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
     assert_suite_passes({:erts, "code_SUITE"}, tmp_dir,
       failing:
         [
-          {"read a source file (#1532) and compile it (#3298), which the client can't do " <>
-             "yet", [:get_chunk, :module_md5]},
-          {"read a source file (#1532), compile it (#3298) and load the code (#3297), which the " <>
-             "client can't do yet",
+          {"need a source file, which the page doesn't have, and compile it, which the client " <>
+             "can't do yet (#3298)", [:get_chunk, :module_md5]},
+          {"need a source file, which the page doesn't have, and compile it (#3298) and load the " <>
+             "code (#3297), which the client can't do yet",
            [
              :check_process_code_signal_order,
              :external_fun,
@@ -44,10 +44,11 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
            [:t_copy_literals_frags]},
           {"loads a BEAM file, which the client can't do yet (#3297)", [:literal_leak]},
           {"needs the folder that Common Test gives a case for its files, which the page " <>
-             "doesn't have, and past that reads a source file (#1532), compiles it (#3298) and loads " <>
-             "the code (#3297), which the client can't do yet", [:call_fun_before_load]},
-          {"reads a source file (#1532) and writes one (#3180), and past that compiles it (#3298) " <>
-             "and loads the code (#3297), which the client can't do yet", [:erl_544]},
+             "doesn't have, and past that compiles a source file (#3298) and loads the code " <>
+             "(#3297), which the client can't do yet", [:call_fun_before_load]},
+          {"needs a source file, which the page doesn't have, and past that writes one " <>
+             "(#3180), compiles it (#3298) and loads the code (#3297), which the client can't do " <>
+             "yet", [:erl_544]},
           {"starts another node, which the client can't do", [:fake_literals]}
         ] ++
           before_otp(29, [

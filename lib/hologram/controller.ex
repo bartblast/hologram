@@ -154,13 +154,12 @@ defmodule Hologram.Controller do
 
   The page's fields are the ones a navigation's payload carries, built the same way (see
   `build_page_data_payload/1`), so the two cannot drift apart: the chunks, the page digest, the
-  mount data and the realtime bookkeeping, every term among them in Hologram's term format as a
-  nested JSON value. Without the tree, which the markup itself is. The document-wide values a
-  navigation already has join them: the asset manifest, the digest of the build's chunks (see
-  `Hologram.Assets.ChunkRegistry.lookup_chunks_digest/0`), the CSRF token, the identity tag (see
-  `Hologram.Runtime.Session.identity_tag/1`), the instance id with its token (see
-  `Hologram.Realtime.InstanceToken`), the data layer's replica id with the token proving it was
-  minted for this session, and the sealed statement of the user (see
+  digests of the build and of its chunks, the mount data and the realtime bookkeeping, every term
+  among them in Hologram's term format as a nested JSON value. Without the tree, which the markup
+  itself is. The document-wide values a navigation already has join them: the asset manifest, the
+  CSRF token, the identity tag (see `Hologram.Runtime.Session.identity_tag/1`), the instance id
+  with its token (see `Hologram.Realtime.InstanceToken`), the data layer's replica id with the
+  token proving it was minted for this session, and the sealed statement of the user (see
   `Hologram.Runtime.Session.seal_user/1`).
   """
   @spec build_boot_data(map) :: map
@@ -181,7 +180,6 @@ defmodule Hologram.Controller do
     |> page_fields()
     |> Map.merge(%{
       assetManifest: Jason.Fragment.new(asset_manifest_json),
-      chunksDigest: ChunkRegistry.lookup_chunks_digest(),
       csrfToken: csrf_token,
       identityTag: identity_tag,
       instanceId: instance_id,
@@ -209,6 +207,11 @@ defmodule Hologram.Controller do
   The digest names the bundle to fetch when this client does not have the page's code yet, and the
   chunk digests name the chunks the page needs before it mounts (see
   `Hologram.Assets.ChunkRegistry`), which the client loads unless it has them.
+
+  The digest of the whole build and the one of its chunks (see
+  `Hologram.Assets.ChunkRegistry.lookup_build_digest/0` and
+  `Hologram.Assets.ChunkRegistry.lookup_chunks_digest/0`) name the build that served the page, which
+  can be newer than the one the client's document came from.
 
   An error page's payload also carries the page that was asked for, its module and params, which tell
   the client that an error page is shown in that page's place. One shown for an exception carries the
@@ -2750,7 +2753,9 @@ defmodule Hologram.Controller do
     fields = %{
       actorEntityId: Auth.canonical_id(mount_data.actor_user_id),
       actorKey: Auth.actor_key(mount_data.actor_user_id),
+      buildDigest: ChunkRegistry.lookup_build_digest(),
       chunks: chunk_digests,
+      chunksDigest: ChunkRegistry.lookup_chunks_digest(),
       componentRegistry: serialize_to_fragment(mount_data.component_registry),
       pageDigest: page_digest,
       pageModule: serialize_to_fragment(mount_data.page_module),

@@ -44,6 +44,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     )
   end
 
+  # f/1 with the given body, compiled in pausable mode, unless opts say otherwise, with :aaa.bbb/1
+  # and the module's own :m.port/1, which the output leaves out, as the hand ports that wait for a
+  # promise. Client stacktraces are off.
+  defp compile_waiting_port_call(body, opts \\ []) do
+    :m
+    |> beam_file([function(:f, 1, 2, body), function(:port, 1, 4, [:return])])
+    |> Bytecode.compile(
+      @families,
+      Keyword.merge(
+        [
+          pausable_mfas: MapSet.new([{:m, :f, 1}]),
+          skip: MapSet.new([{:port, 1}]),
+          stacktraces?: false,
+          waiting_ports: MapSet.new([{:aaa, :bbb, 1}, {:m, :port, 1}])
+        ],
+        opts
+      )
+    )
+  end
+
   # f/1 with the given body, located in m.erl, and g/1, which returns its arg, with :aaa.bbb/1 as the
   # only server-only function unless opts give other ones.
   defp compile_server_only(body, opts \\ []) do
@@ -1190,6 +1210,88 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/X[0] = x0; X[1] = x1; S.push(p, 3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
     end
 
+    test "a private function whose calls by its module's name can pause" do
+      private_call = {:call_ext, {:aaa, :bbb, 1}}
+
+      assert compile_pausable([{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, :return], [private_call]) =~
+               ~s/["bbb\/1"].entry;/
+
+      assert compile_pausable([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], [private_call]) =~
+               ~s/["bbb\/1"].entry;/
+
+      # A local call runs the function itself.
+      refute compile_pausable([{:call_only, 1, {:m, :g, 1}}], [{:call_ext, {:m, :g, 1}}]) =~
+               ".entry"
+    end
+
+    test "a call to a hand port that waits for a promise enters it through the module proxy" do
+      for {instruction, entry} <- [
+            {{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, ~s/#{@aaa}["bbb\/1"].entry/},
+            {{:call_ext, 1, {:extfunc, :m, :port, 1}}, ~s/Erlang_M["port\/1"].entry/},
+            {{:call, 1, {:m, :port, 1}}, ~s/Erlang_M["port\/1"].entry/}
+          ] do
+        assert compile_waiting_port_call([instruction, :return]) =~
+                 "X[0] = x0; S.push(p, 3); return #{entry};\ncase 3:\n"
+      end
+    end
+
+    test "a tail call to a hand port that waits for a promise drops the frame" do
+      for {instruction, entry} <- [
+            {{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}, ~s/#{@aaa}["bbb\/1"].entry/},
+            {{:call_ext_last, 1, {:extfunc, :aaa, :bbb, 1}, 0}, ~s/#{@aaa}["bbb\/1"].entry/},
+            {{:call_only, 1, {:m, :port, 1}}, ~s/Erlang_M["port\/1"].entry/},
+            {{:call_last, 1, {:m, :port, 1}, 0}, ~s/Erlang_M["port\/1"].entry/}
+          ] do
+        assert compile_waiting_port_call([instruction]) =~
+                 "X[0] = x0; $.dropFrame(); return #{entry};\n"
+      end
+    end
+
+    test "a tail call to a hand port of a C function that waits for a promise keeps the frame" do
+      js =
+        compile_waiting_port_call(
+          [{:call_ext_only, 1, {:extfunc, :erlang, :iolist_to_binary, 1}}],
+          waiting_ports: MapSet.new([{:erlang, :iolist_to_binary, 1}])
+        )
+
+      assert js =~ ~s/X[0] = x0; return Erlang["iolist_to_binary\/1"].entry;\n/
+      refute js =~ "dropFrame"
+    end
+
+    # erlang:is_builtin/3 holds for erts_debug:copy_shared/2.
+    test "a local tail call to a hand port of a C function that waits for a promise keeps the frame" do
+      js =
+        :erts_debug
+        |> beam_file([
+          function(:f, 2, 2, [
+            {:line, [{:location, ~c"erts_debug.erl", 5}]},
+            {:call_only, 2, {:erts_debug, :copy_shared, 2}}
+          ]),
+          function(:copy_shared, 2, 4, [:return])
+        ])
+        |> Bytecode.compile(@families,
+          pausable_mfas: MapSet.new([{:erts_debug, :f, 2}]),
+          skip: MapSet.new([{:copy_shared, 2}]),
+          waiting_ports: MapSet.new([{:erts_debug, :copy_shared, 2}])
+        )
+
+      assert js =~
+               ~s/\nInterpreter.setFrameLocation("erts_debug.erl", 5);\n/ <>
+                 ~s/X[0] = x0; X[1] = x1; return Erlang_Erts_Debug["copy_shared\/2"].entry;\n/
+
+      refute js =~ "dropFrame"
+    end
+
+    test "a call to a hand port that waits for a promise is a direct call in a plain function" do
+      js =
+        compile_waiting_port_call([{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, :return],
+          pausable_mfas: MapSet.new()
+        )
+
+      assert js =~ ~s/return #{@aaa}["bbb\/1"](x0);/
+      refute js =~ ".entry"
+    end
+
     test "a call to a server-only function raises in place, even when it's in the set" do
       raise_js = ~s/Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1")/
 
@@ -1595,6 +1697,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{ErlangError, :normalize, 2}, "normalizeError"},
+            {{:error_handler, :undefined_function, 3}, "undefinedFunction"},
+            {{:error_handler, :undefined_lambda, 3}, "undefinedLambda"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
@@ -1631,6 +1735,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a tail call to a hand port with a scheduler's block drops the frame" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{:error_handler, :undefined_function, 3}, "undefinedFunction"},
+            {{:error_handler, :undefined_lambda, 3}, "undefinedLambda"},
             {{:file, :format_error, 1}, "formatFileError"},
             {{ErlangError, :normalize, 2}, "normalizeError"},
             {{IO, :inspect, 1}, "inspect1"},
@@ -1666,7 +1772,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "every call instruction records the same calls as in plain mode" do
       beam_file = beam_file(:m, [function(:f, 1, 2, [:return]), function(:g, 1, 4, [:return])])
       pausable_mfas = MapSet.new([{:m, :f, 1}, {:m, :g, 1}, {:aaa, :bbb, 1}])
-      module_context = Context.new(beam_file, pausable_mfas)
+      waiting_ports = MapSet.new([{:aaa, :port, 1}])
+      module_context = Context.new(beam_file, pausable_mfas, MapSet.new(), waiting_ports)
+
       [f, _g] = beam_file.functions
 
       for instruction <- [
@@ -1677,6 +1785,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 1, {:extfunc, :m, :g, 1}},
             {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
             {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}},
+            {:call_ext, 1, {:extfunc, :aaa, :port, 1}},
+            {:call_ext_only, 1, {:extfunc, :aaa, :port, 1}},
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
             {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
@@ -1694,6 +1804,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 2, {:extfunc, ErlangError, :normalize, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
+            {:call_ext, 3, {:extfunc, :error_handler, :undefined_function, 3}},
+            {:call_ext_only, 3, {:extfunc, :error_handler, :undefined_function, 3}},
+            {:call_ext, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
+            {:call_ext_only, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
             {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}},
             {:apply, 1},
@@ -3665,7 +3779,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         catch
           error:E:Stack -> caught(E, Stack)
         end.
-      caught(Reason, [{Module, Name, Args, _} | _]) -> {Reason, Module, Name, length(Args)}.
+      caught(Reason, [{Module, Name, Args, Info} | _]) -> {Reason, Module, Name, length(Args), Info}.
       id(X) -> X.
       parse(binary, Text, 10) -> binary_to_integer(Text);
       parse(binary, Text, Base) -> binary_to_integer(Text, Base);

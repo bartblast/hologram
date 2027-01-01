@@ -2016,9 +2016,28 @@ The browser shows the drag data only when the drag starts and when it drops, so 
 
 ###### Dropped Files
 
-Files and folders dropped from the desktop reach `$drop` as `%Hologram.File{path: path}` structs. Each path is under `/$hologram/drops/<id>/` and ends with the original name, so `Path.basename(file.path)` gives the name and `MIME.from_path(file.path)` the type. A dropped folder is one struct, named like a file. Reading the files with Elixir's `File` functions is coming soon.
+Files and folders dropped from the desktop reach `$drop` as `%Hologram.File{path: path}` structs. Each path is under `/$hologram/drops/<id>/` and ends with the original name, so `Path.basename(file.path)` gives the name and `MIME.from_path(file.path)` the type. A dropped folder is one struct, named like a file. The path is the struct's only field.
 
-A dropped file exists only in the browser tab it was dropped in, for as long as the page stays open, so a path kept in state doesn't survive a reload. Sending dropped files to the server in a command is coming soon.
+Read a dropped file in an action with Elixir's `File` functions:
+
+```elixir
+def action(:import_notes, params, component) do
+  notes =
+    params.event.data_transfer.files
+    |> Enum.filter(&File.regular?(&1.path))
+    |> Enum.map(&%{name: Path.basename(&1.path), text: File.read!(&1.path)})
+
+  put_state(component, :notes, notes)
+end
+```
+
+`File.ls/1` lists what's in a dropped folder, and `File.stat/1` gives a file's size. You can only read what was dropped, not change it. See Files in the Client Runtime reference for the functions that work and the code that can't call them.
+
+Hologram doesn't copy a dropped file. Each read gets it from the user's computer, so it returns what the file holds at that moment. When the original changes after the drop, `File.stat/1` can still give the size and time from the drop, as it does in Firefox. Browsers also differ on files the user has deleted since. Most reads then return `{:error, :enoent}`, but in Firefox an empty file still exists after it's deleted.
+
+A dropped file exists only in the browser tab it was dropped in, for as long as the page stays open, so a path kept in state doesn't survive a reload.
+
+Sending dropped files to the server in a command is coming soon. Until then, read the file in the action and send its content as a param. The size limits of commands apply (see Commands), and content that isn't valid UTF-8 text takes twice its size.
 
 ###### Drop Targets
 
@@ -2742,7 +2761,48 @@ The table then lasts until a full page load, also when the user navigates to ano
 
 Give a `receive` in an action an `after`, as above. If the message never comes, an action without an `after` never ends, and later actions of its component wait behind it.
 
-A global name registered in the browser, like `{:global, "counter"}`, belongs to one tab. Actions can't find a process by a name registered on the server or in another tab, and the server can't find one by a name registered in the browser. Each tab can have its own process under the same name. A full page load clears the names, but navigating to another page of the app doesn't.
+A global name registered in the browser, like `{:global, "counter"}`, belongs to one tab. Actions can't find a process by a name registered on the server or in another tab, and the server can't find one by a name registered in the browser. Each tab can have its own process under the same name. A full page load clears the names, but navigating to another page of the app doesn't. A `:global` lock taken in the browser, like with `:global.trans/2`, also belongs to one tab. It keeps out other processes of that tab, but not the server or other tabs.
+
+##### Running an Action from a Process
+
+A process can run a component's action with `Hologram.dispatch_action/3`. Use it to update the page from work that goes on after the action that started it has ended. Here a spawned process uploads files one by one through a JavaScript function, and the page shows how many are done:
+
+```elixir
+state :uploaded, :integer, default: 0
+
+def action(:upload_files, %{names: names}, component) do
+  spawn(fn ->
+    for {name, index} <- Enum.with_index(names, 1) do
+      :uploader
+      |> JS.call(:upload, [name])
+      |> Task.await()
+
+      Hologram.dispatch_action("page", :show_uploaded, count: index)
+    end
+  end)
+
+  put_state(component, :uploaded, 0)
+end
+
+def action(:show_uploaded, %{count: count}, component) do
+  put_state(component, :uploaded, count)
+end
+```
+
+The function takes the cid of the component, the name of the action and its params, as a keyword list or a map. You can leave the params out. The cid can also be `"page"` or `"layout"`. The call returns `:ok` at once, without waiting for the action, and the actions run in the order of the calls.
+
+The browser can update the screen only while every process waits or has ended. The process above waits for each upload, so the count goes up on the page as it works. A process that only computes has to wait between its steps, for example with `Process.sleep(20)`. Otherwise the page freezes and shows no progress until the work is done.
+
+Let the action that started the process end, as above. If it waits for the process instead, the actions the process sends to the same component run only after it ends.
+
+You can also call `Hologram.dispatch_action/3` in an action itself and in a callback that JavaScript calls. To run another action after the current one, use `put_action`. The call raises a `Hologram.MisuseError` in these places:
+
+- Templates, derived fields and `init/2`. In `init/2`, use `put_action` instead.
+- Processes that belong to no page, like the one that runs the function you give to `:timer.apply_after/4`. Spawn a process in an action instead, and have it call `Process.sleep/1` before `Hologram.dispatch_action/3`.
+
+If no component of the page has had the cid, you get an uncaught error when the action would run. The process goes on.
+
+On the server the function does nothing and returns `:ok`, since there's no page there. To run an action in the browser from server code, use `Hologram.Realtime.broadcast_action/3`. See the Realtime documentation for the details.
 
 #### Writing Data
 
@@ -2776,6 +2836,14 @@ If the visitor leaves the page while an action waits for a `Task` or a message, 
 When the page loads fresh instead, like through a link or after a login, Hologram drops the result. A page left during such an action also loads fresh when the visitor comes back to it after a full page load. See the Browser History section of the Navigation documentation for the details.
 
 Entities the action wrote through the data layer are kept either way, since they don't belong to the page. Hologram sends those writes to the server when the action finishes, even if the visitor is on another page by then.
+
+The processes an action started keep running too. An action that a process runs with `Hologram.dispatch_action/3` belongs to the page the process was started on, and never runs on another one. If the visitor has left that page, the action waits until Back or Forward restores it. Hologram keeps every action that waits and runs them one by one, in order, once the page is back. So don't report more often than the visitor needs, like once per file and not once per chunk of it.
+
+If Hologram can't restore the page, it drops these actions. In an app that uses the data layer, they're also dropped when the logged-in user has changed since the process started. The browser console shows one warning for the process, not one per action.
+
+A full page load ends all processes. A page that Back or Forward restores after one shows the progress up to that point, and it doesn't go on.
+
+A process that serves the whole app, like one that keeps a connection open, is tied to the page it was started on as well. Its own actions can't update the other pages. To update another page, spawn a process in an action of that page, send it messages from the first process, and have it call `Hologram.dispatch_action/3`.
 
 #### Putting It All Together
 
@@ -9659,7 +9727,7 @@ Some code can't wait for a task. `Task.await/1` raises a `Hologram.MisuseError` 
 - Callbacks that JavaScript calls, like one you pass to `JS.call/3`. This isn't supported yet.
 - Callbacks you pass to a function that can't wait, like `DB.transaction/2`. Await the task before you call the function.
 
-The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places.
+The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places, and so does reading a file, with `File.read/1` for example.
 
 ##### Task Limits
 
@@ -9667,7 +9735,7 @@ In the browser, `Task.await/1` is the only function that waits for a task you ge
 
 A task gives its result once. Awaiting it a second time raises an `ArgumentError`, so keep the result if you need it again.
 
-Tasks you start in the browser with `Task.async/1` aren't supported yet, and `Task.await/1` raises an `ArgumentError` for one. To run Elixir code in a process there, use `spawn/1` and get the result back with a message.
+Tasks you start in the browser with `Task.async/1` aren't supported yet, and `Task.await/1` raises an `ArgumentError` for one. To run Elixir code in a process there, use `spawn/1` and get the result back with a message, or run an action from the process with `Hologram.dispatch_action/3` (see Actions).
 
 #### Handling Errors
 
@@ -9769,6 +9837,8 @@ Hologram.dispatchAction("my_action", "page", { amount: 42, label: "test" });
 | `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `target` | string | `"page"` for page actions, `"layout"` for layout actions, or a component CID for component actions |
 | `params` | object | (Optional) A plain JS object. Keys become atom keys in the `params` map. A key can have up to 255 characters, like any atom, and a longer one raises `SystemLimitError` |
+
+The Elixir function `Hologram.dispatch_action/3`, which runs an action from a process in the browser, takes these arguments in another order, with the target first and the action name second. See the Actions documentation.
 
 **Corresponding action in your page, layout, or component:**
 
@@ -10455,6 +10525,10 @@ If nothing else ships the reflection function, a call in the struct's protocol i
 
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client. If nothing rescues the error, the error report in the browser says why. A rescued error has only the server's message, which says that the function is undefined or private. Name the function in the call, or reference it anywhere in client-reachable code.
 
+A call through `apply/3` with a function name known only at runtime doesn't bring the module's `$handle_undefined_function/2` to the browser either. The call runs that handler only when other client code on the page brings it in.
+
+A handler module set with `Process.flag(:error_handler, module)` also gets calls of functions that the server has but the page doesn't. Write the module in the call itself, like `Process.flag(:error_handler, MyApp.ErrorHandler)`. Hologram doesn't find a module held in a variable, so it doesn't bundle the handler for it.
+
 ##### Module Info
 
 `module_info/0` and `module_info/1` work in the browser when the call names the module. So does `__info__/1`, also with the keys that read the same data, `:attributes`, `:compile` and `:md5`:
@@ -10525,7 +10599,7 @@ Each Elixir and OTP pair has its own statuses and numbers, because the standard 
 
 The goal is to run the whole Elixir standard library in the browser, so the numbers count every function in it.
 
-Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
+Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like writing a file, it won't work even at a high percentage.
 
 ETS tables work in the browser. A table belongs to the process that created it, so one an action creates itself goes when the action ends. The Actions documentation shows how to keep one longer, in a process that stays alive. Such a table stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
@@ -10636,6 +10710,43 @@ To avoid this, write the regex so that it can match a text in only one way:
 
 Both match the same texts as the regex above, and reject the long sentence at once. Only the group's capture differs in the first one: in `hello world` it holds the last word with the space before it, and in `hello` it holds nothing.
 
+#### Files
+
+Elixir's `File` functions can read files in the browser. They work on a file system of the browser's own and never see the server's files. It has two folders:
+
+- `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them. The folder is empty for now, because the functions that write files don't work in the browser yet.
+- `/$hologram/drops` holds the files and folders the user dropped on the page. They're read-only, exist only in the tab they were dropped in, and are gone after a reload. See Dropped Files in the Events documentation.
+
+A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}`.
+
+```elixir
+def action(:load_notes, _params, component) do
+  case File.read("notes.txt") do
+    {:ok, text} -> put_state(component, :notes, text)
+    {:error, :enoent} -> put_state(component, :notes, "")
+  end
+end
+```
+
+The functions that work are `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1`, `File.cwd/0`, `File.cd/1`, `File.cd!/2`, `Path.wildcard/2`, and the `!` versions of those that have one. `File.read/1` loads the whole file into memory.
+
+The browser reads files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads a file. Read it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
+
+##### Differences From the Server
+
+- Each tab has its own working directory, even though the tabs share the files. It starts at `/$hologram/files` and goes back there after a full page load. `File.cd/1` checks that the folder exists, but nothing checks it again if another tab removes the folder later.
+- `File.stat/1` gives the time of the last change as the access, modification and change time. A folder has the size 0 and a time of January 1, 1970.
+- There are no links. `File.read_link/1` returns `{:error, :einval}` for every valid path, even when nothing is there. The server returns `{:error, :enoent}` for a missing path.
+- The browser gives access to `/$hologram/files` only over HTTPS or on `localhost`. On a page loaded over plain HTTP from any other host, reading there returns `{:error, :enotsup}`. Dropped files can still be read.
+
+##### What Doesn't Work Yet
+
+- Writing, creating, copying, renaming and deleting files and folders, like `File.write/2`, `File.mkdir/1` and `File.rm/1`
+- Opening files with `File.open/2`, and reading them in parts with `File.stream!/2`
+- Getting a URL for a file, for example to show a dropped picture in an `<img>`
+
+A call to one of the functions in this list stops the action with an error in the browser console, and `rescue` doesn't catch it. `File.stream!/2` itself still returns a stream, and the error comes when the stream is read.
+
 #### Time Zones
 
 In the browser, `DateTime` starts with a time zone database that only knows `Etc/UTC`, whatever database your app configures on the server. For any other zone, `DateTime.now/1` returns `{:error, :utc_only_time_zone_database}`, and so does `DateTime.shift_zone/2`, unless the datetime is already in that zone. `DateTime.add/2` raises on a datetime in another zone, like one that came from the server. Functions that don't look up a zone, like `DateTime.diff/2`, aren't affected.
@@ -10658,7 +10769,7 @@ The database stays set when the user navigates to another page of the app, and i
 
 The page's first render in the browser comes before the action, so a template can't count on the database yet. Convert in an action that runs after it, or pass the database to the call, as in `DateTime.shift_zone(datetime, "Europe/Warsaw", MyApp.TimeZoneDatabase)`. A call that gets the database this way doesn't need it set.
 
-The database has to be plain Elixir code that works in the browser. One that reads files or needs a process running on the server doesn't work there.
+The database has to be plain Elixir code that works in the browser. One that reads its data from files on the server, or needs a process running there, doesn't work.
 
 Name the module in browser code, like an action or a template. Hologram then puts it in the page's bundle with all its data, so a database with every zone compiled into its functions can make the page much larger. A module that only arrives from the server, for example in the state `init/3` sets, comes without its functions, and lookups with it raise an `UndefinedFunctionError`.
 

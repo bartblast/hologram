@@ -4,11 +4,11 @@ defmodule Hologram.Conformance.OTP.UnicodeUtilSuiteTest do
   test "unicode_util_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "unicode_util_SUITE"}, tmp_dir,
       failing: [
-        {"reads a file of the suite, which the client can't do yet (#1532)",
+        {"read a file of the suite, which the page doesn't have",
          [:gc, :lookup, :nfc, :nfd, :nfkc, :nfkd]}
       ],
       not_run: [
-        {"reads a file in another process, which the client can't do yet (#1532), and waits " <>
+        {"reads a file of the suite, which the page doesn't have, in another process, and waits " <>
            "2 minutes for its answer", [:count]}
       ]
     )

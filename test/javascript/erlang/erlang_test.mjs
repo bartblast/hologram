@@ -19,6 +19,7 @@ import {
   buildBadMapErrorMsg,
   buildCantWaitHereErrorMsg,
   buildErlangErrorMsg,
+  buildFunctionClauseErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -50,6 +51,7 @@ import Deserializer from "../../../assets/js/deserializer.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
@@ -6735,6 +6737,15 @@ describe("Erlang", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("too many characters, with an invalid one", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("x" + "1".repeat(1_262_611)),
+        Type.integer(10),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("system_limit"));
     });
   });
 
@@ -43662,6 +43673,188 @@ describe("Erlang", () => {
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 
+    // Returns what the function returns while the browser gives the number of logical processors.
+    const withHardwareConcurrency = (hardwareConcurrency, fun) => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "navigator",
+      );
+
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: {hardwareConcurrency},
+      });
+
+      try {
+        return fun();
+      } finally {
+        Object.defineProperty(globalThis, "navigator", descriptor);
+      }
+    };
+
+    const allocatorNames = [
+      "temp_alloc",
+      "sl_alloc",
+      "std_alloc",
+      "ll_alloc",
+      "eheap_alloc",
+      "ets_alloc",
+      "fix_alloc",
+      "literal_alloc",
+      "binary_alloc",
+      "driver_alloc",
+    ];
+
+    const sysAlloc = Type.atom("sys_alloc");
+    const testAlloc = Type.atom("test_alloc");
+
+    const sysAllocOptions = Type.keywordList([
+      [Type.atom("e"), Type.boolean(true)],
+      [Type.atom("m"), Type.atom("libc")],
+    ]);
+
+    const sysAllocInfo = Type.keywordList([
+      [Type.atom("options"), sysAllocOptions],
+    ]);
+
+    const instance = (info) =>
+      Type.list([Type.tuple([Type.atom("instance"), integer0, info])]);
+
+    // Runs the function with a scheduler, which the items that answer in a message need.
+    const withScheduler = (fun) => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        fun();
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    };
+
+    it("returns the names of the allocators", () => {
+      assert.deepStrictEqual(
+        system_info(Type.atom("alloc_util_allocators")),
+        Type.list(allocatorNames.map((name) => Type.atom(name))),
+      );
+    });
+
+    it("returns the allocated areas", () => {
+      const result = system_info(Type.atom("allocated_areas"));
+
+      assert.deepStrictEqual(result, Type.list());
+    });
+
+    it("returns the allocator settings", () => {
+      const disabled = Type.keywordList([
+        [Type.atom("e"), Type.boolean(false)],
+      ]);
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("allocator")),
+        Type.tuple([
+          Type.atom("undefined"),
+          Type.list(),
+          Type.list([sysAlloc]),
+          Type.keywordList([
+            [sysAlloc, sysAllocOptions],
+            ...allocatorNames.map((name) => [Type.atom(name), disabled]),
+            [testAlloc, disabled],
+            [Type.atom("lock_physical_memory"), Type.atom("no")],
+          ]),
+        ]),
+      );
+    });
+
+    it("returns the info and the sizes of an allocator", () => {
+      for (const [kind, info] of [
+        ["allocator", sysAllocInfo],
+        ["allocator_sizes", Type.list()],
+      ]) {
+        const ask = (asked) =>
+          system_info(Type.tuple([Type.atom(kind), asked]));
+
+        assert.deepStrictEqual(ask(sysAlloc), instance(info));
+
+        for (const name of [
+          ...allocatorNames,
+          "test_alloc",
+          "mseg_alloc",
+          "alloc_util",
+          "erts_mmap",
+        ]) {
+          assert.deepStrictEqual(
+            ask(Type.atom(name)),
+            Type.boolean(false),
+            name,
+          );
+        }
+      }
+    });
+
+    it("returns the info and the sizes of a list of allocators, in its order", () => {
+      for (const [kind, info] of [
+        ["allocator", sysAllocInfo],
+        ["allocator_sizes", Type.list()],
+      ]) {
+        assert.deepStrictEqual(
+          system_info(
+            Type.tuple([Type.atom(kind), Type.list([testAlloc, sysAlloc])]),
+          ),
+          Type.keywordList([
+            [testAlloc, Type.boolean(false)],
+            [sysAlloc, instance(info)],
+          ]),
+        );
+      }
+    });
+
+    it("sends the info and the sizes of allocators to the caller", () => {
+      withScheduler(() => {
+        for (const [kind, info] of [
+          ["allocator", sysAllocInfo],
+          ["allocator_sizes", Type.list()],
+          ["memory_internal", Type.list()],
+        ]) {
+          const ref = ERTS.uniqueReference();
+
+          const result = system_info(
+            Type.tuple([
+              Type.atom(kind),
+              ref,
+              Type.list([testAlloc, sysAlloc]),
+            ]),
+          );
+
+          assert.deepStrictEqual(result, Type.boolean(true));
+
+          assert.deepStrictEqual(
+            Scheduler.current().mailbox.toArray().at(-1),
+            Type.tuple([
+              ref,
+              integer1,
+              Type.list([
+                Type.tuple([testAlloc, Type.boolean(false)]),
+                Type.tuple([sysAlloc, integer0, info]),
+              ]),
+            ]),
+          );
+        }
+
+        assert.strictEqual(Scheduler.current().mailbox.toArray().length, 3);
+      });
+    });
+
+    it("returns the atom count, which goes up with a new atom", () => {
+      const item = Type.atom("atom_count");
+      const count = Type.integerToNumber(system_info(item));
+
+      Type.atom(freshAtomName());
+
+      assert.deepStrictEqual(system_info(item), Type.integer(count + 1));
+    });
+
     it("returns the build type", () => {
       const result = system_info(Type.atom("build_type"));
 
@@ -43727,10 +43920,27 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns the end time", () => {
+      const result = system_info(Type.atom("end_time"));
+
+      assert.deepStrictEqual(result, Type.integer(9223372035000000000n));
+    });
+
     it("returns that ETS tables aren't always compressed", () => {
       const result = system_info(Type.atom("ets_always_compress"));
 
       assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
+    it("returns the ETS table count, which goes up with a new table and down with a deleted one", () => {
+      const item = Type.atom("ets_count");
+      const count = Type.integerToNumber(system_info(item));
+
+      const table = Erlang_Ets["new/2"](Type.atom("my_table"), Type.list());
+      assert.deepStrictEqual(system_info(item), Type.integer(count + 1));
+
+      Erlang_Ets["delete/1"](table);
+      assert.deepStrictEqual(system_info(item), Type.integer(count));
     });
 
     it("returns no details of a thread library", () => {
@@ -43791,6 +44001,27 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("private"));
     });
 
+    it("returns the number of logical processors", () => {
+      for (const name of [
+        "logical_processors",
+        "logical_processors_available",
+        "logical_processors_online",
+      ]) {
+        const item = Type.atom(name);
+
+        assert.deepStrictEqual(
+          withHardwareConcurrency(7, () => system_info(item)),
+          Type.integer(7),
+        );
+
+        // The browser doesn't tell the number.
+        assert.deepStrictEqual(
+          withHardwareConcurrency(undefined, () => system_info(item)),
+          Type.atom("unknown"),
+        );
+      }
+    });
+
     it("returns the default max_heap_size", () => {
       assert.deepStrictEqual(
         system_info(Type.atom("max_heap_size")),
@@ -43832,6 +44063,54 @@ describe("Erlang", () => {
         system_info(flag),
         Type.tuple([flag, Type.integer(233)]),
       );
+    });
+
+    it("returns the source of the OS monotonic time", () => {
+      const clock = sinon.useFakeTimers({toFake: ["performance"]});
+      const {clockOffset} = ERTS;
+
+      try {
+        clock.tick(1234);
+
+        // The time is the one of the OS clock, without the offset.
+        ERTS.clockOffset = 5000;
+
+        assert.deepStrictEqual(
+          system_info(Type.atom("os_monotonic_time_source")),
+          Type.keywordList([
+            [Type.atom("function"), Type.atom("performance_now")],
+            [Type.atom("resolution"), Type.integer(1000000)],
+            [Type.atom("used_resolution"), Type.integer(1000000)],
+            [Type.atom("extended"), Type.atom("no")],
+            [Type.atom("parallel"), Type.atom("yes")],
+            [Type.atom("time"), Type.integer(1234000000)],
+          ]),
+        );
+      } finally {
+        ERTS.clockOffset = clockOffset;
+        clock.restore();
+      }
+    });
+
+    it("returns the source of the OS system time", () => {
+      const clock = sinon.useFakeTimers({
+        now: 1798762079797,
+        toFake: ["Date"],
+      });
+
+      try {
+        assert.deepStrictEqual(
+          system_info(Type.atom("os_system_time_source")),
+          Type.keywordList([
+            [Type.atom("function"), Type.atom("date_now")],
+            [Type.atom("resolution"), Type.integer(1000)],
+            [Type.atom("parallel"), Type.atom("yes")],
+            [Type.atom("time"), Type.integer(1798762079797000000n)],
+          ]),
+        );
+      } finally {
+        clock.restore();
+      }
     });
 
     it("returns the OS type", () => {
@@ -43891,6 +44170,46 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2));
     });
 
+    // Note: Elixir test is named "returns the port count"
+    it("returns no ports", () => {
+      const result = system_info(Type.atom("port_count"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the process count, which goes up with a new process and down with an ended one", () => {
+      const item = Type.atom("process_count");
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        // The root process, user and standard_error
+        assert.deepStrictEqual(system_info(item), Type.integer(3));
+
+        const process = Scheduler.spawn(() => Scheduler.pause(null), []);
+        Scheduler.run();
+        assert.deepStrictEqual(system_info(item), Type.integer(4));
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+        assert.deepStrictEqual(system_info(item), Type.integer(3));
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    // Client-only
+    it("returns the same process count without a scheduler", () => {
+      assert.isNull(ERTS.scheduler);
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("process_count")),
+        Type.integer(3),
+      );
+    });
+
     it("returns that schedulers aren't bound to CPUs", () => {
       const unbound = Type.atom("unbound");
 
@@ -43930,6 +44249,12 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("smp_support"));
 
       assert.deepStrictEqual(result, Type.boolean(true));
+    });
+
+    it("returns the start time", () => {
+      const result = system_info(Type.atom("start_time"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
     });
 
     // Note: Elixir test is named "returns the system logger"
@@ -43973,12 +44298,496 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(8));
     });
 
+    // Each item with the value that the test "returns the constant items" of the Elixir file expects, or the
+    // shape it checks when the BEAM's value differs. The exception is delayed_node_table_gc, which is 60 there
+    // and infinity here, since the client never drops a node entry.
+    it("returns the constant items", () => {
+      const one = Type.integer(1);
+      const defaultLimit = Type.integer(1048576);
+      const emptyList = Type.list();
+      const isFalse = Type.boolean(false);
+      const isTrue = Type.boolean(true);
+      const undefinedAtom = Type.atom("undefined");
+
+      const schedulingStatistics = Type.list(
+        [
+          "process_max",
+          "process_high",
+          "process_normal",
+          "process_low",
+          "port",
+        ].map((type) => Type.tuple([Type.atom(type), integer0, integer0])),
+      );
+
+      const items = {
+        all_schedulers_state: Type.list(
+          ["normal", "dirty_cpu", "dirty_io"].map((type) =>
+            Type.tuple([Type.atom(type), one, one, one]),
+          ),
+        ),
+        async_dist: isFalse,
+        atom_limit: defaultLimit,
+        break_ignored: isFalse,
+        c_compiler_used: Type.tuple([undefinedAtom, undefinedAtom]),
+        check_io: emptyList,
+        compat_rel: Type.integer(29),
+        constant_pool_support: isTrue,
+        cpu_quota: Type.atom("unknown"),
+        decentralized_counter_groups_map: emptyList,
+        delayed_node_table_gc: Type.atom("infinity"),
+        dirty_cpu_schedulers: one,
+        dirty_io_schedulers: one,
+        dist_buf_busy_limit: defaultLimit,
+        dist_ctrl: emptyList,
+        driver_version: Type.charlist("3.3"),
+        dynamic_trace: Type.atom("none"),
+        dynamic_trace_probes: isFalse,
+        eager_check_io: isTrue,
+        embedded_3pps: Type.map([
+          [Type.atom("included"), emptyList],
+          [Type.atom("excluded"), emptyList],
+        ]),
+        emu_flavor: Type.atom("emu"),
+        ets_limit: Type.integer(8192),
+        ets_realloc_moves: isFalse,
+        halt_flush_timeout: Type.atom("infinity"),
+        hipe_architecture: undefinedAtom,
+        io_thread: isFalse,
+        kernel_poll: isFalse,
+        lock_checking: isFalse,
+        lock_counting: isFalse,
+        machine: Type.charlist("BEAM"),
+        modified_timing_level: undefinedAtom,
+        nif_version: Type.charlist("2.18"),
+        port_limit: Type.integer(65_536),
+        port_parallelism: isFalse,
+        port_tasks: isTrue,
+        process_limit: defaultLimit,
+        // Client-only, since a BEAM with one scheduler crashes on it
+        reader_groups_map: emptyList,
+        run_queues: one,
+        scheduler_id: one,
+        schedulers_active: one,
+        schedulers_state: Type.tuple([one, one, one]),
+        schedulers_total: one,
+        scheduling_statistics: schedulingStatistics,
+        system_architecture: Type.charlist("javascript-unknown-web"),
+        system_version: Type.charlist(
+          "Erlang/OTP 29 [erts-17.0] [source] [64-bit] [smp:1:1] [ds:1:1:1] [async-threads:1]\n",
+        ),
+        taints: emptyList,
+        thread_pool_size: one,
+        threads: isTrue,
+        time_correction: isFalse,
+        time_offset: Type.atom("volatile"),
+        tolerant_timeofday: Type.atom("disabled"),
+        total_scheduling_statistics: schedulingStatistics,
+        update_cpu_info: Type.atom("unchanged"),
+        version: Type.charlist("17.0"),
+      };
+
+      for (const [name, expected] of Object.entries(items)) {
+        assert.deepStrictEqual(system_info(Type.atom(name)), expected, name);
+      }
+    });
+
+    it("returns that there's no memory checker", () => {
+      const memoryChecker = Type.atom("memory_checker");
+
+      assert.deepStrictEqual(
+        system_info(Type.tuple([memoryChecker, Type.atom("test_leak")])),
+        Type.atom("ok"),
+      );
+
+      for (const item of [
+        Type.tuple([memoryChecker]),
+        ...["running", "check_leaks", "print", "log"].map((action) =>
+          Type.tuple([memoryChecker, Type.atom(action)]),
+        ),
+        Type.tuple([memoryChecker, Type.atom("print"), Type.charlist("a")]),
+        Type.tuple([memoryChecker, Type.atom("log"), Type.charlist("a")]),
+      ]) {
+        assertBoxedError(
+          () => system_info(item),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+      }
+    });
+
+    it("raises ArgumentError on invalid allocators", () => {
+      const message = buildArgumentErrorMsg(1, "invalid system info item");
+
+      for (const kind of ["allocator", "allocator_sizes"]) {
+        for (const asked of [
+          atomAbc,
+          Type.list(),
+          Type.list([sysAlloc, atomAbc]),
+          Type.list([sysAlloc, integer1]),
+          Type.list([sysAlloc, sysAlloc]),
+          Type.improperList([sysAlloc, testAlloc]),
+        ]) {
+          assertBoxedError(
+            () => system_info(Type.tuple([Type.atom(kind), asked])),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    // Client-only, since the Elixir test can't tell the reference
+    it("error frame for an invalid allocator carries the item with a reference", () => {
+      const port = wrapPort("system_info", 1);
+
+      const error = raiseWithFrames(() =>
+        port(Type.tuple([Type.atom("allocator"), atomAbc])),
+      );
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [frame.module, frame.function]),
+        [
+          ["erlang", "system_info"],
+          ["erlang", "get_alloc_info"],
+        ],
+      );
+
+      assert.strictEqual(error.stacktrace[1].arityOrArgs, 2);
+
+      const [item] = Type.listToArray(error.stacktrace[0].arityOrArgs);
+      const [kind, ref, allocators] = Type.tupleToArray(item);
+
+      assert.deepStrictEqual(kind, Type.atom("allocator"));
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(allocators, Type.list([atomAbc]));
+    });
+
+    it("raises FunctionClauseError when the allocators are neither an atom nor a list", () => {
+      for (const kind of ["allocator", "allocator_sizes"]) {
+        assertBoxedError(
+          () => system_info(Type.tuple([Type.atom(kind), integer1])),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":erlang.get_alloc_info/2", [
+            Type.atom(kind),
+            integer1,
+          ]),
+        );
+      }
+    });
+
+    it("raises ArgumentError on an invalid request for a message about allocators", () => {
+      withScheduler(() => {
+        const ref = ERTS.uniqueReference();
+        const allocators = Type.list([sysAlloc]);
+
+        for (const kind of [
+          "allocator",
+          "allocator_sizes",
+          "memory_internal",
+        ]) {
+          for (const args of [
+            [],
+            [ref, sysAlloc],
+            [ref, Type.list()],
+            [ref, Type.list([atomAbc])],
+            [ref, Type.list([sysAlloc, sysAlloc])],
+            [ref, Type.improperList([sysAlloc, testAlloc])],
+            [atomAbc, allocators],
+            [Type.reference("my_node@my_host", 1, [1, 2, 3]), allocators],
+            [ref, allocators, atomAbc],
+          ]) {
+            assertBoxedError(
+              () => system_info(Type.tuple([Type.atom(kind), ...args])),
+              "ArgumentError",
+              buildArgumentErrorMsg(1, "invalid system info item"),
+            );
+          }
+        }
+
+        assertBoxedError(
+          () =>
+            system_info(Type.tuple([Type.atom("memory_internal"), allocators])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+      });
+    });
+
     it("raises ArgumentError on non-atom item", () => {
       assertBoxedError(
         () => system_info(Type.integer(123)),
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid system info item"),
       );
+    });
+
+    it("raises ArgumentError on an unknown item", () => {
+      for (const item of [atomAbc, Type.tuple([atomAbc, integer1])]) {
+        assertBoxedError(
+          () => system_info(item),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+      }
+    });
+
+    describe("text reports", () => {
+      const report = (name) => Bitstring.toText(system_info(Type.atom(name)));
+
+      const load = (name) =>
+        loadVersion(name, () =>
+          Interpreter.defineErlangFunction(name, "f", 0, () => atomA),
+        );
+
+      // Runs the function without the code table, as on a page whose code can't reach it.
+      const withoutCodeTable = (fun) => {
+        const codeTable = ERTS.codeTable;
+        ERTS.codeTable = undefined;
+
+        try {
+          return fun();
+        } finally {
+          ERTS.codeTable = codeTable;
+        }
+      };
+
+      const root = "<0.0.0>";
+      const pidText = (pid) => `<0.${pid.segments[0]}.${pid.segments[1]}>`;
+
+      const refText = (ref) => `#Ref<0.${ref.idWords.toReversed().join(".")}>`;
+
+      const deviceEntries =
+        "=proc:<0.1.0>\nState: Waiting\nName: user\nMessage queue length: 0\nReductions: 0\n" +
+        "=proc:<0.2.0>\nState: Waiting\nName: standard_error\nMessage queue length: 0\nReductions: 0\n";
+
+      afterEach(() => {
+        CodeTable.reset();
+      });
+
+      it("returns the distribution report", () => {
+        assert.strictEqual(
+          report("dist"),
+          "=node:hologram_client\n=no_distribution\n",
+        );
+      });
+
+      it("returns the sizes of the tables", () => {
+        const text = report("info");
+        const atoms = Type.atomCount();
+        const modules = CodeTable.loadedNames().length;
+
+        assert.strictEqual(
+          text,
+          `=hash_table:atom_tab\nsize: ${atoms}\nused: ${atoms}\nobjs: ${atoms}\ndepth: 1\n` +
+            `=index_table:atom_tab\nsize: ${atoms}\nlimit: 1048576\nentries: ${atoms}\n` +
+            `=hash_table:module_code\nsize: ${modules}\nused: ${modules}\nobjs: ${modules}\ndepth: 1\n` +
+            `=index_table:module_code\nsize: ${modules}\nlimit: 65536\nentries: ${modules}\n` +
+            "=hash_table:process_reg\nsize: 2\nused: 2\nobjs: 2\ndepth: 1\n",
+        );
+      });
+
+      // Client-only
+      it("counts the names of the spawned processes", () => {
+        withScheduler(() => {
+          const process = Scheduler.spawn(() => null, []);
+          Scheduler.register(atomA, process);
+
+          assert.include(
+            report("info"),
+            "=hash_table:process_reg\nsize: 3\nused: 3\nobjs: 3\ndepth: 1\n",
+          );
+        });
+      });
+
+      it("returns the loaded modules", () => {
+        load("erlang_test_report");
+        load("erlang test report");
+
+        const text = report("loaded");
+
+        assert.isTrue(text.startsWith("Current code: 0\nOld code: 0\n"));
+        assert.isTrue(text.endsWith(" 0\n"));
+
+        assert.includeMembers(text.split("\n"), [
+          "erlang 0",
+          "'Elixir.String.Chars' 0",
+          "erlang_test_report 0",
+          "'erlang test report' 0",
+        ]);
+      });
+
+      it("marks the modules with old code", () => {
+        load("erlang_test_report");
+        load("erlang_test_report");
+
+        assert.include(
+          report("loaded").split("\n"),
+          "erlang_test_report 0 (0 old)",
+        );
+      });
+
+      // Client-only
+      it("returns the loaded modules and their count without the code table", () => {
+        const names = Interpreter.loadedModuleNames();
+
+        const [loadedText, infoText] = withoutCodeTable(() => [
+          report("loaded"),
+          report("info"),
+        ]);
+
+        const lines = loadedText.split("\n");
+
+        // The two lines at the start, and the empty text after the last line break
+        assert.strictEqual(lines.length, names.length + 3);
+        assert.include(lines, "erlang 0");
+
+        assert.include(
+          infoText,
+          `=index_table:module_code\nsize: ${names.length}\n`,
+        );
+      });
+
+      // Client-only
+      it("returns the root process and the devices without a scheduler", () => {
+        assert.strictEqual(
+          report("procs"),
+          `=proc:${root}\nState: Running\nMessage queue length: 0\nReductions: 0\n` +
+            deviceEntries,
+        );
+      });
+
+      it("returns the processes, with their states, names and messages", () => {
+        withScheduler(() => {
+          const runnable = Scheduler.spawn(() => null, []);
+          const suspended = Scheduler.spawn(() => null, []);
+
+          Scheduler.register(Type.atom("my name"), runnable);
+          Scheduler.send(runnable.pid, atomA);
+          Scheduler.send(runnable.pid, atomB);
+          Scheduler.suspend(Scheduler.current(), suspended);
+
+          assert.strictEqual(
+            report("procs"),
+            `=proc:${root}\nState: Running\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
+              deviceEntries +
+              `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nMessage queue length: 2\nReductions: 0\n` +
+              `=proc:${pidText(suspended.pid)}\nState: Suspended\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
+          );
+        });
+      });
+
+      // Client-only
+      it("returns the root process as waiting while another process runs", () => {
+        withScheduler(() => {
+          let text = null;
+
+          const process = Scheduler.spawn(() => {
+            text = report("procs");
+            return Scheduler.state.stack.pop();
+          }, []);
+
+          Scheduler.run();
+
+          assert.include(text, `=proc:${root}\nState: Waiting\n`);
+
+          assert.include(
+            text,
+            `=proc:${pidText(process.pid)}\nState: Running\n`,
+          );
+        });
+      });
+
+      it("returns an empty link list for a process with only an alias", () => {
+        withScheduler(() => {
+          const hasLinkList = () => report("procs").includes("Link list: []");
+
+          const alias = Erlang["alias/1"](Type.list());
+          assert.isTrue(hasLinkList());
+
+          Erlang["unalias/1"](alias);
+          assert.isFalse(hasLinkList());
+        });
+      });
+
+      it("returns an empty link list for a process with only the monitor_nodes flag", () => {
+        withScheduler(() => {
+          const hasLinkList = () => report("procs").includes("Link list: []");
+
+          const flags = [
+            Type.atom("monitor_nodes"),
+            Type.tuple([
+              Type.atom("monitor_nodes"),
+              Type.map([[Type.atom("nodedown_reason"), Type.boolean(true)]]),
+            ]),
+          ];
+
+          for (const flag of flags) {
+            Erlang["process_flag/2"](flag, Type.boolean(true));
+            assert.isTrue(hasLinkList());
+
+            Erlang["process_flag/2"](flag, Type.boolean(false));
+            assert.isFalse(hasLinkList());
+          }
+        });
+      });
+
+      it("returns the links and the monitors of the processes", () => {
+        withScheduler(() => {
+          const process = Scheduler.spawn(() => null, []);
+          const pid = pidText(process.pid);
+
+          Scheduler.register(Type.atom("my name"), process);
+          Erlang["link/1"](process.pid);
+
+          const monitor = (type, item) =>
+            refText(Erlang["monitor/2"](Type.atom(type), item));
+
+          const ref1 = monitor("process", process.pid);
+          const ref2 = monitor("process", Type.atom("my name"));
+          const ref3 = monitor("time_offset", Type.atom("clock_service"));
+
+          const lines = report("procs").split("\n");
+
+          assert.deepStrictEqual(
+            lines.filter((line) => line.startsWith("Link list:")),
+            [
+              `Link list: [${pid}, {to,${pid},${ref1}}, {to,{'my name',hologram_client},${ref2}}, {to,clock_service,${ref3}}]`,
+              `Link list: [${root}, {from,${root},${ref1}}, {from,${root},${ref2}}]`,
+            ],
+          );
+        });
+      });
+    });
+
+    // Client-only
+    it("throws on an item that the client doesn't have yet", () => {
+      const items = [
+        [Type.atom("beam_jump_table"), ":beam_jump_table"],
+        [Type.atom("compile_info"), ":compile_info"],
+        [Type.atom("emu_args"), ":emu_args"],
+        [Type.atom("ethread_used_tse"), ":ethread_used_tse"],
+        [Type.atom("literal_test"), ":literal_test"],
+        [Type.atom("snifs"), ":snifs"],
+        [Type.atom("thread_progress"), ":thread_progress"],
+        [
+          Type.tuple([Type.atom("internal_cpu_topology"), Type.atom("used")]),
+          "{:internal_cpu_topology, _}",
+        ],
+        [
+          Type.tuple([Type.atom("memory_checker"), Type.atom("test_overflow")]),
+          "{:memory_checker, :test_overflow}",
+        ],
+      ];
+
+      for (const [item, text] of items) {
+        assert.throw(
+          () => system_info(item),
+          HologramInterpreterError,
+          `the ${text} system info item is not yet implemented in Hologram`,
+        );
+      }
     });
 
     it("raises ArgumentError on an invalid cpu_topology tuple", () => {

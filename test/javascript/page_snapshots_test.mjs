@@ -594,5 +594,16 @@ describe("PageSnapshots", () => {
       assert.equal(fileOf(opfs, keyOf("again-1")), "changed");
       assert.equal(fileOf(opfs, keyOf("again-2")), "other-save");
     });
+
+    it("stores the snapshot in session storage before it returns when told to", async () => {
+      installOpfs();
+      const snapshot = snapshotOf("first-save");
+      await PageSnapshots.put("again-3", url, snapshot);
+
+      snapshot.instanceId = "changed";
+      PageSnapshots.putAgain(snapshot, true);
+
+      assert.equal(sessionCopyOf(keyOf("again-3")), "changed");
+    });
   });
 });

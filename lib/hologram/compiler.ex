@@ -29,6 +29,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.Normalizer
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
   alias Hologram.Compiler.RegexUnicode
@@ -105,6 +106,9 @@ defmodule Hologram.Compiler do
   # The names the regex chunks have in place of struct types (see put_regex_chunks/2).
   @regex_scripts [:regex_compiler, :regex_engine, :regex_unicode, :regex_used_unicode]
 
+  # The types of the chunks with no functions, each made of a script (see build_script_chunk_js/2).
+  @script_chunk_types [:code_loader, :code_table, :file_system, :runtime_atoms | @regex_scripts]
+
   # The position of the operation among the arguments of the calls an app spells one at (see
   # Hologram.Reflection.operation_ask_mfas/0).
   @operation_position 1
@@ -149,8 +153,9 @@ defmodule Hologram.Compiler do
 
   # The runtime's classes that the code of every script besides the runtime is defined with (see
   # render_script_deps/1). The keys of what scriptDeps() in assets/js/script_deps.mjs returns, without
-  # Inspector, which only the regex engine's script takes (see build_regex_engine_js/1), and
-  # WaitingCall, which only the error bundle takes (see build_error_bundle_js/4).
+  # the ones a single script takes: Inspector, for the regex engine's (see build_regex_engine_js/1),
+  # DroppedFileRegistry, for the file system's (see build_file_system_js/1), and WaitingCall, for the
+  # error bundle (see build_error_bundle_js/4).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -298,7 +303,7 @@ defmodule Hologram.Compiler do
   raise (see `CallGraph.server_only_mfas/1`).
   """
   @type mfa_sets :: %{
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           server_only_mfas: MapSet.t(mfa)
         }
 
@@ -536,6 +541,7 @@ defmodule Hologram.Compiler do
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
     module_info_plt = build_module_info_plt!(PLT.start(), nil)
+    put_unlisted_page_infos!(module_info_plt, page_modules)
 
     # The walk starts from every page the PLT flags, so only the given ones keep the flag.
     for page <- PLT.keys(module_info_plt, %{page?: true}) -- page_modules do
@@ -850,7 +856,8 @@ defmodule Hologram.Compiler do
   Takes the other options `build_page_js/4` takes, but for `:reach_mfas` and `:ref_names`.
 
   The regex chunks are built by `build_regex_engine_js/1`, `build_regex_compiler_js/1`,
-  `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead.
+  `build_regex_unicode_js/1` and `build_regex_used_unicode_js/2` instead, and the file system's by
+  `build_file_system_js/1`.
   """
   @spec build_chunk_js([mfa], PLT.t(), mfa_sets, T.opts()) :: String.t()
   def build_chunk_js(mfas, ir_plt, mfa_sets, opts) do
@@ -883,8 +890,8 @@ defmodule Hologram.Compiler do
   building the IR of each Elixir module the walk asks for into the IR PLT first, and returns what
   that walk returns: the chunks' entry vertices by type and by exception callback, the client protocols,
   the modules built and what it reached.
-  Those modules are ones the graph's module info PLT holds, so each has a beam to build IR from.
-  Erlang modules are built as in `build_reach!/2`.
+  Erlang modules and Elixir modules that the graph's module info PLT doesn't hold are built as in
+  `build_reach!/2`.
   """
   @spec build_chunk_reach!(CallGraph.t(), PLT.t(), [module], [module]) ::
           CallGraph.chunk_reach()
@@ -902,30 +909,35 @@ defmodule Hologram.Compiler do
   its dump in the `:build_dir` opt:
 
     * `{:type, type}` - the digests of the chunks a struct type needs, sorted: every chunk whose
-      signature holds the type, and the regex chunks, the chunk of the runtime's atoms and the code
-      table's when those need them. A type no chunk's signature holds has no entry. `Regex` needs
-      the regex engine's too, since the client runs the regexes the server sends it. They come
+      signature holds the type, and the regex chunks, the chunk of the runtime's atoms, the code
+      table's and the file system's when those need them. A type no chunk's signature holds has no
+      entry. `Regex` needs the regex engine's too, since the client runs the regexes the server sends
+      it. They come
       parsed, so it doesn't need the regex compiler's. But they can use any Unicode property, so it
       needs the regex Unicode data's.
 
     * `{:exception, type}` and `{:blame, type}` - the digests of the chunks the `exception/1` or the
       `blame/2` of an exception type needs besides the type's own, sorted, with the regex chunks,
-      the chunk of the runtime's atoms and the code scripts' as for a type. They leave out what the
-      type's own chunks hold, so whoever loads them must load the type's too. A callback no chunk's
-      signature holds has no entry, and no page preloads a chunk made for callbacks.
+      the chunk of the runtime's atoms, the code scripts' and the file system's as for a type. They
+      leave out what the type's own chunks hold, so whoever loads them must load the type's too. A
+      callback no chunk's signature holds has no entry, and no page preloads a chunk made for callbacks.
 
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
       `Regex` among those types doesn't bring the engine: a page's code can name it, to match on
       it say, and never hold a regex. The page's types hold `:regex_engine` when its code makes one,
       and `:regex_compiler` when its code compiles one from a string. They hold `:runtime_atoms` when
-      its code looks up atoms, and the code scripts it needs (see `list_code_scripts/1`). The chunks
-      of the code the page shares with other pages are listed too.
+      its code looks up atoms, `:file_system` when it uses the client's file system, and the code
+      scripts it needs (see `list_code_scripts/1`). The chunks of the code the page shares with other
+      pages are listed too.
 
     * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
-      code does, and a build with no chunks has one too. The document sends it to the client,
-      which stamps page snapshots with it.
+      code does, and a build with no chunks has one too. The server sends it to the client with
+      every page, and the client stamps page snapshots with the document's.
+
+  The compile task adds one more item, `:build_digest`, a digest of all the bundles the build serves
+  (see `build_digest/1`).
 
   Whatever needs the regex compiler's chunk also gets the `:regex_unicode` one, since a string can
   name any Unicode property. Whatever needs only the regex engine's gets the `:regex_used_unicode`
@@ -942,10 +954,12 @@ defmodule Hologram.Compiler do
   `list_code_scripts/1`). The types and callbacks whose chunks make regex patterns are the
   `:pattern_making_types` opt, each with the regex scripts it needs (see
   `list_pattern_making_types/2`), the ones whose chunks look up atoms are the `:atom_lookup_types`
-  opt (see `list_atom_lookup_types/1`), and the ones whose chunks need code scripts are the
-  `:code_script_types` opt, each with the ones it needs (see `list_code_script_types/1`). The digests
-  of the chunks with the code that pages share (see `create_shared_page_entry_files/4`) are the
-  `:shared_digests_by_page` opt, by the pages that load them.
+  opt (see `list_atom_lookup_types/1`), the ones whose chunks need code scripts are the
+  `:code_script_types` opt, each with the ones it needs (see `list_code_script_types/1`), and the
+  ones whose chunks use the file system are the `:file_system_types` opt (see
+  `list_file_system_types/1`). The digests of the chunks with the code that pages share (see
+  `create_shared_page_entry_files/4`) are the `:shared_digests_by_page` opt, by the pages that load
+  them.
   """
   @spec build_chunk_registry_plt(
           %{CallGraph.chunk_signature() => map},
@@ -960,6 +974,7 @@ defmodule Hologram.Compiler do
         opts
       ) do
     atom_scripts_by_key = Map.new(opts[:atom_lookup_types] || [], &{&1, [:runtime_atoms]})
+    file_scripts_by_key = Map.new(opts[:file_system_types] || [], &{&1, [:file_system]})
     shared_digests_by_page = opts[:shared_digests_by_page] || %{}
 
     digests_by_key =
@@ -971,6 +986,7 @@ defmodule Hologram.Compiler do
       |> Enum.group_by(fn {key, _digest} -> key end, fn {_key, digest} -> digest end)
       |> put_script_digests(opts[:pattern_making_types] || %{})
       |> put_script_digests(atom_scripts_by_key)
+      |> put_script_digests(file_scripts_by_key)
       |> put_script_digests(opts[:code_script_types] || %{})
 
     page_items =
@@ -1103,6 +1119,26 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Builds the digest of a whole build from the bundles it serves, given as maps with the
+  `:static_bundle_path` of each: the first 16 bytes of the SHA-256 of their file names, each once,
+  sorted and joined with commas, as lowercase hex.
+
+  A bundle's file name holds the digest of its content, and a page's holds the page's name too, so the
+  same files give the same digest, whatever their order, and it changes when any bundle does, when a
+  page or a chunk is added or removed, and when two pages swap their bundles.
+  """
+  @spec build_digest(Enumerable.t(%{:static_bundle_path => T.file_path(), optional(atom) => any})) ::
+          String.t()
+  def build_digest(bundle_infos) do
+    bundle_infos
+    |> Enum.map(&Path.basename(&1.static_bundle_path))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.join(",")
+    |> CryptographicUtils.short_digest(16)
+  end
+
+  @doc """
   Builds the JavaScript source of the error bundle, with the functions that only error reporting
   needs (the `:error_mfas` of `CallGraph.runtime_analysis/1`) and the hand ports that only it needs.
 
@@ -1151,6 +1187,8 @@ defmodule Hologram.Compiler do
 
   The IR of every given Elixir module, full or library IR (see `build_missing_module_defs!/3`), is
   built into the IR PLT when it doesn't hold it, since the module's dynamic calls are taken from it.
+  An Elixir module that has no BEAM file or that the graph's module info PLT doesn't hold only gets its
+  info, which says so (see `CompiledErlang.unlisted_info/3`).
   Raises `Hologram.CompileError` naming the module when a module has no debug info.
   """
   @spec build_graph_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
@@ -1158,22 +1196,43 @@ defmodule Hologram.Compiler do
   # the error that says how to compile it (see ServerOnlyDefaults.hide/1), not with the one of
   # build_missing_module_defs!/3.
   def build_graph_modules!(call_graph, ir_plt, modules) do
-    consolidated_beams = CompiledErlang.consolidated_beams(modules)
-
-    infos =
-      TaskUtils.map_concurrently(
-        modules,
-        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
-      )
-
-    elixir_modules = Enum.filter(modules, &Reflection.alias?/1)
-    build_missing_module_defs!(ir_plt, elixir_modules, call_graph.module_info_plt)
+    infos = list_beam_infos(call_graph, modules)
+    build_missing_module_defs!(ir_plt, list_ir_modules(infos), call_graph.module_info_plt)
 
     TaskUtils.map_concurrently(infos, fn {module, info} ->
       build_erlang_graph_module!(call_graph, ir_plt, module, info)
     end)
 
     call_graph
+  end
+
+  @doc """
+  Builds the JavaScript source of the script with the class for the client's files. It's a chunk of
+  its own (see `put_file_system_chunk/1`), built like the regex engine's (see
+  `build_regex_engine_js/1`), which only the pages and the types whose code uses the file system
+  load.
+  """
+  @spec build_file_system_js(T.file_path()) :: String.t()
+  def build_file_system_js(js_dir) do
+    defs =
+      render_block("""
+      FileSystem.provideDeps({
+        Bitstring,
+        DroppedFileRegistry: deps.DroppedFileRegistry,
+        ERTS,
+        Type,
+      });
+
+      ERTS.fileSystem = FileSystem;
+      """)
+
+    """
+    "use strict";
+
+    import FileSystem from "#{js_dir}/file_system.mjs";
+
+    #{render_script_announcement(defs)}\
+    """
   end
 
   @doc """
@@ -1677,8 +1736,9 @@ defmodule Hologram.Compiler do
   @doc """
   Grows the call graph until it holds every module the pages, the runtime and the broadcast callers
   reach (see `CallGraph.build_reach/2`), building the IR of each Elixir module the walk asks for into
-  the IR PLT first, and returns the modules built. Those modules are ones the graph's module info PLT
-  holds, so each has a beam to build IR from.
+  the IR PLT first, and returns the modules built. An Elixir module that has no BEAM file or that the
+  module info PLT doesn't hold, which the walk asks for with an Erlang info PLT on the call graph, gets
+  no IR.
 
   With an Erlang info PLT on the call graph, the walk asks for Erlang modules too. Each one's info
   (see `CompiledErlang.info/3`) is put into that PLT, and the edges of its compiled functions into the
@@ -2133,24 +2193,31 @@ defmodule Hologram.Compiler do
   @doc """
   Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
   entry any more (see `CompiledErlang.list_changed/2`), sorted: the edited ones, the ones whose BEAM
-  file is gone, and the ones that have one now and had none.
+  file is gone, and the ones that have one now and had none. An Elixir module that was put into the
+  graph's module info PLT or left it since its entry was made is listed too, since only a module that
+  PLT holds has an entry with its functions (see `CompiledErlang.unlisted_info/3`).
 
   Puts the new stamps of the unchanged modules' BEAM files into their entries, so that the next
   compile doesn't read those files.
   """
   @spec check_erlang_modules(CallGraph.t()) :: [module]
   def check_erlang_modules(%{erlang_info_plt: erlang_info_plt} = call_graph) do
-    {changed_modules, new_stamps} =
-      erlang_info_plt
-      |> list_erlang_digests()
-      |> CompiledErlang.list_changed(call_graph.erlang_js_dir)
+    infos = PLT.get_all(erlang_info_plt)
+    {changed_modules, new_stamps} = CompiledErlang.list_changed(infos, call_graph.erlang_js_dir)
 
     Enum.each(new_stamps, fn {module, beam_stamp} ->
-      info = PLT.get!(erlang_info_plt, module)
-      PLT.put(erlang_info_plt, module, %{info | beam_stamp: beam_stamp})
+      PLT.put(erlang_info_plt, module, %{infos[module] | beam_stamp: beam_stamp})
     end)
 
-    changed_modules
+    relisted_modules =
+      for {module, info} <- infos,
+          not CompiledErlang.missing?(info),
+          CompiledErlang.unlisted?(info) != unlisted_module?(call_graph, module),
+          do: module
+
+    (changed_modules ++ relisted_modules)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   @doc """
@@ -2249,11 +2316,11 @@ defmodule Hologram.Compiler do
   `fold_chunks/4`), and returns each signature with its digest (see `chunk_signature_digest/1`) and
   its entry file's path, sorted by digest. The chunks with no functions are rendered by
   `build_regex_engine_js/1`, `build_regex_compiler_js/1`, `build_regex_unicode_js/1`,
-  `build_regex_used_unicode_js/2`, `build_runtime_atoms_js/1`, `build_code_loader_js/1` and
-  `build_code_table_js/1`. Takes the options `create_page_entry_files/5` takes, with the modules
-  whose JS bindings the runtime script registers as the `runtime_js_binding_modules:` opt. The names
-  of the runtime's atoms (see `list_runtime_body_atoms/3`) are the `runtime_body_atoms:` opt, and
-  the used regex properties (see
+  `build_regex_used_unicode_js/2`, `build_runtime_atoms_js/1`, `build_code_loader_js/1`,
+  `build_code_table_js/1` and `build_file_system_js/1`. Takes the options `create_page_entry_files/5`
+  takes, with the modules whose JS bindings the runtime script registers as the
+  `runtime_js_binding_modules:` opt. The names of the runtime's atoms (see
+  `list_runtime_body_atoms/3`) are the `runtime_body_atoms:` opt, and the used regex properties (see
   `list_used_regex_properties/2`) the `used_regex_properties:` opt. Each is required when the chunk
   made from it is among the given ones.
   """
@@ -2272,28 +2339,8 @@ defmodule Hologram.Compiler do
     |> TaskUtils.map_concurrently(fn {signature, signature_digest, mfas} ->
       js =
         case MapSet.to_list(signature) do
-          [:code_loader] ->
-            build_code_loader_js(opts[:js_dir])
-
-          [:code_table] ->
-            build_code_table_js(opts[:js_dir])
-
-          [:regex_compiler] ->
-            build_regex_compiler_js(opts[:js_dir])
-
-          [:regex_engine] ->
-            build_regex_engine_js(opts[:js_dir])
-
-          [:regex_unicode] ->
-            build_regex_unicode_js(opts[:js_dir])
-
-          [:runtime_atoms] ->
-            build_runtime_atoms_js(Keyword.fetch!(opts, :runtime_body_atoms))
-
-          [:regex_used_unicode] ->
-            opts
-            |> Keyword.fetch!(:used_regex_properties)
-            |> build_regex_used_unicode_js(opts[:js_dir])
+          [type] when type in @script_chunk_types ->
+            build_script_chunk_js(type, opts)
 
           _types ->
             build_chunk_js(mfas, ir_plt, mfa_sets, script_opts)
@@ -2646,7 +2693,8 @@ defmodule Hologram.Compiler do
   same way, a chunk that looks up atoms (see `looks_up_atoms?/1`) is folded only into one that does
   too, since each type of such a chunk loads the chunk of the runtime's atoms. So is a chunk that
   needs code scripts (see `list_code_scripts/1`), which have chunks of their own too: it's folded only
-  into one that needs all of them.
+  into one that needs all of them. In the same way, a chunk that uses the client's file
+  system (see `uses_file_system?/1`) is folded only into one that does too.
 
   ## Examples
 
@@ -3271,6 +3319,16 @@ defmodule Hologram.Compiler do
       Enum.any?(mfas, &(&1 in @code_table_mfas)) -> [:code_table]
       true -> []
     end
+  end
+
+  @doc """
+  Returns the sorted types and exception callbacks whose chunks use the client's file system (see
+  `uses_file_system?/1`): every one of each signature whose chunk does, since it loads the whole
+  chunk. Takes the chunks as bundled, folded (see `fold_chunks/4`).
+  """
+  @spec list_file_system_types(%{CallGraph.chunk_signature() => [mfa]}) :: [CallGraph.chunk_key()]
+  def list_file_system_types(mfas_by_signature) do
+    list_types_with_chunks(mfas_by_signature, &uses_file_system?/1)
   end
 
   @doc """
@@ -3936,30 +3994,17 @@ defmodule Hologram.Compiler do
   Brings the given modules of the call graph, the ones `check_erlang_modules/1` found and the
   edited and added Elixir modules, in line with their BEAM files as they are now, the Elixir modules
   among them with their definition IR, full or library IR, built into the given IR PLT first when it
-  doesn't hold it (see `build_missing_module_defs!/3` and `CallGraph.patch_erlang_modules/3`).
+  doesn't hold it (see `build_missing_module_defs!/3` and `CallGraph.patch_erlang_modules/3`). An
+  Elixir module that has no BEAM file or that the graph's module info PLT doesn't hold gets no edges, as
+  in `build_graph_modules!/3`.
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do
-    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+    # Before the IR, since reading an info is what reports a module without debug info.
+    infos = list_beam_infos(call_graph, modules)
+    build_missing_module_defs!(ir_plt, list_ir_modules(infos), call_graph.module_info_plt)
 
-    infos =
-      modules
-      |> TaskUtils.map_concurrently(
-        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
-      )
-      |> Map.new()
-
-    # After the infos, since reading an info is what reports a module without debug info. A module
-    # whose BEAM file is gone has no IR to build.
-    ir_modules =
-      for {module, info} <- infos,
-          info.digest != :missing,
-          Reflection.alias?(module),
-          do: module
-
-    build_missing_module_defs!(ir_plt, ir_modules, call_graph.module_info_plt)
-
-    CallGraph.patch_erlang_modules(call_graph, ir_plt, infos)
+    CallGraph.patch_erlang_modules(call_graph, ir_plt, Map.new(infos))
   end
 
   @doc """
@@ -4068,6 +4113,21 @@ defmodule Hologram.Compiler do
     mfas_by_signature
     |> Map.put_new(MapSet.new([:code_loader]), [])
     |> Map.put_new(MapSet.new([:code_table]), [])
+  end
+
+  @doc """
+  Puts the file system's chunk among the given folded chunks (see `fold_chunks/4`), unless pausable
+  execution is off (see `Hologram.pausable_execution?/0`), since the functions that use the file
+  system only raise then. The chunk's signature holds `:file_system` in place of a struct type, and
+  it has no MFAs (see `build_file_system_js/1`). Like the regex chunks, it's never folded with
+  another.
+  """
+  @spec put_file_system_chunk(%{CallGraph.chunk_signature() => [mfa]}) ::
+          %{CallGraph.chunk_signature() => [mfa]}
+  def put_file_system_chunk(mfas_by_signature) do
+    if Hologram.pausable_execution?(),
+      do: Map.put_new(mfas_by_signature, MapSet.new([:file_system]), []),
+      else: mfas_by_signature
   end
 
   @doc """
@@ -4369,6 +4429,16 @@ defmodule Hologram.Compiler do
     page_state
     |> list_page_bundle_infos()
     |> Enum.all?(&usable_bundle?(&1, static_dir))
+  end
+
+  @doc """
+  Tells whether the given MFAs use the client's file system (see `CallGraph.file_system_mfas/0`),
+  whose class is in a script of its own (see `put_file_system_chunk/1`).
+  """
+  @spec uses_file_system?([mfa]) :: boolean
+  def uses_file_system?(mfas) do
+    file_system_mfas = CallGraph.file_system_mfas()
+    Enum.any?(mfas, &(&1 in file_system_mfas))
   end
 
   @doc """
@@ -5036,6 +5106,31 @@ defmodule Hologram.Compiler do
     PLT.put(call_graph.erlang_info_plt, module, info)
   end
 
+  # The JS of a chunk with no functions, by its type.
+  defp build_script_chunk_js(:code_loader, opts), do: build_code_loader_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:code_table, opts), do: build_code_table_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:file_system, opts), do: build_file_system_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_compiler, opts), do: build_regex_compiler_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_engine, opts), do: build_regex_engine_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_unicode, opts), do: build_regex_unicode_js(opts[:js_dir])
+
+  defp build_script_chunk_js(:regex_used_unicode, opts) do
+    opts
+    |> Keyword.fetch!(:used_regex_properties)
+    |> build_regex_used_unicode_js(opts[:js_dir])
+  end
+
+  defp build_script_chunk_js(:runtime_atoms, opts) do
+    opts
+    |> Keyword.fetch!(:runtime_body_atoms)
+    |> build_runtime_atoms_js()
+  end
+
   # The digest of a bundle: the content hash esbuild put behind the given name in its file name.
   defp bundle_digest(bundle_file_name, output_name) do
     bundle_file_name
@@ -5626,12 +5721,13 @@ defmodule Hologram.Compiler do
   # The signature a small chunk is folded into: its strict superset with the fewest types, the
   # first by its sorted types among several, leaving out the chunk every page preloads and the chunks
   # that don't need every regex script and code script the small one needs, or that look up no atoms
-  # while the small one does. Nil when no signature is left.
+  # or don't use the file system while the small one does. Nil when no signature is left.
   defp fold_target(signature, mfas_by_signature, held_types, pattern_makers) do
     small_chunk_mfas = mfas_by_signature[signature]
     looks_up_atoms? = looks_up_atoms?(small_chunk_mfas)
     code_scripts = list_code_scripts(small_chunk_mfas)
     regex_scripts = list_regex_scripts(small_chunk_mfas, pattern_makers)
+    uses_file_system? = uses_file_system?(small_chunk_mfas)
 
     mfas_by_signature
     |> Enum.filter(fn {candidate, mfas} ->
@@ -5639,6 +5735,7 @@ defmodule Hologram.Compiler do
         MapSet.disjoint?(candidate, held_types) and
         Enum.all?(regex_scripts, &needs_regex_script?(mfas, pattern_makers[&1])) and
         (not looks_up_atoms? or looks_up_atoms?(mfas)) and
+        (not uses_file_system? or uses_file_system?(mfas)) and
         code_scripts -- list_code_scripts(mfas) == []
     end)
     |> Enum.map(fn {candidate, _mfas} -> candidate end)
@@ -6276,6 +6373,21 @@ defmodule Hologram.Compiler do
     end
   end
 
+  # The info of each given module, for the graph to be built from: of an unlisted module, one that lists
+  # no functions (see CompiledErlang.unlisted_info/3).
+  defp list_beam_infos(%{erlang_js_dir: erlang_js_dir} = call_graph, modules) do
+    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+
+    TaskUtils.map_concurrently(modules, fn module ->
+      info =
+        if unlisted_module?(call_graph, module),
+          do: CompiledErlang.unlisted_info(module, erlang_js_dir, consolidated_beams),
+          else: CompiledErlang.info(module, erlang_js_dir, consolidated_beams)
+
+      {module, info}
+    end)
+  end
+
   # The files esbuild read for a bundle, given as its metafile lists them relative to the working
   # dir, with their fingerprints taken against the time esbuild started (see fingerprint_js_inputs/2).
   # The entry file (under the tmp dir) and Hologram's own sources (under the js dir) are left out: the
@@ -6364,6 +6476,15 @@ defmodule Hologram.Compiler do
       end
 
     Enum.sort(digests)
+  end
+
+  # The modules of the given infos that need their IR built: the Elixir ones the call graph is grown by.
+  defp list_ir_modules(infos) do
+    for {module, info} <- infos,
+        Reflection.alias?(module),
+        not CompiledErlang.missing?(info),
+        not CompiledErlang.unlisted?(info),
+        do: module
   end
 
   # Every regular file under the given dir, as its path relative to the dir with its mtime and size,
@@ -6541,10 +6662,9 @@ defmodule Hologram.Compiler do
   end
 
   # Whether the Erlang module of the given function, which isn't compiled, defines it. Also true when
-  # that isn't known: for a module with no BEAM file or no entry in the PLT.
+  # that isn't known: for a module with no entry in the PLT.
   defp maybe_defined_by_erlang_module?({module, function, arity}, erlang_info_plt) do
     case PLT.get(erlang_info_plt, module) do
-      {:ok, %{digest: :missing}} -> true
       {:ok, %{skipped: skipped}} -> MapSet.member?(skipped, {function, arity})
       :error -> true
     end
@@ -7377,6 +7497,25 @@ defmodule Hologram.Compiler do
       end
 
     put_module_info(new_plt, module, info)
+  end
+
+  # Puts the infos of the given pages that the PLT doesn't hold, like a page compiled outside the
+  # project, since a module with no entry there is added to the call graph without its functions (see
+  # list_beam_infos/2). Without a dump time no old entry is read, so the PLT stands in for the old one.
+  defp put_unlisted_page_infos!(module_info_plt, page_modules) do
+    consolidated_beams = Reflection.list_consolidated_beams()
+    umbrella? = Reflection.umbrella?()
+
+    for page <- page_modules, not PLT.member?(module_info_plt, page) do
+      rebuild_module_info_plt_entry!(
+        page,
+        module_info_plt,
+        nil,
+        module_info_plt,
+        consolidated_beams,
+        umbrella?
+      )
+    end
   end
 
   defp read_attributes(beam_source) do
@@ -9358,6 +9497,13 @@ defmodule Hologram.Compiler do
     do: Enum.any?(items, &match?({:start_option, "UCP", _value}, &1))
 
   defp ucp_start_option?(_ast), do: false
+
+  # Whether the module is an Elixir-named one that the graph's module info PLT doesn't hold, like an
+  # ignored module or an Erlang module with such a name. A graph without that PLT can't tell.
+  defp unlisted_module?(%{module_info_plt: nil}, _module), do: false
+
+  defp unlisted_module?(%{module_info_plt: module_info_plt}, module),
+    do: Reflection.alias?(module) and not PLT.member?(module_info_plt, module)
 
   defp validate_atom_ref(name, occurrences, root_label) do
     # A loop in a branch that doesn't count still repeats the ref whenever that branch renders.

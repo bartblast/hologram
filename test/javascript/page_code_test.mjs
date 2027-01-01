@@ -4,13 +4,17 @@ import {
   assert,
   assertRaisedLater,
   defineRuntimeGlobals,
+  errorsRaisedLater,
   registerWebApis,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
 import BackForward from "../../assets/js/back_forward.mjs";
+import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Inspector from "../../assets/js/inspector.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -25,25 +29,30 @@ describe("PageCode", () => {
   const pageModule = Type.alias("Hologram.Test.Fixtures.PageCodePage");
 
   let originalAssetManifest,
+    originalBuildDigest,
     originalChunkDigests,
     originalChunksDigest,
     originalFailureHandler,
     originalMountedChunkDigests,
+    originalPageBuild,
     originalSharedPageCodeDigests;
 
   // The tests set the statuses and paths of scripts and the digests the mount waits for, and all of
   // them are shared with the other test files.
   beforeEach(() => {
     originalAssetManifest = globalThis.Hologram.assetManifest;
+    originalBuildDigest = globalThis.Hologram.buildDigest;
     originalChunkDigests = PageCode.chunkDigests;
     originalChunksDigest = globalThis.Hologram.chunksDigest;
     originalFailureHandler = ScriptRegistry.failureHandler;
 
     originalMountedChunkDigests = PageCode.mountedChunkDigests;
+    originalPageBuild = PageCode.pageBuild;
     originalSharedPageCodeDigests = ScriptRegistry.sharedPageCodeDigests;
 
     PageCode.chunkDigests = new Set();
     PageCode.mountedChunkDigests = new Map();
+    PageCode.pageBuild = null;
     ScriptRegistry.sharedPageCodeDigests = new Set();
 
     ScriptRegistry.failureHandler = (digest) =>
@@ -52,19 +61,41 @@ describe("PageCode", () => {
 
   afterEach(() => {
     globalThis.Hologram.assetManifest = originalAssetManifest;
+    globalThis.Hologram.buildDigest = originalBuildDigest;
     PageCode.chunkDigests = originalChunkDigests;
     globalThis.Hologram.chunksDigest = originalChunksDigest;
     PageCode.mountedChunkDigests = originalMountedChunkDigests;
+    PageCode.pageBuild = originalPageBuild;
     ScriptRegistry.failureHandler = originalFailureHandler;
     ScriptRegistry.sharedPageCodeDigests = originalSharedPageCodeDigests;
 
     ScriptRegistry.paths.clear();
     ScriptRegistry.reportedLoads.clear();
     ScriptRegistry.unsettledRequests.clear();
+    ScriptRegistry.defineFunctions.clear();
+    ScriptRegistry.neededDigests.clear();
+    ScriptRegistry.outdatedDigests.clear();
     ScriptRegistry.statuses.clear();
+    ScriptRegistry.waiters = [];
     MountGate.cancel();
     MountGate.require([]);
+    delete globalThis.Hologram.pendingScripts;
+
+    document.head
+      .querySelectorAll("script[src^='/hologram/']")
+      .forEach((script) => script.remove());
   });
+
+  // Has the script with the given digest run, and what it announces defined.
+  const arrive = (digest, define = () => null) => {
+    globalThis.Hologram.pendingScripts = [{define: define, digest: digest}];
+    PageCode.defineLoadedScripts();
+  };
+
+  const scriptPaths = () =>
+    Array.from(document.head.querySelectorAll("script[src^='/hologram/']")).map(
+      (script) => script.getAttribute("src"),
+    );
 
   const itReadsBundleDigest = (method, staticPath) => {
     it("reads the digest from the path the asset manifest names", () => {
@@ -94,6 +125,43 @@ describe("PageCode", () => {
     });
   };
 
+  // Both digests of the build of the last page the server described are read the same way.
+  const itReadsPageBuildDigest = (method, field) => {
+    it("returns the document's digest before a navigation", () => {
+      globalThis.Hologram[field] = "document_digest";
+
+      assert.equal(PageCode[method](), "document_digest");
+    });
+
+    it("is null before a navigation when the boot data brought none", () => {
+      globalThis.Hologram[field] = undefined;
+
+      assert.isNull(PageCode[method]());
+    });
+
+    it("returns the digest of the last payload taken, also one of an older build", () => {
+      globalThis.Hologram[field] = "document_digest";
+
+      PageCode.takePageBuild({[field]: "newer_digest"});
+      assert.equal(PageCode[method](), "newer_digest");
+
+      PageCode.takePageBuild({[field]: "document_digest"});
+      assert.equal(PageCode[method](), "document_digest");
+    });
+
+    it("is null after a payload that names none", () => {
+      globalThis.Hologram[field] = "document_digest";
+
+      PageCode.takePageBuild({});
+
+      assert.isNull(PageCode[method]());
+    });
+  };
+
+  describe("buildDigest()", () => {
+    itReadsPageBuildDigest("buildDigest", "buildDigest");
+  });
+
   it("chunkBundlePath()", () => {
     assert.equal(
       PageCode.chunkBundlePath("AAAAAAAA"),
@@ -104,6 +172,17 @@ describe("PageCode", () => {
   describe("chunksDigest()", () => {
     it("returns the digest the boot data brought", () => {
       globalThis.Hologram.chunksDigest = "my_chunks_digest";
+
+      assert.equal(PageCode.chunksDigest(), "my_chunks_digest");
+    });
+
+    it("is still the document's after a navigation", () => {
+      globalThis.Hologram.chunksDigest = "my_chunks_digest";
+
+      PageCode.takePageBuild({
+        buildDigest: "other_build_digest",
+        chunksDigest: "other_chunks_digest",
+      });
 
       assert.equal(PageCode.chunksDigest(), "my_chunks_digest");
     });
@@ -180,6 +259,22 @@ describe("PageCode", () => {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(globalThis.Hologram.sync.type, Type);
       assert.isUndefined(globalThis.Hologram.pendingDataModel);
+    });
+
+    // The rest of what the scripts take is in the statement each of them starts with (see @script_deps
+    // in lib/hologram/compiler.ex).
+    it("hands over the classes that a single script takes", async () => {
+      stubReadyState("interactive");
+
+      const define = sinon.stub();
+      globalThis.Hologram.pendingDataModel = define;
+
+      await PageCode.defineDataModel();
+
+      sinon.assert.calledOnceWithExactly(
+        define,
+        sinon.match({DroppedFileRegistry, Inspector}),
+      );
     });
 
     // A bundle that ran before the document finished loading has left its function behind.
@@ -623,11 +718,50 @@ describe("PageCode", () => {
     );
   });
 
+  describe("outdateScripts()", () => {
+    it("outdates every script the tab knows", () => {
+      arrive("AAAAAAAA");
+      PageCode.requestChunks(["BBBBBBBB"]);
+
+      PageCode.outdateScripts();
+
+      assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
+      assert.isTrue(ScriptRegistry.isOutdated("BBBBBBBB"));
+    });
+
+    // The other tests have no pool.
+    it("tells the pool of workers which scripts became outdated and which are forgotten", () => {
+      const originalWorkerPool = ERTS.workerPool;
+      const outdateScripts = sinon.spy();
+      ERTS.workerPool = {outdateScripts: outdateScripts};
+
+      try {
+        arrive("AAAAAAAA");
+        PageCode.outdateScripts();
+        arrive("BBBBBBBB");
+        PageCode.outdateScripts();
+        PageCode.outdateScripts();
+      } finally {
+        ERTS.workerPool = originalWorkerPool;
+      }
+
+      assert.deepStrictEqual(outdateScripts.args, [
+        [{forgotten: [], outdated: ["AAAAAAAA"]}],
+        [{forgotten: [], outdated: ["BBBBBBBB"]}],
+        [{forgotten: ["AAAAAAAA"], outdated: []}],
+      ]);
+    });
+  });
+
   it("pageBundlePath()", () => {
     assert.equal(
       PageCode.pageBundlePath(pageModule, "AAAAAAAA"),
       "/hologram/page-Hologram.Test.Fixtures.PageCodePage-AAAAAAAA.js",
     );
+  });
+
+  describe("pageChunksDigest()", () => {
+    itReadsPageBuildDigest("pageChunksDigest", "chunksDigest");
   });
 
   describe("requestChunks()", () => {
@@ -676,6 +810,53 @@ describe("PageCode", () => {
 
       assert.equal(ScriptRegistry.statuses.get("AAAAAAAA"), "failed");
     });
+
+    it("doesn't define an outdated chunk the tab has again", () => {
+      const define = sinon.spy();
+      arrive("AAAAAAAA", define);
+      PageCode.outdateScripts();
+
+      PageCode.requestChunks(["AAAAAAAA"]);
+
+      sinon.assert.calledOnce(define);
+      assert.deepStrictEqual(chunkScripts(), []);
+    });
+
+    it("defines a chunk that was set aside before it returns, leaving it outdated", () => {
+      const define = sinon.spy();
+
+      PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.outdateScripts();
+      arrive("AAAAAAAA", define);
+
+      sinon.assert.notCalled(define);
+
+      PageCode.requestChunks(["AAAAAAAA"]);
+
+      sinon.assert.calledOnce(define);
+
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
+      assert.lengthOf(chunkScripts(), 1);
+    });
+
+    it("raises outside the call what the definitions of a chunk that was set aside raise", () => {
+      const defineError = new Error("my_error");
+
+      PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.outdateScripts();
+
+      arrive("AAAAAAAA", () => {
+        throw defineError;
+      });
+
+      const errors = errorsRaisedLater(() =>
+        PageCode.requestChunks(["AAAAAAAA"]),
+      );
+
+      assert.include(errors, defineError);
+      assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+    });
   });
 
   describe("requestPageBundle()", () => {
@@ -705,6 +886,165 @@ describe("PageCode", () => {
         ),
         ["AAAAAAAA"],
       );
+    });
+
+    it("defines an outdated bundle again before it returns, with no request", () => {
+      const define = sinon.spy();
+      arrive("AAAAAAAA", define);
+      PageCode.outdateScripts();
+
+      PageCode.requestPageBundle(pageModule, "AAAAAAAA");
+
+      sinon.assert.calledTwice(define);
+      assert.equal(define.secondCall.args[0].Type, Type);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.isFalse(ScriptRegistry.isOutdated("AAAAAAAA"));
+      assert.deepStrictEqual(pageScripts(), []);
+    });
+  });
+
+  describe("requestPageChunks()", () => {
+    it("notes the chunks and fetches the ones the tab lacks", () => {
+      arrive("AAAAAAAA");
+
+      PageCode.requestPageChunks(["AAAAAAAA", "BBBBBBBB"]);
+
+      assert.deepStrictEqual(Array.from(PageCode.chunkDigests), [
+        "AAAAAAAA",
+        "BBBBBBBB",
+      ]);
+
+      assert.deepStrictEqual(scriptPaths(), ["/hologram/chunk-BBBBBBBB.js"]);
+    });
+
+    it("defines the outdated chunks the tab has before it returns, in the order named, and fetches the rest", () => {
+      const definedDigests = [];
+      const define = (digest) => () => definedDigests.push(digest);
+
+      arrive("AAAAAAAA", define("AAAAAAAA"));
+      arrive("BBBBBBBB", define("BBBBBBBB"));
+      ScriptRegistry.statuses.set("CCCCCCCC", "requested");
+      PageCode.outdateScripts();
+      arrive("CCCCCCCC", define("CCCCCCCC"));
+      definedDigests.length = 0;
+
+      PageCode.requestPageChunks([
+        "CCCCCCCC",
+        "BBBBBBBB",
+        "DDDDDDDD",
+        "AAAAAAAA",
+      ]);
+
+      assert.deepStrictEqual(definedDigests, [
+        "CCCCCCCC",
+        "BBBBBBBB",
+        "AAAAAAAA",
+      ]);
+
+      assert.deepStrictEqual(scriptPaths(), ["/hologram/chunk-DDDDDDDD.js"]);
+    });
+
+    it("leaves a chunk that isn't outdated as it is", () => {
+      const define = sinon.spy();
+      arrive("AAAAAAAA", define);
+
+      PageCode.requestPageChunks(["AAAAAAAA"]);
+
+      sinon.assert.calledOnce(define);
+    });
+
+    it("fetches an outdated chunk that failed and a forgotten one", () => {
+      arrive("AAAAAAAA");
+      ScriptRegistry.statuses.set("BBBBBBBB", "failed");
+
+      for (let move = 0; move < 3; ++move) {
+        PageCode.outdateScripts();
+      }
+
+      PageCode.requestPageChunks(["AAAAAAAA", "BBBBBBBB"]);
+
+      assert.deepStrictEqual(scriptPaths(), [
+        "/hologram/chunk-AAAAAAAA.js",
+        "/hologram/chunk-BBBBBBBB.js",
+      ]);
+    });
+
+    it("has a late outdated chunk replace nothing until it's named", () => {
+      let definedBy = null;
+      PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.outdateScripts();
+      arrive("BBBBBBBB", () => (definedBy = "BBBBBBBB"));
+      arrive("AAAAAAAA", () => (definedBy = "AAAAAAAA"));
+
+      assert.equal(definedBy, "BBBBBBBB");
+
+      PageCode.requestPageChunks(["AAAAAAAA"]);
+
+      assert.equal(definedBy, "AAAAAAAA");
+    });
+
+    it("has a chunk still on its way defined when it arrives, with no second request", () => {
+      const define = sinon.spy();
+      PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.outdateScripts();
+
+      PageCode.requestPageChunks(["AAAAAAAA"]);
+
+      assert.lengthOf(scriptPaths(), 1);
+
+      arrive("AAAAAAAA", define);
+
+      sinon.assert.calledOnce(define);
+    });
+
+    it("doesn't run the waiting mount of a navigation that is being replaced", () => {
+      const mount = sinon.spy();
+      arrive("AAAAAAAA");
+      PageCode.outdateScripts();
+
+      MountGate.require(["BBBBBBBB"]);
+      MountGate.mountWhenReady(mount);
+
+      MountGate.require(["AAAAAAAA"]);
+      PageCode.requestPageChunks(["AAAAAAAA"]);
+
+      sinon.assert.notCalled(mount);
+      assert.equal(MountGate.pendingMount, mount);
+    });
+
+    it("raises outside the call what a definition raises, with the failure handled and nothing fetched", () => {
+      const defineError = new Error("my_error");
+      const defineA = sinon.stub();
+      const defineB = sinon.spy();
+      const originalDeadEpochs = PageEpochs.deadEpochs;
+      defineA.onSecondCall().throws(defineError);
+
+      arrive("AAAAAAAA", defineA);
+      arrive("BBBBBBBB", defineB);
+      PageCode.outdateScripts();
+      MountGate.require(["AAAAAAAA", "BBBBBBBB"]);
+      PageEpochs.deadEpochs = new Set();
+
+      try {
+        const errors = errorsRaisedLater(() =>
+          PageCode.requestPageChunks(["AAAAAAAA", "BBBBBBBB"]),
+        );
+
+        assert.deepStrictEqual(
+          errors.map((error) => error.message),
+          ["Failed to define script: /hologram/chunk-AAAAAAAA.js", "my_error"],
+        );
+
+        assert.deepStrictEqual(Array.from(PageEpochs.deadEpochs), [
+          PageEpochs.latest(),
+        ]);
+      } finally {
+        PageEpochs.deadEpochs = originalDeadEpochs;
+      }
+
+      assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+      assert.deepStrictEqual(scriptPaths(), []);
+      sinon.assert.calledTwice(defineB);
     });
   });
 

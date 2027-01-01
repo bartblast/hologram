@@ -1,6 +1,7 @@
 "use strict";
 
 import BackForward from "./back_forward.mjs";
+import ERTS from "./erts.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
@@ -24,8 +25,26 @@ export default class PageCode {
   // again.
   static mountedChunkDigests = new Map();
 
+  // Made public to make tests easier
+  // The build of the last page the server described to the tab with a navigation's payload, as
+  // {buildDigest, chunksDigest}, each null when the payload names none, which a server of an earlier
+  // release sends. Null until a navigation: the build is the document's then.
+  //
+  // It is one value for the whole tab, since the tab holds each function once. A page whose code the
+  // tab holds keeps that code when it is mounted again, so its own code can be of an earlier build.
+  // A restore from a snapshot brings no payload and leaves the build as it is.
+  static pageBuild = null;
+
   // The modules of the pages mounted so far, whose code the tab holds.
   static #registeredPageModules = new Set();
+
+  // The digest of all the bundles of the build that the last page the server described is of (see
+  // pageBuild), or null when the server named none.
+  static buildDigest() {
+    return $.pageBuild === null
+      ? (globalThis.Hologram.buildDigest ?? null)
+      : $.pageBuild.buildDigest;
+  }
 
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
   static chunkBundlePath(chunkDigest) {
@@ -33,6 +52,9 @@ export default class PageCode {
   }
 
   // The digest of the chunk files of the build the document was served from, sent in the boot data.
+  // Navigations don't move it, unlike pageChunksDigest: page snapshots are stamped with it and
+  // compared with it, so if it moved, Back and Forward would refuse the snapshots taken before a
+  // navigation to a page of another build.
   static chunksDigest() {
     return globalThis.Hologram.chunksDigest ?? null;
   }
@@ -169,9 +191,26 @@ export default class PageCode {
     $.mountedChunkDigests.set(pageName, mountedDigests);
   }
 
+  // Marks every script the tab knows outdated, as its page code moves to another build (see
+  // ScriptRegistry.outdateScripts). The web workers do the same (see WorkerPool.outdateScripts).
+  //
+  // For a tab whose first page has mounted. Called before the scripts of the new build's page are
+  // required (see MountGate.require) and requested, since they'd be outdated as well otherwise.
+  static outdateScripts() {
+    const {forgotten, outdated} = ScriptRegistry.outdateScripts();
+
+    ERTS.workerPool?.outdateScripts({forgotten: forgotten, outdated: outdated});
+  }
+
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
   static pageBundlePath(pageModule, pageDigest) {
     return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
+  }
+
+  // The digest of the chunk files of the build that the last page the server described is of (see
+  // pageBuild), or null when the server named none.
+  static pageChunksDigest() {
+    return $.pageBuild === null ? $.chunksDigest() : $.pageBuild.chunksDigest;
   }
 
   static registerPageModule(pageModule) {
@@ -184,25 +223,35 @@ export default class PageCode {
   // The server names the chunks with shared code that a page uses, and the chunks a value on its way
   // to the browser needs: those of the types whose struct or module it holds, with their blame/2, and
   // those of exception/1 only for a type whose module it holds.
+  //
+  // For what knows no build: a pushed action, a command's reply and a restore from a snapshot. An
+  // outdated chunk whose functions the tab has isn't defined again for them, and one that was set
+  // aside when it arrived is defined before this returns (see ScriptRegistry.request). The chunks a
+  // navigation's payload names go through requestPageChunks.
   static requestChunks(digests) {
     $.noteChunks(digests);
 
-    ScriptRegistry.request(
-      digests.map((digest) => ({
-        digest: digest,
-        path: $.chunkBundlePath(digest),
-      })),
-    );
+    if (ScriptRegistry.request($.#chunkScripts(digests))) {
+      $.#defineScriptsAgain();
+    }
   }
 
-  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
-  // bundle that cannot be fetched ends the navigation: see handleScriptFailure.
+  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry), or
+  // defines it again when the tab has it from another build (see #requestPageScripts). A bundle that
+  // cannot be fetched ends the navigation: see handleScriptFailure.
   static requestPageBundle(pageModule, pageDigest) {
     LiveReload.recordPageBundleRequest(pageModule, pageDigest);
 
-    ScriptRegistry.request([
+    $.#requestPageScripts([
       {digest: pageDigest, path: $.pageBundlePath(pageModule, pageDigest)},
     ]);
+  }
+
+  // Fetches the chunks a navigation's payload names, as requestChunks does, or defines again the ones
+  // the tab has from another build (see #requestPageScripts).
+  static requestPageChunks(digests) {
+    $.noteChunks(digests);
+    $.#requestPageScripts($.#chunkScripts(digests));
   }
 
   // The digest of the runtime bundle this document runs, read from the path the asset manifest from
@@ -230,12 +279,64 @@ export default class PageCode {
     );
   }
 
+  // Takes the build of the page the given navigation payload describes (see pageBuild). The digests
+  // have no order, so a payload of an older build moves the tab back to it.
+  static takePageBuild(payload) {
+    $.pageBuild = {
+      buildDigest: payload.buildDigest ?? null,
+      chunksDigest: payload.chunksDigest ?? null,
+    };
+  }
+
   // The digest of the bundle the document's asset manifest names under the given static path, or
   // null when it names none.
   static #bundleDigest(staticPath) {
     const path = globalThis.Hologram.assetManifest?.[staticPath];
 
     return path?.match(/-([^-]+)\.js$/)?.[1] ?? null;
+  }
+
+  // The chunks with the given digests, as the scripts ScriptRegistry takes.
+  static #chunkScripts(digests) {
+    return digests.map((digest) => ({
+      digest: digest,
+      path: $.chunkBundlePath(digest),
+    }));
+  }
+
+  // Defines the functions of the scripts ScriptRegistry put back to be defined. An error a definition
+  // raises is raised outside the current call, so that it doesn't cut short the navigation, the
+  // restore or the pushed action that needs the scripts. The script is failed by then.
+  //
+  // It leaves the waiting mount alone, unlike defineLoadedScripts: while a navigation asks for its
+  // scripts, the mount can still be the one of the navigation it replaces, and its own mount checks
+  // the scripts by itself (see MountGate.mountWhenReady).
+  static #defineScriptsAgain() {
+    try {
+      $.definePendingScripts();
+    } catch (error) {
+      queueMicrotask(() => {
+        throw error;
+      });
+    }
+  }
+
+  // Gets the given scripts, each given as {digest, path} and named by the server for the current
+  // build, and makes the outdated ones current again (see ScriptRegistry.renew). The ones whose code
+  // the tab has are defined again before this returns, over what other builds' scripts defined since,
+  // and the rest are fetched.
+  static #requestPageScripts(scripts) {
+    const renewedDigests = ScriptRegistry.renew(scripts);
+
+    if (renewedDigests.length > 0) {
+      $.#defineScriptsAgain();
+    }
+
+    // One that was defined again just now and raised is failed, and isn't to be fetched by the same
+    // call.
+    ScriptRegistry.request(
+      scripts.filter(({digest}) => !renewedDigests.includes(digest)),
+    );
   }
 }
 

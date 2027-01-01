@@ -11,15 +11,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
-  # md5, lambda_md5s, pausable_mfas, server_only_mfas, stacktraces?, the constants and lambdas are
-  # module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
-  # BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have another
-  # one (see BeamFile). pausable_mfas holds the functions of the build that run as blocks of the
-  # scheduler loop (the pausable set). server_only_mfas holds the functions no bundle has, since
-  # only the server can run them, and a call to one raises an error that says so. mode is :pausable
+  # md5, lambda_md5s, pausable_mfas, server_only_mfas, waiting_ports, stacktraces?, the constants and
+  # lambdas are module-wide; the other fields belong to the current function. md5 is the module's MD5
+  # (see BeamFile.read/1), or nil, and lambda_md5s holds the new uniqs of the lambdas that have
+  # another one (see BeamFile). pausable_mfas holds the functions of the build that run as blocks of
+  # the scheduler loop (the pausable set). server_only_mfas holds the functions no bundle has, since
+  # only the server can run them, and a call to one raises an error that says so. waiting_ports holds
+  # the hand ports that wait for a promise, which pausable code enters as blocks. mode is :pausable
   # for the code of a function of the pausable set, and :plain otherwise. In pausable mode,
   # frame_size is the number of y registers the stack frame has at the current instruction (see
   # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
@@ -78,7 +80,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           md5: binary | nil,
           mode: mode,
           module: module,
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           previous_call: {BeamFile.location() | nil, non_neg_integer} | nil,
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
@@ -86,21 +88,23 @@ defmodule Hologram.Compiler.Bytecode.Context do
           server_only_mfas: MapSet.t(mfa),
           site: non_neg_integer,
           stacktraces?: boolean,
-          unicode_lookups: MapSet.t({atom, arity})
+          unicode_lookups: MapSet.t({atom, arity}),
+          waiting_ports: MapSet.t(mfa)
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, the native record definitions of a
   # module, an Elixir module its code names by its alias atom, a module whose callbacks OTP calls
   # because the code starts a server with it, makes a running one switch to it or hands sys a system
-  # message with it, or the code that only some option values of the functions it calls need (see
-  # Hologram.Compiler.FixedOptions).
+  # message with it, a module the code sets as the error handler of its process, or the code that only
+  # some option values of the functions it calls need (see Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
           | mfa
           | {:records, module}
           | {:module, module}
           | {:otp, module}
+          | {:error_handler, module}
           | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
@@ -147,21 +151,24 @@ defmodule Hologram.Compiler.Bytecode.Context do
             server_only_mfas: nil,
             site: 0,
             stacktraces?: true,
-            unicode_lookups: nil
+            unicode_lookups: nil,
+            waiting_ports: nil
 
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
-  build's pausable set and the functions that only the server can run (by default the ones of
-  `Hologram.Compiler.CallGraph.server_only_mfas/0`).
+  build's pausable set, the functions that only the server can run (by default the ones of
+  `Hologram.Compiler.CallGraph.server_only_mfas/0`), and the hand ports that wait for a promise (by
+  default the ones of `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`).
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa), MapSet.t(mfa)) :: t
   def new(
         %BeamFile{module: module, functions: functions, md5: md5, lambda_md5s: lambda_md5s},
         pausable_mfas \\ MapSet.new(),
-        server_only_mfas \\ MapSet.new(CallGraph.server_only_mfas())
+        server_only_mfas \\ MapSet.new(CallGraph.server_only_mfas()),
+        waiting_ports \\ MapSet.new(CallGraph.waiting_ported_mfas())
       ) do
     function_names =
       functions
@@ -181,7 +188,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
       pausable_mfas: pausable_mfas,
       registers: MapSet.new(),
       server_only_mfas: server_only_mfas,
-      unicode_lookups: MapSet.new()
+      unicode_lookups: MapSet.new(),
+      waiting_ports: waiting_ports
     }
   end
 
@@ -258,11 +266,27 @@ defmodule Hologram.Compiler.Bytecode.Context do
     do: MapSet.member?(pausable_mfas, mfa)
 
   @doc """
+  Returns whether a call of the function by its module's name can pause: the function can, or it's a
+  private one, so an error handler answers for the call (see
+  `Hologram.Compiler.PausableFunctions`).
+  """
+  @spec pausable_external_call?(t, mfa) :: boolean
+  def pausable_external_call?(%Context{pausable_mfas: pausable_mfas} = context, mfa),
+    do: pausable?(context, mfa) or MapSet.member?(pausable_mfas, {:call_ext, mfa})
+
+  @doc """
   Returns whether only the server can run the function, so no bundle has it.
   """
   @spec server_only?(t, mfa) :: boolean
   def server_only?(%Context{server_only_mfas: server_only_mfas}, mfa),
     do: MapSet.member?(server_only_mfas, mfa)
+
+  @doc """
+  Returns whether the function is a hand port that waits for a promise.
+  """
+  @spec waiting_port?(t, mfa) :: boolean
+  def waiting_port?(%Context{waiting_ports: waiting_ports}, mfa),
+    do: MapSet.member?(waiting_ports, mfa)
 
   @doc """
   Returns the JS of an instruction operand: the name of a register, recording it, or the name of

@@ -17,6 +17,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
@@ -244,15 +245,19 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
       run's `:families`, in place of `:other_modules`. The ported and pausable functions it was given
       count as given in `:ported` and `:pausable`. Raises together with `:drops_frames?`,
-      `:other_modules`, `:pausable`, `:ported` or `:stacktraces?`, and when a prepared module
-      imports, even without a call left to it, a pausable function of the main module or the one of
-      made-up funs that it was compiled without knowing to be pausable, as with `:all`. A list given
-      to `prepare_other_modules/2` can name the main module's functions, and then such calls work
-      (default: none)
+      `:other_modules`, `:pausable`, `:ported`, `:stacktraces?` or `:waiting_ports`, and when a
+      prepared module imports, even without a call left to it, a pausable function of the main
+      module or the one of made-up funs that it was compiled without knowing to be pausable, as with
+      `:all`. A list given to `prepare_other_modules/2` can name the main module's functions, and
+      then such calls work (default: none)
     * `:ported` - `{module, function, arity}` functions of the main module and the other modules to
       leave out of their compiled JS, so the runtime's hand ports of them run, as in a build. The
       ones of the main module count as given in `:skip` too. With `:prepared_other_modules`, give
       them to `prepare_other_modules/2` instead (default: none)
+    * `:waiting_ports` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
+      and the other modules, as a list, also for the `:listed` ones of `:pausable`. The run's
+      `:setup_js` has to define them, with `Interpreter.defineWaitingPort`. A port of one of the
+      run's own modules has to be given in `:ported` too (default: the ones of a build)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -262,10 +267,12 @@ defmodule Hologram.Test.BytecodeRunner do
       or `:all` for every compiled function of the run's modules, the one of made-up funs
       included, except the ones that can't be: skipped functions and table lookups, or `:listed`
       for the ones of `:all` that can pause (see `Hologram.Compiler.PausableFunctions`), worked
-      out from the run's modules alone, so hand ports of a build count as compiled (default: none).
-      A call to a pausable function runs as a process, which starts at the function's entry. A call
-      whose process is left waiting, with no timer pending, crashes. With `:prepared_other_modules`,
-      give it to `prepare_other_modules/2` instead
+      out from the run's modules alone, so hand ports of a build count as compiled, and the called
+      functions that neither the run nor the BEAM has, which are missing ones. A function that only
+      `:setup_js` defines has to be in `:ported` or `:waiting_ports` then, or it counts as missing
+      (default: none). A call to a pausable function runs as a process, which starts at the
+      function's entry. A call whose process is left waiting, for no promise and with no timer
+      pending, crashes. With `:prepared_other_modules`, give it to `prepare_other_modules/2` instead
     * `:module_info?` - whether to compile the main module's module_info/0,1 too, with the info they
       answer from (default: `false`)
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
@@ -366,7 +373,7 @@ defmodule Hologram.Test.BytecodeRunner do
     if opts[:prepared_other_modules] do
       given =
         Enum.filter(
-          [:drops_frames?, :other_modules, :ported, :stacktraces?],
+          [:drops_frames?, :other_modules, :ported, :stacktraces?, :waiting_ports],
           &Keyword.has_key?(opts, &1)
         ) ++
           if(Enum.any?(pausables), do: [:pausable], else: [])
@@ -400,8 +407,14 @@ defmodule Hologram.Test.BytecodeRunner do
         do: pausable_mfas_with_prepared(prepared, own_beam_files, opts),
         else: pausable_mfas(pausable, own_beam_files ++ other_beam_files, opts)
 
+    waiting_ports =
+      opts
+      |> waiting_ports()
+      |> MapSet.new()
+
     other_opts = [
-      {:pausable_mfas, pausable_mfas}
+      {:pausable_mfas, pausable_mfas},
+      {:waiting_ports, waiting_ports}
       | Keyword.take(opts, [:drops_frames?, :stacktraces?])
     ]
 
@@ -531,6 +544,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
       beam_file.functions
       |> Enum.reduce(own_mfas ++ beam_file.imports, &named_mfas(&1.body, &2))
+      |> Enum.flat_map(&[&1, {:call_ext, &1}])
       |> Enum.filter(&MapSet.member?(pausable_mfas, &1))
       |> MapSet.new()
     end
@@ -571,8 +585,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Does the part of a `run_js/4` run that depends only on its `:other_modules`, when it has no
-  `:drops_frames?` or `:stacktraces?` option, for the `:prepared_other_modules` option of several
-  runs with the same modules. Options:
+  `:drops_frames?`, `:stacktraces?` or `:waiting_ports` option, for the `:prepared_other_modules`
+  option of several runs with the same modules. Options:
 
     * `:families` - the instruction families to compile with, the same as the runs' (default:
       `families/0`)
@@ -645,24 +659,23 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp pausable_mfas(mfas, _beam_files, _opts) when is_list(mfas), do: MapSet.new(mfas)
 
-  # A skipped function isn't compiled in a build, so its targets are left out.
-  defp pausable_mfas(:listed, [main_beam_file | other_beam_files] = beam_files, opts) do
-    skipped = MapSet.to_list(opts[:skip] || MapSet.new())
-
-    main_targets =
-      main_beam_file
-      |> PauseTargets.list()
-      |> Map.drop(skipped)
-
-    other_infos =
-      Enum.map(other_beam_files, &{&1.module, %{pause_targets: PauseTargets.list(&1)}})
-
-    infos = [{main_beam_file.module, %{pause_targets: main_targets}} | other_infos]
-    plt = PLT.start(items: infos)
-    listed = PausableFunctions.list(plt)
+  defp pausable_mfas(:listed, beam_files, opts) do
+    infos = pausable_infos(beam_files, opts)
+    plt = PLT.start(items: Map.to_list(infos))
+    listed = PausableFunctions.list(plt, waiting_ports(opts))
     PLT.stop(plt)
 
-    MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
+    all = pausable_mfas(:all, beam_files, opts)
+
+    # A listed function that no module of the run defines is a missing one, which has an entry of its
+    # own.
+    MapSet.filter(listed, fn
+      {:call_ext, _mfa} ->
+        true
+
+      {module, name, arity} = mfa ->
+        MapSet.member?(all, mfa) or not is_map_key(infos[module].pause_targets, {name, arity})
+    end)
   end
 
   # A skipped or ported function is a JS port, which isn't pausable. Skipped functions are ones of the
@@ -681,6 +694,77 @@ defmodule Hologram.Test.BytecodeRunner do
         not MapSet.member?(lookups, {name, arity}),
         into: MapSet.new(),
         do: mfa
+  end
+
+  # The parts of the modules' infos (see Hologram.Compiler.CompiledErlang.info/3) that
+  # Hologram.Compiler.PausableFunctions needs, for the modules of the run and the ones they call. The
+  # infos can't be read, since a module of the run can have no BEAM file on the disk, or have only some
+  # of its functions in the run.
+  defp pausable_infos([main_beam_file | other_beam_files], opts) do
+    ported = Keyword.get(opts, :ported, [])
+
+    own_infos =
+      Map.new(other_beam_files, &{&1.module, pausable_info(&1, ported_functions(ported, &1))})
+
+    main_info = pausable_info(main_beam_file, opts[:skip] || MapSet.new())
+    infos = Map.put(own_infos, main_beam_file.module, main_info)
+
+    called =
+      for {_module, info} <- infos,
+          {_function, calls} <- info.compiled,
+          {_module, _name, _arity} = mfa <- calls,
+          uniq: true,
+          do: mfa
+
+    hand_ported = ported ++ waiting_ports(opts)
+
+    # A called function that isn't in the run and isn't missing counts as not compiled.
+    Enum.reduce(called, infos, fn {module, name, arity} = mfa, infos ->
+      info = infos[module] || empty_pausable_info()
+      function = {name, arity}
+
+      if not is_map_key(info.compiled, function) and
+           (mfa in hand_ported or beam_has_function?(mfa)) do
+        Map.put(infos, module, %{info | skipped: MapSet.put(info.skipped, function)})
+      else
+        Map.put(infos, module, info)
+      end
+    end)
+  end
+
+  # A function that isn't compiled has no targets in a build.
+  defp pausable_info(beam_file, skipped) do
+    calls =
+      beam_file
+      |> Bytecode.list_calls(@families)
+      |> Map.reject(fn {_function, calls} -> calls == :unsupported end)
+
+    not_compiled =
+      for %{name: name, arity: arity} <- beam_file.functions,
+          not is_map_key(calls, {name, arity}),
+          into: skipped,
+          do: {name, arity}
+
+    pause_targets =
+      beam_file
+      |> PauseTargets.list()
+      |> Map.drop(MapSet.to_list(not_compiled))
+
+    %{
+      compiled: calls,
+      exports: beam_file.exports,
+      pause_targets: pause_targets,
+      skipped: not_compiled
+    }
+  end
+
+  defp empty_pausable_info do
+    %{
+      compiled: %{},
+      exports: MapSet.new(),
+      pause_targets: %{},
+      skipped: MapSet.new()
+    }
   end
 
   @doc """
@@ -705,6 +789,20 @@ defmodule Hologram.Test.BytecodeRunner do
       end
 
     [other_modules: other_modules, ported: ported]
+  end
+
+  @doc """
+  Returns the `:setup_js` that puts the files of the directory at the given path, relative to the
+  working directory, into the client's file system, at the same relative path, for calls that read
+  them on both sides. The client's directories above it have nothing else in them. They're the files
+  the directory has when the run starts.
+  """
+  @spec files_js(Path.t()) :: String.t()
+  def files_js(dir) do
+    """
+    const {installOpfsWithDirectory} = await import("#{import_url("test/javascript/support/opfs.mjs")}");
+    installOpfsWithDirectory(#{Jason.encode!(Path.expand(dir))}, #{Jason.encode!(dir)});
+    """
   end
 
   @doc """
@@ -1325,7 +1423,7 @@ defmodule Hologram.Test.BytecodeRunner do
     import Scheduler from "#{import_url("assets/js/erts/scheduler.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
-    import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
+    import {defineWaitingPorts, installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     console.error = console.log;
     console.warn = console.log;
@@ -1335,6 +1433,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
+    defineWaitingPorts(#{Jason.encode!(Enum.map(CallGraph.waiting_ported_mfas(), &mfa_json/1))});
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
@@ -1509,4 +1608,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp decode_term(%{"js_term" => type, "text" => text}),
     do: {:js_term, Map.fetch!(@js_term_types, type), text}
+
+  defp waiting_ports(opts),
+    do: Keyword.get_lazy(opts, :waiting_ports, &CallGraph.waiting_ported_mfas/0)
 end

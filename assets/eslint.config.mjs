@@ -51,6 +51,7 @@ export default [
         Erlang_Code: "readonly",
         Erlang_Elixir_Erl_Pass: "readonly",
         Erlang_Erl_Stdlib_Errors: "readonly",
+        Erlang_Error_Handler: "readonly",
         Erlang_Erts_Internal: "readonly",
         Erlang_File: "readonly",
         Erlang_Lists: "readonly",

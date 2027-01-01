@@ -7,7 +7,7 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
         {"ask the BEAM for the list of its C functions, which the client doesn't have",
          [:erl_bif_types, :guard_bifs_in_erl_bif_types]},
         {"ask the BEAM for the list of its C functions, which the client doesn't have, and past " <>
-           "that read BEAM files, which the client can't do yet (#1532) and the browser doesn't " <>
+           "that open BEAM files, which the client can't do yet (#3184) and the browser doesn't " <>
            "have", [:improper_bif_stubs, :shadow_comments, :specs]},
         {"calls module_info/1 on every loaded module, which works on the client only for the " <>
            "modules that the page's code names in such a call, and past that asks the BEAM for " <>
@@ -17,7 +17,7 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
         {"needs a port, and the client has none", [:min_max]},
         {"reads a process's priority with process_info/2, which the client can't do yet " <>
            "(#2312)", [:verify_middle_queue_save]},
-        {"asks for the number of dirty schedulers, which the client doesn't have",
+        {"runs processes on dirty schedulers, which the client doesn't have",
          [:group_leader_prio_dirty]},
         {"traces calls, which the client can't do yet (#2329)",
          [:error_stacktrace_during_call_trace]},

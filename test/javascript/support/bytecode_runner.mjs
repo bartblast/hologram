@@ -116,13 +116,25 @@ export class MissingFunction extends Error {
   }
 }
 
+// Defines the given [module, function, arity] ports of Erlang modules, which defineRuntimeGlobals()
+// puts there as plain functions, as ports that wait for a promise, like a bundle does.
+export function defineWaitingPorts(ports) {
+  for (const [module, functionName, arity] of ports) {
+    const port =
+      globalThis[Interpreter.moduleJsName(module)][`${functionName}/${arity}`];
+
+    Interpreter.defineWaitingPort(module, functionName, arity, port);
+  }
+}
+
 // Puts a stub throwing MissingFunction in place of each [module, function, arity] import the client
 // lacks, making a module proxy when the client lacks the whole module. Checked with `in`, since a
 // missing function read from a module proxy is a function raising undef. A stub is exported, so
 // apply/3 reaches it too, but function_exported/3 reports it as absent, as on a client without the
-// function. A [module, function, arity] import the BEAM lacks too raises undef, as on the BEAM. The
-// runtime does that by itself, except on a plain module object, so only those get a function
-// raising it, which stays unexported. Checked by reading the function, which a proxy always gives.
+// function. A [module, function, arity] import the BEAM lacks too runs the process's error handler, or
+// raises undef, as on the BEAM. The runtime does that by itself, except on a plain module object, so
+// only those get a function doing it, which stays unexported. Pausable code enters it through its
+// entry, as it enters a missing function of a proxy. Checked by reading the function, which a proxy always gives.
 export function installMissingImportStubs(stubbedImports, absentImports) {
   // Function/arity keys by module, since a module or function name can hold a colon.
   const stubbedKeys = new Map();
@@ -155,12 +167,34 @@ export function installMissingImportStubs(stubbedImports, absentImports) {
     const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
     if (moduleGlobal !== undefined && moduleGlobal[key] === undefined) {
-      moduleGlobal[key] = (...args) =>
+      const callFor = (args) =>
+        Interpreter.undefinedFunctionCall(
+          Type.atom(module),
+          functionName,
+          args,
+        ) ??
         Interpreter.raiseUndefinedFunctionError(
           Type.atom(module),
           functionName,
           args,
         );
+
+      const fun = (...args) => {
+        const [handler, handlerArgs] = callFor(args);
+
+        return handler(...handlerArgs);
+      };
+
+      fun.entry = () => {
+        const scheduler = Interpreter.scheduler();
+
+        return scheduler.enterFunction(
+          ...callFor(scheduler.state.x.slice(0, arity)),
+          () => `:${module}.${functionName}/${arity}`,
+        );
+      };
+
+      moduleGlobal[key] = fun;
     }
   }
 
@@ -266,22 +300,48 @@ export function finishedResult(process) {
 }
 
 // Runs a pausable function as a process, started at its entry block, because only a process can wait,
-// and a call from JS can't. Returns or throws as finishedResult does. A waiting process gets a turn of
-// the event loop first, in which a promise it awaits can settle. While a timer is pending, like the one
-// of a receive with a timeout, the process can still be woken, so it's waited for.
+// and a call from JS can't. Returns or throws as finishedResult does. While a process waits for a promise,
+// like the one of a file read, or a timer is pending, like the one of a receive with a timeout, the
+// function's process can still be woken, so it's waited for. A promise that never settles is up to the
+// time limit of the node run.
 async function processResult(entry, args) {
-  const process = Scheduler.spawn(entry, args);
-  Scheduler.run();
+  const {awaitPromise, awaitTerm} = Scheduler;
 
-  if (process.status === "waiting") {
-    await nextMacrotask();
+  // The scheduler doesn't list its processes, so the ones that waited for a promise are kept here.
+  const awaitingProcesses = new Set();
+
+  const track =
+    (awaitFun) =>
+    (...awaitArgs) => {
+      awaitingProcesses.add(Scheduler.state.process);
+      return awaitFun(...awaitArgs);
+    };
+
+  Scheduler.awaitPromise = track(awaitPromise);
+  Scheduler.awaitTerm = track(awaitTerm);
+
+  // A process that was woken can wait again, or have ended, so each turn looks at what it waits for now.
+  const isPromisePending = () =>
+    [...awaitingProcesses].some(
+      (process) => process !== null && process.awaiting !== null,
+    );
+
+  try {
+    const process = Scheduler.spawn(entry, args);
+    Scheduler.run();
+
+    while (
+      process.status === "waiting" &&
+      (isPromisePending() || hasPendingTimeout())
+    ) {
+      await nextMacrotask();
+    }
+
+    return finishedResult(process);
+  } finally {
+    Scheduler.awaitPromise = awaitPromise;
+    Scheduler.awaitTerm = awaitTerm;
   }
-
-  while (process.status === "waiting" && hasPendingTimeout()) {
-    await nextMacrotask();
-  }
-
-  return finishedResult(process);
 }
 
 function nextMacrotask() {

@@ -1044,7 +1044,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
     @tag :tmp_dir
     test "missing module", %{js_dir: js_dir} do
-      assert digest(:compiled_erlang_test_nonexistent, [], js_dir) == :missing
+      assert digest(:compiled_erlang_test_nonexistent, [], js_dir) == {:missing, []}
     end
 
     @tag :tmp_dir
@@ -1406,10 +1406,11 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert compiled?(info, {:halt, 0})
     end
 
-    test "only the hand port of :unicode_util is skipped" do
+    test "only the hand ports of :unicode_util are skipped" do
       info = info(:unicode_util, @erlang_js_dir)
 
-      assert info.skipped == MapSet.new(gc: 1)
+      # The second one is a helper of other ports, which the module doesn't define.
+      assert info.skipped == MapSet.new(gc: 1, _starts_with_non_character: 1)
       refute compiled?(info, {:gc, 1})
       assert compiled?(info, {:cp, 1})
       assert compiled?(info, {:gc_h_lv_lvt, 3})
@@ -1629,6 +1630,26 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       assert info(:lists, @erlang_js_dir).otp_callbacks == []
     end
 
+    @tag :tmp_dir
+    test "exports of a module", %{tmp_dir: tmp_dir} do
+      module = :compiled_erlang_test_undefined_handler
+
+      write_beam(
+        """
+        -module(#{module}).
+        -export(['$handle_undefined_function'/2, f/1]).
+        '$handle_undefined_function'(_, _) -> ok.
+        f(X) -> priv(X).
+        priv(X) -> X.
+        """,
+        module,
+        tmp_dir
+      )
+
+      assert info(module, @erlang_js_dir).exports ==
+               MapSet.new("$handle_undefined_function": 2, f: 1, module_info: 0, module_info: 1)
+    end
+
     @tag :skip_on_windows
     test "MD5 and stamp of an old BEAM file" do
       info = info(:lists, @erlang_js_dir)
@@ -1656,13 +1677,33 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                beam_path: nil,
                beam_stamp: nil,
                compiled: %{},
-               digest: :missing,
+               digest: {:missing, []},
+               exports: MapSet.new(),
                named_types: [],
                otp_callbacks: [],
                pause_targets: %{},
                records?: false,
                skipped: MapSet.new()
              }
+    end
+
+    @tag :tmp_dir
+    test "hand ports of a missing module, and of functions a module doesn't define", %{
+      tmp_dir: tmp_dir
+    } do
+      module = :compiled_erlang_test_ported_only
+      port = "// Start run/1\n// End run/1\n// Deps: []\n"
+
+      tmp_dir
+      |> Path.join("#{module}.mjs")
+      |> File.write!(port)
+
+      info = info(module, tmp_dir)
+      assert info.digest == {:missing, [run: 1]}
+      assert info.skipped == MapSet.new(run: 1)
+
+      refute function_exported?(:io, :_ansi_style_to_css, 1)
+      assert {:_ansi_style_to_css, 1} in info(:io, @erlang_js_dir).skipped
     end
   end
 
@@ -1782,6 +1823,19 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
+    test "lists a missing module that got a hand port", %{module: module, tmp_dir: tmp_dir} do
+      entries = %{module => info(module, tmp_dir)}
+      assert {[], _new_stamps} = list_changed(entries, tmp_dir)
+
+      tmp_dir
+      |> Path.join("#{module}.mjs")
+      |> File.write!("// Start run/1\n// End run/1\n// Deps: []\n")
+
+      assert {[^module], _new_stamps} = list_changed(entries, tmp_dir)
+      assert digest(module, [], tmp_dir) == {:missing, [run: 1]}
+    end
+
+    @tag :tmp_dir
     test "lists the edited, the removed and the returned modules, sorted", %{tmp_dir: tmp_dir} do
       edited = :compiled_erlang_test_list_changed_edited
       removed = :compiled_erlang_test_list_changed_a_removed
@@ -1791,7 +1845,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       entries = Map.new([returned, edited, removed, :lists], &{&1, info(&1, tmp_dir)})
 
-      assert entries[returned].digest == :missing
+      assert entries[returned].digest == {:missing, []}
 
       write_beam(run_source(edited, 2), edited, tmp_dir)
       write_beam(run_source(returned, 1), returned, tmp_dir)
@@ -2058,7 +2112,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       # The first lookup lists the directory.
       entries = %{module => info(module, tmp_dir)}
       assert {[], _new_stamps} = list_changed(entries, tmp_dir)
-      assert digest(module, [], tmp_dir) == :missing
+      assert digest(module, [], tmp_dir) == {:missing, []}
 
       binary =
         compile_erlang("""
@@ -2071,8 +2125,88 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       |> Path.join("#{module}.beam")
       |> File.write!(binary)
 
-      assert digest(module, [], tmp_dir) == :missing
+      assert digest(module, [], tmp_dir) == {:missing, []}
       assert {[^module], _new_stamps} = list_changed(entries, tmp_dir)
+    end
+  end
+
+  describe "missing?/1" do
+    test "info of a module with no BEAM file" do
+      info = info(:compiled_erlang_test_nonexistent, @erlang_js_dir)
+      assert missing?(info)
+    end
+
+    test "info of a module with a BEAM file" do
+      info = info(:lists, @erlang_js_dir)
+      refute missing?(info)
+    end
+
+    test "info of an unlisted module" do
+      info = unlisted_info(Protocol1, @erlang_js_dir)
+      refute missing?(info)
+    end
+  end
+
+  describe "undefined_handler_exports/1" do
+    test "module that exports an undefined function handler" do
+      exports = MapSet.new("$handle_undefined_function": 2, f: 1)
+
+      assert undefined_handler_exports(%{exports: exports}) == exports
+    end
+
+    @tag :tmp_dir
+    test "module whose undefined function handler is private or has another arity",
+         %{tmp_dir: tmp_dir} do
+      for {module, code} <- [
+            compiled_erlang_test_private_undefined_handler:
+              "-export([f/0]).\nf() -> '$handle_undefined_function'(a, []).\n'$handle_undefined_function'(_, _) -> ok.",
+            compiled_erlang_test_undefined_handler_1:
+              "-export(['$handle_undefined_function'/1]).\n'$handle_undefined_function'(_) -> ok."
+          ] do
+        write_beam("-module(#{module}).\n#{code}", module, tmp_dir)
+
+        info = info(module, @erlang_js_dir)
+        assert {module, undefined_handler_exports(info)} == {module, nil}
+      end
+    end
+
+    test "module without the handler" do
+      assert :lists
+             |> info(@erlang_js_dir)
+             |> undefined_handler_exports() == nil
+    end
+  end
+
+  describe "unlisted?/1" do
+    test "info of an unlisted module" do
+      info = unlisted_info(Protocol1, @erlang_js_dir)
+      assert unlisted?(info)
+    end
+
+    test "info with the module's functions" do
+      info = info(Protocol1, @erlang_js_dir)
+      refute unlisted?(info)
+    end
+  end
+
+  describe "unlisted_info/3" do
+    test "lists no functions and has the module's digest and BEAM file" do
+      info = unlisted_info(Protocol1, @erlang_js_dir)
+      full_info = info(Protocol1, @erlang_js_dir)
+
+      assert info.beam_md5 == full_info.beam_md5
+      assert info.beam_path == full_info.beam_path
+
+      assert info.compiled == %{}
+      assert info.skipped == MapSet.new()
+      assert info.digest == digest(Protocol1, [], @erlang_js_dir)
+
+      assert {[], _new_stamps} = list_changed(%{Protocol1 => info}, @erlang_js_dir)
+    end
+
+    test "is the info of a missing module when there's no BEAM file" do
+      module = Hologram.Test.Fixtures.Compiler.NotExisting
+      assert unlisted_info(module, @erlang_js_dir) == info(module, @erlang_js_dir)
     end
   end
 end

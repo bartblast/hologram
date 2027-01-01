@@ -10,7 +10,11 @@ defmodule Hologram.Compiler.Bytecode do
   `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its code, and
   keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs from with
   `Type.compiledFunctionOf`. The functions read the definitions only when they are called, and
-  nothing calls them while the IIFE runs. When the module's `module_info/0` or `module_info/1` is
+  nothing calls them while the IIFE runs. When the module's exported
+  `'$handle_undefined_function'/2` is among the functions, an
+  `Interpreter.defineUndefinedFunctionHandler` call follows with all the functions the module exports
+  on the server, which tell a function the module doesn't have, which the handler answers for, from
+  one that is only left out of the bundle. When the module's `module_info/0` or `module_info/1` is
   among the functions, the IIFE ends with an `Interpreter.defineModuleInfo` call that registers what
   they answer from (see "Module info"). Each function takes its arguments as the registers
   `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
@@ -73,16 +77,21 @@ defmodule Hologram.Compiler.Bytecode do
   as the callee's entry. A tail call to one returns that block and keeps the caller's frame, as on
   the BEAM. A call to `Task.await/1`, which is ported by hand and waits for a JS promise, enters
   `$.awaitTask` the same way, but a tail call to it drops the caller's frame. So does a call to
-  `String.replace/3`, `elixir_erl_pass:no_parens_remote/2` or `file:format_error/1`, which are ported
-  by hand and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote` or
-  `$.formatFileError`. And so does a call to `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`,
-  which waits when the text goes to an output process of the app's own or the app's `String.Chars` code
-  for the label or the message waits, and the last one also when its message function waits: it enters
-  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to
-  `Macro.inspect_atom/3` or `ErlangError.normalize/2`, which waits when the given escape function or the
-  formatter named by an `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A call to
+  `String.replace/3`, `elixir_erl_pass:no_parens_remote/2`, `file:format_error/1`,
+  `error_handler:undefined_function/3` or `error_handler:undefined_lambda/3`, which are ported by hand
+  and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote`,
+  `$.formatFileError`, `$.undefinedFunction` or `$.undefinedLambda`. And so does a call to
+  `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`, which waits when the text goes to an output
+  process of the app's own or the app's `String.Chars` code for the label or the message waits, and
+  the last one also when its message function waits: it enters `$.inspect1`, `$.inspect2`,
+  `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to `Macro.inspect_atom/3` or
+  `ErlangError.normalize/2`, which waits when the given escape function or the formatter named by an
+  `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A call to
   `Module.ParallelChecker.verify/1`, which waits when the evaluated code it runs waits, enters
-  `$.verifyModules`. A call to any other function is the same JS call as in a plain function.
+  `$.verifyModules`. A call to a hand port that waits for a promise (see
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
+  set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
+  function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,
@@ -122,8 +131,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   An attribute whose value can't be written as JS, like a reference, is left out too. The functions
   that the other attributes hold captures of count as called by `module_info/0,1`, so the client has
-  them. For a module that's preloaded into the VM, like `:erlang`, the server gives no attributes, no
-  compile info and another MD5 than its BEAM file's, so the info has the same.
+  them. For a module that's preloaded into the VM, like `:erlang`, the info is what the running VM
+  gives, which can differ from its BEAM file's.
 
   The NIFs are the ones in the module's `-nifs` list, so there are none without one. The server lists
   the ones that the loaded C library defines, which can be fewer than the list, or some where there's
@@ -173,8 +182,9 @@ defmodule Hologram.Compiler.Bytecode do
        each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), the
        `module_info/0,1` of a module whose info the function asks for in another way (see
        `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
-       `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the function
-       names that the client starts on demand, like `kernel_sup` (see
+       `Hologram.Compiler.Bytecode.OtpTargets`), the error handlers it sets for its process (see
+       `Hologram.Compiler.Bytecode.ErrorHandlers`), the function that starts each server the
+       function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
        can need (see `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads
        itself instead of through `Context.operand/2`, like a select_val value, goes through
@@ -192,6 +202,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.CallGroups
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ErrorHandlers
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
@@ -204,6 +215,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.PausableFunctions
 
   @families [
     Instructions.Moves,
@@ -216,6 +228,9 @@ defmodule Hologram.Compiler.Bytecode do
   ]
 
   @register_kinds [:x, :y, :fr]
+
+  # The function the BEAM calls in place of one that its module doesn't export.
+  @undefined_function_handler {:"$handle_undefined_function", 2}
 
   @doc """
   Returns the JS of the given module, encoding its instructions with the given families.
@@ -233,8 +248,9 @@ defmodule Hologram.Compiler.Bytecode do
       left out and called like the ones in `:skip`, but they may be in the pausable set: a pausable
       function then enters the version the other bundle has through the module proxy.
     * `:pausable_mfas` - the build's pausable set, the functions that run as blocks of the
-      scheduler loop (default: none). A function of the module in it is compiled in pausable mode
-      (see "Pausable functions" in the module docs).
+      scheduler loop, and the private ones whose calls by their module's name can pause (default:
+      none, see `Hologram.Compiler.PausableFunctions`). A function of the module in it is compiled
+      in pausable mode (see "Pausable functions" in the module docs).
     * `:drops_frames?` - whether a pausable function takes its frame off the process's stack also
       before a tail call of a function that can't pause (default: `false`). The code of a module
       loaded at run time needs it, so that the client can tell which processes run the module (see
@@ -245,6 +261,10 @@ defmodule Hologram.Compiler.Bytecode do
       `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
       the function and its caller. One that the module itself defines must be in `:skip` too, or
       the module's own calls run its compiled version.
+    * `:waiting_ports` - the hand ports that wait for a promise (default: the ones of
+      `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`). A pausable function enters one as a block
+      of the scheduler loop. One that the module itself defines must be in `:skip` too, like any
+      hand port.
     * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
       the output holds no source file or line, and no statement that sets a frame's location.
 
@@ -257,9 +277,10 @@ defmodule Hologram.Compiler.Bytecode do
           functions: MapSet.t({atom, arity}),
           skip: MapSet.t({atom, arity}),
           external: MapSet.t({atom, arity}),
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
+          waiting_ports: MapSet.t(mfa),
           stacktraces?: boolean
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
@@ -288,6 +309,7 @@ defmodule Hologram.Compiler.Bytecode do
       Enum.map(beam_file.records, &record_js/1),
       functions_js,
       lambdas_js(context),
+      undefined_function_handler_js(context, beam_file.exports),
       module_info_js(context, beam_file.info),
       "})();\n"
     ])
@@ -323,7 +345,9 @@ defmodule Hologram.Compiler.Bytecode do
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
   `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server, makes a running one
   switch to another module, hands `:sys` a system message or holds child specs also calls what OTP
-  then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`).
+  then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`). One that
+  sets the error handler of its process has a sign of the module among its calls, when the
+  instructions show the module (see `Hologram.Compiler.Bytecode.ErrorHandlers`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -374,7 +398,8 @@ defmodule Hologram.Compiler.Bytecode do
       Context.new(
         beam_file,
         Keyword.get(opts, :pausable_mfas, MapSet.new()),
-        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas()))
+        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas())),
+        Keyword.get(opts, :waiting_ports, MapSet.new(CallGraph.waiting_ported_mfas()))
       )
 
     %{
@@ -501,6 +526,7 @@ defmodule Hologram.Compiler.Bytecode do
       |> MapSet.union(module_info_calls(function, named_calls))
       |> MapSet.union(server_starters(function))
       |> MapSet.union(otp_targets(function))
+      |> MapSet.union(error_handlers(function, context))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
@@ -526,8 +552,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp attribute_calls(%BeamFile{info: info, module: module}) do
     calls =
-      module
-      |> client_attributes(info)
+      info
+      |> client_attributes()
       |> ModuleInfoCalls.list_term_calls()
 
     Map.new([0, 1], fn arity ->
@@ -576,6 +602,18 @@ defmodule Hologram.Compiler.Bytecode do
     if Hologram.pausable_execution?() do
       function.body
       |> OtpTargets.list()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
+  end
+
+  # Without pausable execution there's no process that could have an error handler.
+  defp error_handlers(function, context) do
+    if Hologram.pausable_execution?() and
+         MapSet.member?(context.calls, ErrorHandlers.setter()) do
+      function.body
+      |> ErrorHandlers.list()
       |> MapSet.new()
     else
       MapSet.new()
@@ -1018,18 +1056,34 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
+  # The BEAM calls the handler only when the module exports it. The exports are sorted because the order
+  # of a set of atoms depends on the VM.
+  defp undefined_function_handler_js(context, exports) do
+    if Map.has_key?(context.functions, @undefined_function_handler) and
+         MapSet.member?(exports, @undefined_function_handler) do
+      exports_js =
+        exports
+        |> Enum.sort()
+        |> Enum.map_join(", ", fn {name, arity} -> JsCode.encode_as_string("#{name}/#{arity}") end)
+
+      ["Interpreter.defineUndefinedFunctionHandler(m, [", exports_js, "]);\n"]
+    else
+      []
+    end
+  end
+
   defp module_info_js(_context, nil), do: []
 
   defp module_info_js(context, info) do
     if Map.has_key?(context.functions, {:module_info, 0}) or
          Map.has_key?(context.functions, {:module_info, 1}),
-       do: define_module_info_js(context.module, info),
+       do: define_module_info_js(info),
        else: []
   end
 
   # The functions come with 1 or 0 for exported, so the exports aren't written twice. The terms are
   # in a function, so nothing is built until the info is asked for.
-  defp define_module_info_js(module, info) do
+  defp define_module_info_js(info) do
     functions_js =
       Enum.map_join(info.functions, ", ", fn {name, arity} = function ->
         exported = if function in info.exports, do: 1, else: 0
@@ -1040,8 +1094,8 @@ defmodule Hologram.Compiler.Bytecode do
       Enum.map_join(info.nifs, ", ", fn {name, arity} -> "#{encode_atom(name)}, #{arity}" end)
 
     terms_js =
-      module
-      |> module_info_terms(info)
+      info
+      |> module_info_terms()
       |> Enum.map_join(", ", &Constant.encode/1)
 
     [
@@ -1056,23 +1110,15 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   # The attributes, the compile info and the MD5 as the client gives them (see "Module info" in the
-  # module docs). A preloaded module is always loaded, so the running VM has its MD5.
-  defp module_info_terms(module, info) do
-    if module in :erlang.pre_loaded() do
-      [[], [], module.module_info(:md5)]
-    else
-      [client_attributes(module, info), Keyword.take(info.compile, [:version]), info.md5]
-    end
+  # module docs).
+  defp module_info_terms(info) do
+    [client_attributes(info), Keyword.take(info.compile, [:version]), info.md5]
   end
 
-  defp client_attributes(module, info) do
-    if module in :erlang.pre_loaded() do
-      []
-    else
-      Enum.filter(info.attributes, fn {name, _value} = attribute ->
-        public_attribute?(name) and encodable?(attribute)
-      end)
-    end
+  defp client_attributes(info) do
+    Enum.filter(info.attributes, fn {name, _value} = attribute ->
+      public_attribute?(name) and encodable?(attribute)
+    end)
   end
 
   defp public_attribute?(:external_resource), do: false

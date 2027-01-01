@@ -113,6 +113,17 @@ describe("Type", () => {
     });
   });
 
+  it("atomCount()", () => {
+    const name = freshAtomName();
+    const count = Type.atomCount();
+
+    Type.atom(name);
+    assert.strictEqual(Type.atomCount(), count + 1);
+
+    Type.atom(name);
+    assert.strictEqual(Type.atomCount(), count + 1);
+  });
+
   describe("atomText()", () => {
     it("atom", () => {
       assert.equal(Type.atomText(Type.atom("abc")), "abc");

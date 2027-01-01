@@ -87,6 +87,7 @@ describe("BackForward", () => {
 
   const documentFieldNames = [
     "assetManifest",
+    "buildDigest",
     "chunksDigest",
     "csrfToken",
     "identityTag",
@@ -1188,10 +1189,8 @@ describe("BackForward", () => {
         "Elixir.Hologram.Test.Fixtures.RestoredFromSnapshot",
       );
 
-      const announce = (digest) => {
-        globalThis.Hologram.pendingScripts = [
-          {define: () => null, digest: digest},
-        ];
+      const announce = (digest, define = () => null) => {
+        globalThis.Hologram.pendingScripts = [{define: define, digest: digest}];
 
         ScriptRegistry.defineLoaded({});
       };
@@ -1264,6 +1263,9 @@ describe("BackForward", () => {
           .querySelectorAll("script[src^='/hologram/']")
           .forEach((script) => script.remove());
 
+        ScriptRegistry.defineFunctions.clear();
+        ScriptRegistry.neededDigests.clear();
+        ScriptRegistry.outdatedDigests.clear();
         ScriptRegistry.statuses.clear();
         MountGate.require([]);
         MountGate.cancel();
@@ -1449,6 +1451,70 @@ describe("BackForward", () => {
         assert.strictEqual(App.instanceId, "restored-instance");
         assert.strictEqual(App.instanceToken, "restored-instance-token");
         sinon.assert.notCalled(fetchPageStub);
+      });
+
+      describe("when the tab's page code moved to another build", () => {
+        // Has the page's bundle arrive, and asserts that the snapshot is restored then, and that a
+        // payload that names the snapshot's chunk has it defined again.
+        const assertRestored = async (define) => {
+          const mountWhenReadyStub = sinon.stub(PageMount, "mountWhenReady");
+
+          try {
+            announce("restored-1");
+            await flushPromises();
+
+            sinon.assert.calledOnce(mountWhenReadyStub);
+          } finally {
+            mountWhenReadyStub.restore();
+          }
+
+          assert.strictEqual(App.instanceId, "restored-instance");
+          sinon.assert.notCalled(fetchPageStub);
+          sinon.assert.calledOnce(define);
+          assert.isTrue(ScriptRegistry.isOutdated("SNAPSHOT"));
+
+          PageCode.requestPageChunks(["SNAPSHOT"]);
+
+          sinon.assert.calledTwice(define);
+          assert.isFalse(ScriptRegistry.isOutdated("SNAPSHOT"));
+        };
+
+        it("has a chunk the restore waits for defined when it arrives", async () => {
+          const define = sinon.spy();
+          seedSnapshot("history-chunks-outdated-1");
+
+          await BackForward.handlePopstateEvent({
+            state: "history-chunks-outdated-1",
+          });
+
+          // The page's bundle is the server's answer for the build the tab is on.
+          PageCode.outdateScripts();
+          PageCode.requestPageBundle(pageModule, "restored-1");
+
+          announce("SNAPSHOT", define);
+          await flushPromises();
+
+          await assertRestored(define);
+        });
+
+        it("has a chunk that was set aside defined when the restore asks for it", async () => {
+          const define = sinon.spy();
+          PageCode.requestChunks(["SNAPSHOT"]);
+          PageCode.outdateScripts();
+          announce("SNAPSHOT", define);
+
+          sinon.assert.notCalled(define);
+
+          seedSnapshot("history-chunks-outdated-2");
+
+          await BackForward.handlePopstateEvent({
+            state: "history-chunks-outdated-2",
+          });
+
+          await flushPromises();
+
+          await assertRestored(define);
+        });
       });
 
       // The mount counts the restored page as the one the registry answers for from its start,
@@ -6230,6 +6296,71 @@ describe("BackForward", () => {
       );
 
       assert.equal(savedSnapshot.switchNumber, 3_000);
+    });
+  });
+
+  describe("storeAgain()", () => {
+    const pageModule = Type.atom("Elixir.MyApp.LeftPage");
+
+    let originalChunkDigests, originalStatuses, putAgainStub;
+
+    beforeEach(() => {
+      originalChunkDigests = PageCode.chunkDigests;
+      originalStatuses = ScriptRegistry.statuses;
+
+      // The tab was told of all of them, and has only some loaded by now.
+      PageCode.chunkDigests = new Set([
+        "FAILED-CHUNK",
+        "FORGOTTEN-CHUNK",
+        "LISTED-CHUNK",
+        "NEW-CHUNK",
+      ]);
+
+      ScriptRegistry.statuses = new Map([
+        ["FAILED-CHUNK", "failed"],
+        ["LISTED-CHUNK", "loaded"],
+        ["NEW-CHUNK", "loaded"],
+      ]);
+
+      putAgainStub = sinon.stub(PageSnapshots, "putAgain");
+    });
+
+    afterEach(() => {
+      putAgainStub.restore();
+
+      PageCode.chunkDigests = originalChunkDigests;
+      ScriptRegistry.statuses = originalStatuses;
+    });
+
+    it("keeps the chunks a snapshot had, loaded or not, and adds the ones loaded since", () => {
+      const pageSnapshot = {
+        chunkDigests: ["FAILED-CHUNK", "FORGOTTEN-CHUNK", "LISTED-CHUNK"],
+        pageModule: pageModule,
+      };
+
+      BackForward.storeAgain([pageSnapshot], true);
+
+      assert.deepStrictEqual(pageSnapshot.chunkDigests, [
+        "FAILED-CHUNK",
+        "FORGOTTEN-CHUNK",
+        "LISTED-CHUNK",
+        "NEW-CHUNK",
+      ]);
+
+      sinon.assert.calledOnceWithExactly(putAgainStub, pageSnapshot, true);
+    });
+
+    it("gives the loaded chunks to a snapshot that holds no list of them", () => {
+      const pageSnapshot = {pageModule: pageModule};
+
+      BackForward.storeAgain([pageSnapshot]);
+
+      assert.deepStrictEqual(pageSnapshot.chunkDigests, [
+        "LISTED-CHUNK",
+        "NEW-CHUNK",
+      ]);
+
+      sinon.assert.calledOnceWithExactly(putAgainStub, pageSnapshot, false);
     });
   });
 

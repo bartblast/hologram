@@ -269,7 +269,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     }
   end
 
-  # The paths don't exist, so :file.read_link/1 gives the same error on the server as in the browser.
+  # No path here is a link, so :file.read_link/1 gives an error on the server as in the browser.
   def filelib_result do
     {
       :filelib.safe_relative_path("missing/../guides/intro.md", "/missing_dir"),

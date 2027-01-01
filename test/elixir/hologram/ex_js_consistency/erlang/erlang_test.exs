@@ -24693,6 +24693,92 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_info/1" do
+    test "returns the names of the allocators" do
+      assert :erlang.system_info(:alloc_util_allocators) == [
+               :temp_alloc,
+               :sl_alloc,
+               :std_alloc,
+               :ll_alloc,
+               :eheap_alloc,
+               :ets_alloc,
+               :fix_alloc,
+               :literal_alloc,
+               :binary_alloc,
+               :driver_alloc
+             ]
+    end
+
+    # The client can't measure any area.
+    test "returns the allocated areas" do
+      areas = :erlang.system_info(:allocated_areas)
+
+      assert is_list(areas)
+      assert Enum.all?(areas, &(is_atom(elem(&1, 0)) and is_integer(elem(&1, 1))))
+    end
+
+    # The library, the allocators that are on and their settings depend on the BEAM and the OS, while the
+    # client has only sys_alloc.
+    test "returns the allocator settings" do
+      assert {library, version, features, settings} = :erlang.system_info(:allocator)
+
+      assert library in [:glibc, :undefined]
+      assert is_list(version)
+      assert :sys_alloc in features
+      assert [{:sys_alloc, [{:e, true}, {:m, :libc} | _options]} | _settings] = settings
+      assert settings[:test_alloc] == [e: false]
+      assert settings[:lock_physical_memory] == :no
+    end
+
+    # Only these allocators are the same on the client and on a BEAM with the default settings.
+    test "returns the info and the sizes of an allocator" do
+      assert [{:instance, 0, [options: [{:e, true}, {:m, :libc} | _options]]}] =
+               :erlang.system_info({:allocator, :sys_alloc})
+
+      assert :erlang.system_info({:allocator_sizes, :sys_alloc}) == [{:instance, 0, []}]
+
+      assert :erlang.system_info({:allocator, :test_alloc}) == false
+      assert :erlang.system_info({:allocator_sizes, :test_alloc}) == false
+    end
+
+    test "returns the info and the sizes of a list of allocators, in its order" do
+      assert [test_alloc: false, sys_alloc: [{:instance, 0, [options: _options]}]] =
+               :erlang.system_info({:allocator, [:test_alloc, :sys_alloc]})
+
+      assert :erlang.system_info({:allocator_sizes, [:test_alloc, :sys_alloc]}) ==
+               [test_alloc: false, sys_alloc: [{:instance, 0, []}]]
+    end
+
+    # Each scheduler of the BEAM sends a message, and only one of them has the entries of these allocators.
+    test "sends the info and the sizes of allocators to the caller" do
+      for kind <- [:allocator, :allocator_sizes, :memory_internal] do
+        ref = make_ref()
+
+        assert :erlang.system_info({kind, ref, [:test_alloc, :sys_alloc]}) == true
+
+        entries =
+          Enum.flat_map(2..:erts_internal.no_aux_work_threads(), fn _index ->
+            assert_receive {^ref, thread_id, entries} when is_integer(thread_id)
+            entries
+          end)
+
+        if kind == :allocator do
+          assert [{:test_alloc, false}, {:sys_alloc, 0, [options: _options]}] = entries
+        else
+          assert entries == [{:test_alloc, false}, {:sys_alloc, 0, []}]
+        end
+      end
+    end
+
+    # The other tests make atoms too, which never go away.
+    test "returns the atom count, which goes up with a new atom" do
+      count = :erlang.system_info(:atom_count)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      _atom = String.to_atom("system_info_test_#{System.unique_integer([:positive])}")
+
+      assert :erlang.system_info(:atom_count) > count
+    end
+
     test "returns the build type" do
       assert :erlang.system_info(:build_type) == :opt
     end
@@ -24743,8 +24829,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:endian) == :little
     end
 
+    test "returns the end time" do
+      # The BEAM's clock starts below 0 and the client's at 0, so the ends differ too.
+      result = :erlang.system_info(:end_time)
+
+      assert is_integer(result)
+      assert result > :erlang.monotonic_time()
+    end
+
     test "returns that ETS tables aren't always compressed" do
       assert :erlang.system_info(:ets_always_compress) == false
+    end
+
+    # Many tables, since the other tests make and delete some at the same time. The count can go down
+    # a bit after the delete, when the process has moved to another scheduler since it made the tables.
+    test "returns the ETS table count, which goes up with a new table and down with a deleted one" do
+      count_1 = :erlang.system_info(:ets_count)
+
+      tables = for _index <- 1..1_000, do: :ets.new(:my_table, [])
+      count_2 = :erlang.system_info(:ets_count)
+
+      assert count_2 > count_1 + 500
+
+      Enum.each(tables, &:ets.delete/1)
+
+      wait_until(fn -> :erlang.system_info(:ets_count) < count_2 - 500 end)
     end
 
     # Note: JS test is named "returns no details of a thread library"
@@ -24797,6 +24906,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns the heap type" do
       assert :erlang.system_info(:heap_type) == :private
+    end
+
+    test "returns the number of logical processors" do
+      for item <- [
+            :logical_processors,
+            :logical_processors_available,
+            :logical_processors_online
+          ] do
+        result = :erlang.system_info(item)
+
+        assert result == :unknown or (is_integer(result) and result >= 1)
+      end
     end
 
     test "returns the default max_heap_size" do
@@ -24858,6 +24979,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 2
     end
 
+    # The functions, the resolutions and the clock_id, which the client doesn't have, depend on the OS.
+    test "returns the source of the OS monotonic time" do
+      result = :erlang.system_info(:os_monotonic_time_source)
+
+      assert Keyword.keys(result) -- [:clock_id] ==
+               [:function, :resolution, :used_resolution, :extended, :parallel, :time]
+
+      assert is_atom(result[:function])
+      assert is_integer(result[:resolution])
+      assert is_integer(result[:used_resolution])
+      assert result[:extended] in [:no, :yes]
+      assert result[:parallel] in [:no, :yes]
+      assert is_integer(result[:time])
+    end
+
+    test "returns the source of the OS system time" do
+      result = :erlang.system_info(:os_system_time_source)
+
+      assert Keyword.keys(result) -- [:clock_id] == [:function, :resolution, :parallel, :time]
+
+      assert is_atom(result[:function])
+      assert is_integer(result[:resolution])
+      assert result[:parallel] == :yes
+      assert abs(:os.system_time() - result[:time]) < 60_000_000_000
+    end
+
+    # Note: JS test is named "returns no ports"
+    # The BEAM has some ports of its own, while the client has none.
+    test "returns the port count" do
+      result = :erlang.system_info(:port_count)
+
+      assert is_integer(result)
+      assert result >= 0
+    end
+
+    # Many processes, since the other tests start and end some at the same time.
+    test "returns the process count, which goes up with a new process and down with an ended one" do
+      count_1 = :erlang.system_info(:process_count)
+
+      processes = for _index <- 1..1_000, do: spawn_monitor(fn -> Process.sleep(:infinity) end)
+      count_2 = :erlang.system_info(:process_count)
+
+      for {pid, _ref} <- processes, do: Process.exit(pid, :kill)
+
+      for {_pid, ref} <- processes,
+          do: assert_receive({:DOWN, ^ref, :process, _pid, :killed}, 5_000)
+
+      count_3 = :erlang.system_info(:process_count)
+
+      assert count_2 > count_1 + 500
+      assert count_3 < count_2 - 500
+    end
+
     test "returns that schedulers aren't bound to CPUs" do
       assert :erlang.system_info(:scheduler_bind_type) == :unbound
 
@@ -24893,6 +25067,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:smp_support) == true
     end
 
+    test "returns the start time" do
+      # The BEAM's clock starts below 0 and the client's at 0.
+      result = :erlang.system_info(:start_time)
+
+      assert is_integer(result)
+      assert result <= :erlang.monotonic_time()
+    end
+
     # Note: JS test is named "returns the default system logger"
     # The kernel application sets it to a process at the start of the node, which the client doesn't have.
     test "returns the system logger" do
@@ -24921,10 +25103,338 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info({:wordsize, :external}) == 8
     end
 
+    # The JS test expects the client's own value for the items checked only by their shape here, which
+    # depend on the machine, the OTP release or the build of the BEAM, or on features that only the BEAM has.
+    # The one exact value here that differs there is delayed_node_table_gc, which is infinity on the client,
+    # since it never drops a node entry.
+    # The JS test also covers reader_groups_map, which no test here may ask for, since a BEAM with one scheduler
+    # crashes on it.
+    test "returns the constant items" do
+      positive_integer? = &(is_integer(&1) and &1 >= 1)
+      version? = &(List.to_string(&1) =~ ~r/^\d+(\.\d+)+$/)
+
+      scheduler_state? = fn {total, online, active} ->
+        Enum.all?([total, online, active], positive_integer?)
+      end
+
+      scheduling_statistics = [
+        {:process_max, 0, 0},
+        {:process_high, 0, 0},
+        {:process_normal, 0, 0},
+        {:process_low, 0, 0},
+        {:port, 0, 0}
+      ]
+
+      items = [
+        all_schedulers_state: fn states ->
+          Enum.map(states, &elem(&1, 0)) == [:normal, :dirty_cpu, :dirty_io] and
+            Enum.all?(states, &scheduler_state?.(Tuple.delete_at(&1, 0)))
+        end,
+        async_dist: false,
+        atom_limit: 1_048_576,
+        break_ignored: &is_boolean/1,
+        c_compiler_used: &match?({name, _version} when is_atom(name), &1),
+        check_io: &is_list/1,
+        compat_rel: &(&1 in [28, 29]),
+        constant_pool_support: true,
+        cpu_quota: &(&1 == :unknown or positive_integer?.(&1)),
+        decentralized_counter_groups_map: &is_list/1,
+        delayed_node_table_gc: 60,
+        dirty_cpu_schedulers: positive_integer?,
+        dirty_io_schedulers: positive_integer?,
+        dist_buf_busy_limit: 1_048_576,
+        dist_ctrl: &is_list/1,
+        driver_version: version?,
+        dynamic_trace: :none,
+        dynamic_trace_probes: false,
+        eager_check_io: true,
+        embedded_3pps: &match?(%{included: [_lib | _rest], excluded: _excluded}, &1),
+        emu_flavor: &(&1 in [:emu, :jit]),
+        ets_limit: 8192,
+        ets_realloc_moves: false,
+        halt_flush_timeout: :infinity,
+        hipe_architecture: :undefined,
+        io_thread: false,
+        kernel_poll: &is_boolean/1,
+        lock_checking: false,
+        lock_counting: false,
+        machine: ~c"BEAM",
+        modified_timing_level: :undefined,
+        nif_version: version?,
+        port_limit: positive_integer?,
+        port_parallelism: false,
+        port_tasks: true,
+        process_limit: 1_048_576,
+        run_queues: positive_integer?,
+        scheduler_id: positive_integer?,
+        schedulers_active: positive_integer?,
+        schedulers_state: scheduler_state?,
+        schedulers_total: positive_integer?,
+        scheduling_statistics: scheduling_statistics,
+        system_architecture: &match?([_char | _rest], &1),
+        system_version: &match?(~c"Erlang/OTP " ++ _rest, &1),
+        taints: &is_list/1,
+        thread_pool_size: 1,
+        threads: true,
+        time_correction: &is_boolean/1,
+        time_offset: :volatile,
+        tolerant_timeofday: :disabled,
+        total_scheduling_statistics: scheduling_statistics,
+        update_cpu_info: &(&1 in [:changed, :unchanged]),
+        version: version?
+      ]
+
+      for {item, expected} <- items do
+        result = :erlang.system_info(item)
+        valid? = if is_function(expected), do: expected.(result), else: result == expected
+
+        assert valid?, "unexpected #{item}: #{inspect(result)}"
+      end
+    end
+
+    test "returns that there's no memory checker" do
+      assert :erlang.system_info({:memory_checker, :test_leak}) == :ok
+
+      for item <- [
+            {:memory_checker},
+            {:memory_checker, :running},
+            {:memory_checker, :check_leaks},
+            {:memory_checker, :print},
+            {:memory_checker, :log},
+            {:memory_checker, :print, ~c"a"},
+            {:memory_checker, :log, ~c"a"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid system info item"),
+                     {:erlang, :system_info, [item]}
+      end
+    end
+
+    # The client's node has another name, which needs no quotes.
+    test "returns the distribution report" do
+      assert :erlang.system_info(:dist) =~ ~r/\A=node:\S+\n=no_distribution\n/
+    end
+
+    # The BEAM has more tables.
+    test "returns the sizes of the tables" do
+      report = :erlang.system_info(:info)
+
+      for {table, limit} <- [{"atom_tab", 1_048_576}, {"module_code", 65_536}] do
+        assert report =~
+                 ~r/=hash_table:#{table}\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
+
+        assert report =~ ~r/=index_table:#{table}\nsize: \d+\nlimit: #{limit}\nentries: \d+\n/
+      end
+
+      assert report =~
+               ~r/=hash_table:process_reg\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
+    end
+
+    # The client can't measure any code.
+    test "returns the loaded modules" do
+      report = :erlang.system_info(:loaded)
+
+      assert report =~ ~r/\ACurrent code: \d+\nOld code: \d+\n/
+      assert report =~ ~r/^erlang \d+$/m
+      assert report =~ ~r/^'Elixir\.Enum' \d+$/m
+    end
+
+    test "marks the modules with old code" do
+      load_module(:erlang_test_report)
+      load_module(:erlang_test_report)
+
+      assert :erlang.system_info(:loaded) =~ ~r/^erlang_test_report \d+ \(\d+ old\)$/m
+    end
+
+    # The BEAM gives more lines for each process.
+    test "returns the processes" do
+      pid =
+        spawn_link(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      Process.register(pid, :"system info report")
+      ref = Process.monitor(pid)
+      send(pid, :unknown)
+
+      wait_until(fn -> Process.info(pid, :status) == {:status, :waiting} end)
+
+      report = :erlang.system_info(:procs)
+
+      entry = fn pid ->
+        [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+        rest
+        |> String.split("\n=")
+        |> hd()
+        |> String.split("\n")
+      end
+
+      own_entry = entry.(self())
+      pid_entry = entry.(pid)
+
+      send(pid, :stop)
+
+      assert "State: Running" in own_entry
+      assert "State: Waiting" in pid_entry
+      assert "Name: 'system info report'" in pid_entry
+      assert "Message queue length: 1" in pid_entry
+      assert Enum.any?(pid_entry, &(&1 =~ ~r/^Reductions: \d+$/))
+
+      links = Enum.find(own_entry, &String.starts_with?(&1, "Link list: ["))
+      assert links =~ "#{:erlang.pid_to_list(pid)}"
+      assert links =~ "{to,#{:erlang.pid_to_list(pid)},#{:erlang.ref_to_list(ref)}}"
+
+      pid_links = Enum.find(pid_entry, &String.starts_with?(&1, "Link list: ["))
+      assert pid_links =~ "{from,#{:erlang.pid_to_list(self())},#{:erlang.ref_to_list(ref)}}"
+    end
+
+    test "returns an empty link list for a process with only an alias" do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          alias_ref = :erlang.alias()
+          send(test_pid, :aliased)
+
+          receive do
+            :unalias -> :erlang.unalias(alias_ref)
+          end
+
+          send(test_pid, :unaliased)
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      has_link_list? = fn ->
+        report = :erlang.system_info(:procs)
+        [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+        rest
+        |> String.split("\n=")
+        |> hd()
+        |> String.contains?("\nLink list: []\n")
+      end
+
+      assert_receive :aliased
+      assert has_link_list?.()
+
+      send(pid, :unalias)
+      assert_receive :unaliased
+      refute has_link_list?.()
+
+      send(pid, :stop)
+    end
+
+    test "returns an empty link list for a process with only the monitor_nodes flag" do
+      test_pid = self()
+
+      for flag <- [:monitor_nodes, {:monitor_nodes, %{nodedown_reason: true}}] do
+        pid =
+          spawn(fn ->
+            :erlang.process_flag(flag, true)
+            send(test_pid, :flag_on)
+
+            receive do
+              :turn_off -> :erlang.process_flag(flag, false)
+            end
+
+            send(test_pid, :flag_off)
+
+            receive do
+              :stop -> :ok
+            end
+          end)
+
+        has_link_list? = fn ->
+          report = :erlang.system_info(:procs)
+          [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+          rest
+          |> String.split("\n=")
+          |> hd()
+          |> String.contains?("\nLink list: []\n")
+        end
+
+        assert_receive :flag_on
+        assert has_link_list?.()
+
+        send(pid, :turn_off)
+        assert_receive :flag_off
+        refute has_link_list?.()
+
+        send(pid, :stop)
+      end
+    end
+
+    # The error is about the item with a new reference that the BEAM asks itself for, so only the message is
+    # compared.
+    test "raises ArgumentError on invalid allocators" do
+      message = build_argument_error_msg(1, "invalid system info item")
+
+      for kind <- [:allocator, :allocator_sizes],
+          asked <- [
+            :abc,
+            [],
+            [:sys_alloc, :abc],
+            [:sys_alloc, 1],
+            [:sys_alloc, :sys_alloc],
+            [:sys_alloc | :test_alloc]
+          ] do
+        assert_error ArgumentError, message, fn -> :erlang.system_info({kind, asked}) end
+      end
+    end
+
+    test "raises FunctionClauseError when the allocators are neither an atom nor a list" do
+      for kind <- [:allocator, :allocator_sizes] do
+        assert_error FunctionClauseError,
+                     build_function_clause_error_msg(":erlang.get_alloc_info/2", [kind, 1]),
+                     fn -> :erlang.system_info({kind, 1}) end
+      end
+    end
+
+    test "raises ArgumentError on an invalid request for a message about allocators" do
+      message = build_argument_error_msg(1, "invalid system info item")
+      ref = make_ref()
+
+      items =
+        for kind <- [:allocator, :allocator_sizes, :memory_internal],
+            args <- [
+              [],
+              [ref, :sys_alloc],
+              [ref, []],
+              [ref, [:abc]],
+              [ref, [:sys_alloc, :sys_alloc]],
+              [ref, [:sys_alloc | :test_alloc]],
+              [:abc, [:sys_alloc]],
+              [remote_ref(), [:sys_alloc]],
+              [ref, [:sys_alloc], :abc]
+            ],
+            do: List.to_tuple([kind | args])
+
+      for item <- [{:memory_internal, [:sys_alloc]} | items] do
+        assert_error ArgumentError, message, {:erlang, :system_info, [item]}
+      end
+
+      refute_received {^ref, _thread_id, _entries}
+    end
+
     test "raises ArgumentError on non-atom item" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),
                    {:erlang, :system_info, [123]}
+    end
+
+    test "raises ArgumentError on an unknown item" do
+      for item <- [:abc, {:abc, 1}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid system info item"),
+                     {:erlang, :system_info, [item]}
+      end
     end
 
     test "raises ArgumentError on an invalid cpu_topology tuple" do

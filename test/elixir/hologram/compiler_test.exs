@@ -696,34 +696,35 @@ defmodule Hologram.CompilerTest do
     end)
   end
 
-  # Bundles the given regex script and returns the names of the regex files in the bundle, sorted.
-  # The script's entry file has to be the only other one: the runtime's classes come from the runtime.
-  defp regex_bundle_sources(js, opts) do
+  # The runtime's MFAs without the ones of modules that declare JS imports: the test build's runtime
+  # carries a component that does (see Mix.Tasks.Compile.HologramTest), which a test that sets out
+  # the imports itself leaves out.
+  defp reject_js_import_mfas(mfas) do
+    Enum.reject(mfas, fn {module, _function, _arity} -> Reflection.js_imports?(module) end)
+  end
+
+  # Bundles the given script and returns the names of the files in the bundle whose paths have the
+  # given text, sorted. The script's entry file has to be the only other one: the runtime's classes
+  # come from the runtime.
+  defp script_bundle_sources(js, own_path_text, opts) do
     entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
     File.write!(entry_file_path, js)
 
     [%{static_source_map_path: source_map_path}] =
       bundle_chunks([{"00000001", entry_file_path}], opts)
 
-    {regex_sources, other_sources} =
+    {own_sources, other_sources} =
       source_map_path
       |> File.read!()
       |> Jason.decode!()
       |> Map.fetch!("sources")
-      |> Enum.split_with(&String.contains?(&1, "/erts/regex/"))
+      |> Enum.split_with(&String.contains?(&1, own_path_text))
 
     assert Enum.map(other_sources, &Path.basename/1) == [Path.basename(entry_file_path)]
 
-    regex_sources
+    own_sources
     |> Enum.map(&Path.basename/1)
     |> Enum.sort()
-  end
-
-  # The runtime's MFAs without the ones of modules that declare JS imports: the test build's runtime
-  # carries a component that does (see Mix.Tasks.Compile.HologramTest), which a test that sets out
-  # the imports itself leaves out.
-  defp reject_js_import_mfas(mfas) do
-    Enum.reject(mfas, fn {module, _function, _arity} -> Reflection.js_imports?(module) end)
   end
 
   # Runs the given script in node, which has no document, like a web worker, and returns the value
@@ -5657,12 +5658,10 @@ defmodule Hologram.CompilerTest do
         # implemented in C, in a module with no port file
         {:erl_ddll, :try_load, 3},
         # can be replaced with C code when its module loads
-        {module, :native, 0},
-        # in a module with no BEAM file
-        {:compiler_test_erlang_render_no_beam, :run, 0}
+        {module, :native, 0}
       ]
 
-      modules = [:compiler_test_erlang_render_no_beam, :erl_ddll, :erlang, module]
+      modules = [:erl_ddll, :erlang, module]
       result = render.(mfas, modules, ir_plt)
 
       for {stub_module, function, arity} <- mfas do
@@ -5693,6 +5692,15 @@ defmodule Hologram.CompilerTest do
 
       assert result =~
                ~s/Interpreter.defineNotImplementedErlangFunction("queue", "undefined", 0);/
+    end
+
+    test "renders nothing for a function of a module with no BEAM file", %{
+      ir_plt: ir_plt,
+      render: render
+    } do
+      module = :compiler_test_erlang_render_no_beam
+
+      refute render.([{module, :run, 0}], [module], ir_plt) =~ ~s/"run"/
     end
 
     test "renders nothing for a function its module doesn't define", %{
@@ -7102,6 +7110,13 @@ defmodule Hologram.CompilerTest do
           entry_name: "f0f0f0f0"
         })
 
+      bundle_infos_with_file_system =
+        Map.put(bundle_infos_by_signature, MapSet.new([:file_system]), %{
+          bundle_name: "chunk",
+          digest: "SSSSSSSS",
+          entry_name: "c0c0c0c0"
+        })
+
       bundle_infos_with_code_scripts =
         Map.merge(bundle_infos_by_signature, %{
           MapSet.new([:code_loader]) => %{
@@ -7122,6 +7137,7 @@ defmodule Hologram.CompilerTest do
         build_dir: build_dir,
         bundle_infos_by_signature: bundle_infos_by_signature,
         bundle_infos_with_code_scripts: bundle_infos_with_code_scripts,
+        bundle_infos_with_file_system: bundle_infos_with_file_system,
         bundle_infos_with_regex: bundle_infos_with_regex,
         bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
         bundle_infos_with_unicode: bundle_infos_with_unicode,
@@ -7522,6 +7538,73 @@ defmodule Hologram.CompilerTest do
       {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, %{}, [], opts)
 
       assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "EEEEEEEE", "FFFFFFFF"]}
+    end
+
+    test "gives a page the file system's chunk only when its code uses the file system", %{
+      bundle_infos_with_file_system: bundle_infos_with_file_system,
+      opts: opts
+    } do
+      chunk_types_by_page = %{MyPage1 => [:file_system, Time], MyPage2 => [Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_file_system, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC"]}
+      assert PLT.get(plt, {:type, :file_system}) == {:ok, ["SSSSSSSS"]}
+    end
+
+    test "gives every page the file system's chunk when it's among the shared types", %{
+      bundle_infos_with_file_system: bundle_infos_with_file_system,
+      opts: opts
+    } do
+      chunk_types_by_page = %{MyPage1 => [], MyPage2 => [Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(
+          bundle_infos_with_file_system,
+          chunk_types_by_page,
+          [:file_system],
+          opts
+        )
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["SSSSSSSS"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
+    end
+
+    test "gives a type and an exception callback whose chunk uses the file system, and a page naming the type, the file system's chunk",
+         %{bundle_infos_with_file_system: bundle_infos_with_file_system, opts: opts} do
+      bundle_infos =
+        Map.put(bundle_infos_with_file_system, MapSet.new([{:blame, KeyError}]), %{
+          bundle_name: "chunk",
+          digest: "GGGGGGGG"
+        })
+
+      opts = Keyword.put(opts, :file_system_types, [Time, {:blame, KeyError}])
+      chunk_types_by_page = %{MyPage1 => [Time], MyPage2 => [DateTime]}
+
+      {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:blame, KeyError}) == {:ok, ["GGGGGGGG", "SSSSSSSS"]}
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
+      assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB"]}
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["BBBBBBBB"]}
+    end
+
+    test "adds no item when there is no file system's chunk", %{
+      bundle_infos_by_signature: bundle_infos_by_signature,
+      opts: opts
+    } do
+      opts = Keyword.put(opts, :file_system_types, [Time])
+      chunk_types_by_page = %{MyPage1 => [:file_system, Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_by_signature, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC"]}
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC"]}
+      assert PLT.get(plt, {:type, :file_system}) == :error
     end
 
     test "adds no item when there is no chunk with the runtime's atoms", %{
@@ -8069,10 +8152,82 @@ defmodule Hologram.CompilerTest do
 
       assert ["WaitingCall"] in runtime_deps
 
-      # Only the regex engine's script takes Inspector, and only the error bundle takes WaitingCall, see
-      # build_regex_engine_js/1 and build_error_bundle_js/4.
+      # A single script takes each of the others: the file system's DroppedFileRegistry (see
+      # build_file_system_js/1), the regex engine's Inspector (see build_regex_engine_js/1), and the
+      # error bundle's WaitingCall (see build_error_bundle_js/4).
       assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) ==
-               runtime_deps -- [["Inspector"], ["WaitingCall"]]
+               runtime_deps -- [["DroppedFileRegistry"], ["Inspector"], ["WaitingCall"]]
+    end
+  end
+
+  describe "build_digest/1" do
+    setup do
+      bundle_infos = [
+        %{static_bundle_path: "/my_static_dir/runtime-AAAAAAAA.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_1-BBBBBBBB.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_2-CCCCCCCC.js"},
+        %{static_bundle_path: "/my_static_dir/chunk-DDDDDDDD.js"},
+        %{static_bundle_path: "/my_static_dir/data-model-EEEEEEEE.js"}
+      ]
+
+      [bundle_infos: bundle_infos]
+    end
+
+    test "digests the sorted file names of the bundles", %{bundle_infos: bundle_infos} do
+      file_names =
+        "chunk-DDDDDDDD.js,data-model-EEEEEEEE.js,page-my_page_1-BBBBBBBB.js,page-my_page_2-CCCCCCCC.js,runtime-AAAAAAAA.js"
+
+      assert build_digest(bundle_infos) == CryptographicUtils.short_digest(file_names, 16)
+    end
+
+    test "gives the same digest whatever the order of the bundles", %{bundle_infos: bundle_infos} do
+      assert bundle_infos
+             |> Enum.reverse()
+             |> build_digest() == build_digest(bundle_infos)
+    end
+
+    test "counts a bundle given twice once", %{bundle_infos: bundle_infos} do
+      assert build_digest([List.last(bundle_infos) | bundle_infos]) == build_digest(bundle_infos)
+    end
+
+    for {name, old_file_name, new_file_name} <- [
+          {"the runtime", "runtime-AAAAAAAA.js", "runtime-FFFFFFFF.js"},
+          {"a page", "page-my_page_1-BBBBBBBB.js", "page-my_page_1-FFFFFFFF.js"},
+          {"a chunk", "chunk-DDDDDDDD.js", "chunk-FFFFFFFF.js"},
+          {"the data model", "data-model-EEEEEEEE.js", "data-model-FFFFFFFF.js"}
+        ] do
+      test "gives another digest when the bundle of #{name} changes", %{
+        bundle_infos: bundle_infos
+      } do
+        changed =
+          Enum.map(bundle_infos, fn %{static_bundle_path: path} ->
+            %{
+              static_bundle_path:
+                String.replace(path, unquote(old_file_name), unquote(new_file_name))
+            }
+          end)
+
+        assert changed != bundle_infos
+        assert build_digest(changed) != build_digest(bundle_infos)
+      end
+    end
+
+    test "gives another digest when two pages swap the digests of their bundles" do
+      bundle_infos_1 = [
+        %{static_bundle_path: "/my_static_dir/page-my_page_1-AAAAAAAA.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_2-BBBBBBBB.js"}
+      ]
+
+      bundle_infos_2 = [
+        %{static_bundle_path: "/my_static_dir/page-my_page_1-BBBBBBBB.js"},
+        %{static_bundle_path: "/my_static_dir/page-my_page_2-AAAAAAAA.js"}
+      ]
+
+      assert build_digest(bundle_infos_1) != build_digest(bundle_infos_2)
+    end
+
+    test "gives a build with no bundles a digest" do
+      assert build_digest([]) == CryptographicUtils.short_digest("", 16)
     end
   end
 
@@ -9158,6 +9313,71 @@ defmodule Hologram.CompilerTest do
       assert check_erlang_modules(call_graph) == []
     end
 
+    # The caller is an Erlang module, so that its calls are read from its BEAM file.
+    @tag :tmp_dir
+    test "gives a missing module an info, so that a call of its function can pause", %{
+      build_reach: build_reach,
+      tmp_dir: tmp_dir
+    } do
+      caller = :compiler_test_missing_elixir_caller
+      missing_module = Hologram.Test.Fixtures.Compiler.NotExisting
+
+      write_erlang_module(
+        """
+        -module(#{caller}).
+        -export([run/1]).
+        run(X) -> {'#{missing_module}':my_fun(X)}.
+        """,
+        caller,
+        tmp_dir
+      )
+
+      {call_graph, ir_plt} = build_reach.([{caller, :run, 1}])
+
+      assert PLT.get!(call_graph.erlang_info_plt, missing_module).digest == {:missing, []}
+      refute PLT.member?(ir_plt, missing_module)
+      refute missing_module in CallGraph.modules(call_graph)
+
+      pausable_mfas = PausableFunctions.list(call_graph.erlang_info_plt)
+      assert {caller, :run, 1} in pausable_mfas
+      assert {missing_module, :my_fun, 1} in pausable_mfas
+    end
+
+    @tag :tmp_dir
+    test "gives a module with a BEAM file that isn't in the module info PLT an info without functions",
+         %{
+           build_reach: build_reach,
+           tmp_dir: tmp_dir
+         } do
+      module = Hologram.Test.Fixtures.Compiler.NotListed
+
+      write_erlang_module(
+        "-module('#{module}').\n-export([run/0]).\nrun() -> ok.",
+        module,
+        tmp_dir
+      )
+
+      caller = :compiler_test_unlisted_caller
+
+      write_erlang_module(
+        "-module(#{caller}).\n-export([run/1]).\nrun(X) -> {'#{module}':my_fun(X)}.",
+        caller,
+        tmp_dir
+      )
+
+      {call_graph, ir_plt} = build_reach.([{caller, :run, 1}])
+
+      info = PLT.get!(call_graph.erlang_info_plt, module)
+      assert CompiledErlang.unlisted?(info)
+      assert info.compiled == %{}
+
+      refute PLT.member?(ir_plt, module)
+      refute module in CallGraph.modules(call_graph)
+
+      pausable_mfas = PausableFunctions.list(call_graph.erlang_info_plt)
+      refute {module, :my_fun, 1} in pausable_mfas
+    end
+
     test "gives a module the dynamic calls of its IR", %{build_reach: build_reach} do
       {call_graph, _ir_plt} =
         build_reach.([{CallGraphModule47, :my_fun_2, 1}])
@@ -9350,9 +9570,57 @@ defmodule Hologram.CompilerTest do
       module = :compiler_test_erlang_missing
 
       assert module in build_reach.([{module, :run, 0}])
-      assert PLT.get!(erlang_info_plt, module).digest == :missing
+      assert PLT.get!(erlang_info_plt, module).digest == {:missing, []}
 
       assert build_reach!(call_graph, ir_plt) == []
+    end
+  end
+
+  describe "build_file_system_js/1" do
+    test "hands the class the runtime's classes, and the runtime the class" do
+      result =
+        @js_dir
+        |> build_file_system_js()
+        |> normalize_newlines()
+
+      assert String.contains?(result, ~s'import FileSystem from "#{@js_dir}/file_system.mjs";')
+
+      assert String.contains?(
+               result,
+               normalize_newlines("""
+               FileSystem.provideDeps({
+                 Bitstring,
+                 DroppedFileRegistry: deps.DroppedFileRegistry,
+                 ERTS,
+                 Type,
+               });
+
+               ERTS.fileSystem = FileSystem;
+               """)
+             )
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_file_system_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+
+    test "its bundle holds the class's file only, with no second copy of the runtime's classes" do
+      opts = bundling_opts("build_file_system_js_1_bundle")
+
+      sources =
+        @js_dir
+        |> build_file_system_js()
+        |> script_bundle_sources("/file_system.mjs", opts)
+
+      assert sources == ["file_system.mjs"]
     end
   end
 
@@ -9398,12 +9666,12 @@ defmodule Hologram.CompilerTest do
       compiler_sources =
         @js_dir
         |> build_regex_compiler_js()
-        |> regex_bundle_sources(opts)
+        |> script_bundle_sources("/erts/regex/", opts)
 
       engine_sources =
         @js_dir
         |> build_regex_engine_js()
-        |> regex_bundle_sources(opts)
+        |> script_bundle_sources("/erts/regex/", opts)
 
       assert compiler_sources == [
                "regex_ast_encoder.mjs",
@@ -9465,7 +9733,7 @@ defmodule Hologram.CompilerTest do
       sources =
         @js_dir
         |> build_regex_engine_js()
-        |> regex_bundle_sources(opts)
+        |> script_bundle_sources("/erts/regex/", opts)
 
       assert "regex_engine.mjs" in sources
       refute "regex_parser.mjs" in sources
@@ -11495,8 +11763,8 @@ defmodule Hologram.CompilerTest do
       for {module, digest} <- [
             {:lists, "edited"},
             {:maps, CompiledErlang.digest(:maps, [], @erlang_js_dir)},
-            {:sets, :missing},
-            {missing_module, :missing},
+            {:sets, {:missing, []}},
+            {missing_module, {:missing, []}},
             {removed_module, "my_digest"}
           ] do
         info = CompiledErlang.info(module, @erlang_js_dir)
@@ -11525,6 +11793,30 @@ defmodule Hologram.CompilerTest do
 
       assert lists_info.beam_stamp != nil
       assert PLT.get_all(erlang_info_plt) == %{lists: lists_info, maps: edited_info}
+    end
+
+    # The BEAM file of URI is as old as the Elixir installation, so its stamp can be kept.
+    test "lists an unchanged module that isn't in the module info PLT in no compile" do
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: PLT.start()
+        )
+
+      patch_erlang_modules!(call_graph, PLT.start(), [URI])
+
+      info = PLT.get!(call_graph.erlang_info_plt, URI)
+      assert CompiledErlang.unlisted?(info)
+
+      # As from a file that was too new for its stamp to be kept when the info was made.
+      PLT.put(call_graph.erlang_info_plt, URI, %{info | beam_stamp: nil})
+
+      assert check_erlang_modules(call_graph) == []
+      assert check_erlang_modules(call_graph) == []
+      assert check_erlang_modules(call_graph) == []
+
+      assert PLT.get!(call_graph.erlang_info_plt, URI) == info
     end
 
     test "no Erlang modules" do
@@ -12123,6 +12415,21 @@ defmodule Hologram.CompilerTest do
 
       js = File.read!(entry_file_path)
       assert defined_erlang_functions(js, Module18) == ["my_fun/0"]
+    end
+
+    test "renders the file system's chunk", %{ir_plt: ir_plt, opts: opts} do
+      tmp_dir =
+        Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_file_system"])
+
+      clean_dir(tmp_dir)
+
+      signature = MapSet.new([:file_system])
+      chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      assert [{^signature, _signature_digest, entry_file_path}] =
+               create_chunk_entry_files(%{signature => []}, ir_plt, @mfa_sets, chunk_opts)
+
+      assert File.read!(entry_file_path) == build_file_system_js(@js_dir)
     end
 
     test "renders the regex chunks", %{ir_plt: ir_plt, opts: opts} do
@@ -13260,6 +13567,30 @@ defmodule Hologram.CompilerTest do
       size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
 
       assert fold_small_chunks(mfas_by_signature, size_by_signature) == mfas_by_signature
+    end
+
+    test "folds no chunk that uses the file system into one that does not" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:file, :read_file, 1}],
+        MapSet.new([Date, Time]) => [{Calendar.ISO, :zero_pad, 2}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == mfas_by_signature
+    end
+
+    test "folds a chunk that uses the file system into one that does too" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:file, :read_file, 1}],
+        MapSet.new([Date, Time]) => [{:file, :list_dir, 1}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == %{
+               MapSet.new([Date, Time]) => [{:file, :list_dir, 1}, {:file, :read_file, 1}]
+             }
     end
 
     test "folds a chunk that looks up no atoms into one that does" do
@@ -15354,6 +15685,7 @@ defmodule Hologram.CompilerTest do
                {:code, :is_loaded, 1},
                {:code, :which, 1},
                {:code_server, :is_loaded, 1},
+               {:erlang, :_system_info_report, 1},
                {:erlang, :module_loaded, 1}
              ]) == []
     end
@@ -15365,6 +15697,7 @@ defmodule Hologram.CompilerTest do
         {{:code, :which, 1}, :code_table},
         {{:code_server, :call, 1}, :code_loader},
         {{:code_server, :is_loaded, 1}, :code_table},
+        {{:erlang, :_system_info_report, 1}, :code_table},
         {{:erts_internal, :request_system_task, 3}, :code_table}
       ]
 
@@ -16062,12 +16395,33 @@ defmodule Hologram.CompilerTest do
         named_types: [Module1]
       }
 
-      entry_2 = %{beam_md5: nil, beam_stamp: nil, digest: :missing, named_types: []}
+      entry_2 = %{beam_md5: nil, beam_stamp: nil, digest: {:missing, []}, named_types: []}
 
       plt =
         PLT.start(items: [module_1: Map.put(entry_1, :records?, false), module_2: entry_2])
 
       assert list_erlang_digests(plt) == %{module_1: entry_1, module_2: entry_2}
+    end
+  end
+
+  describe "list_file_system_types/1" do
+    test "lists every type and exception callback of each signature whose chunk uses the file system" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+        MapSet.new([Date, Version]) => [{Module18, :my_fun, 0}, {:file, :read_file, 1}],
+        MapSet.new([Time, Version]) => [{:file, :set_cwd, 1}],
+        MapSet.new([DateTime]) => [{:file, :altname, 1}],
+        MapSet.new([:file_system]) => [],
+        MapSet.new([{:blame, KeyError}]) => [{:file, :list_dir, 1}],
+        MapSet.new([{:exception, KeyError}]) => [{Module18, :my_fun, 0}]
+      }
+
+      assert list_file_system_types(mfas_by_signature) ==
+               [Date, Time, Version, {:blame, KeyError}]
+    end
+
+    test "lists none when no chunk uses the file system" do
+      assert list_file_system_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == []
     end
   end
 
@@ -17723,11 +18077,14 @@ defmodule Hologram.CompilerTest do
       end
     end
 
-    test "builds the missing IR of an Elixir module and its dynamic calls" do
+    test "builds the missing IR of an Elixir module and its dynamic calls", %{
+      module_info_plt: module_info_plt
+    } do
       call_graph =
         CallGraph.start(
           erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
         )
 
       ir_plt = PLT.start()
@@ -17741,14 +18098,17 @@ defmodule Hologram.CompilerTest do
       assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_1, 1}, dynamic_call)
     end
 
-    test "reads a protocol's consolidated BEAM file while its dir is off the code path" do
+    test "reads a protocol's consolidated BEAM file while its dir is off the code path", %{
+      module_info_plt: module_info_plt
+    } do
       {_own_beam_path, consolidated_beam_path} =
         load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
 
       call_graph =
         CallGraph.start(
           erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
         )
 
       patch_erlang_modules!(call_graph, PLT.start(), [FallbackProtocol])
@@ -17757,11 +18117,14 @@ defmodule Hologram.CompilerTest do
       assert info.beam_path == consolidated_beam_path
     end
 
-    test "builds no IR of an Erlang module" do
+    test "builds no IR of an Erlang module", %{
+      module_info_plt: module_info_plt
+    } do
       call_graph =
         CallGraph.start(
           erlang_info_plt: PLT.start(),
-          erlang_js_dir: @erlang_js_dir
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
         )
 
       ir_plt = PLT.start()
@@ -17770,6 +18133,85 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.keys(ir_plt) == [CallGraphModule47]
       assert PLT.member?(call_graph.erlang_info_plt, :lists)
+    end
+
+    @tag :tmp_dir
+    test "keeps track of an Elixir-named module that isn't in the module info PLT", %{
+      module_info_plt: module_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      module = Hologram.Test.Fixtures.Compiler.NotListed
+      erlang_info_plt = PLT.start()
+
+      call_graph =
+        CallGraph.start(
+          erlang_info_plt: erlang_info_plt,
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+      missing_info = PLT.get!(erlang_info_plt, module)
+      assert CompiledErlang.missing?(missing_info)
+
+      write_erlang_module(
+        "-module('#{module}').\n-export([run/0]).\nrun() -> ok.",
+        module,
+        tmp_dir
+      )
+
+      assert check_erlang_modules(call_graph) == [module]
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+
+      assert erlang_info_plt
+             |> PLT.get!(module)
+             |> CompiledErlang.unlisted?()
+
+      refute PLT.member?(ir_plt, module)
+      refute module in CallGraph.modules(call_graph)
+      assert check_erlang_modules(call_graph) == []
+
+      tmp_dir
+      |> Path.join("#{module}.beam")
+      |> File.rm!()
+
+      assert check_erlang_modules(call_graph) == [module]
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+      assert PLT.get!(erlang_info_plt, module) == missing_info
+    end
+
+    test "builds a module again when it's put into the module info PLT or leaves it", %{
+      module_info_plt: module_info_plt
+    } do
+      erlang_info_plt = PLT.start()
+
+      unlisting_call_graph =
+        CallGraph.start(
+          erlang_info_plt: erlang_info_plt,
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: PLT.start()
+        )
+
+      listing_call_graph = %{unlisting_call_graph | module_info_plt: module_info_plt}
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(unlisting_call_graph, ir_plt, [CallGraphModule45])
+      assert check_erlang_modules(unlisting_call_graph) == []
+      assert check_erlang_modules(listing_call_graph) == [CallGraphModule45]
+
+      patch_erlang_modules!(listing_call_graph, ir_plt, [CallGraphModule45])
+      assert PLT.get!(erlang_info_plt, CallGraphModule45).compiled != %{}
+      assert CallGraphModule45 in CallGraph.modules(listing_call_graph)
+      assert check_erlang_modules(listing_call_graph) == []
+      assert check_erlang_modules(unlisting_call_graph) == [CallGraphModule45]
+
+      patch_erlang_modules!(unlisting_call_graph, ir_plt, [CallGraphModule45])
+      assert PLT.get!(erlang_info_plt, CallGraphModule45).compiled == %{}
+      refute CallGraphModule45 in CallGraph.modules(unlisting_call_graph)
     end
 
     test "builds no IR of an Elixir module whose BEAM file is gone" do
@@ -17786,7 +18228,7 @@ defmodule Hologram.CompilerTest do
       patch_erlang_modules!(call_graph, ir_plt, [module])
 
       refute PLT.member?(ir_plt, module)
-      assert PLT.get!(call_graph.erlang_info_plt, module).digest == :missing
+      assert PLT.get!(call_graph.erlang_info_plt, module).digest == {:missing, []}
     end
   end
 
@@ -18196,6 +18638,29 @@ defmodule Hologram.CompilerTest do
       mfas_by_signature = put_code_chunks(%{MapSet.new([Date]) => []})
 
       assert put_code_chunks(mfas_by_signature) == mfas_by_signature
+    end
+  end
+
+  describe "put_file_system_chunk/1" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+    end
+
+    test "puts the chunk with no MFAs among the others" do
+      Application.put_env(:hologram, :pausable_execution, true)
+      mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
+
+      assert put_file_system_chunk(mfas_by_signature) == %{
+               MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+               MapSet.new([:file_system]) => []
+             }
+    end
+
+    test "puts no chunk when pausable execution is off" do
+      Application.put_env(:hologram, :pausable_execution, false)
+      mfas_by_signature = %{MapSet.new([Date]) => [{:file, :read_file, 1}]}
+
+      assert put_file_system_chunk(mfas_by_signature) == mfas_by_signature
     end
   end
 
@@ -19286,6 +19751,13 @@ defmodule Hologram.CompilerTest do
 
       refute usable_page_bundles?(context.page_state, context.static_dir)
     end
+  end
+
+  test "uses_file_system?/1" do
+    assert uses_file_system?([{Module22, :my_fun, 0}, {:file, :read_file, 1}])
+
+    # It waits for a promise too, but doesn't use the class.
+    refute uses_file_system?([{Module22, :my_fun, 0}, {:file, :altname, 1}])
   end
 
   describe "validate_page_modules/2" do

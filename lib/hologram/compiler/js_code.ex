@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.JsCode do
 
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Reflection
 
   # The only characters a term's text cannot carry into the JavaScript this module emits.
@@ -111,7 +112,9 @@ defmodule Hologram.Compiler.JsCode do
   @doc """
   Generates interpreter function definition JavaScript statement for the given ported Erlang function.
 
-  If the function is implemented (has corresponding JavaScript code), wraps it in `Interpreter.defineErlangFunction`.
+  If the function is implemented (has corresponding JavaScript code), wraps it in `Interpreter.defineErlangFunction`,
+  or in `Interpreter.defineWaitingPort` when it's one of the given ports that wait for a promise (by default the ones of
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`).
   If the function is not implemented, generates `Interpreter.defineNotImplementedErlangFunction`.
 
   ## Examples
@@ -122,14 +125,25 @@ defmodule Hologram.Compiler.JsCode do
       iex> encode_erlang_function(:erlang, :not_implemented, 2, "/path/to/erlang")
       "Interpreter.defineNotImplementedErlangFunction(\\"erlang\\", \\"not_implemented\\", 2);"
   """
-  @spec encode_erlang_function(module, atom, integer, String.t()) :: String.t()
-  def encode_erlang_function(module, function, arity, erlang_js_dir) do
+  @spec encode_erlang_function(module, atom, integer, String.t(), [mfa]) :: String.t()
+  def encode_erlang_function(
+        module,
+        function,
+        arity,
+        erlang_js_dir,
+        waiting_ports \\ CallGraph.waiting_ported_mfas()
+      ) do
     js_code = Compiler.get_erlang_function_js(module, function, arity, erlang_js_dir)
 
     if js_code do
       normalized_js_code = StringUtils.normalize_newlines(js_code)
 
-      ~s/Interpreter.defineErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
+      define =
+        if {module, function, arity} in waiting_ports,
+          do: "defineWaitingPort",
+          else: "defineErlangFunction"
+
+      ~s/Interpreter.#{define}(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
     else
       ~s/Interpreter.defineNotImplementedErlangFunction(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity});/
     end

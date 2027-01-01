@@ -100,6 +100,7 @@ export default class BootData {
     const bootData = JSON.parse(block.textContent);
 
     globalThis.Hologram.assetManifest = bootData.assetManifest;
+    globalThis.Hologram.buildDigest = bootData.buildDigest;
     globalThis.Hologram.chunksDigest = bootData.chunksDigest;
     globalThis.Hologram.csrfToken = bootData.csrfToken;
     globalThis.Hologram.identityTag = bootData.identityTag;

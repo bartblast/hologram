@@ -5,7 +5,8 @@
 %% A case whose name starts with "leaves" leaves what the case after it doesn't find.
 all() ->
     [recurses_deep, shares_dictionary, takes_own_message, leaves_process, finds_no_process,
-     leaves_message, finds_no_message, leaves_name, finds_no_name, calls_replaced_functions].
+     leaves_message, finds_no_message, leaves_name, finds_no_name, calls_replaced_functions,
+     scales_no_timetraps].
 
 init_per_testcase(Case, Config) ->
     undefined = put(case_name, Case),
@@ -55,9 +56,11 @@ calls_replaced_functions(_Config) ->
     ok = ct:log("text", []),
     infinity = ct:timetrap({seconds, 1}),
     8 = ct:get_config({?MODULE, my_key}, 8),
-    1 = test_server:timetrap_scale_factor(),
     {error, {"no such file or directory", "sasl.app"}} = application:start(sasl),
     {error, {not_started, sasl}} = application:stop(sasl).
+
+scales_no_timetraps(_Config) ->
+    1 = test_server:timetrap_scale_factor().
 
 receive_message() ->
     receive Message -> Message end.

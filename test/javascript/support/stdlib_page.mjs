@@ -3,15 +3,17 @@
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
-// The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
-// defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
-// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(),
-// defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
+// The page runs the code that ships, except for a few functions (see defineApplicationControl(),
+// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
+// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and the replacements in
+// start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
 import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
@@ -34,6 +36,7 @@ import {
 // The classes a script's define function takes, the ones PageCode hands to it (see scriptDeps()).
 export const deps = {
   Bitstring,
+  DroppedFileRegistry,
   ERTS,
   ElementRefRegistry,
   HologramBoxedError,
@@ -56,18 +59,18 @@ const TIME_ZONE = "Europe/Warsaw";
 
 // The scopes and the cases of a suite share the page, and with pausable execution off its root process
 // too, while on the BEAM each callback of a scope, and each case with its callbacks, runs in a new
-// process. This clears what the ones before left, like tables, global names, and the dictionary and
-// the mailbox of the root process. The tables are dropped without giving them to their heirs, since an
-// heir can be the root process itself.
+// process. This clears what the ones before left, like tables, global names, global locks, and the
+// dictionary and the mailbox of the root process. The tables are dropped without giving them to their
+// heirs, since an heir can be the root process itself.
 //
 // With pausable execution on it ends every other process, with its tables and its names.
 // The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
 // fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
 // it out of the suite's cases).
 //
-// With it off there is nothing but the dictionary, the tables and the global names to clear, since the
-// functions that would leave anything else raise without a scheduler, and the root process is the only
-// one.
+// With it off there is nothing but the dictionary, the tables, the global names and the global locks to
+// clear, since the functions that would leave anything else raise without a scheduler, and the root
+// process is the only one.
 //
 // The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
 // so there a case that changes one changes it for the cases after it.
@@ -103,38 +106,6 @@ function isConfig(value, callbackName) {
       (callbackName !== "init_per_suite" ||
         Type.tupleToArray(item).length === 2),
   );
-}
-
-// Replaces the two functions timer_bif_SUITE reads the memory of the BEAM's timers with, which only OTP's
-// tests use, so they aren't ported. They answer as a BEAM that runs without its fix_alloc allocator,
-// which the client doesn't have either, so the cases skip only their checks of the memory. On the BEAM
-// each thread but one of those the first function counts sends the caller its part of the answer, so with
-// 2 there is one message. Any other item goes to the function that ships.
-function defineAllocatorInfo() {
-  const allocators = Type.list([Type.atom("fix_alloc")]);
-
-  replaceFunction("erts_internal", "no_aux_work_threads", 0, () =>
-    Type.integer(2),
-  );
-
-  replaceSomeCalls("erlang", "system_info", 1, (item) => {
-    if (
-      !Type.isRecordTuple(item, "memory_internal", 3) ||
-      !Interpreter.isStrictlyEqual(Type.tupleGet(item, 2), allocators)
-    ) {
-      return null;
-    }
-
-    const answer = Type.tuple([
-      Type.tupleGet(item, 1),
-      Type.integer(0),
-      Type.list([Type.tuple([Type.atom("fix_alloc"), Type.boolean(false)])]),
-    ]);
-
-    Scheduler.send(Scheduler.current().pid, answer);
-
-    return Type.boolean(true);
-  });
 }
 
 // Replaces application:start/1 and application:stop/1 with ones that answer as the BEAM does for an app
@@ -245,16 +216,12 @@ function defineInternalState() {
   );
 }
 
-// Replaces the two functions ets_SUITE reads the memory of the BEAM's tables with, which the client
-// doesn't have. They answer as a BEAM that runs without its own allocators, so the cases compare only
-// what ets:info/2 tells about the tables.
+// Replaces the function ets_SUITE reads the sizes of the BEAM's memory blocks with, which only OTP's tests
+// use, so it isn't ported. It answers as a BEAM that runs without its own allocators, as the client does,
+// so the cases compare only what ets:info/2 tells about the tables.
 function defineMemoryInfo() {
   replaceFunction("erts_debug", "alloc_blocks_size", 1, (_allocator) =>
     Type.atom("undefined"),
-  );
-
-  replaceFunction("erlang", "memory", 1, (type) =>
-    Interpreter.raiseBifError("notsup", "erlang", "memory", [type], null),
   );
 }
 
@@ -382,15 +349,6 @@ function defineTimeZoneCommand() {
     Intl.DateTimeFormat().resolvedOptions().timeZone === TIME_ZONE
       ? Type.charlist("CET\n")
       : null,
-  );
-}
-
-// Replaces test_server:timetrap_scale_factor/0 with one that answers as on a regular build of the BEAM.
-// The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
-// the client can't answer. The cases use the factor only to scale their work or their time limits.
-function defineTimetrapScaleFactor() {
-  replaceFunction("test_server", "timetrap_scale_factor", 0, () =>
-    Type.integer(1),
   );
 }
 
@@ -666,7 +624,7 @@ function* seedRandomNumbers(module, name) {
 
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. Two
 // things ExUnit does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
+// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
 // - capture_log has no effect.
 function* testContext(module, name, context) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
@@ -881,6 +839,8 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   }
 
   ERTS.appVersions = appVersions;
+  FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
+  ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
 
   // The page holds all the functions, so there is no error bundle to define these.
@@ -931,7 +891,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   );
 
   // These come last, so that they replace the compiled functions.
-  defineAllocatorInfo();
   defineApplicationControl();
   defineFileCompiler();
   defineInternalState();
@@ -939,6 +898,5 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimeZoneCommand();
-  defineTimetrapScaleFactor();
   defineTraceSessions();
 }

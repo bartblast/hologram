@@ -13,8 +13,8 @@ defmodule Hologram.Conformance.OTP.UnicodeSuiteTest do
       case_timeout: 400_000,
       failing:
         from_otp(29, [
-          {"reads a file of the suite, which the client can't do yet (#1532)",
-           [:is_id, :is_whitespace]}
+          {"open a file of the suite, which the client can't do yet (#3184), and past that need " <>
+             "the file, which the page doesn't have", [:is_id, :is_whitespace]}
         ])
     )
   end

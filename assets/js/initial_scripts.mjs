@@ -130,8 +130,8 @@ export default class InitialScripts {
       }
     };
 
-    // A script with the address of one that has its functions defined, like one another tool adds
-    // with a query string of its own, says nothing about the code Hologram has. Marked failed, its
+    // A script with the address of one that has its functions defined or kept, like one another tool
+    // adds with a query string of its own, says nothing about the code Hologram has. Marked failed, its
     // file would be fetched again on the next need, and left out of a copy of the page saved
     // meanwhile.
     const markFailed = (src) =>
@@ -139,6 +139,7 @@ export default class InitialScripts {
         src,
         (digest) =>
           !ScriptRegistry.isLoaded([digest]) &&
+          !ScriptRegistry.isKept(digest) &&
           ScriptRegistry.markFailed(digest),
       );
 

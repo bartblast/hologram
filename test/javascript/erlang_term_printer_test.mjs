@@ -1150,6 +1150,42 @@ describe("ErlangTermPrinter", () => {
     });
   });
 
+  // Every expected string is how OTP 29 prints the atom as the name of a process in
+  // :erlang.system_info(:procs).
+  describe("printNativeAtom()", () => {
+    const testCases = [
+      ["abc", "abc"],
+      ["fooBar_1", "fooBar_1"],
+      ["end", "end"],
+      ["élan", "élan"],
+      ["ÿ", "ÿ"],
+      ["", "''"],
+      ["a@b_1", "'a@b_1'"],
+      ["A b", "'A b'"],
+      ["_a", "'_a'"],
+      ["9", "'9'"],
+      ["É", "'É'"],
+      ["÷a", "'÷a'"],
+      ["Elixir.Foo", "'Elixir.Foo'"],
+      ["it's", "'it\\'s'"],
+      ["a\\b", "'a\\\\b'"],
+      ["a\tb", "'a\\tb'"],
+      ["new\nline", "'new\\nline'"],
+      ["\x01", "'\\001'"],
+      ["\x1b", "'\\033'"],
+      ["\x7f", "'\x7f'"],
+      ["\x85", "'\\205'"],
+      ["ał", "'ał'"],
+      ["日本", "'日本'"],
+    ];
+
+    for (const [name, expected] of testCases) {
+      it(JSON.stringify(name), () => {
+        assert.equal(ErlangTermPrinter.printNativeAtom(name), expected);
+      });
+    }
+  });
+
   // Every expected string is what :io_lib.format("~tp", [atom]) prints.
   describe("printAtom()", () => {
     const testCases = [

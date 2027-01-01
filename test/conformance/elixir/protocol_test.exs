@@ -11,8 +11,7 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
         ProtocolTest.WithAny.ProtocolTest.ImplStruct
       ],
       failing: [
-        {"look for the folder of a library to read the files in it, and the client has no " <>
-           "files yet (#1532)",
+        {"look for the folder of a library to read the files in it, which the browser doesn't have",
          [
            :"doctest Protocol.extract_impls/2 (2)",
            :"doctest Protocol.extract_protocols/1 (1)"
@@ -29,8 +28,7 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            :"test errors cannot derive without any implementation",
            :"test protocols always keep debug_info"
          ]},
-        {"defines modules (#3287), writes them to files (#3180) and reads their docs " <>
-           "from there (#1532), which the client can't do yet",
+        {"defines modules (#3287) and writes them to files (#3180), which the client can't do yet",
          [:"test protocol documentation and deprecated"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
            "module, which the client can't do yet (#3287)",

@@ -705,6 +705,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert :erts_internal.binary_to_integer(text, 2) == :big
     end
+
+    test "the most characters in base 10 that fit in a machine word, with an invalid one" do
+      text = "-00" <> String.duplicate("1", 16) <> "x"
+
+      assert :erts_internal.binary_to_integer(text, 10) == :badarg
+    end
+
+    test "one character more than fits in a machine word in base 10, with an invalid one" do
+      text = "-00" <> String.duplicate("1", 17) <> "x"
+
+      assert :erts_internal.binary_to_integer(text, 10) == :big
+    end
+
+    test "the most characters in base 36 that fit in a machine word, with an invalid one" do
+      text = String.duplicate("z", 10) <> "!"
+
+      assert :erts_internal.binary_to_integer(text, 36) == :badarg
+    end
+
+    test "one character more than fits in a machine word in base 36, with an invalid one" do
+      text = String.duplicate("z", 11) <> "!"
+
+      assert :erts_internal.binary_to_integer(text, 36) == :big
+    end
+
+    test "many characters in base 37" do
+      text = String.duplicate("1", 100)
+
+      assert :erts_internal.binary_to_integer(text, 37) == :badarg
+    end
   end
 
   describe "check_process_code/1" do
@@ -1523,6 +1553,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       assert integer == 11_111_111_111_111_111
       assert length(rest) == 1_262_595
     end
+
+    test "invalid character after the most digits that fit in a machine word" do
+      charlist = String.to_charlist("-00" <> String.duplicate("1", 17) <> "x")
+
+      assert :erts_internal.list_to_integer(charlist, 10) == {-11_111_111_111_111_111, ~c"x"}
+    end
+
+    test "invalid character after one digit more than fits in a machine word" do
+      charlist = String.to_charlist("-00" <> String.duplicate("1", 18) <> "x")
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
+    end
+
+    test "improper tail after more digits than fit in a machine word" do
+      charlist = List.duplicate(?1, 18) ++ ?1
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
+    end
   end
 
   describe "map_next/3" do
@@ -1652,6 +1700,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
     test "raises ArgumentError if a key path is given in list mode", %{map: map} do
       assert_error ArgumentError, "argument error", {:erts_internal, :map_next, [[1], map, []]}
+    end
+  end
+
+  describe "no_aux_work_threads/0" do
+    # Note: JS test is named "returns two threads"
+    # The BEAM's number depends on the machine, while the client has the one of a BEAM with one scheduler.
+    test "returns the number of threads" do
+      result = :erts_internal.no_aux_work_threads()
+
+      assert is_integer(result)
+      assert result >= 2
     end
   end
 

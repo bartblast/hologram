@@ -23,7 +23,7 @@ import Type from "./type.mjs";
 //
 // Pids, ports, references and funs print the way the BEAM prints them, from the parts the client
 // has. The BEAM writes a fun's module name unquoted, and quotes a capture's names by rules of its
-// own, which aren't io_lib's (see #writeCaptureName).
+// own, which aren't io_lib's (see printNativeAtom()).
 //
 // A map prints its entries in the order a flat map keeps them on the BEAM (see KeyOrder). A map
 // over 32 keys prints in the BEAM's hash order there, which the client doesn't reproduce. Atom keys
@@ -99,6 +99,30 @@ export default class ErlangTermPrinter {
   // Prints an atom the way io_lib:format("~tp", [Atom]) does, which escapes no letters.
   static printAtom(atom) {
     return ErlangTermPrinter.#writeAtomName(Type.atomToString(atom), true);
+  }
+
+  // Prints an atom, given by its text, as the BEAM's own atom printer does. Unlike io_lib's rules, a
+  // reserved word is bare, "@" needs quotes, and so does a letter past U+00FF, which isn't escaped. \e
+  // has no short escape, and U+007F is written as it is.
+  static printNativeAtom(name) {
+    if (/^[a-zß-öø-ÿ][0-9A-Z_a-zÀ-ÖØ-öø-ÿ]*$/.test(name)) {
+      return name;
+    }
+
+    // eslint-disable-next-line no-control-regex
+    const escapedName = name.replace(/['\\\x00-\x1f\x80-\x9f]/g, (char) => {
+      const code = char.charCodeAt(0);
+
+      if (char === "'" || char === "\\") {
+        return "\\" + char;
+      }
+
+      return code >= 8 && code <= 13
+        ? ErlangTermPrinter.#ESCAPES[code]
+        : "\\" + code.toString(8).padStart(3, "0");
+    });
+
+    return `'${escapedName}'`;
   }
 
   // Writes a fun the way :erlang.fun_to_list/1 does, which is also how io_lib writes one: as UTF-8
@@ -1357,28 +1381,11 @@ export default class ErlangTermPrinter {
     }
   }
 
-  // Writes the module or function name of a capture as the BEAM's own atom printer does, in UTF-8
-  // bytes. Unlike io_lib's rules, a reserved word is bare, "@" needs quotes, and so does a letter
-  // past U+00FF, which isn't escaped. \e has no short escape, and U+007F is written as it is.
+  // Writes the module or function name of a capture, in UTF-8 bytes.
   static #writeCaptureName(name) {
-    if (/^[a-zß-öø-ÿ][0-9A-Z_a-zÀ-ÖØ-öø-ÿ]*$/.test(name)) {
-      return ErlangTermPrinter.#encodeUtf8(name);
-    }
-
-    // eslint-disable-next-line no-control-regex
-    const escapedName = name.replace(/['\\\x00-\x1f\x80-\x9f]/g, (char) => {
-      const code = char.charCodeAt(0);
-
-      if (char === "'" || char === "\\") {
-        return "\\" + char;
-      }
-
-      return code >= 8 && code <= 13
-        ? ErlangTermPrinter.#ESCAPES[code]
-        : "\\" + code.toString(8).padStart(3, "0");
-    });
-
-    return `'${ErlangTermPrinter.#encodeUtf8(escapedName)}'`;
+    return ErlangTermPrinter.#encodeUtf8(
+      ErlangTermPrinter.printNativeAtom(name),
+    );
   }
 
   // Deps: [:erlang.float_to_binary/2]

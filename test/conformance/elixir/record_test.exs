@@ -6,16 +6,16 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
       # "records visibility" looks up a macro of the test module that nothing calls at run time.
       called: [RecordTest],
       failing: [
-        {"look for the folder of a library to read a file in it, and the client has no files " <>
-           "yet (#1532)",
+        {"look for the folder of a library to read a file in it, which the browser doesn't have",
          [
            :"doctest Record.extract/2 (2)",
            :"test extract/2 extracts information from an Erlang file",
            :"test extract/2 handles nested records too",
            :"test extract_all/1 extracts all records information from an Erlang file"
          ]},
-        {"defines a module (#3287) and reads a file in the folder of a library (#1532), " <>
-           "which the client can't do yet", [:"test extract/2 with defstruct"]},
+        {"defines a module, which the client can't do yet (#3287), and reads a file in the " <>
+           "folder of a library, which the browser doesn't have",
+         [:"test extract/2 with defstruct"]},
         {"reads how long assert_receive waits from ExUnit's application env, which the page " <>
            "doesn't have", [:"test nested records preserve side-effects order"]},
         {"define a module, which the client can't do yet (#3287)",
@@ -23,8 +23,8 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
            :"test macro and record with the same name defined",
            :"test records defined multiple times"
          ]},
-        {"defines a module (#3287), writes it to a file (#3180) and reads its docs from " <>
-           "there (#1532), which the client can't do yet", [:"test docs metadata"]},
+        {"defines a module (#3287) and writes it to a file (#3180), which the client can't do yet",
+         [:"test docs metadata"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that defines " <>
            "a module, which the client can't do yet (#3287)",
          [:"test warnings warns on bad record update input"]},

@@ -32,6 +32,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import LeftPageStores from "../../assets/js/left_page_stores.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -425,6 +426,7 @@ describe("Hologram", () => {
       LiveReload.requestedPageDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
+      ERTS.pageOrigin = null;
       ERTS.workerPool = null;
       ScriptRegistry.failureHandler = null;
       ScriptRegistry.loadHandler = null;
@@ -630,18 +632,61 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnce(shareState);
       assert.isTrue(shareState.calledBefore(addScript));
-      sinon.assert.calledOnceWithExactly(addScript, documentScript);
+      sinon.assert.calledOnceWithExactly(addScript, documentScript, false);
 
       const laterScript = {digest: "later", path: "/hologram/chunk-later.js"};
       ScriptRegistry.markRequested([laterScript]);
+
+      // One that was outdated while it was on its way, and that something needs all the same.
+      ScriptRegistry.outdatedDigests.set("later", 1);
+      ScriptRegistry.neededDigests.add("later");
 
       globalThis.Hologram.pendingScripts = [
         {define: () => null, digest: "later"},
       ];
 
-      PageCode.defineLoadedScripts();
+      try {
+        PageCode.defineLoadedScripts();
+      } finally {
+        ScriptRegistry.outdatedDigests.delete("later");
+        ScriptRegistry.neededDigests.delete("later");
+      }
 
-      assert.deepStrictEqual(addScript.args, [[documentScript], [laterScript]]);
+      assert.deepStrictEqual(addScript.args, [
+        [documentScript, false],
+        [laterScript, true],
+      ]);
+    });
+
+    it("gives the processes started outside others the page whose components the registry holds, and its user", async () => {
+      const originalComponentsEpoch = PageEpochs.componentsEpoch;
+      await startFreshDocument("with-page-origin");
+
+      try {
+        // As while a history restore waits for its page's code.
+        PageEpochs.componentsEpoch = 3;
+        PageEpochs.registryEpoch = 4;
+        sandbox.stub(PageUser, "actorKeyChanges").returns(2);
+
+        assert.deepStrictEqual(ERTS.pageOrigin(), {
+          epoch: 3,
+          actorKeyChanges: 2,
+        });
+      } finally {
+        PageEpochs.componentsEpoch = originalComponentsEpoch;
+      }
+    });
+
+    // The page on screen gets its room in session storage first.
+    it("makes the held stores of the pages left when the document is left, after it saves the page on screen", async () => {
+      const listenForPagehide = sandbox.spy(BackForward, "listenForPagehide");
+      const listen = sandbox.spy(LeftPageStores, "listen");
+
+      await startFreshDocument("with-left-page-stores");
+
+      sinon.assert.calledOnce(listenForPagehide);
+      sinon.assert.calledOnce(listen);
+      sinon.assert.callOrder(listenForPagehide, listen);
     });
 
     it("sets no load handler without a pool of workers", async () => {

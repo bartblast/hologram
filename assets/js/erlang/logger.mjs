@@ -3,6 +3,7 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Unicode from "./unicode.mjs";
+import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -14,11 +15,19 @@ import Type from "../type.mjs";
 const Erlang_Logger = {
   // The text (a JS string) Elixir's Logger gives for the reason in the report of a gen_server that
   // ended: a term, or {Reason, Stacktrace} for a crash. The message of an undefined function can have
-  // the hint the client adds to it (see Interpreter.normalizeError()).
+  // the hint the client adds to it (see Interpreter.normalizeError()). When the text can't be worked
+  // out, the reason is printed in its raw form, which names the failure.
   // Start _format_gen_server_reason/1
   "_format_gen_server_reason/1": (reason) => {
-    const formatExit = (term) =>
-      Bitstring.toText(Elixir_Exception["format_exit/1"](term));
+    const formatExit = (term) => {
+      try {
+        return Bitstring.toDisplayText(Elixir_Exception["format_exit/1"](term));
+      } catch (error) {
+        if (Interpreter.isProcessExit(error)) throw error;
+
+        return HologramBoxedError.safeInspect(term, {error});
+      }
+    };
 
     const isException = (term) => {
       if (
@@ -68,31 +77,57 @@ const Erlang_Logger = {
       return `** (stop) ${formatExit(reason)}`;
     }
 
-    const hasStacktrace = !Type.isEmptyList(stacktrace);
-    const struct = Interpreter.normalizeError(value, stacktrace);
-    const errorType = Interpreter.getErrorType({struct});
-
     // A reason that stands for no exception is one the server stopped or exited with.
-    const isStop = errorType === "ErlangError" && !isException(value);
+    const isStop = (errorType) =>
+      errorType === "ErlangError" && !isException(value);
 
-    // With client stacktraces off the stacktrace is empty, and is left out. So is the empty list of a
-    // stop reason that really is {Reason, []}, which can't be told apart.
-    const text = Interpreter.formatBoxedError({
-      type: isStop ? "stop" : errorType,
-      text: isStop
-        ? formatExit(value)
-        : Interpreter.resolveErrorMessage(struct),
-      stacktrace,
-    });
+    let type, text;
 
-    // The stacktrace ends with a newline.
-    return hasStacktrace ? text.slice(0, -1) : text;
+    try {
+      const struct = Interpreter.normalizeError(value, stacktrace);
+      type = Interpreter.getErrorType({struct});
+      text = isStop(type) ? null : Interpreter.resolveErrorMessage(struct);
+    } catch (error) {
+      if (Interpreter.isProcessExit(error)) throw error;
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      ({type, text} = HologramBoxedError.rawParts(value, stacktrace, {error}));
+    }
+
+    // The text of a stop doesn't come from the struct, so a failure to build one isn't named there.
+    if (isStop(type)) {
+      type = "stop";
+      text = formatExit(value);
+    }
+
+    try {
+      // Code gets a nameless frame too, but the report leaves it out, like the one of any error.
+      const shownStacktrace = ERTS.callStack.dropNamelessEntries(stacktrace);
+
+      // With client stacktraces off the stacktrace is empty, and is left out. So is the empty list of
+      // a stop reason that really is {Reason, []}, which can't be told apart.
+      const report = Interpreter.formatBoxedError({
+        type,
+        text,
+        stacktrace: shownStacktrace,
+      });
+
+      // The stacktrace ends with a newline.
+      return Type.isEmptyList(shownStacktrace) ? report : report.slice(0, -1);
+    } catch (error) {
+      if (Interpreter.isProcessExit(error)) throw error;
+
+      // The args in a frame can resist formatting too.
+      return `** (${type}) ${text}`;
+    }
   },
   // End _format_gen_server_reason/1
   // Deps: [Exception.format_exit/1]
 
   // The text (a JS string) Elixir's Logger gives, at the debug level, for the report of a gen_server
-  // that ended. Mirrors report_gen_server_terminate/2 in Logger.Translator.
+  // that ended. Mirrors report_gen_server_terminate/2 in Logger.Translator. A value that can't be
+  // inspected leaves the rest of the report as it is, and a client's stacktrace that can't be formatted
+  // is left out.
   // Start _format_gen_server_terminate/1
   "_format_gen_server_terminate/1": (report) => {
     const get = (key) => Type.mapGet(report, Type.atom(key));
@@ -101,14 +136,16 @@ const Erlang_Logger = {
       Type.isAtom(term) && Type.atomToString(term) === name;
 
     const lines = [
-      `GenServer ${Interpreter.inspect(get("name"))} terminating`,
+      `GenServer ${HologramBoxedError.safeInspect(get("name"))} terminating`,
       Erlang_Logger["_format_gen_server_reason/1"](get("reason")),
     ];
 
     const processLabel = get("process_label");
 
     if (processLabel !== undefined && !isAtomNamed(processLabel, "undefined")) {
-      lines.push(`Process Label: ${Interpreter.inspect(processLabel)}`);
+      lines.push(
+        `Process Label: ${HologramBoxedError.safeInspect(processLabel)}`,
+      );
     }
 
     const client = get("client_info");
@@ -122,20 +159,24 @@ const Erlang_Logger = {
 
       if (Type.isTuple(status)) {
         const [name, stacktrace] = Type.tupleToArray(status);
-        const inspectedName = Interpreter.inspect(name);
+        const inspectedName = HologramBoxedError.safeInspect(name);
 
         sender = ` (from ${inspectedName})`;
         clientLine = `Client ${inspectedName} is alive`;
 
         if (!Type.isEmptyList(stacktrace)) {
-          const stacktraceText = Bitstring.toText(
-            Elixir_Exception["format_stacktrace/1"](stacktrace),
-          );
+          try {
+            const stacktraceText = Bitstring.toText(
+              Elixir_Exception["format_stacktrace/1"](stacktrace),
+            );
 
-          clientLine += `\n\n${stacktraceText.slice(0, -1)}`;
+            clientLine += `\n\n${stacktraceText.slice(0, -1)}`;
+          } catch (error) {
+            if (Interpreter.isProcessExit(error)) throw error;
+          }
         }
       } else {
-        const inspectedPid = Interpreter.inspect(pid);
+        const inspectedPid = HologramBoxedError.safeInspect(pid);
 
         sender = ` (from ${inspectedPid})`;
         clientLine = `Client ${inspectedPid} is dead`;
@@ -143,8 +184,8 @@ const Erlang_Logger = {
     }
 
     lines.push(
-      `Last message${sender}: ${Interpreter.inspect(get("last_message"))}`,
-      `State: ${Interpreter.inspect(get("state"))}`,
+      `Last message${sender}: ${HologramBoxedError.safeInspect(get("last_message"))}`,
+      `State: ${HologramBoxedError.safeInspect(get("state"))}`,
     );
 
     if (clientLine !== null) {
@@ -237,7 +278,7 @@ const Erlang_Logger = {
     }
 
     // Elixir's Logger gives a map report as a keyword list.
-    return Interpreter.inspect(
+    return HologramBoxedError.safeInspect(
       Type.isMap(message)
         ? Type.list(Type.mapEntries(message).map((entry) => Type.tuple(entry)))
         : message,
@@ -345,6 +386,11 @@ const Erlang_Logger = {
     };
 
     const levelName = Type.atomToString(level);
+    const previous = HologramBoxedError.deferring;
+
+    // Nobody reads the report of an error raised while the text is worked out, and only a ProcessExit,
+    // which has none, gets out of here.
+    HologramBoxedError.deferring = true;
 
     try {
       let text;
@@ -358,7 +404,7 @@ const Erlang_Logger = {
 
         text = isSaslReport(resolvedMetadata ?? callMetadata())
           ? null
-          : Interpreter.inspect(message);
+          : HologramBoxedError.safeInspect(message);
       }
 
       if (text !== null) {
@@ -374,6 +420,8 @@ const Erlang_Logger = {
       if (Interpreter.isProcessExit(error)) {
         throw error;
       }
+    } finally {
+      HologramBoxedError.deferring = previous;
     }
 
     return Type.atom("ok");

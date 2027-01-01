@@ -28,6 +28,7 @@ registerWebApis();
 describe("InitialScripts", () => {
   const fieldNames = [
     "assetManifest",
+    "buildDigest",
     "chunksDigest",
     "csrfToken",
     "identityTag",
@@ -417,6 +418,24 @@ describe("InitialScripts", () => {
       assert.deepStrictEqual(statuses(), [
         ["my_page_digest", "requested"],
         ["CCCCCCCC", "loaded"],
+      ]);
+    });
+
+    it("keeps a document's own script kept when a script with its path fails later", () => {
+      requireInitialScripts();
+      ScriptRegistry.statuses.set("CCCCCCCC", "kept");
+
+      InitialScripts.track();
+
+      const errors = errorsRaisedLater(() =>
+        errorListener()({target: scriptWithSrc(chunkUrl)}),
+      );
+
+      assert.deepStrictEqual(errors, []);
+
+      assert.deepStrictEqual(statuses(), [
+        ["my_page_digest", "requested"],
+        ["CCCCCCCC", "kept"],
       ]);
     });
 

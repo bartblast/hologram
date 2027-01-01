@@ -127,6 +127,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
              ]
     end
 
+    test "make_fun3 of a hand port that waits for a promise gives the lambda an entry block" do
+      body = [{:make_fun3, {:m, :port, 1}, 0, 7, {:x, 0}, {:list, []}}, :return]
+
+      js =
+        :m
+        |> beam_file([function(:f, 1, 2, body), function(:port, 1, 4, [:return])])
+        |> Bytecode.compile(@families,
+          skip: MapSet.new([{:port, 1}]),
+          waiting_ports: MapSet.new([{:m, :port, 1}])
+        )
+
+      assert registrations(js) == [
+               ~s/const l0 = Interpreter.defineCompiledLambda(m, "port", 1, 0, 7, / <>
+                 ~s/Object.assign((...args) => Erlang_M["port\/1"](...args), / <>
+                 ~s/{entry: () => Erlang_M["port\/1"].entry}));/
+             ]
+    end
+
     test "make_fun3 registers its lambda, with the env counted in the arity" do
       body = [{:make_fun3, {:m, :g, 3}, 2, 456, {:x, 0}, {:list, [{:x, 0}]}}, :return]
       js = compile(body)
@@ -810,6 +828,26 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert pid_tag == 88
 
       assert_runs_like_beam(source, [{:new_uniq, []}, {:encode, [1]}], tmp_dir)
+    end
+
+    # No exported function of a preloaded module returns such a fun, so only the JS is checked.
+    test "new_uniq of a preloaded module's fun is the running VM's MD5" do
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+
+      js =
+        binary
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(),
+          functions: MapSet.new(deflate_opts: 1),
+          skip: MapSet.new(deflate_nif: 4)
+        )
+
+      assert [registration] = registrations(js)
+      assert [_match, new_uniq_name] = Regex.run(~r/, (c\d+)\);$/, registration)
+
+      md5 = :zlib.module_info(:md5)
+      md5_hex = Base.encode16(md5, case: :lower)
+      assert js =~ ~s/#{new_uniq_name} = Bitstring.fromHex("#{md5_hex}", 0)/
     end
 
     # call/2 gets a fun the BEAM made, so the client finds the lambda of a fun it didn't make.

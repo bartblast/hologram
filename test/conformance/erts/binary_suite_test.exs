@@ -11,7 +11,7 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
       failing: [
         {"asks for all the processes, which the client can't do yet (#2312)", [:term_to_iovec]},
         {"needs a port, and the client has none", [:bad_terms, :copy_terms, :ordering, :terms]},
-        {"reads files, which the client can't do yet (#1532)", [:more_bad_terms, :otp_8180]},
+        {"needs a file of the suite, which the page doesn't have", [:more_bad_terms]},
         {"reads a process's binaries with process_info/2, which the client can't do yet " <>
            "(#2312)", [:gc_test]},
         {"traces a process, which the client can't do yet (#2329)", [:error_after_yield]},
