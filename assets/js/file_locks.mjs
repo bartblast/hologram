@@ -33,6 +33,13 @@ export default class FileLocks {
   //
   // Making a folder doesn't wait for earlier runs inside it, so one of those can find the folder there,
   // although it was called first.
+  //
+  // Safari releases the locks of a page that it keeps for the Back button, and the page's code goes on when
+  // the user comes back, while another tab can have the locks. So the operation gets whileLocked(), and
+  // makes each call that other tabs can see through it. It makes the call at once, or throws when the locks
+  // were lost. An operation that fails after the loss runs again, with new locks. One whose last call was
+  // made before the loss isn't run again when that call works, as it would make the change twice. Safari
+  // applies a close() that was called before the loss before another tab gets the lock.
   static async run({create = [], exclusive = [], shared = []}, operation) {
     const {claims, locks} = $.#locks({create, exclusive, shared});
 
@@ -59,7 +66,7 @@ export default class FileLocks {
     try {
       await Promise.all(earlier);
 
-      return await $.#runWithLocks(locks, operation);
+      return await $.#withLocks(locks, operation);
     } finally {
       // It's also done when it failed, and the runs that wait for it go on.
       pending.delete(run);
@@ -142,11 +149,35 @@ export default class FileLocks {
     };
   }
 
-  // Takes the locks one inside the other, and runs the operation with all of them.
-  static #runWithLocks(locks, operation) {
+  // Takes the locks one inside the other, and runs an operation once with all of them (see run()). Gives its
+  // result, or that the locks were lost and the operation has to run again.
+  static async #runWithLocks(locks, operation) {
+    let isLost = false;
+    let run = null;
+
+    const lose = () => {
+      isLost = true;
+    };
+
+    const whileLocked = async (call) => {
+      if (isLost) {
+        throw new Error("The locks were lost");
+      }
+
+      return call();
+    };
+
     const next = (index) => {
+      // The locks can be lost while it waits for a further one. The operation must not start then, as its
+      // next run can be under way already.
+      if (isLost) {
+        return;
+      }
+
       if (index === locks.length) {
-        return operation();
+        run = operation(whileLocked);
+
+        return run.catch(() => {});
       }
 
       const [name, mode] = locks[index];
@@ -154,7 +185,53 @@ export default class FileLocks {
       return navigator.locks.request(name, {mode}, () => next(index + 1));
     };
 
-    return next(0);
+    // It comes before the locks are released. The page's code can go on before the promises of the locks are
+    // rejected. The scripts of the tests can run without a window.
+    globalThis.window?.addEventListener("pagehide", lose);
+
+    try {
+      try {
+        // This promise only tells when the locks are gone. The outcome is the one of the run, as its last step
+        // can be done although the locks were lost after it.
+        await next(0);
+      } catch (error) {
+        // A request that was still waiting is dropped with an AbortError too.
+        if (!run && error.name !== "AbortError") {
+          throw error;
+        }
+
+        // The only sign of it when the browser suspends a page without a pagehide event.
+        lose();
+      }
+
+      return run ? {isLost: false, result: await run} : {isLost: true};
+    } catch (error) {
+      // Whatever fails after the loss can be due to it.
+      if (isLost) {
+        return {isLost: true};
+      }
+
+      throw error;
+    } finally {
+      globalThis.window?.removeEventListener("pagehide", lose);
+    }
+  }
+
+  // Runs an operation with the locks, again each time they're lost before it's done (see run()).
+  static async #withLocks(locks, operation) {
+    // Without locks there's nothing to lose.
+    if (locks.length === 0) {
+      return operation((call) => call());
+    }
+
+    let outcome;
+
+    // Each run asks for the locks after the one before it is over, or it would wait for itself.
+    do {
+      outcome = await $.#runWithLocks(locks, operation);
+    } while (outcome.isLost);
+
+    return outcome.result;
   }
 }
 

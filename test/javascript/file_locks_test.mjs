@@ -12,7 +12,7 @@ import FileLocks from "../../assets/js/file_locks.mjs";
 defineRuntimeGlobals();
 
 describe("FileLocks", () => {
-  let events, originalLocks, originalStorage;
+  let events, opfs, originalLocks, originalStorage;
 
   const restore = (name, original) =>
     original
@@ -114,7 +114,7 @@ describe("FileLocks", () => {
     originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
 
     FileLocks.pending = new Set();
-    installOpfs({droppableLocks: true});
+    opfs = installOpfs({droppableLocks: true});
     events = [];
 
     const {locks} = navigator;
@@ -584,6 +584,319 @@ describe("FileLocks", () => {
         await FileLocks.run({exclusive: [["dir"]]}, async () => "next"),
         "next",
       );
+    });
+  });
+
+  describe("lost locks", () => {
+    const paths = {exclusive: [["dir", "a.txt"]]};
+
+    const hidePage = () => window.dispatchEvent(new window.Event("pagehide"));
+
+    // Does what Safari does when the user leaves the page and it keeps the page for the Back button.
+    const leave = () => {
+      hidePage();
+      opfs.dropLocks();
+    };
+
+    const losses = [
+      ["with a pagehide event", leave],
+      ["without one", () => opfs.dropLocks()],
+    ];
+
+    // Starts a run whose operation waits for the test each time it runs, and then makes its change.
+    const startChange = (paths) => {
+      const change = {count: 0, isOverlapping: false, runs: []};
+      let activeCount = 0;
+
+      change.result = FileLocks.run(paths, async (whileLocked) => {
+        const {promise, resolve} = Promise.withResolvers();
+        change.runs.push({goOn: resolve});
+
+        activeCount += 1;
+        change.isOverlapping ||= activeCount > 1;
+
+        try {
+          await promise;
+
+          return await whileLocked(() => {
+            change.count += 1;
+
+            return "changed";
+          });
+        } finally {
+          activeCount -= 1;
+        }
+      });
+
+      return change;
+    };
+
+    // Checks that the operation runs for the given time now, and makes its change, for the only time.
+    const assertChanges = async (change, runCount) => {
+      await settle();
+      assert.equal(change.runs.length, runCount);
+
+      change.runs.at(-1).goOn();
+
+      assert.equal(await change.result, "changed");
+      assert.equal(change.runs.length, runCount);
+      assert.equal(change.count, 1);
+      assert.isFalse(change.isOverlapping);
+    };
+
+    // Takes a lock as another tab would, until the test releases it.
+    const hold = async (name) => {
+      const {promise, resolve} = Promise.withResolvers();
+      navigator.locks
+        .request(name, {mode: "exclusive"}, () => promise)
+        .catch(() => {});
+      await settle();
+      events = [];
+
+      return resolve;
+    };
+
+    for (const [label, lose] of losses) {
+      it(`runs again when they're lost while the operation runs, ${label}`, async () => {
+        const change = startChange(paths);
+        await settle();
+        lose();
+        await settle();
+
+        // The next run waits until this one is over
+        assert.equal(change.runs.length, 1);
+
+        change.runs[0].goOn();
+
+        await assertChanges(change, 2);
+      });
+
+      for (const [lockLabel, name, expected] of [
+        [
+          "the first lock",
+          "hologram_files/DIR",
+          [["hologram_files/DIR", "shared"]],
+        ],
+        [
+          "a later lock",
+          "hologram_files/DIR/A.TXT",
+          [
+            ["hologram_files/DIR", "shared"],
+            ["hologram_files/DIR/A.TXT", "exclusive"],
+          ],
+        ],
+      ]) {
+        it(`asks again when they're lost while it waits for ${lockLabel}, ${label}`, async () => {
+          const release = await hold(name);
+          const change = startChange(paths);
+          await settle();
+
+          assert.deepStrictEqual(requests(), expected);
+          assert.equal(change.runs.length, 0);
+
+          events = [];
+          lose();
+          release();
+          await assertChanges(change, 1);
+
+          assert.deepStrictEqual(requests(), [
+            ["hologram_files/DIR", "shared"],
+            ["hologram_files/DIR/A.TXT", "exclusive"],
+          ]);
+        });
+      }
+
+      it(`starts the operation once when they're lost between two locks, ${label}`, async () => {
+        const {locks} = navigator;
+        const {promise, resolve: release} = Promise.withResolvers();
+        let isLost = false;
+
+        setLocks({
+          request: (name, opts, callback) =>
+            locks.request(name, opts, (lock) => {
+              if (!isLost) {
+                isLost = true;
+                lose();
+
+                // Another tab gets the later lock, so what the first run may still ask for has to wait
+                locks.request(
+                  "hologram_files/DIR/A.TXT",
+                  {mode: "exclusive"},
+                  () => promise,
+                );
+              }
+
+              return callback(lock);
+            }),
+        });
+
+        const change = startChange(paths);
+        await settle();
+
+        assert.isTrue(isLost);
+        assert.equal(change.runs.length, 0);
+
+        release();
+
+        await assertChanges(change, 1);
+      });
+    }
+
+    for (const [label, name, expected] of [
+      [
+        // It doesn't go on to the later lock
+        "the first lock",
+        "hologram_files/DIR",
+        [
+          ["hologram_files/DIR", "shared"],
+          ["hologram_files/DIR", "shared"],
+          ["hologram_files/DIR/A.TXT", "exclusive"],
+        ],
+      ],
+      [
+        "a later lock",
+        "hologram_files/DIR/A.TXT",
+        [
+          ["hologram_files/DIR", "shared"],
+          ["hologram_files/DIR/A.TXT", "exclusive"],
+          ["hologram_files/DIR", "shared"],
+          ["hologram_files/DIR/A.TXT", "exclusive"],
+        ],
+      ],
+    ]) {
+      it(`asks again after a pagehide event without a loss while it waits for ${label}`, async () => {
+        const release = await hold(name);
+        const change = startChange(paths);
+        await settle();
+        hidePage();
+        release();
+
+        await assertChanges(change, 1);
+
+        assert.deepStrictEqual(requests(), expected);
+      });
+    }
+
+    it("an operation without paths has none to lose", async () => {
+      const change = startChange({});
+      await settle();
+      leave();
+
+      await assertChanges(change, 1);
+    });
+
+    it("runs again each time", async () => {
+      const change = startChange(paths);
+
+      for (const index of [0, 1, 2]) {
+        await settle();
+        leave();
+        change.runs[index].goOn();
+      }
+
+      await assertChanges(change, 4);
+    });
+
+    for (const [label, lose] of [
+      ...losses,
+      ["before the promises of the locks are rejected", hidePage],
+    ]) {
+      it(`whileLocked() makes no call after the loss, ${label}`, async () => {
+        const calls = [];
+        const errors = [];
+        let runCount = 0;
+
+        await FileLocks.run(paths, async (whileLocked) => {
+          runCount += 1;
+          await whileLocked(() => calls.push(`before ${runCount}`));
+
+          if (runCount === 1) {
+            lose();
+            await settle();
+          }
+
+          try {
+            await whileLocked(() => calls.push(`after ${runCount}`));
+          } catch (error) {
+            errors.push(error.message);
+            throw error;
+          }
+        });
+
+        assert.deepStrictEqual(calls, ["before 1", "before 2", "after 2"]);
+        assert.deepStrictEqual(errors, ["The locks were lost"]);
+      });
+    }
+
+    it("whileLocked() makes the call at once", async () => {
+      await FileLocks.run(paths, async (whileLocked) => {
+        let isCalled = false;
+
+        const result = whileLocked(() => {
+          isCalled = true;
+        });
+
+        assert.isTrue(isCalled);
+
+        await result;
+      });
+    });
+
+    for (const [label, lose] of losses) {
+      it(`doesn't run again when they're lost after the last call, ${label}`, async () => {
+        let runCount = 0;
+
+        const result = await FileLocks.run(paths, async (whileLocked) => {
+          runCount += 1;
+
+          return whileLocked(async () => {
+            lose();
+            await settle();
+
+            return "result";
+          });
+        });
+
+        assert.equal(result, "result");
+        assert.equal(runCount, 1);
+      });
+
+      it(`runs again when it fails in any way after the loss, ${label}`, async () => {
+        let runCount = 0;
+
+        const result = await FileLocks.run(paths, async () => {
+          runCount += 1;
+
+          if (runCount === 1) {
+            lose();
+            await settle();
+
+            throw new Error("failed");
+          }
+
+          return "result";
+        });
+
+        assert.equal(result, "result");
+        assert.equal(runCount, 2);
+      });
+    }
+
+    it("starts a later run of the same path once the one that lost them has run again", async () => {
+      const change_1 = startChange(paths);
+      const change_2 = startChange(paths);
+      await settle();
+      leave();
+      change_1.runs[0].goOn();
+      await settle();
+
+      assert.equal(change_1.runs.length, 2);
+      assert.equal(change_2.runs.length, 0);
+
+      await assertChanges(change_1, 2);
+      await assertChanges(change_2, 1);
+
+      assert.equal(FileLocks.pending.size, 0);
     });
   });
 });
