@@ -2770,7 +2770,7 @@ Give a `receive` in an action an `after`. If the message never comes, an action 
 
 A component's process ends when:
 
-- One of its actions fails. Calling `exit/1` counts too, even with `:normal`.
+- One of its actions fails. Calling `exit/1` counts too, even with `:normal`. An error that comes after the action's function returned, like when it put state the component doesn't declare, doesn't end the process.
 - A process linked to it ends with a reason other than `:normal`, unless the component's process traps exits.
 - A component of another module takes its cid.
 - The visitor has left the page and Hologram can't restore it anymore. Hologram checks this each time it shows another page.
