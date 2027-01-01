@@ -29,6 +29,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.LibraryIR
   alias Hologram.Compiler.Normalizer
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.QueryChains
   alias Hologram.Compiler.QueryExtractor
   alias Hologram.Compiler.RegexUnicode
@@ -292,7 +293,7 @@ defmodule Hologram.Compiler do
   @type mfa_sets :: %{
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           server_only_mfas: MapSet.t(mfa)
         }
 

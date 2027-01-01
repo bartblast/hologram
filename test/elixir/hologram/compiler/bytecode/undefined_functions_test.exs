@@ -355,6 +355,7 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
   end
 
   describe "error handler that the process sets" do
+    @handled_module :undefined_functions_test_handled
     @loaded_module :undefined_functions_test_loaded
     @missing_module :undefined_functions_test_missing
 
@@ -362,6 +363,15 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
     -module(undefined_functions_test_loaded).
     -export([f/1]).
     f(X) -> priv(X).
+    priv(X) -> {priv, X}.
+    """
+
+    # Its own handler can't wait.
+    @handled_source """
+    -module(undefined_functions_test_handled).
+    -export(['$handle_undefined_function'/2, f/1]).
+    '$handle_undefined_function'(F, Args) -> {handled, F, Args}.
+    f(X) -> {priv(X)}.
     priv(X) -> {priv, X}.
     """
 
@@ -417,6 +427,11 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
 
     outer(Fun) -> R = Fun(), {R}.
 
+    call(direct_handled, _, _, [X]) -> R = undefined_functions_test_handled:f(X), {R};
+    call(direct_handled_private, _, _, [X]) -> R = undefined_functions_test_handled:priv(X), {R};
+    call(direct_private, _, _, [X]) -> R = undefined_functions_test_loaded:priv(X), {R};
+    call(tail_handled_private, _, _, [X]) -> undefined_functions_test_handled:priv(X);
+    call(tail_private, _, _, [X]) -> undefined_functions_test_loaded:priv(X);
     call(direct_loaded, _, _, [X]) -> R = undefined_functions_test_loaded:missing(X), {R};
     call(direct_missing, _, _, [X]) -> R = undefined_functions_test_missing:f(X), {R};
     call(tail_loaded, _, _, [X]) -> undefined_functions_test_loaded:missing(X);
@@ -487,6 +502,7 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
       binary = compile_erlang(@flag_source)
 
       sources = [
+        @handled_source,
         @loaded_source,
         @answering_handler,
         @delegating_handler,
@@ -613,7 +629,19 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
             target <- targets,
             do: {:function_call, [handler, kind, target]}
 
-      literal_calls ++ given_calls
+      private_kinds = [
+        :direct_private,
+        :tail_private,
+        :direct_handled_private,
+        :tail_handled_private,
+        :direct_handled
+      ]
+
+      private_calls =
+        for kind <- private_kinds,
+            do: {:function_call, [handler, kind, {@handled_module, :priv, [1]}]}
+
+      literal_calls ++ given_calls ++ private_calls
     end
 
     defp fun_calls(handler, fun_binary) do
@@ -635,6 +663,9 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
 
       # The module exports f/1, so the handler isn't asked.
       assert Enum.at(results, 5) == {:returned, {{{:priv, 1}}}}
+
+      # Nor for the local call of a private function.
+      assert List.last(results) == {:returned, {{{{:priv, 1}}}}}
     end
 
     test "waits for a message", %{tmp_dir: tmp_dir} do

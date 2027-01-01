@@ -781,12 +781,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_stamp: nil,
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      exports: opts[:exports] || MapSet.new(),
       named_types: [],
       otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
-      skipped: MapSet.new(opts[:skipped] || []),
-      undefined_handler_exports: opts[:undefined_handler_exports]
+      skipped: MapSet.new(opts[:skipped] || [])
     }
   end
 
@@ -801,7 +801,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   defp handler_info(calls \\ []) do
     erlang_info(
       %{{:run, 0} => calls, {:hidden, 1} => [], @handler => [{:helper, :run, 0}]},
-      undefined_handler_exports: MapSet.new([{:run, 0}, @handler])
+      exports: MapSet.new([{:run, 0}, @handler])
     )
   end
 
@@ -813,7 +813,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> then(&reach_modules_with_server_calls([], [{ReachTest.Handling, :run, 0} | &1]))
     |> Map.merge(%{
       ReachTest.Handling =>
-        {%{undefined_handler_exports: MapSet.new([{:run, 0}, @handler])},
+        {%{exports: MapSet.new([{:run, 0}, @handler])},
          [
            {:run, 0, [{:local, {:hidden, 1}}]},
            {:hidden, 1, []},
@@ -3289,7 +3289,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           |> Bytecode.list_calls()
           |> erlang_info(
             otp_callbacks: OtpBehaviours.server_callbacks([], MapSet.to_list(beam_file.exports)),
-            undefined_handler_exports: beam_file.exports
+            exports: beam_file.exports
           )
 
         build_beam_module(call_graph, module, info, nil)
@@ -4425,8 +4425,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "adds the edge to the undefined function handler for a function its module's IR names" do
       modules = %{
-        ReachTest.Handling =>
-          {%{undefined_handler_exports: MapSet.new([{:run, 0}, @handler])}, [{:run, 0, []}]}
+        ReachTest.Handling => {%{exports: MapSet.new([{:run, 0}, @handler])}, [{:run, 0, []}]}
       }
 
       module_def = %IR.ModuleDefinition{
@@ -4479,7 +4478,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       handler_info =
         erlang_info(
           Map.new([@handler | functions], &{&1, []}),
-          undefined_handler_exports: MapSet.new([@handler | functions])
+          exports: MapSet.new([@handler | functions])
         )
 
       callbacks = [__middleware__: 0, action: 3, command: 3, init: 3, template: 0]
@@ -6034,7 +6033,7 @@ defmodule Hologram.Compiler.CallGraphTest do
             {%{
                page?: true,
                layout_module: ReachTest.Layout,
-               undefined_handler_exports: MapSet.new([{:init, 3}, {:template, 0}, @handler])
+               exports: MapSet.new([{:init, 3}, {:template, 0}, @handler])
              },
              [
                {:init, 3, []},
@@ -6069,7 +6068,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.merge(%{
           # It reaches no function without an export, so only the late call leads to the handler.
           ReachTest.Handling =>
-            {%{undefined_handler_exports: MapSet.new([{:run, 0}, @handler])},
+            {%{exports: MapSet.new([{:run, 0}, @handler])},
              [
                {:run, 0, []},
                {:"$handle_undefined_function", 2, [{ReachTest.PortHelper, :fun, 0}]}
@@ -6331,7 +6330,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {18, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {19, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -6347,7 +6346,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {18, %{modules: modules}} =
+      {19, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6362,7 +6361,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {18, %{erlang_infos: erlang_infos}} =
+      {19, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6382,7 +6381,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {18, _state} =
+      assert {19, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -6393,7 +6392,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_infos(my_handler: handler_info())
       |> dump(dump_path)
 
-      {18, %{undefined_handlers: undefined_handlers}} =
+      {19, %{undefined_handlers: undefined_handlers}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -12574,7 +12573,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       defining_info =
         erlang_info(
           %{{:run, 0} => [], {:missing, 1} => [], @handler => [{:helper, :run, 0}]},
-          undefined_handler_exports: MapSet.new([{:run, 0}, {:missing, 1}, @handler])
+          exports: MapSet.new([{:run, 0}, {:missing, 1}, @handler])
         )
 
       build_infos(call_graph, my_handler: plain_info, my_caller: caller_info)
@@ -13086,7 +13085,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.merge(%{
           ReachTest.PortHelper => {%{}, [{:fun, 0, []}]},
           reach_handling:
-            {%{undefined_handler_exports: MapSet.new([{:run, 0}, @handler])},
+            {%{exports: MapSet.new([{:run, 0}, @handler])},
              [
                {:run, 0, []},
                {:hidden, 1, []},
@@ -13122,7 +13121,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.merge(%{
           ReachTest.PortHelper => {%{}, [{:fun, 0, []}]},
           reach_handling:
-            {%{undefined_handler_exports: MapSet.new([{:run, 0}, {:other, 0}, @handler])},
+            {%{exports: MapSet.new([{:run, 0}, {:other, 0}, @handler])},
              [
                {:run, 0, []},
                {:other, 0, [{:local, @handler}]},

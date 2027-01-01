@@ -217,7 +217,7 @@ defmodule Hologram.Compiler.CallGraph do
   # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0). It isn't enough
   # for data a compile reads from the dump before it rebuilds it, like the Erlang infos: a checkout
   # built from an earlier commit of the same branch would raise on every compile.
-  @dump_version 18
+  @dump_version 19
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -1860,7 +1860,7 @@ defmodule Hologram.Compiler.CallGraph do
           else: []
 
       # Taken out first: the function is copied to the agent with what it holds.
-      handler_exports = info.undefined_handler_exports
+      handler_exports = CompiledErlang.undefined_handler_exports(info)
 
       # One message with everything, since each change waits for the agent.
       Agent.update(
@@ -4128,7 +4128,7 @@ defmodule Hologram.Compiler.CallGraph do
     # No code calls these, so the ones the module lacks get their edge to its undefined function handler
     # only through a vertex added here.
     callback_vertices =
-      if info.undefined_handler_exports,
+      if CompiledErlang.undefined_handler_exports(info),
         do: framework_callback_vertices(module, call_graph.module_info_plt),
         else: []
 
@@ -4144,7 +4144,7 @@ defmodule Hologram.Compiler.CallGraph do
         beam_ir_edges(call_graph, module, info, module_def, protocol?) ++ callback_edges
 
     # Taken out first: the function is copied to the agent with what it holds.
-    handler_exports = info.undefined_handler_exports
+    handler_exports = CompiledErlang.undefined_handler_exports(info)
 
     # One message with everything, since each change waits for the agent.
     Agent.update(

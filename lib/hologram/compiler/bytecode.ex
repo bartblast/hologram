@@ -209,6 +209,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.PausableFunctions
 
   @families [
     Instructions.Moves,
@@ -252,9 +253,10 @@ defmodule Hologram.Compiler.Bytecode do
       fun it makes of a local function carries the function's copy, or its waiting version looked
       up at run time when the function is left out of the output.
     * `:pausable_mfas` - the build's pausable set, the functions that run as blocks of the
-      scheduler loop (default: none). A function of the module in it is compiled in pausable mode
-      (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy
-      set too.
+      scheduler loop, and the private ones whose calls by their module's name can pause (default:
+      none, see `Hologram.Compiler.PausableFunctions`). A function of the module in it is compiled
+      in pausable mode (see "Pausable functions" in the module docs), with its waiting copy when
+      it's in the copy set too.
     * `:drops_frames?` - whether a pausable function takes its frame off the process's stack also
       before a tail call of a function that can't pause (default: `false`). The code of a module
       loaded at run time needs it, so that the client can tell which processes run the module (see
@@ -279,7 +281,7 @@ defmodule Hologram.Compiler.Bytecode do
           external: MapSet.t({atom, arity}),
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
           stacktraces?: boolean

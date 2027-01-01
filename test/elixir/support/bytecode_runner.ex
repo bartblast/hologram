@@ -536,6 +536,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
       beam_file.functions
       |> Enum.reduce(own_mfas ++ beam_file.imports, &named_mfas(&1.body, &2))
+      |> Enum.flat_map(&[&1, {:call_ext, &1}])
       |> Enum.filter(&MapSet.member?(pausable_mfas, &1))
       |> MapSet.new()
     end
@@ -613,8 +614,12 @@ defmodule Hologram.Test.BytecodeRunner do
 
     # A listed function that no module of the run defines is a missing one, which has an entry of its
     # own.
-    MapSet.filter(listed, fn {module, name, arity} = mfa ->
-      MapSet.member?(all, mfa) or not is_map_key(infos[module].pause_targets, {name, arity})
+    MapSet.filter(listed, fn
+      {:call_ext, _mfa} ->
+        true
+
+      {module, name, arity} = mfa ->
+        MapSet.member?(all, mfa) or not is_map_key(infos[module].pause_targets, {name, arity})
     end)
   end
 
@@ -689,22 +694,20 @@ defmodule Hologram.Test.BytecodeRunner do
       |> PauseTargets.list()
       |> Map.drop(MapSet.to_list(not_compiled))
 
-    handler? = MapSet.member?(beam_file.exports, {:"$handle_undefined_function", 2})
-
     %{
       compiled: calls,
+      exports: beam_file.exports,
       pause_targets: pause_targets,
-      skipped: not_compiled,
-      undefined_handler_exports: if(handler?, do: beam_file.exports)
+      skipped: not_compiled
     }
   end
 
   defp empty_pausable_info do
     %{
       compiled: %{},
+      exports: MapSet.new(),
       pause_targets: %{},
-      skipped: MapSet.new(),
-      undefined_handler_exports: nil
+      skipped: MapSet.new()
     }
   end
 

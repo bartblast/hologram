@@ -11,13 +11,18 @@ defmodule Hologram.Compiler.PausableFunctions do
     2. isn't a part of a call cycle of compiled functions, since a process has to be able to stop in
        a long loop (a function that calls itself is a cycle too),
     3. calls only plain functions,
-    4. isn't a private function whose module's `'$handle_undefined_function'/2` can pause. The
-       handler answers for a call of the function by its module's name, and the calls of a function
-       don't tell which way it's called.
+    4. calls or captures no private function by its module's name. Such a call doesn't run the
+       function: the error handler that the process sets answers for it, or the module's undefined
+       function handler, and either can wait. The function itself can still be plain, since its own
+       module's local calls do run it.
 
-  A function that its module doesn't define, or whose module has no BEAM file, can pause as well: the
-  module's undefined function handler answers for a call of it when there is one, and it can wait. The
-  client enters such a function through the entry its module's proxy gives for a missing one.
+  A function that its module doesn't define, or whose module has no BEAM file, can pause for the same
+  reason. The client enters both through the entry the module's proxy gives for a missing function.
+
+  So the set holds `{module, name, arity}` for a function that can pause, and
+  `{:call_ext, {module, name, arity}}` for a private function whose calls by its module's name can.
+  Whether the function itself can pause never depends on who calls it, so an edit of a caller doesn't
+  change the code of the function's module, which the edit's walk of the call graph doesn't reach.
 
   Any other function that isn't compiled counts as plain, unless it's:
 
@@ -32,12 +37,15 @@ defmodule Hologram.Compiler.PausableFunctions do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
-  # The function the BEAM calls in place of one that its module doesn't export.
-  @undefined_function_handler {:"$handle_undefined_function", 2}
+  @typedoc """
+  A function that can pause, or a private function whose calls by its module's name can.
+  """
+  @type pausable :: mfa | {:call_ext, mfa}
 
   @doc """
   Returns the compiled functions that can pause, by the given Erlang info PLT (see
-  `Hologram.Compiler.CompiledErlang.info/3`), and the missing functions that compiled ones call. A
+  `Hologram.Compiler.CompiledErlang.info/3`), the missing functions that compiled ones call, and the
+  private functions they call by their module's name, each of those as `{:call_ext, mfa}`. A
   function of a module that has no info in the PLT isn't known to be missing, nor is one of a module
   whose info lists no functions though it has a BEAM file (see
   `Hologram.Compiler.CompiledErlang.unlisted_info/3`).
@@ -45,56 +53,50 @@ defmodule Hologram.Compiler.PausableFunctions do
   The functions of the given async set are left out: each has one version, which waits for what it
   calls. They still count as functions that can pause for their callers.
   """
-  @spec list(PLT.t(), MapSet.t(mfa)) :: MapSet.t(mfa)
+  @spec list(PLT.t(), MapSet.t(mfa)) :: MapSet.t(pausable)
   def list(erlang_info_plt, async_mfas) do
     infos = PLT.get_all(erlang_info_plt)
 
+    called = called_mfas(infos)
+    missing = MapSet.filter(called, &missing?(infos, &1))
+    private = MapSet.filter(called, &private?(infos, &1))
+
     compiled =
       for {module, info} <- infos,
-          {function, targets} <- info.pause_targets,
-          {name, arity} = function,
-          into: %{},
-          do: {{module, name, arity}, add_handlers(targets, info.compiled[function], infos)}
+          {{name, arity} = function, targets} <- info.pause_targets,
+          into: %{} do
+        calls_private? = not MapSet.disjoint?(info.compiled[function], private)
+        {{module, name, arity}, if(calls_private?, do: :pauses, else: targets)}
+      end
 
-    missing = missing_mfas(infos)
-    plain = settled_plain_mfas(compiled, missing, infos, [])
+    plain = plain_mfas(compiled, missing)
+    private_calls = MapSet.new(private, &{:call_ext, &1})
 
     pausable =
-      for {mfa, _targets} <- compiled, not is_map_key(plain, mfa), into: missing, do: mfa
+      for {mfa, _targets} <- compiled,
+          not is_map_key(plain, mfa),
+          into: MapSet.union(missing, private_calls),
+          do: mfa
 
     MapSet.difference(pausable, async_mfas)
   end
 
-  # Adds the handlers that run in place of the private functions called by their module's name, so that
-  # a handler that calls itself this way is a cycle too.
-  defp add_handlers(:pauses, _calls, _infos), do: :pauses
-
-  defp add_handlers(targets, calls, infos) do
-    for {module, name, arity} <- calls,
-        %{^module => %{undefined_handler_exports: exports}} when exports != nil <- [infos],
-        not MapSet.member?(exports, {name, arity}),
-        into: targets,
-        do: handler_mfa(module)
-  end
-
-  defp handler_mfa(module) do
-    {name, arity} = @undefined_function_handler
-    {module, name, arity}
-  end
-
-  # The functions that compiled ones call and no module defines. Taken from all the calls, since the
-  # pause targets don't say what a function that pauses anyway calls.
-  defp missing_mfas(infos) do
+  # The functions that compiled ones call or capture by their module's name. Taken from all the calls,
+  # since the pause targets don't say which calls are local, nor what a function that pauses anyway
+  # calls.
+  defp called_mfas(infos) do
     for {_module, info} <- infos,
         {function, calls} <- info.compiled,
         is_map_key(info.pause_targets, function),
-        {module, name, arity} <- calls,
-        missing?(infos, module, {name, arity}),
+        {_module, _name, _arity} = mfa <- calls,
         into: MapSet.new(),
-        do: {module, name, arity}
+        do: mfa
   end
 
-  defp missing?(infos, module, function) do
+  # Whether no module defines the function.
+  defp missing?(infos, {module, name, arity}) do
+    function = {name, arity}
+
     case infos do
       %{^module => info} ->
         not CompiledErlang.unlisted?(info) and not is_map_key(info.compiled, function) and
@@ -105,34 +107,16 @@ defmodule Hologram.Compiler.PausableFunctions do
     end
   end
 
-  # The plain functions, with the private functions of a module whose handler can pause left out. They
-  # don't count as calling the handler: one that the handler itself calls would make a cycle that isn't
-  # there. Leaving some out can make other handlers able to pause, so it's done until no handler
-  # changes. The modules are the ones found so far, sorted.
-  defp settled_plain_mfas(compiled, missing, infos, pausing_modules) do
-    pausing_private_mfas =
-      for module <- pausing_modules,
-          %{^module => info} = infos,
-          {{name, arity} = function, _targets} <- info.pause_targets,
-          not MapSet.member?(info.undefined_handler_exports, function),
-          into: %{},
-          do: {{module, name, arity}, :pauses}
+  # Whether the module defines the function, compiled and used, and doesn't export it.
+  defp private?(infos, {module, name, arity}) do
+    function = {name, arity}
 
-    plain =
-      compiled
-      |> Map.merge(pausing_private_mfas)
-      |> plain_mfas(missing)
+    case infos do
+      %{^module => info} ->
+        is_map_key(info.pause_targets, function) and not MapSet.member?(info.exports, function)
 
-    new_pausing_modules =
-      for {module, info} <- infos,
-          info.undefined_handler_exports != nil,
-          handler = handler_mfa(module),
-          is_map_key(compiled, handler) and not is_map_key(plain, handler),
-          do: module
-
-    case Enum.sort(new_pausing_modules) do
-      ^pausing_modules -> plain
-      modules -> settled_plain_mfas(compiled, missing, infos, modules)
+      _no_info ->
+        false
     end
   end
 

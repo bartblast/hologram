@@ -32,7 +32,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
     Enum.sort(result)
   end
 
-  # The info of a module whose functions call what their pause targets say.
+  # The info of a module that exports all its functions, which call what their pause targets say.
   defp info_of(pause_targets) do
     compiled =
       Map.new(pause_targets, fn
@@ -42,9 +42,9 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
     %{
       compiled: compiled,
+      exports: MapSet.new(pause_targets, fn {function, _targets} -> function end),
       pause_targets: pause_targets,
-      skipped: MapSet.new(),
-      undefined_handler_exports: nil
+      skipped: MapSet.new()
     }
   end
 
@@ -161,38 +161,37 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       assert list_pausable(functions, [], infos) == []
     end
 
-    test "private function of a module whose undefined function handler can pause, and its caller" do
-      handler = {:n, :"$handle_undefined_function", 2}
-
+    test "call of a private function by its module's name" do
       functions = %{
         {:m, :a, 0} => [{:n, :private, 0}],
         {:m, :b, 0} => [{:n, :exported, 0}],
         {:n, :exported, 0} => [],
         {:n, :private, 0} => [],
-        handler => :pauses
+        {:n, :other, 0} => [{:n, :private, 0}]
       }
 
       infos = %{
         n: %{
-          undefined_handler_exports: MapSet.new("$handle_undefined_function": 2, exported: 0)
+          compiled: %{
+            {:exported, 0} => MapSet.new(),
+            {:private, 0} => MapSet.new(),
+            {:other, 0} => MapSet.new([{:local, {:private, 0}}])
+          },
+          exports: MapSet.new(exported: 0, other: 0)
         }
       }
 
+      # The function itself stays plain, and so does the one that calls it locally.
       assert list_pausable(functions, [], infos) == [
-               {:m, :a, 0},
-               handler,
-               {:n, :private, 0}
+               {:call_ext, {:n, :private, 0}},
+               {:m, :a, 0}
              ]
-
-      assert list_pausable(%{functions | handler => []}, [], infos) == []
     end
 
-    test "undefined function handler that calls a private function of its module" do
+    test "private function that only its own module calls, locally" do
       handler = {:n, :"$handle_undefined_function", 2}
-      exports = MapSet.new("$handle_undefined_function": 2, exported: 0)
 
       functions = %{
-        {:m, :a, 0} => [{:n, :private, 0}],
         {:n, :exported, 0} => [{:n, :private, 0}],
         {:n, :private, 0} => [],
         handler => [{:n, :private, 0}]
@@ -200,43 +199,44 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
       local_calls = MapSet.new([{:local, {:private, 0}}])
 
-      local_info = %{
+      info = %{
         compiled: %{
           {:exported, 0} => local_calls,
           {:private, 0} => MapSet.new(),
           {:"$handle_undefined_function", 2} => local_calls
         },
-        undefined_handler_exports: exports
+        exports: MapSet.new("$handle_undefined_function": 2, exported: 0)
       }
 
-      assert list_pausable(functions, [], %{n: local_info}) == []
-
-      # Called by the module's name, the private function runs the handler again.
-      by_name_info = %{undefined_handler_exports: exports}
-
-      assert list_pausable(functions, [], %{n: by_name_info}) ==
-               Enum.sort([{:m, :a, 0}, {:n, :exported, 0}, {:n, :private, 0}, handler])
+      assert list_pausable(functions, [], %{n: info}) == []
     end
 
-    test "undefined function handler that can pause because of another module's one" do
-      handler_1 = {:n, :"$handle_undefined_function", 2}
-      handler_2 = {:o, :"$handle_undefined_function", 2}
+    test "private function captured by its module's name in a function that pauses anyway" do
+      functions = %{{:m, :a, 0} => :pauses, {:n, :private, 0} => []}
 
-      functions = %{
-        {:n, :private, 0} => [],
-        {:o, :private, 0} => [],
-        handler_1 => [{:o, :private, 0}],
-        handler_2 => :pauses
+      infos = %{
+        m: %{compiled: %{{:a, 0} => MapSet.new([{:n, :private, 0}])}},
+        n: %{exports: MapSet.new()}
       }
 
-      info = %{undefined_handler_exports: MapSet.new("$handle_undefined_function": 2)}
-
-      assert list_pausable(functions, [], %{n: info, o: info}) == [
-               handler_1,
-               {:n, :private, 0},
-               handler_2,
-               {:o, :private, 0}
+      assert list_pausable(functions, [], infos) == [
+               {:call_ext, {:n, :private, 0}},
+               {:m, :a, 0}
              ]
+    end
+
+    test "private function whose compiled code isn't used" do
+      functions = %{{:m, :a, 0} => [{:n, :private, 0}]}
+
+      infos = %{
+        n: %{
+          compiled: %{{:private, 0} => MapSet.new()},
+          exports: MapSet.new(),
+          skipped: MapSet.new(private: 0)
+        }
+      }
+
+      assert list_pausable(functions, [], infos) == []
     end
 
     test "missing function of the async set" do

@@ -1443,6 +1443,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/X[0] = x0; X[1] = x1; S.push(p, 3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
     end
 
+    test "a private function whose calls by its module's name can pause" do
+      private_call = {:call_ext, {:aaa, :bbb, 1}}
+
+      assert compile_pausable([{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, :return], [private_call]) =~
+               ~s/["bbb\/1"].entry;/
+
+      assert compile_pausable([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], [private_call]) =~
+               ~s/["bbb\/1"].entry;/
+
+      # A local call runs the function itself.
+      refute compile_pausable([{:call_only, 1, {:m, :g, 1}}], [{:call_ext, {:m, :g, 1}}]) =~
+               ".entry"
+    end
+
     test "a call to a server-only function raises in place, even when it's in the set" do
       raise_js = ~s/Interpreter.raiseServerOnlyCallError(c0, "sql", [x0], ":m.f\/1")/
 

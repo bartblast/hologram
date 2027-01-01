@@ -11,6 +11,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
@@ -84,7 +85,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           md5: binary | nil,
           mode: mode,
           module: module,
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           previous_call: {BeamFile.location() | nil, non_neg_integer} | nil,
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
@@ -277,6 +278,15 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec pausable?(t, mfa) :: boolean
   def pausable?(%Context{pausable_mfas: pausable_mfas}, mfa),
     do: MapSet.member?(pausable_mfas, mfa)
+
+  @doc """
+  Returns whether a call of the function by its module's name can pause: the function can, or it's a
+  private one, so an error handler answers for the call (see
+  `Hologram.Compiler.PausableFunctions`).
+  """
+  @spec pausable_external_call?(t, mfa) :: boolean
+  def pausable_external_call?(%Context{pausable_mfas: pausable_mfas} = context, mfa),
+    do: pausable?(context, mfa) or MapSet.member?(pausable_mfas, {:call_ext, mfa})
 
   @doc """
   Returns whether only the server can run the function, so no bundle has it.

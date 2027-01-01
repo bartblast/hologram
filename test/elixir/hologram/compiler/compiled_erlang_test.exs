@@ -1639,7 +1639,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
-    test "exports of a module that exports an undefined function handler", %{tmp_dir: tmp_dir} do
+    test "exports of a module", %{tmp_dir: tmp_dir} do
       module = :compiled_erlang_test_undefined_handler
 
       write_beam(
@@ -1654,27 +1654,8 @@ defmodule Hologram.Compiler.CompiledErlangTest do
         tmp_dir
       )
 
-      assert info(module, @erlang_js_dir).undefined_handler_exports ==
+      assert info(module, @erlang_js_dir).exports ==
                MapSet.new("$handle_undefined_function": 2, f: 1, module_info: 0, module_info: 1)
-    end
-
-    @tag :tmp_dir
-    test "no exports of a module whose undefined function handler is private or has another arity",
-         %{tmp_dir: tmp_dir} do
-      for {module, code} <- [
-            compiled_erlang_test_private_undefined_handler:
-              "-export([f/0]).\nf() -> '$handle_undefined_function'(a, []).\n'$handle_undefined_function'(_, _) -> ok.",
-            compiled_erlang_test_undefined_handler_1:
-              "-export(['$handle_undefined_function'/1]).\n'$handle_undefined_function'(_) -> ok."
-          ] do
-        write_beam("-module(#{module}).\n#{code}", module, tmp_dir)
-
-        assert {module, info(module, @erlang_js_dir).undefined_handler_exports} == {module, nil}
-      end
-    end
-
-    test "no exports of a module without an undefined function handler" do
-      assert info(:lists, @erlang_js_dir).undefined_handler_exports == nil
     end
 
     @tag :skip_on_windows
@@ -1705,12 +1686,12 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                beam_stamp: nil,
                compiled: %{},
                digest: {:missing, []},
+               exports: MapSet.new(),
                named_types: [],
                otp_callbacks: [],
                pause_targets: %{},
                records?: false,
-               skipped: MapSet.new(),
-               undefined_handler_exports: nil
+               skipped: MapSet.new()
              }
     end
 
@@ -2171,6 +2152,36 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     test "info of an unlisted module" do
       info = unlisted_info(Protocol1, @erlang_js_dir)
       refute missing?(info)
+    end
+  end
+
+  describe "undefined_handler_exports/1" do
+    test "module that exports an undefined function handler" do
+      exports = MapSet.new("$handle_undefined_function": 2, f: 1)
+
+      assert undefined_handler_exports(%{exports: exports}) == exports
+    end
+
+    @tag :tmp_dir
+    test "module whose undefined function handler is private or has another arity",
+         %{tmp_dir: tmp_dir} do
+      for {module, code} <- [
+            compiled_erlang_test_private_undefined_handler:
+              "-export([f/0]).\nf() -> '$handle_undefined_function'(a, []).\n'$handle_undefined_function'(_, _) -> ok.",
+            compiled_erlang_test_undefined_handler_1:
+              "-export(['$handle_undefined_function'/1]).\n'$handle_undefined_function'(_) -> ok."
+          ] do
+        write_beam("-module(#{module}).\n#{code}", module, tmp_dir)
+
+        info = info(module, @erlang_js_dir)
+        assert {module, undefined_handler_exports(info)} == {module, nil}
+      end
+    end
+
+    test "module without the handler" do
+      assert :lists
+             |> info(@erlang_js_dir)
+             |> undefined_handler_exports() == nil
     end
   end
 
