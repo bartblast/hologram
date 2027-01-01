@@ -6,16 +6,21 @@ import {setFlagsFromString} from "node:v8";
 import {runInNewContext} from "node:vm";
 
 import ERTS from "../../../assets/js/erts.mjs";
+import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
+import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 
 defineRuntimeGlobals();
 
+ERTS.unicodeLiterals = UNICODE_LITERALS;
+
 const elixirConfig = Type.atom("elixir_config");
+const logger = Type.atom("logger");
 const myTable = Type.atom("my_table");
 
 const time = {
@@ -70,6 +75,22 @@ function runInProcess(fun) {
   assert.strictEqual(process.status, "waiting");
 
   return {process, result};
+}
+
+// The text of each object, sorted, since a set has no order of its own, and with the keys of maps sorted
+// too.
+function sortedObjects(table) {
+  const opts = Type.keywordList([
+    [
+      Type.atom("custom_options"),
+      Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+    ],
+  ]);
+
+  return table
+    .allObjects()
+    .map((object) => Interpreter.inspect(object, opts))
+    .sort();
 }
 
 describe("EtsTables", () => {
@@ -374,14 +395,6 @@ describe("EtsTables", () => {
 
   describe("elixir_config", () => {
     const newName = Type.atom("new_name");
-
-    // The text of each object, sorted, since a set has no order of its own.
-    function sortedObjects(table) {
-      return table
-        .allObjects()
-        .map((object) => Interpreter.inspect(object))
-        .sort();
-    }
 
     const expectedObjects = [
       "{:argv, []}",
@@ -768,6 +781,169 @@ describe("EtsTables", () => {
     it("null for a term that isn't a PID", () => {
       assert.isNull(EtsTables.livePid(myTable));
       assert.isNull(EtsTables.livePid(ERTS.uniqueReference()));
+    });
+  });
+
+  describe("logger", () => {
+    const handlerLevelKey = Type.tuple([
+      Type.atom("logger_config"),
+      Type.tuple([Type.atom("$handler_config$"), Type.atom("default")]),
+    ]);
+
+    let config;
+
+    const handlerLevel = () =>
+      Erlang_Persistent_Term["get/2"](handlerLevelKey, Type.nil());
+
+    const expectedObjects = (level) => [
+      '{:"$primary_config$", %{' +
+        [
+          "filter_default: :log",
+          "filters: [" +
+            "logger_translator: {&:hologram_logger.translate/2, " +
+            "%{otp: true, sasl: false, translators: [{Logger.Translator, :translate}]}}, " +
+            "logger_process_level: {&:hologram_logger.process_level/2, []}]",
+          "handlers: [:default]",
+          `level: :${level}`,
+          "metadata: %{}",
+        ].join(", ") +
+        "}}",
+      '{:"$proxy_config$", %{' +
+        [
+          "burst_limit_enable: false",
+          "burst_limit_max_count: 500",
+          "burst_limit_window_time: 1000",
+          "drop_mode_qlen: 1000",
+          "flush_qlen: 5000",
+          "overload_kill_enable: false",
+          "overload_kill_mem_size: 3000000",
+          "overload_kill_qlen: 20000",
+          "overload_kill_restart_after: 5000",
+          "sync_mode_qlen: 500",
+        ].join(", ") +
+        "}}",
+      '{{:"$handler_config$", :default}, %{' +
+        [
+          "filter_default: :log",
+          "filters: []",
+          "formatter: {:hologram_logger, %{}}",
+          "id: :default",
+          "level: :all",
+          "module: :hologram_logger",
+        ].join(", ") +
+        "}}",
+    ];
+
+    beforeEach(() => {
+      config = globalThis.Hologram.config;
+      Erlang_Persistent_Term["erase/1"](handlerLevelKey);
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config = config;
+      Erlang_Persistent_Term["erase/1"](handlerLevelKey);
+    });
+
+    it("find() gives it, with its settings", () => {
+      const table = EtsTables.find(logger, "read");
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(EtsTables.find(logger, "write"), table);
+      assert.strictEqual(EtsTables.find(table.reference, "read"), table);
+
+      assert.strictEqual(table.id, logger);
+      assert.isTrue(table.isNamed);
+      assert.strictEqual(table.keypos, 1);
+      assert.strictEqual(table.protection, "public");
+      assert.isTrue(table.hasReadConcurrency);
+      assert.isTrue(table.writeConcurrency);
+      assert.isFalse(table.hasDecentralizedCounters);
+      assert.isFalse(table.isCompressed);
+      assert.isNull(table.heir);
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.strictEqual(table.type, "set");
+    });
+
+    it("has the app's log level", () => {
+      for (const level of ["debug", "warning"]) {
+        EtsTables.reset();
+        globalThis.Hologram.config = {logLevel: level};
+
+        assert.deepStrictEqual(
+          sortedObjects(EtsTables.whereis(logger)),
+          expectedObjects(level),
+        );
+      }
+    });
+
+    it("sets the level of the default handler with the table", () => {
+      EtsTables.whereis(myTable);
+      assert.deepStrictEqual(handlerLevel(), Type.nil());
+
+      EtsTables.whereis(logger);
+      assert.deepStrictEqual(handlerLevel(), Type.integer(10));
+    });
+
+    it("sets the level of the default handler over the one logger_config:delete/2 leaves", () => {
+      Erlang_Persistent_Term["put/2"](handlerLevelKey, Type.atom("undefined"));
+      EtsTables.whereis(logger);
+
+      assert.deepStrictEqual(handlerLevel(), Type.integer(10));
+    });
+
+    it("the root process owns it when a spawned one asks first", () => {
+      const {result: table} = runInProcess(() =>
+        EtsTables.find(logger, "write"),
+      );
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+    });
+
+    it("in a build without the scheduler", () => {
+      ERTS.scheduler = null;
+      const table = EtsTables.find(logger, "write");
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+    });
+
+    it("create() can't take its name", () => {
+      assert.isNull(createNamed({name: logger}));
+    });
+
+    it("rename() can't take its name", () => {
+      assert.isFalse(EtsTables.rename(createNamed(), logger));
+    });
+
+    it("doesn't come back after delete()", () => {
+      EtsTables.delete(EtsTables.whereis(logger));
+
+      assert.isNull(EtsTables.whereis(logger));
+    });
+
+    it("comes back with its first objects after reset()", () => {
+      globalThis.Hologram.config = {logLevel: "debug"};
+
+      const table = EtsTables.whereis(logger);
+      table.delete(Type.atom("$primary_config$"));
+
+      EtsTables.reset();
+
+      assert.deepStrictEqual(
+        sortedObjects(EtsTables.whereis(logger)),
+        expectedObjects("debug"),
+      );
+    });
+
+    it("is made apart from elixir_config", () => {
+      EtsTables.whereis(logger);
+      assert.deepStrictEqual(EtsTables.all(), [logger]);
+
+      EtsTables.whereis(elixirConfig);
+      assert.deepStrictEqual(EtsTables.all(), [logger, elixirConfig]);
     });
   });
 
