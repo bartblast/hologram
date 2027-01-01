@@ -7,7 +7,8 @@ defmodule Hologram.Compiler.Bytecode.MemoryTest do
   @moduletag :tmp_dir
 
   # Gives the error of a call with its first frame, which has the args and the error info when the BEAM adds
-  # them.
+  # them. The file and the line are left out, since only some builds of OTP, like the one for Windows, have
+  # them in the erlang module.
   @source """
   -module(memory_test).
   -export([call/1]).
@@ -15,7 +16,7 @@ defmodule Hologram.Compiler.Bytecode.MemoryTest do
     try apply_memory(Args)
     catch Class:Reason:Stack ->
       [{Module, Function, ArityOrArgs, Info} | _] = Stack,
-      {Class, Reason, {Module, Function, ArityOrArgs}, Info}
+      {Class, Reason, {Module, Function, ArityOrArgs}, [Item || {error_info, _} = Item <- Info]}
     end.
   apply_memory([]) -> erlang:memory();
   apply_memory([Arg]) -> erlang:memory(Arg).
