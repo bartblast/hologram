@@ -30,8 +30,8 @@ defmodule HologramFeatureTests.RandPage do
     """
   end
 
-  # The seed is in the process dictionary, which ends with the action, so the state keeps it for the
-  # next one.
+  # The seed is in the dictionary of the page's process, which an action that raises ends, so the state
+  # keeps it for the next action.
   def action(:draw, _params, component) do
     :rand.seed(component.state.seed)
     result = draw()

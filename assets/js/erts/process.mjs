@@ -10,17 +10,24 @@ import Mailbox from "./mailbox.mjs";
 // - id: its key in the scheduler's process table, the number its PID is made from.
 // - stack: the frames, whose bottom entry is the scheduler's exit block. Null once it has ended. The
 //   root process, which runs outside the scheduler loop, has no exit block, and its stack is empty
-//   but during a call from JS (see Scheduler.callEntry()).
+//   but during a call from JS (see Scheduler.callEntry()). A resident process's is empty between turns.
 // - next: the block to run when it next runs, or a label, whose function is on top of the stack.
-//   Null while it runs and once it has ended.
+//   Null while it runs, while it's idle and once it has ended.
 // - x: the values to load into the registers when it next runs (the spawn args or the resume
 //   values). Null once loaded.
 // - status: "runnable", "running", "waiting", or how it ended: "done" when its first function
-//   returned, "failed" when something thrown ended it, "exited" when an exit signal did. A suspend
-//   doesn't change it (see suspendedBy).
+//   returned, "failed" when something thrown ended it, "exited" when an exit signal or
+//   Scheduler.stopResident() did. A resident process is "idle" between turns, and "done" only from the
+//   end of its turn until it's switched out. A suspend doesn't change it (see suspendedBy).
+// - isResident: whether it stays between the calls of JS code, made by Scheduler.createResident(). Each
+//   call is a turn, and its first function returning ends only the turn.
+// - stopReason: null, or the reason term a resident process ends with once its turn is over.
+// - onDroppedMessage: null, or for a resident process, the function its maker gave to be called with each
+//   message it drops. Null once it has ended.
 // - isQueued: whether it's in the scheduler's queue. Stays true when Scheduler.reset() empties the
 //   queue, since nothing runs the process after that.
-// - result: the value it ended with when done. Null until then.
+// - result: the value it ended with when done. Null until then. A resident process has the result of its
+//   turn here only until it's switched out, when onEnd gets it.
 // - error: the value thrown when it failed. Null until then.
 // - exitReason: the reason term it ended with, as on the BEAM: normal when done, the reason
 //   of the exit or {Reason, Stacktrace} when it failed, and the one the exit signal gave when it
@@ -66,8 +73,8 @@ import Mailbox from "./mailbox.mjs";
 //   of a process that has ended.
 // - origin: the page and the user it works for, inherited from the process that spawned it, as
 //   {epoch, actorKeyChanges} (see PageUser.originOf()), which is never changed. Null for a process that
-//   works for no page. For the root process it's undefined, but while it runs a callback JavaScript
-//   calls (see Scheduler.withOrigin()).
+//   works for no page. A resident process gets another one for each turn. For the root process it's
+//   undefined, but while it runs a callback JavaScript calls (see Scheduler.withOrigin()).
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs and once
 //   it has ended. The root process's is here only while another process is switched in, since it's the
 //   one installed outside the scheduler loop.
@@ -77,10 +84,12 @@ import Mailbox from "./mailbox.mjs";
 // - handler: null, or for a native process, which has no Erlang code, the JS function that is called
 //   at once with each message sent to it. Such a process never runs or ends, and its mailbox stays
 //   empty.
-// - onEnd: null, or for a process made by Scheduler.start(), the function that is called once it has
-//   ended. Its caller gets the error the process failed with, so the error isn't logged.
-// - switchIn: null, or for a process made by Scheduler.start(), the function its caller gave to be
-//   called each time the process is switched in. Null once it has ended.
+// - onEnd: null, or for a process made by Scheduler.start(), or a resident one in a turn, the function that
+//   is called once the process or the turn has ended, with the outcome: {status, result, error,
+//   exitReason}, like the fields here, with the status "done" for a turn that returned. Its caller gets
+//   the error the process failed with, so the error isn't logged.
+// - switchIn: null, or for a process with an onEnd, the function its caller gave to be called each time
+//   the process is switched in. Null once the process or the turn has ended.
 // - switchOut: the same for each time the process is switched out, also when it ends.
 export default class Process {
   constructor(pid, id, entry, args) {
@@ -90,6 +99,9 @@ export default class Process {
     this.next = entry;
     this.x = args.slice();
     this.status = "runnable";
+    this.isResident = false;
+    this.stopReason = null;
+    this.onDroppedMessage = null;
     this.isQueued = false;
     this.result = null;
     this.error = null;

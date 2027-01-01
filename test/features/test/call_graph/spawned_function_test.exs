@@ -17,4 +17,13 @@ defmodule HologramFeatureTests.SpawnedFunctionTest do
     |> click(button("Start"))
     |> assert_text(css("#result"), "[{:work, 1, 2}]")
   end
+
+  feature "the action can run again", %{session: session} do
+    session
+    |> visit(SpawnedFunctionPage)
+    |> click(button("Start"))
+    |> assert_text(css("#run_count"), "1")
+    |> click(button("Start"))
+    |> assert_text(css("#run_count"), "2")
+  end
 end
