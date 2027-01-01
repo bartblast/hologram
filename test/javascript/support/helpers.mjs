@@ -1335,6 +1335,23 @@ export function runInProcess(callable) {
   return outcome.result;
 }
 
+// Starts a turn of the resident process that waits for a message and then returns :finished. Returns
+// the promise of its result.
+export function runWaitingTurn(process) {
+  const entry = () =>
+    Scheduler.waitForMessage((stack) => {
+      Scheduler.removeMessage();
+      Scheduler.state.x[0] = Type.atom("finished");
+
+      return stack.pop();
+    });
+
+  const fun = () => Scheduler.callEntry(entry, []);
+  fun.entry = entry;
+
+  return Scheduler.runIn(process, fun, []);
+}
+
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.
 export function setDataLayer() {
   Hologram.dataLayer = DataLayer;

@@ -3,13 +3,16 @@
 import {
   assert,
   defineRuntimeGlobals,
+  runWaitingTurn,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import BackForward from "../../assets/js/back_forward.mjs";
 import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -24,22 +27,6 @@ describe("ComponentProcesses", () => {
 
   const kill = (process) =>
     Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
-
-  // Starts a turn that waits for a message, and returns the promise of its result.
-  const runWaitingTurn = (process) => {
-    const entry = () =>
-      Scheduler.waitForMessage((stack) => {
-        Scheduler.removeMessage();
-        Scheduler.state.x[0] = Type.atom("finished");
-
-        return stack.pop();
-      });
-
-    const fun = () => Scheduler.callEntry(entry, []);
-    fun.entry = entry;
-
-    return Scheduler.runIn(process, fun, []);
-  };
 
   beforeEach(() => {
     PendingActions.lists.clear();
@@ -135,6 +122,130 @@ describe("ComponentProcesses", () => {
     });
   });
 
+  describe("retireAll()", () => {
+    it("ends the processes of all pages with the reason :shutdown", () => {
+      sinon.stub(BackForward, "restorableSnapshots").returns([{}]);
+
+      const processes = [
+        ComponentProcesses.take(1, cid1, module1),
+        ComponentProcesses.take(1, cid2, module1),
+        ComponentProcesses.take(2, cid1, module1),
+      ];
+
+      ComponentProcesses.retireAll();
+
+      processes.forEach((process) =>
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown")),
+      );
+    });
+
+    it("gives the components new processes afterwards", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+
+      ComponentProcesses.retireAll();
+
+      const newProcess = ComponentProcesses.take(1, cid1, module1);
+
+      assert.notStrictEqual(newProcess, process);
+      assert.isNull(newProcess.exitReason);
+    });
+
+    it("lets a turn that is under way finish first", async () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      const promise = runWaitingTurn(process);
+
+      ComponentProcesses.retireAll();
+      assert.isNull(process.exitReason);
+
+      Scheduler.send(process.pid, Type.atom("go_on"));
+
+      assert.deepStrictEqual(await promise, Type.atom("finished"));
+      assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+    });
+
+    it("does nothing when there are no processes, also with no scheduler", () => {
+      ERTS.scheduler = null;
+
+      ComponentProcesses.retireAll();
+    });
+  });
+
+  describe("retireLeftPages()", () => {
+    // The lists of pending actions of the pages with a snapshot to restore them from.
+    let restorablePages;
+
+    beforeEach(() => {
+      restorablePages = [];
+
+      sinon
+        .stub(BackForward, "restorableSnapshots")
+        .callsFake((epoch) =>
+          restorablePages.includes(PendingActions.list(epoch)) ? [{}] : [],
+        );
+    });
+
+    it("ends the processes of a left page that can't be restored with the reason :shutdown", () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(1, cid2, module1);
+
+      ComponentProcesses.retireLeftPages(2);
+
+      assert.deepStrictEqual(process1.exitReason, Type.atom("shutdown"));
+      assert.deepStrictEqual(process2.exitReason, Type.atom("shutdown"));
+    });
+
+    it("keeps the processes of a left page that can be restored", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      restorablePages.push(PendingActions.list(1));
+
+      ComponentProcesses.retireLeftPages(2);
+
+      assert.isNull(process.exitReason);
+      assert.strictEqual(ComponentProcesses.take(1, cid1, module1), process);
+    });
+
+    it("keeps the processes of the mounted page", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+
+      ComponentProcesses.retireLeftPages(1);
+
+      assert.isNull(process.exitReason);
+    });
+
+    it("keeps the processes of a restored page", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      PendingActions.restore(3, PendingActions.list(1));
+
+      ComponentProcesses.retireLeftPages(3);
+
+      assert.strictEqual(ComponentProcesses.take(3, cid1, module1), process);
+    });
+
+    it("tells each left page apart", () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(2, cid1, module1);
+      restorablePages.push(PendingActions.list(2));
+
+      ComponentProcesses.retireLeftPages(3);
+
+      assert.deepStrictEqual(process1.exitReason, Type.atom("shutdown"));
+      assert.isNull(process2.exitReason);
+    });
+
+    it("lets a turn that is under way finish first", async () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      const promise = runWaitingTurn(process);
+
+      ComponentProcesses.retireLeftPages(2);
+      assert.isNull(process.exitReason);
+
+      Scheduler.send(process.pid, Type.atom("go_on"));
+
+      assert.deepStrictEqual(await promise, Type.atom("finished"));
+      assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+    });
+  });
+
   describe("take()", () => {
     it("makes an idle resident process on first use", () => {
       const process = ComponentProcesses.take(1, cid1, module1);
@@ -197,6 +308,18 @@ describe("ComponentProcesses", () => {
       assert.notStrictEqual(newProcess, process);
       assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
       assert.isNull(newProcess.exitReason);
+    });
+
+    it("ends the process made before the logged-in user changed and makes a new one", () => {
+      const countStub = sinon.stub(PageUser, "actorKeyChanges").returns(0);
+      const process = ComponentProcesses.take(1, cid1, module1);
+
+      countStub.returns(1);
+      const newProcess = ComponentProcesses.take(1, cid1, module1);
+
+      assert.notStrictEqual(newProcess, process);
+      assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      assert.strictEqual(ComponentProcesses.take(1, cid1, module1), newProcess);
     });
   });
 

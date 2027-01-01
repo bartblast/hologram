@@ -1494,7 +1494,7 @@ describe("ActionRunner", () => {
 
         it("gives each action of a component an origin and a batch of its own", async () => {
           const {settle, task} = pendingTask();
-          const counting = sinon.stub(PageUser, "actorKeyChanges").returns(5);
+          sinon.stub(PageUser, "actorKeyChanges").returns(5);
           const origins = [];
           const processes = [];
 
@@ -1520,15 +1520,21 @@ describe("ActionRunner", () => {
           settle("done");
           await promise;
 
-          counting.returns(6);
-          ActionRunner.execute(actionNamed("b", cid1), 0);
+          // The page is restored under another epoch, and its components keep their processes.
+          PendingActions.restore(1, PendingActions.list(0));
+
+          try {
+            ActionRunner.execute(actionNamed("b", cid1), 1);
+          } finally {
+            PendingActions.lists.delete(1);
+          }
 
           assert.strictEqual(processes[1], processes[0]);
 
           // The first origin stays as it was, since a process the action spawned can hold it.
           assert.deepStrictEqual(origins, [
             {epoch: 0, actorKeyChanges: 5},
-            {epoch: 0, actorKeyChanges: 6},
+            {epoch: 1, actorKeyChanges: 5},
           ]);
 
           assert.deepStrictEqual(pending(), [
