@@ -365,7 +365,9 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     assert different == []
     assert run.passed > 0
 
-    # This also fails on a call that ran too long on the BEAM, which is counted as :beam_limit.
+    # The calls that went over the BEAM's time or memory limit, so they weren't compared.
+    assert run.limited_calls == []
+
     assert MapSet.new(run.skipped_calls, &elem(&1, 0)) == MapSet.new(missing, &{:missing, &1})
   end
 
@@ -422,6 +424,9 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
             :which
           ],
           value <- [:hologram_missing_module, nil, [], [1]],
+          # With a list it first reads the names of all files in the code path, which can take more memory
+          # than a call may use.
+          not (name == :module_status and is_list(value)),
           do: [:code, name, [value]]
 
     wrong_type_calls ++ read_only_calls
@@ -512,9 +517,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     bad_device_calls ++ format_calls ++ other_calls
   end
 
-  # None of them gets to looking for a file.
+  # None of them gets to looking for a file. A list that isn't a valid name fails in code of :filename that
+  # differs on Windows, so there's none here.
   defp chosen_calls(:os) do
-    for name <- [1, {}, %{}, [:a | :b], [{}]],
+    for name <- [1, {}, %{}],
         args <- [[name], [name, ~c"ab"]],
         do: [:os, :find_executable, args]
   end
