@@ -9,6 +9,7 @@ defmodule Hologram.Test.BytecodeRunner do
   require Hologram.NativeRecord
 
   alias Hologram.Commons.PLT
+  alias Hologram.Compiler
   alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -906,10 +907,24 @@ defmodule Hologram.Test.BytecodeRunner do
   """
   @spec ported_functions_js() :: String.t()
   def ported_functions_js do
+    ported_functions =
+      Compiler.render_ported_functions(
+        Compiler.list_runtime_ported_mfas([]) ++ CallGraph.error_manually_ported_elixir_mfas(),
+        import_url("assets/js")
+      )
+
+    # The setup JS isn't at the top level of the runner's script, where the import statements would be.
+    dynamic_imports =
+      String.replace(
+        ported_functions.import_statements,
+        ~r/^import \* as (\w+) from ("[^"]+");$/m,
+        "const \\1 = await import(\\2);"
+      )
+
     """
-    const {default: ErrorPorts} = await import("#{import_url("assets/js/elixir/error_ports.mjs")}");
     const {default: PortedFunctions} = await import("#{import_url("assets/js/ported_functions.mjs")}");
-    ErrorPorts.define();
+    #{dynamic_imports}
+    PortedFunctions.entries = #{ported_functions.entries};
     PortedFunctions.define();
     """
   end

@@ -1,7 +1,10 @@
 defmodule HologramFeatureTests.PageBuildTest do
-  # async: false - a test changes the data model digest the whole server runs.
+  # async: false - a test changes the data model digest the whole server runs, or the ported functions
+  # its chunk registry names.
   use HologramFeatureTests.TestCase, async: false
 
+  alias Hologram.Assets.ChunkRegistry
+  alias Hologram.Commons.ETS
   alias Hologram.Entity.Model
   alias HologramFeatureTests.StoppedTabPage
   alias HologramFeatureTests.WriteQueuePage
@@ -13,6 +16,10 @@ defmodule HologramFeatureTests.PageBuildTest do
   # The stream stays connected and has served the tab already, so the tab believes the server runs
   # its own build. A deploy that changed the data model is made by changing the digest the server
   # runs; one that changed the sync protocol alone by changing the version the tab's bundle names.
+  #
+  # The server answers a tab of a build that differs only in its code. The tab loads the page as a new
+  # document when its runtime lacks a ported function that the server's build ships. Such a deploy is
+  # made by changing the functions the chunk registry names.
 
   @notice_text "This page was updated and needs a reload to keep your data in sync."
 
@@ -30,6 +37,24 @@ defmodule HologramFeatureTests.PageBuildTest do
     on_exit(fn -> :persistent_term.put({Model, :digest}, {digest, model}) end)
 
     :persistent_term.put({Model, :digest}, {@unknown_digest, model})
+
+    session
+  end
+
+  # The runtime on disk stays the same, and the digest the server compares tabs against is one that no
+  # build has.
+  defp deploy_other_ported_functions(session, change_names) do
+    table_name = ChunkRegistry.ets_table_name()
+    names = ChunkRegistry.lookup_ported_functions()
+    digest = ChunkRegistry.lookup_ported_functions_digest()
+
+    on_exit(fn ->
+      ETS.put(table_name, :ported_functions, names)
+      ETS.put(table_name, :ported_functions_digest, digest)
+    end)
+
+    ETS.put(table_name, :ported_functions, change_names.(names))
+    ETS.put(table_name, :ported_functions_digest, @unknown_digest)
 
     session
   end
@@ -72,6 +97,32 @@ defmodule HologramFeatureTests.PageBuildTest do
     |> wait_for_unmarked_document()
     |> assert_page(WriteQueuePage)
     |> refute_has(notice())
+  end
+
+  feature "loads the page a link leads to afresh from a server whose build ships one more ported function",
+          %{session: session} do
+    session
+    |> visit(StoppedTabPage)
+    |> await_local_fill()
+    |> deploy_other_ported_functions(&["String.not_in_the_runtime/1" | &1])
+    |> mark_document()
+    |> click(link("Write queue link"))
+    |> wait_for_unmarked_document()
+    |> assert_page(WriteQueuePage)
+    |> refute_has(notice())
+  end
+
+  feature "navigates in-app on a server whose build ships one ported function less", %{
+    session: session
+  } do
+    session
+    |> visit(StoppedTabPage)
+    |> await_local_fill()
+    |> deploy_other_ported_functions(&tl/1)
+    |> mark_this_page_load()
+    |> click(link("Write queue link"))
+    |> assert_page(WriteQueuePage)
+    |> assert_same_page_load()
   end
 
   feature "navigates in-app on a server of the tab's build", %{session: session} do

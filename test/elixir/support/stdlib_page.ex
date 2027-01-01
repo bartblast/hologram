@@ -9,6 +9,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Esbuild
+  alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
@@ -25,6 +26,9 @@ defmodule Hologram.Test.StdlibPage do
   @ex_unit_mfas [{:erlang, :phash2, 1}, {:erlang, :self, 0}, {:rand, :seed, 2}]
 
   @page_js_path Path.join(@root, "test/javascript/support/stdlib_page.mjs")
+
+  # In the client's folder for the app's files, the only one it can write to.
+  @priv_dir "/$hologram/files/priv_dir"
 
   @doc """
   Builds the page into the given dir and returns its file name. The page has these functions, which
@@ -220,14 +224,21 @@ defmodule Hologram.Test.StdlibPage do
     callbacks = Enum.map(suite.callbacks, fn {name, arity} -> "#{name}/#{arity}" end)
 
     start_opts = %{
-      appVersions: Map.new(app_versions),
       config: %{stacktraces: true},
       pausableExecution: Hologram.pausable_execution?(),
       pcre2Version: :re.version()
     }
 
+    # The page holds all the functions, so there is no error bundle to define its ports.
+    ported_functions =
+      Compiler.render_ported_functions(
+        Compiler.list_runtime_ported_mfas([]) ++ CallGraph.error_manually_ported_elixir_mfas(),
+        @js_dir
+      )
+
     """
     import {closeScope, deps, openScope, runCase, start} from #{Jason.encode!(@page_js_path)};
+    #{ported_functions.import_statements}
 
     const {
       Bitstring,
@@ -241,9 +252,10 @@ defmodule Hologram.Test.StdlibPage do
       Utils,
     } = deps;
 
+    ERTS.appVersions = #{JsCode.encode_app_versions(app_versions)};
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
 
-    start(#{Jason.encode!(start_opts)});
+    start(#{Jason.encode!(start_opts)}, #{ported_functions.entries});
 
     #{definitions_js}
 
@@ -251,6 +263,7 @@ defmodule Hologram.Test.StdlibPage do
       callbacks: #{Jason.encode!(callbacks)},
       configs: #{initial_configs_js(suite.kind)},
       kind: #{Jason.encode!(suite.kind)},
+      privDir: #{Jason.encode!(@priv_dir)},
     };
 
     globalThis.closeScope = (module, group) => closeScope(run, module, group);
@@ -259,12 +272,18 @@ defmodule Hologram.Test.StdlibPage do
     """
   end
 
-  # A Common Test suite starts with the config's data_dir. The page has no files, so the dir only gives a
-  # suite a path to build others from, for compile:file/1 (see stdlib_page.mjs). There is no priv_dir,
-  # since the cases that read it write files there. An ExUnit module's context is built when its scope
-  # is opened.
+  # A Common Test suite starts with the config's data_dir and priv_dir. The page has no files of the
+  # suite, so the data_dir only gives a suite a path to build others from, for compile:file/1 (see
+  # stdlib_page.mjs). The priv_dir is a folder for the files the cases write, which the page makes when
+  # the suite's scope is opened. An ExUnit module's context is built when its scope is opened.
   defp initial_configs_js(:elixir), do: "[]"
 
-  defp initial_configs_js(:otp),
-    do: ~s'[Type.keywordList([[Type.atom("data_dir"), Type.charlist("/data/")]])]'
+  defp initial_configs_js(:otp) do
+    dirs_js =
+      Enum.map_join([data_dir: "/data/", priv_dir: @priv_dir <> "/"], ", ", fn {key, path} ->
+        ~s'[Type.atom("#{key}"), Type.charlist("#{path}")]'
+      end)
+
+    "[Type.keywordList([#{dirs_js}])]"
+  end
 end

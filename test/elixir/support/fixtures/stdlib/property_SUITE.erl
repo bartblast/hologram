@@ -9,7 +9,7 @@ init_per_suite(Config) -> ct_property_test:init_per_suite(Config).
 
 end_per_suite(_Config) -> ok.
 
-gets_tool([{property_test_tool, proper}, {data_dir, "/data/"}]) -> ok.
+gets_tool([{property_test_tool, proper}, {data_dir, "/data/"}, {priv_dir, _}]) -> ok.
 
 passes(Config) -> ct_property_test:quickcheck(fixture_prop:holds(), Config).
 

@@ -473,21 +473,19 @@ const normalizeKnown = (reason, stacktrace, frame, canWait) => {
 // returns a WaitingCall (erts/waiting_call.mjs) in place of the result when the error may name a
 // formatter, which can wait. Without it, it makes a plain call, and the details of a formatter that
 // waits are left out, since waiting raises there and an error of a formatter gives no details.
-const Elixir_ErlangError = {
-  // Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
-  "normalize/2": (reason, stacktrace, canWait) => {
-    const frame = topFrame(stacktrace);
-    const known = normalizeKnown(reason, stacktrace, frame, canWait);
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+const normalize = (reason, stacktrace, canWait) => {
+  const frame = topFrame(stacktrace);
+  const known = normalizeKnown(reason, stacktrace, frame, canWait);
 
-    if (known !== null) return known;
+  if (known !== null) return known;
 
-    return withErrorDetails(reason, stacktrace, frame, canWait, (details) =>
-      exception("ErlangError", {
-        original: reason,
-        reason: details?.content ?? Type.nil(),
-      }),
-    );
-  },
+  return withErrorDetails(reason, stacktrace, frame, canWait, (details) =>
+    exception("ErlangError", {
+      original: reason,
+      reason: details?.content ?? Type.nil(),
+    }),
+  );
 };
 
-export default Elixir_ErlangError;
+export {normalize as "normalize/2"};

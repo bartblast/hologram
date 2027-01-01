@@ -15,7 +15,7 @@ import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
+import * as Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -49,7 +49,7 @@ describe("Elixir_Exception", () => {
       );
 
     afterEach(() => {
-      ERTS.appVersions = {};
+      ERTS.appVersions = new Map();
       ERTS.moduleMetadata = {};
     });
 
@@ -76,12 +76,11 @@ describe("Elixir_Exception", () => {
       assert.equal(render(), "\n");
     });
 
-    // The only case whose values differ from its Elixir twin: a module here is
-    // told which application owns it, whereas the server can only be shown a
-    // module that really belongs to one. The shape being pinned is the same.
+    // The values differ from the Elixir twin, which shows a module of a real
+    // application. The shape being pinned is the same.
     it("names the application a module was compiled into", () => {
       ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
-      ERTS.appVersions = {my_app: "1.2.3"};
+      ERTS.appVersions = new Map([["my_app", Type.charlist("1.2.3")]]);
 
       const result = render(
         frame(Type.alias("MyModule"), "my_fun", Type.integer(1), [
@@ -96,6 +95,55 @@ describe("Elixir_Exception", () => {
       );
     });
 
+    describe("application version", () => {
+      const renderWithVersion = (version) => {
+        ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
+        ERTS.appVersions = new Map([["my_app", version]]);
+
+        return render(
+          frame(Type.alias("MyModule"), "my_fun", Type.integer(1), [
+            fileEntry("lib/my_module.ex"),
+            lineEntry(11),
+          ]),
+        );
+      };
+
+      for (const [name, version, expected] of [
+        ["empty", Type.list(), "(my_app ) "],
+        ["binary", Type.bitstring("1.2.3"), "(my_app) "],
+        ["with a quote", Type.charlist('1"2'), '(my_app 1"2) '],
+        [
+          "nested chardata",
+          Type.list([Type.bitstring("1."), Type.charlist("0")]),
+          "(my_app 1.0) ",
+        ],
+      ]) {
+        it(name, () => {
+          assert.equal(
+            renderWithVersion(version),
+            `    ${expected}lib/my_module.ex:11: MyModule.my_fun/1\n`,
+          );
+        });
+      }
+
+      // The protocol raises on the server, and is a stand-in here.
+      it("list that isn't text goes to String.Chars", () => {
+        const version = Type.list([Type.integer(1), Type.atom("a")]);
+        const toString = sinon
+          .stub(globalThis.Elixir_String_Chars, "to_string/1")
+          .returns(Type.bitstring("abc"));
+
+        try {
+          renderWithVersion(version);
+
+          sinon.assert.calledOnceWithExactly(toString, version);
+        } finally {
+          toString.restore();
+        }
+      });
+    });
+
+    // The client only: on the server every loaded application has a version entry.
     it("names an application carrying no version by its name alone", () => {
       ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
 

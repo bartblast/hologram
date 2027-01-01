@@ -21,32 +21,30 @@ import Type from "../type.mjs";
 // test/elixir/hologram/ex_js_consistency/elixir/exception_test.exs, whose cases
 // are twinned by test/javascript/elixir/exception_test.mjs.
 // Always update all three together.
-const Elixir_Exception = {
-  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1]
-  "format_stacktrace/1": (stacktrace) => {
-    // Elixir reads the calling process's own stacktrace when given none. The
-    // client has no such stacktrace to read: what it keeps is a shadow call
-    // stack of its own, which isn't the same thing and isn't what a caller
-    // asking for this would get on the server.
-    if (!Type.isList(stacktrace)) {
-      throw new HologramInterpreterError(
-        "Exception.format_stacktrace/1 needs a stacktrace on the client - the " +
-          "one Elixir reads from the calling process when given none isn't " +
-          "kept there. Pass __STACKTRACE__ or a stacktrace of your own.",
-        {isUnported: true},
-      );
-    }
-
-    if (Type.listLength(stacktrace) === 0) {
-      return Bitstring.fromText("\n");
-    }
-
-    const entries = Array.from(Type.listItems(stacktrace), (frame) =>
-      Stacktrace.formatEntry(frame),
+// Deps: [Macro.inspect_atom/3, String.Chars.to_string/1]
+const formatStacktrace = (stacktrace) => {
+  // Elixir reads the calling process's own stacktrace when given none. The
+  // client has no such stacktrace to read: what it keeps is a shadow call
+  // stack of its own, which isn't the same thing and isn't what a caller
+  // asking for this would get on the server.
+  if (!Type.isList(stacktrace)) {
+    throw new HologramInterpreterError(
+      "Exception.format_stacktrace/1 needs a stacktrace on the client - the " +
+        "one Elixir reads from the calling process when given none isn't " +
+        "kept there. Pass __STACKTRACE__ or a stacktrace of your own.",
+      {isUnported: true},
     );
+  }
 
-    return Bitstring.fromText(`    ${entries.join("\n    ")}\n`);
-  },
+  if (Type.listLength(stacktrace) === 0) {
+    return Bitstring.fromText("\n");
+  }
+
+  const entries = Array.from(Type.listItems(stacktrace), (frame) =>
+    Stacktrace.formatEntry(frame),
+  );
+
+  return Bitstring.fromText(`    ${entries.join("\n    ")}\n`);
 };
 
-export default Elixir_Exception;
+export {formatStacktrace as "format_stacktrace/1"};

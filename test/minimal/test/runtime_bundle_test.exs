@@ -25,6 +25,17 @@ defmodule HologramMinimalTests.RuntimeBundleTest do
     refute String.contains?(bundle, "IndexedDB unavailable")
   end
 
+  # No client code of this app calls JavaScript, so the hand-written functions of Hologram.JS stay out.
+  # Error reporting formats stack traces in every app, so that function is always there. The markers
+  # are string literals of the functions' code, which survive minification.
+  test "carries only the hand-written functions the app's client code calls" do
+    bundle = read_runtime_bundle()
+
+    assert String.contains?(bundle, "Exception.format_stacktrace/1 needs a stacktrace")
+
+    refute String.contains?(bundle, "delete properties of")
+  end
+
   # A build without the data layer loads no data model bundle: its runtime sets the client's data
   # layer constants itself, so it waits for none.
   test "writes no data model bundle, and sets the data layer constants to null in the runtime" do

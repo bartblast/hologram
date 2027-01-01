@@ -448,7 +448,8 @@ defmodule Hologram.Test.Stubs do
   end
 
   # Two pages, the second preloading no chunk, two struct types that share a chunk, the digest of
-  # the build's chunks and the digest of the whole build.
+  # the build's chunks, the digest of the whole build, and the names of the ported functions the
+  # build's runtime defines with their digest.
   defp setup_chunk_registry_dump(stub) do
     dump_path = stub.dump_path()
 
@@ -457,6 +458,8 @@ defmodule Hologram.Test.Stubs do
     PLT.start()
     |> PLT.put(:build_digest, "89abcdef0123456789abcdef01234567")
     |> PLT.put(:chunks_digest, "fedcba9876543210fedcba9876543210")
+    |> PLT.put(:ported_functions, ["Kernel.inspect/2", "String.trim/1"])
+    |> PLT.put(:ported_functions_digest, "0011223344556677")
     |> PLT.put({:blame, KeyError}, ["DDDDDDDD", "EEEEEEEE"])
     |> PLT.put({:exception, File.Error}, ["HHHHHHHH"])
     |> PLT.put({:exception, KeyError}, ["EEEEEEEE", "FFFFFFFF"])

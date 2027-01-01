@@ -18,8 +18,8 @@ defmodule HologramFeatureTests.JavaScriptInterop.PendingActionErrorPage do
   def template do
     ~HOLO"""
     <script>
-      Hologram.dispatchAction("dispatch_pending", "page", \{["a".repeat(256)]: 1\});
-      Hologram.dispatchAction("dispatch_pending", "page", \{a: 1, b: 2\});
+      Hologram.dispatchAction("page", "dispatch_pending", \{["a".repeat(256)]: 1\});
+      Hologram.dispatchAction("page", "dispatch_pending", \{a: 1, b: 2\});
     </script>
     <p>
       Call result: <strong id="call_result"><code>{inspect(@result)}</code></strong>

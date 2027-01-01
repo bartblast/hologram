@@ -640,6 +640,11 @@ defmodule Hologram.CompilerTest do
     {own_beam_path, consolidated_beam_path}
   end
 
+  defp load_versioned_app(app, module, opts) do
+    :ok = :application.load({:application, app, [modules: [module]] ++ opts})
+    on_exit(fn -> :application.unload(app) end)
+  end
+
   # validate_prop_usages/2 walks a module's template/0, so hand-built DOM IR has to be wrapped the way
   # a compiled module carries it. Built by hand rather than taken from a fixture module, because a
   # fixture with a deliberately invalid usage would fail the compile.hologram Mix task tests.
@@ -1156,36 +1161,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "app_versions_changed?/2" do
-    setup do
-      [diff: %{added_modules: [], removed_modules: [], edited_modules: []}]
-    end
-
-    test "an added module", %{diff: diff} do
-      assert app_versions_changed?(%{diff | added_modules: [Module1]}, :hologram)
-    end
-
-    test "an edited module of another application", %{diff: diff} do
-      assert app_versions_changed?(%{diff | edited_modules: [Enum]}, :hologram)
-    end
-
-    test "an edited module of no application", %{diff: diff} do
-      assert app_versions_changed?(%{diff | edited_modules: [:no_such_module]}, :hologram)
-    end
-
-    test "an empty diff", %{diff: diff} do
-      refute app_versions_changed?(diff, :hologram)
-    end
-
-    test "a removed module", %{diff: diff} do
-      assert app_versions_changed?(%{diff | removed_modules: [Module1]}, :hologram)
-    end
-
-    test "edited modules of the project's application only", %{diff: diff} do
-      refute app_versions_changed?(%{diff | edited_modules: [Compiler, Reflection]}, :hologram)
-    end
-  end
-
   describe "build_app_versions/1" do
     test "names the applications of the modules the graph holds" do
       call_graph =
@@ -1194,8 +1169,8 @@ defmodule Hologram.CompilerTest do
         |> CallGraph.add_vertex({:lists, :reverse, 1})
 
       assert build_app_versions(call_graph) == [
-               elixir: to_string(Application.spec(:elixir, :vsn)),
-               stdlib: to_string(Application.spec(:stdlib, :vsn))
+               elixir: Application.spec(:elixir, :vsn),
+               stdlib: Application.spec(:stdlib, :vsn)
              ]
     end
 
@@ -1204,7 +1179,7 @@ defmodule Hologram.CompilerTest do
       call_graph = CallGraph.add_vertex(CallGraph.start(), site)
 
       assert build_app_versions(call_graph) == [
-               elixir: to_string(Application.spec(:elixir, :vsn))
+               elixir: Application.spec(:elixir, :vsn)
              ]
     end
 
@@ -1215,8 +1190,36 @@ defmodule Hologram.CompilerTest do
         |> CallGraph.add_vertex(Enum)
 
       assert build_app_versions(call_graph) == [
-               elixir: to_string(Application.spec(:elixir, :vsn))
+               elixir: Application.spec(:elixir, :vsn)
              ]
+    end
+
+    test "gives an empty list for an application whose spec has no version" do
+      load_versioned_app(:hologram_fixture_app_no_version, AppNoVersionFixture, [])
+
+      call_graph = CallGraph.add_vertex(CallGraph.start(), AppNoVersionFixture)
+
+      assert build_app_versions(call_graph) == [hologram_fixture_app_no_version: []]
+    end
+
+    test "keeps a version that is nested chardata" do
+      load_versioned_app(:hologram_fixture_app_chardata_version, AppChardataVersionFixture,
+        vsn: ["1.", ~c"0"]
+      )
+
+      call_graph = CallGraph.add_vertex(CallGraph.start(), AppChardataVersionFixture)
+
+      assert build_app_versions(call_graph) == [
+               hologram_fixture_app_chardata_version: ["1.", ~c"0"]
+             ]
+    end
+
+    test "keeps a version that is nil" do
+      load_versioned_app(:hologram_fixture_app_nil_version, AppNilVersionFixture, vsn: nil)
+
+      call_graph = CallGraph.add_vertex(CallGraph.start(), AppNilVersionFixture)
+
+      assert build_app_versions(call_graph) == [hologram_fixture_app_nil_version: nil]
     end
   end
 
@@ -3238,6 +3241,33 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "read_app_versions/1" do
+    test "no applications" do
+      assert read_app_versions([]) == []
+    end
+
+    test "keeps the given order" do
+      assert read_app_versions([:stdlib, :elixir]) == [
+               stdlib: Application.spec(:stdlib, :vsn),
+               elixir: Application.spec(:elixir, :vsn)
+             ]
+    end
+
+    test "leaves out an application that isn't loaded" do
+      assert read_app_versions([:hologram_fixture_app_not_loaded, :elixir]) == [
+               elixir: Application.spec(:elixir, :vsn)
+             ]
+    end
+
+    test "keeps a version that is nil" do
+      load_versioned_app(:hologram_fixture_app_nil_version, AppNilVersionFixture, vsn: nil)
+
+      assert read_app_versions([:hologram_fixture_app_nil_version]) == [
+               hologram_fixture_app_nil_version: nil
+             ]
+    end
+  end
+
   describe "read_impl_mfas/3" do
     test "reads nothing for no MFAs" do
       assert read_impl_mfas(%{}, nil, nil) == %{}
@@ -3681,7 +3711,7 @@ defmodule Hologram.CompilerTest do
       setup_js = """
       const {default: DataLayer} = await import("#{data_layer_url}");
       #{build_sync_constants_js(sync_constants)}
-      DataLayer.defineManuallyPortedFunctions();
+      DataLayer.prepareRuntime();
       """
 
       caller =
@@ -7892,8 +7922,17 @@ defmodule Hologram.CompilerTest do
       assert js =~ ~s'import ErrorPorts from "#{@js_dir}/elixir/error_ports.mjs";'
       assert js =~ "\nglobalThis.Hologram.pendingErrorCode = (deps) => {\n"
 
-      assert defined_erlang_functions(js, Module22) == ["my_fun/0"]
-      assert "map/2" in defined_erlang_functions(js, :lists)
+      ported_functions =
+        render_ported_functions(CallGraph.error_manually_ported_elixir_mfas(), @js_dir)
+
+      assert js =~ "\n" <> ported_functions.import_statements <> "\n"
+
+      # The entries come before the functions, so that their strings aren't read as atoms of a port.
+      assert [_before_entries, functions_js] =
+               String.split(js, "\nErrorPorts.entries = #{ported_functions.entries};\n")
+
+      assert defined_erlang_functions(functions_js, Module22) == ["my_fun/0"]
+      assert "map/2" in defined_erlang_functions(functions_js, :lists)
 
       expected_end =
         normalize_newlines("""
@@ -7972,12 +8011,16 @@ defmodule Hologram.CompilerTest do
 
       [stubs_js] = Regex.run(~r/^ErrorCode\.defineStubs\(.*\);$/m, runtime_js)
 
-      # The import isn't at the top level of the runner's script.
+      # The imports aren't at the top level of the runner's script.
       pending_js =
-        String.replace(
+        Regex.replace(
+          ~r/^import (\* as )?(\w+) from "([^"]+)";\r?$/m,
           error_js,
-          ~r/^import (\w+) from "[^"]+";\r?$/m,
-          ~s/const {default: \\1} = await import("#{import_url("assets/js/elixir/error_ports.mjs")}");/
+          fn _import, namespace, name, path ->
+            binding = if namespace == "", do: "{default: #{name}}", else: name
+            url = import_url(Path.relative_to(path, Reflection.root_dir()))
+            ~s/const #{binding} = await import("#{url}");/
+          end
         )
 
       setup_js = """
@@ -10063,6 +10106,89 @@ defmodule Hologram.CompilerTest do
       assert build_runtime_js(mfas_with_records, ir_plt, @mfa_sets, [], opts) == expected
     end
 
+    test "gives the runtime the manually ported functions before it starts", %{ir_plt: ir_plt} do
+      opts = [erlang_info_plt: PLT.start(), js_dir: @js_dir, subsystems: []]
+
+      js =
+        []
+        |> build_runtime_js(ir_plt, @mfa_sets, [], opts)
+        |> normalize_newlines()
+
+      ported_functions =
+        []
+        |> list_runtime_ported_mfas()
+        |> render_ported_functions(@js_dir)
+
+      entries_statement = "\nPortedFunctions.entries = #{ported_functions.entries};\n"
+
+      # The imports come after the runtime's own.
+      assert [runtime_imports, _rest] =
+               String.split(js, "\n" <> ported_functions.import_statements <> "\n")
+
+      assert runtime_imports =~ ~s'import Utils from "#{@js_dir}/utils.mjs";'
+
+      assert [before_entries, after_entries] = String.split(js, entries_statement)
+      assert after_entries =~ "Hologram.run("
+
+      names =
+        list_runtime_ported_function_names([], CallGraph.manually_ported_elixir_mfas())
+
+      assert String.ends_with?(
+               before_entries,
+               ~s'\nPortedFunctions.digest = "#{ported_functions_digest(names)}";\n'
+             )
+    end
+
+    test "gives the runtime only the given manually ported functions, and the clause heads of their modules",
+         %{ir_plt: ir_plt} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      ported_mfas = [{FunctionClauseError, :message, 1}, {String, :trim, 1}]
+
+      opts = [
+        erlang_info_plt: PLT.start(),
+        js_dir: @js_dir,
+        ported_mfas: ported_mfas,
+        subsystems: []
+      ]
+
+      js =
+        []
+        |> build_runtime_js(ir_plt, @mfa_sets, [], opts)
+        |> normalize_newlines()
+
+      # The error bundle defines the other one.
+      ported_functions = render_ported_functions([{String, :trim, 1}], @js_dir)
+
+      assert js =~ "\n#{ported_functions.import_statements}\n\nconst startTime"
+      assert js =~ "\nPortedFunctions.entries = #{ported_functions.entries};\n"
+
+      assert js =~
+               ~s'\nPortedFunctions.digest = "#{ported_functions_digest(["String.trim/1"])}";\n'
+
+      assert js =~ render_manually_ported_clause_heads(ir_plt, [], ported_mfas)
+
+      refute js =~ ~s/defineFunctionClauseHeads("Code"/
+    end
+
+    test "gives the runtime the data layer's manually ported functions only when the build ships the data layer",
+         %{ir_plt: ir_plt} do
+      opts = [erlang_info_plt: PLT.start(), js_dir: @js_dir]
+      entry = ~s'["Hologram.DB", "create/1", "public", PortedElixirHologramDB["create/1"]]'
+
+      import_statement =
+        ~s'import * as PortedElixirHologramDB from "#{@js_dir}/elixir/hologram/db.mjs";'
+
+      js_with = build_runtime_js([], ir_plt, @mfa_sets, [], [{:subsystems, [:data_layer]} | opts])
+      js_without = build_runtime_js([], ir_plt, @mfa_sets, [], [{:subsystems, []} | opts])
+
+      assert js_with =~ entry
+      assert js_with =~ import_statement
+
+      refute js_without =~ "PortedElixirHologramDB"
+    end
+
     test "renders reachable function defs", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt,
@@ -10489,7 +10615,7 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      app_versions = [hologram: "0.1.0", my_app: "9.8.7"]
+      app_versions = [hologram: ~c"0.1", my_app: "9.8.7"]
 
       js =
         build_runtime_js(
@@ -10504,7 +10630,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/ERTS.appVersions = {"hologram": "0.1.0", "my_app": "9.8.7"};/
+               ~s/ERTS.appVersions = new Map([["hologram", Type.list([48, 46, 49])], ["my_app", Type.bitstring("9.8.7")]]);/
              )
     end
 
@@ -10515,7 +10641,7 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      app_versions = [{:"my-app", "9.8.7"}]
+      app_versions = [{:"my-app", ~c"0.1"}]
 
       js =
         build_runtime_js(
@@ -10528,7 +10654,10 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert String.contains?(js, ~s/ERTS.appVersions = {"my-app": "9.8.7"};/)
+      assert String.contains?(
+               js,
+               ~s/ERTS.appVersions = new Map([["my-app", Type.list([48, 46, 49])]]);/
+             )
     end
 
     test "injects the version of the server's PCRE2" do
@@ -10586,7 +10715,7 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, false)
 
-      app_versions = [hologram: "0.1.0", my_app: "9.8.7"]
+      app_versions = [hologram: ~c"0.1", my_app: "9.8.7"]
 
       js =
         build_runtime_js(
@@ -10599,7 +10728,7 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert String.contains?(js, "ERTS.appVersions = {};")
+      assert String.contains?(js, "ERTS.appVersions = new Map([]);")
     end
 
     test "injects the client config when the error overlay is opted out of", %{
@@ -10730,15 +10859,19 @@ defmodule Hologram.CompilerTest do
         import Interpreter from "#{@js_dir}/interpreter.mjs";
         import MemoryStorage from "#{@js_dir}/memory_storage.mjs";
         import PerformanceTimer from "#{@js_dir}/performance_timer.mjs";
+        import PortedFunctions from "#{@js_dir}/ported_functions.mjs";
         import Type from "#{@js_dir}/type.mjs";
         import Utils from "#{@js_dir}/utils.mjs";
 
-        const startTime = PerformanceTimer.start();
+        import * as PortedElixirCode from "#{@js_dir}/elixir/code.mjs";
         """)
 
       assert String.starts_with?(js, expected_imports)
 
-      assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\n\nPortedFunctions.digest = "
+             )
     end
 
     test "imports the dev tools and hands them to the runtime when the build ships them" do
@@ -10755,7 +10888,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.digest = "
              )
     end
 
@@ -10773,7 +10906,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.digest = "
              )
     end
 
@@ -10799,14 +10932,13 @@ defmodule Hologram.CompilerTest do
                "\n\nglobalThis.Hologram ??= {};\n\nglobalThis.Hologram.config = "
              )
 
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\nERTS.threads = Threads;\nERTS.workerPool = WorkerPool;\n\nPortedFunctions.digest = "
+             )
+
       expected_end =
         normalize_newlines("""
-
-
-        Hologram.dataLayer = DataLayer;
-        ERTS.scheduler = Scheduler;
-        ERTS.threads = Threads;
-        ERTS.workerPool = WorkerPool;
 
         if (globalThis.document === undefined) {
           WorkerPool.runtime.run(Hologram.dataLayer);
@@ -10842,10 +10974,11 @@ defmodule Hologram.CompilerTest do
         import Interpreter from "#{@js_dir}/interpreter.mjs";
         import MemoryStorage from "#{@js_dir}/memory_storage.mjs";
         import PerformanceTimer from "#{@js_dir}/performance_timer.mjs";
+        import PortedFunctions from "#{@js_dir}/ported_functions.mjs";
         import Type from "#{@js_dir}/type.mjs";
         import Utils from "#{@js_dir}/utils.mjs";
 
-        const startTime = PerformanceTimer.start();
+        import * as PortedElixirCode from "#{@js_dir}/elixir/code.mjs";
         """)
 
       assert String.starts_with?(js, expected_imports)
@@ -16181,6 +16314,89 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_runtime_ported_function_names/2" do
+    test "names the functions the runtime defines, sorted" do
+      ported_mfas = [
+        {String, :trim, 1},
+        {FunctionClauseError, :message, 1},
+        {Hologram.DB, :create, 1},
+        {Kernel, :inspect, 2}
+      ]
+
+      assert list_runtime_ported_function_names([], ported_mfas) == [
+               "Kernel.inspect/2",
+               "String.trim/1"
+             ]
+    end
+
+    test "names the functions of a given subsystem" do
+      ported_mfas = [{String, :trim, 1}, {Hologram.DB, :create, 1}]
+
+      assert list_runtime_ported_function_names([:data_layer], ported_mfas) == [
+               "Hologram.DB.create/1",
+               "String.trim/1"
+             ]
+    end
+
+    # The tab looks for the names among its entries.
+    test "names each function as the entry the runtime gets for it does" do
+      ported_mfas = CallGraph.manually_ported_elixir_mfas()
+      subsystem = Keyword.fetch!(optional_runtime_subsystems(), :data_layer)
+
+      %{entries: entries} =
+        [subsystem]
+        |> list_runtime_ported_mfas(ported_mfas)
+        |> render_ported_functions(@js_dir)
+
+      entry_names =
+        for [_entry, module, key] <- Regex.scan(~r/\["([^"]+)",\s*"([^"]+)",/, entries) do
+          "#{module}.#{key}"
+        end
+
+      assert Enum.sort(entry_names) ==
+               list_runtime_ported_function_names([:data_layer], ported_mfas)
+    end
+  end
+
+  describe "list_runtime_ported_mfas/2" do
+    test "leaves out the error bundle's functions and the ones of a subsystem that isn't given" do
+      result = list_runtime_ported_mfas([])
+
+      assert {String, :replace, 3} in result
+      assert result -- CallGraph.manually_ported_elixir_mfas() == []
+
+      refute {FunctionClauseError, :message, 1} in result
+      refute {Hologram.DB, :create, 1} in result
+    end
+
+    test "has the functions of a given subsystem" do
+      subsystem = Keyword.fetch!(optional_runtime_subsystems(), :data_layer)
+
+      result = list_runtime_ported_mfas([subsystem])
+      added_mfas = result -- list_runtime_ported_mfas([])
+
+      expected_mfas =
+        Enum.filter(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
+          module in subsystem.ported_modules
+        end)
+
+      assert Enum.sort(added_mfas) == Enum.sort(expected_mfas)
+      assert {Hologram.DB, :create, 1} in added_mfas
+
+      refute {FunctionClauseError, :message, 1} in result
+    end
+
+    test "has only the given functions, without the ones that don't go in the runtime" do
+      ported_mfas = [
+        {FunctionClauseError, :message, 1},
+        {Hologram.DB, :create, 1},
+        {String, :trim, 1}
+      ]
+
+      assert list_runtime_ported_mfas([], ported_mfas) == [{String, :trim, 1}]
+    end
+  end
+
   describe "list_shared_regex_scripts/3" do
     defmodule ServerOnlyFormatEntity do
       use Hologram.Entity
@@ -16448,15 +16664,12 @@ defmodule Hologram.CompilerTest do
     test "lists the hand ports that the bundle always has" do
       stubs = list_error_stubs([], erlang_info_plt: PLT.start(), js_dir: @js_dir)
 
-      js =
-        @js_dir
-        |> Path.join("elixir/error_ports.mjs")
-        |> File.read!()
-
       defined =
-        ~r/defineManuallyPortedFunction\(\s*"([^"]+)",\s*"([^"]+)"/
-        |> Regex.scan(js, capture: :all_but_first)
-        |> Enum.group_by(fn [module, _key] -> "Elixir.#{module}" end, &List.last/1)
+        Enum.group_by(
+          CallGraph.error_manually_ported_elixir_mfas(),
+          fn {module, _function, _arity} -> Atom.to_string(module) end,
+          fn {_module, function, arity} -> "#{function}/#{arity}" end
+        )
 
       assert Map.new(stubs) == defined
     end
@@ -18582,6 +18795,18 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "ported_functions_digest/1" do
+    test "digests the names" do
+      assert ported_functions_digest(["Kernel.inspect/2", "String.trim/1"]) ==
+               CryptographicUtils.short_digest("Kernel.inspect/2,String.trim/1", 16)
+    end
+
+    test "differs when the names do" do
+      assert ported_functions_digest(["String.trim/1"]) !=
+               ported_functions_digest(["Kernel.inspect/2", "String.trim/1"])
+    end
+  end
+
   describe "prune_ir_plt/2" do
     setup do
       ir_plt =
@@ -18785,7 +19010,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "render_manually_ported_clause_heads/2" do
+  describe "render_manually_ported_clause_heads/3" do
     setup do
       on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
     end
@@ -18831,6 +19056,71 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 4/
              )
+    end
+
+    test "renders the clause heads of every port and private function of the given functions' modules, and of the error bundle's",
+         %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      js = render_manually_ported_clause_heads(ir_plt, [], [{String, :trim, 1}])
+
+      functions =
+        ~r/Interpreter\.defineFunctionClauseHeads\("([^"]+)", "([^"]+)"/
+        |> Regex.scan(js, capture: :all_but_first)
+        |> Enum.uniq()
+
+      assert functions == [
+               ["ErlangError", "normalize"],
+               ["FunctionClauseError", "blame"],
+               ["FunctionClauseError", "message"],
+               ["Protocol.UndefinedError", "message"],
+               ["String", "contains?"],
+               ["String", "list_contains?"],
+               ["String", "replace"],
+               ["String", "trim"]
+             ]
+    end
+  end
+
+  describe "render_ported_functions/2" do
+    test "renders an import per module and an entry per function, sorted" do
+      mfas = [{String, :trim, 1}, {Code, :ensure_compiled, 1}, {String, :contains?, 2}]
+
+      assert render_ported_functions(mfas, "/my_dir") == %{
+               entries:
+                 normalize_newlines("""
+                 [
+                   ["Code", "ensure_compiled/1", "public", PortedElixirCode["ensure_compiled/1"]],
+                   ["String", "contains?/2", "public", PortedElixirString["contains?/2"]],
+                   ["String", "trim/1", "public", PortedElixirString["trim/1"]],
+                 ]\
+                 """),
+               import_statements:
+                 normalize_newlines("""
+                 import * as PortedElixirCode from "/my_dir/elixir/code.mjs";
+                 import * as PortedElixirString from "/my_dir/elixir/string.mjs";\
+                 """)
+             }
+    end
+
+    test "names a nested module's import and file after the whole module" do
+      mfas = [{Inspect.Hologram.Query, :inspect, 2}]
+
+      assert render_ported_functions(mfas, "/my_dir") == %{
+               entries:
+                 ~s/[\n  ["Inspect.Hologram.Query", "inspect\/2", "public", PortedElixirInspectHologramQuery["inspect\/2"]],\n]/,
+               import_statements:
+                 ~s'import * as PortedElixirInspectHologramQuery from "/my_dir/elixir/inspect/hologram/query.mjs";'
+             }
+    end
+
+    test "marks a private function" do
+      assert render_ported_functions([{String.Unicode, :case_context, 1}], "/my_dir").entries ==
+               ~s'[\n  ["String.Unicode", "case_context/1", "private", PortedElixirStringUnicode["case_context/1"]],\n]'
+    end
+
+    test "renders an empty list and no import for no functions" do
+      assert render_ported_functions([], "/my_dir") == %{entries: "[]", import_statements: ""}
     end
   end
 
@@ -19127,7 +19417,7 @@ defmodule Hologram.CompilerTest do
   describe "runtime_changed?/4" do
     setup do
       kept_runtime = %{
-        app_versions: [hologram: "1.0.0"],
+        app_versions: [hologram: ~c"1.0.0"],
         bundle_info: %{digest: "a"},
         eager_mfas: [{Module1, :fun_1, 0}],
         error_mfas: [{Module1, :fun_2, 0}],
@@ -19187,7 +19477,18 @@ defmodule Hologram.CompilerTest do
                kept_runtime,
                kept_runtime,
                kept_runtime.js_binding_modules,
-               hologram: "1.0.1"
+               hologram: ~c"1.0.1"
+             )
+    end
+
+    test "true when an app version changes from an integer to the equal float", %{
+      kept_runtime: kept_runtime
+    } do
+      assert runtime_changed?(
+               %{kept_runtime | app_versions: [hologram: 1]},
+               kept_runtime,
+               kept_runtime.js_binding_modules,
+               hologram: 1.0
              )
     end
   end

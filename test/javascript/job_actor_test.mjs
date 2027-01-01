@@ -4,11 +4,11 @@ import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import Batches from "../../assets/js/batches.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
-import Elixir_Hologram_Auth from "../../assets/js/elixir/hologram/auth.mjs";
-import Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
-import Elixir_Hologram_Job from "../../assets/js/elixir/hologram/job.mjs";
+import * as Elixir_Hologram_Auth from "../../assets/js/elixir/hologram/auth.mjs";
+import * as Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
+import * as Elixir_Hologram_Job from "../../assets/js/elixir/hologram/job.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
-import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
 import Type from "../../assets/js/type.mjs";

@@ -17,7 +17,7 @@ defmodule HologramFeatureTests.JavaScriptInterop.PendingActionsPage do
   def template do
     ~HOLO"""
     <script>
-      Hologram.dispatchAction("dispatch_pending", "page", \{value: 99\});
+      Hologram.dispatchAction("page", "dispatch_pending", \{value: 99\});
     </script>
     <p>
       Call result: <strong id="call_result"><code>{inspect(@result)}</code></strong>

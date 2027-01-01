@@ -9162,6 +9162,8 @@ Tabs that were open before a deploy keep running the old code, and they reconnec
 
 Users can keep writing in old tabs in all of these cases. The server changes the writes to fit the new data model, and leaves out or refuses what it can't fit. Migrations lists what each change does to open tabs and how to use `old_clients_get:`, and Sync and Offline covers the notice and the writes.
 
+A tab also keeps the runtime bundle it loaded. The new version can be the first to use one of the functions Hologram writes by hand in JavaScript, like `can?/3`, and the old runtime then lacks it (see Bundling). In that case, the next link the user follows opens its page with a full page load, which brings the new runtime. After that, links open pages in the app as before.
+
 A deploy that changes the access rules or the data model makes every browser download all its entities again, in a full refill, as Sync and Offline describes. After a data model change, that happens when the browser loads the new code. Such a deploy costs more than one that doesn't, mostly in its first minutes, so with many users online, deploy it at a quiet time.
 
 A deploy also cuts short the jobs that are running. They run again on a new server, and the run counts as a failed attempt. Jobs covers what that means for your code.
@@ -9727,7 +9729,7 @@ Some code can't wait for a task. `Task.await/1` raises a `Hologram.MisuseError` 
 - Callbacks that JavaScript calls, like one you pass to `JS.call/3`. This isn't supported yet.
 - Callbacks you pass to a function that can't wait, like `DB.transaction/2`. Await the task before you call the function.
 
-The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places, and so does reading a file, with `File.read/1` for example.
+The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places, and so does reading or changing a file, with `File.read/1` or `File.write/2` for example.
 
 ##### Task Limits
 
@@ -9827,18 +9829,16 @@ There's no such report for a thrown value that isn't an object, like a string, w
 You can dispatch Hologram actions directly from JavaScript code using `Hologram.dispatchAction()`. This is useful for integrating third-party JS libraries or handling events outside of Hologram's template system.
 
 ```javascript
-Hologram.dispatchAction("my_action", "page", { amount: 42, label: "test" });
+Hologram.dispatchAction("page", "my_action", { amount: 42, label: "test" });
 ```
 
 **Parameters:**
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `target` | string | `"page"` for page actions, `"layout"` for layout actions, or a component CID for component actions |
+| `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `params` | object | (Optional) A plain JS object. Keys become atom keys in the `params` map. A key can have up to 255 characters, like any atom, and a longer one raises `SystemLimitError` |
-
-The Elixir function `Hologram.dispatch_action/3`, which runs an action from a process in the browser, takes these arguments in another order, with the target first and the action name second. See the Actions documentation.
 
 **Corresponding action in your page, layout, or component:**
 
@@ -9859,7 +9859,7 @@ end
 ```elixir
 ~HOLO"""
 <script>
-  Hologram.dispatchAction("init_from_js", "page", \{value: 99\});
+  Hologram.dispatchAction("page", "init_from_js", \{value: 99\});
 </script>
 """
 ```
@@ -9870,7 +9870,7 @@ Note: Escape curly braces with backslashes (`\{`, `\}`) inside `~HOLO` templates
 ~HOLO"""
 <script>
   {%raw}
-    Hologram.dispatchAction("init_from_js", "page", {value: 99});
+    Hologram.dispatchAction("page", "init_from_js", {value: 99});
   {/raw}
 </script>
 """
@@ -9965,7 +9965,7 @@ In Hologram, use `Hologram.dispatchAction()` - no hook boilerplate needed:
 
 ```javascript
 // Anywhere in your JavaScript
-Hologram.dispatchAction("chart_clicked", "page", { point: 42 });
+Hologram.dispatchAction("page", "chart_clicked", { point: 42 });
 ```
 
 ```elixir
@@ -10390,6 +10390,10 @@ The compiler builds one runtime bundle, which every page loads, an error bundle,
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
 
+Hologram writes some Elixir functions by hand in JavaScript, like `can?/3`, the functions of `Hologram.JS` and a few from the standard library, such as `String.replace/3`. They are in the runtime bundle, not in the page bundles, and each one ships only when client code somewhere in the app calls it or Hologram itself needs it in the browser.
+
+The compiler has to see the call. It doesn't see a function that the server sends, like `&String.replace/3` that `init/3` puts in the state, or a call through `apply/3` with a function name known only at runtime. If nothing else ships the function, such a call raises an `UndefinedFunctionError`, as it does for any other function. To ship the function, name it in client code, in a call or in a capture like `&String.replace/3`.
+
 #### The Error Bundle
 
 The code that builds Elixir's error messages is in a file of its own, `runtime-errors-<hash>.js`, about 28 KB gzipped. The browser downloads it in the background after the first page renders, so that page doesn't wait for it.
@@ -10402,7 +10406,7 @@ A Content Security Policy whose `connect-src` leaves out `'self'` blocks the req
 
 #### The Data Model Bundle
 
-An app that uses Hologram's data layer gets one more bundle, `data-model-<hash>.js`, which every page loads next to the runtime bundle. It describes the entity types the browser works with, including their attributes, relationships and access rules, and the app's roles. The code that runs queries, validates writes and answers `can?` is in the runtime bundle, and it works from this description.
+An app that uses Hologram's data layer gets one more bundle, `data-model-<hash>.js`, which every page loads next to the runtime bundle. It describes the entity types the browser works with, including their attributes, relationships and access rules, and the app's roles. The code that runs queries and validates writes is in the runtime bundle, and so is the code of functions like `can?` when client code calls them. All of it works from this description.
 
 Anyone who can open your app can read this bundle, so don't write a secret into an access rule. Security covers why it's safe to have the rules in the browser.
 
@@ -10712,14 +10716,20 @@ Both match the same texts as the regex above, and reject the long sentence at on
 
 #### Files
 
-Elixir's `File` functions can read files in the browser. They work on a file system of the browser's own and never see the server's files. It has two folders:
+Elixir's `File` functions can read, write and delete files in the browser. They work on a file system of the browser's own and never see the server's files. It has two folders:
 
-- `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them. The folder is empty for now, because the functions that write files don't work in the browser yet.
+- `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them.
 - `/$hologram/drops` holds the files and folders the user dropped on the page. They're read-only, exist only in the tab they were dropped in, and are gone after a reload. See Dropped Files in the Events documentation.
 
-A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}`.
+A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}` and writing it returns `{:error, :eacces}`.
 
 ```elixir
+def action(:save_notes, _params, component) do
+  result = File.write("notes.txt", component.state.notes)
+
+  put_state(component, :save_result, result)
+end
+
 def action(:load_notes, _params, component) do
   case File.read("notes.txt") do
     {:ok, text} -> put_state(component, :notes, text)
@@ -10728,20 +10738,39 @@ def action(:load_notes, _params, component) do
 end
 ```
 
-The functions that work are `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1`, `File.cwd/0`, `File.cd/1`, `File.cd!/2`, `Path.wildcard/2`, and the `!` versions of those that have one. `File.read/1` loads the whole file into memory.
+These functions work, and so do the `!` versions of those that have one:
 
-The browser reads files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads a file. Read it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
+- Reading: `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1` and `Path.wildcard/2`
+- Writing: `File.write/2` and `File.write/3`, also with modes like `:append`, `:exclusive` and `:compressed`
+- Folders: `File.mkdir/1` and `File.mkdir_p/1`
+- Deleting: `File.rm/1`, `File.rmdir/1` and `File.rm_rf/1`
+- The working directory: `File.cwd/0`, `File.cd/1` and `File.cd!/2`
+
+`File.read/1` loads the whole file into memory.
+
+You can change only what's inside `/$hologram/files`. Writing or deleting in `/$hologram/drops` returns `{:error, :erofs}`, and so does deleting `/$hologram/files` itself. To keep a dropped file, write its contents to a file of your app, as in `File.write(Path.basename(file.path), File.read!(file.path))`.
+
+The files belong to the browser, not to a user of your app. They stay when a user signs out, so delete any that hold the user's data. They're gone when the user clears the site's data, and the browser can also delete them when the device runs low on space. Keep anything you can't lose on the server.
+
+The browser reads and changes files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads or changes a file. Do it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
 
 ##### Differences From the Server
 
-- Each tab has its own working directory, even though the tabs share the files. It starts at `/$hologram/files` and goes back there after a full page load. `File.cd/1` checks that the folder exists, but nothing checks it again if another tab removes the folder later.
+- Each tab has its own working directory, even though the tabs share the files. It starts at `/$hologram/files` and goes back there after a full page load. `File.cd/1` checks that the folder exists. If your code or another tab removes it later, calls with a relative path return `{:error, :enoent}` until the folder is there again or you change to another one.
 - `File.stat/1` gives the time of the last change as the access, modification and change time. A folder has the size 0 and a time of January 1, 1970.
-- There are no links. `File.read_link/1` returns `{:error, :einval}` for every valid path, even when nothing is there. The server returns `{:error, :enoent}` for a missing path.
-- The browser gives access to `/$hologram/files` only over HTTPS or on `localhost`. On a page loaded over plain HTTP from any other host, reading there returns `{:error, :enotsup}`. Dropped files can still be read.
+- There are no links. `File.ln/2` and `File.ln_s/2` return `{:error, :enotsup}`. `File.read_link/1` returns `{:error, :einval}` for every valid path, even when nothing is there. The server returns `{:error, :enoent}` for a missing path.
+- The browser gives access to `/$hologram/files` only over HTTPS or on `localhost`. On a page loaded over plain HTTP from any other host, reading and writing there return `{:error, :enotsup}`. Dropped files can still be read.
+- Writing a file needs Safari 26 or later. In older versions it returns `{:error, :enotsup}`.
+- The browser limits how much space your site can use. A write that goes over the limit returns `{:error, :enospc}`.
+- A write that fails leaves the file as it was, with its old contents. If the file is new, it isn't created.
+- Writing with `:append` copies the whole file first. So it takes longer the bigger the file is, and needs free space for a second copy of it.
+- In Safari on macOS, names that differ only in case, like `Notes.txt` and `notes.txt`, are the same file. In Chrome and Firefox they're two files.
 
 ##### What Doesn't Work Yet
 
-- Writing, creating, copying, renaming and deleting files and folders, like `File.write/2`, `File.mkdir/1` and `File.rm/1`
+- Copying files and folders, with `File.cp/2`, `File.cp_r/2` or `File.copy/2`
+- Renaming and moving them, with `File.rename/2`
+- Changing a file's time, mode or owner, like `File.touch/1` and `File.chmod/2`
 - Opening files with `File.open/2`, and reading them in parts with `File.stream!/2`
 - Getting a URL for a file, for example to show a dropped picture in an `<img>`
 

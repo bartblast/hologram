@@ -11,11 +11,9 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
       case_timeout: 180_000,
       failing:
         [
-          {"makes a directory (#3180) and opens a file (#3184), which the client can't do yet",
-           [:match_heavy]},
-          {"need the suite's private folder, which the page doesn't have, delete files (#3180) and " <>
-             "open them (#3184), which the client can't do yet, and start the Dets or disk_log " <>
-             "server under a supervisor of the kernel app, which doesn't run on the client",
+          {"opens a file, which the client can't do yet (#3184)", [:match_heavy]},
+          {"start the Dets or disk_log server under a supervisor of the kernel app, which doesn't " <>
+             "run on the client",
            [
              :bad_table,
              :badfile,

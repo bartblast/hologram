@@ -21,6 +21,8 @@ import {text} from "node:stream/consumers";
 import {setTimeout as sleep} from "node:timers/promises";
 import {fileURLToPath} from "node:url";
 
+import {createSession, webDriverRequest} from "./webdriver.mjs";
+
 const BROWSERS = {
   chrome: {
     driver: "chromedriver",
@@ -44,6 +46,8 @@ const BROWSERS = {
     driver: "safaridriver",
     driverArgs: (port) => ["--port", `${port}`],
     capabilities: {browserName: "safari"},
+    // safaridriver gives Safari about 30 seconds to start, and a busy CI runner can need more.
+    sessionAttempts: 5,
   },
 };
 
@@ -217,25 +221,6 @@ async function waitUntilReady(driverUrl, signal) {
   });
 }
 
-// Returns the value of the driver's answer.
-async function webDriverRequest(method, url, signal, body) {
-  const response = await fetch(url, {
-    method,
-    signal,
-    headers: {"content-type": "application/json"},
-    body: body && JSON.stringify(body),
-  });
-
-  // eslint-disable-next-line hologram/no-term-field-access -- not a term
-  const {value} = await response.json();
-
-  if (!response.ok) {
-    throw new Error(`${method} ${url}: ${value.error}: ${value.message}`);
-  }
-
-  return value;
-}
-
 // Calls the function with the URL of a running driver, and with a signal that also aborts when the
 // driver stops by itself.
 async function withDriver(browser, signal, fun) {
@@ -272,11 +257,11 @@ async function withDriver(browser, signal, fun) {
 }
 
 async function withSession(driverUrl, browser, signal, fun) {
-  const {sessionId, capabilities} = await webDriverRequest(
-    "POST",
-    `${driverUrl}/session`,
+  const {sessionId, capabilities} = await createSession(
+    driverUrl,
+    browser,
+    BROWSERS[browser],
     signal,
-    {capabilities: {alwaysMatch: BROWSERS[browser].capabilities}},
   );
 
   console.error(`${capabilities.browserName} ${capabilities.browserVersion}`);

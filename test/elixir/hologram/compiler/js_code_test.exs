@@ -87,6 +87,43 @@ defmodule Hologram.Compiler.JsCodeTest do
 
   defp reference_escape_parts(""), do: []
 
+  describe "encode_app_versions/1" do
+    setup do
+      Application.put_env(:hologram, :client_stacktraces, true)
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+    end
+
+    test "charlist version" do
+      assert encode_app_versions(my_app: ~c"0.1") ==
+               ~s/new Map([["my_app", Type.list([48, 46, 49])]])/
+    end
+
+    test "binary version" do
+      assert encode_app_versions(my_app: "0.1") ==
+               ~s/new Map([["my_app", Type.bitstring("0.1")]])/
+    end
+
+    test "version with a quote" do
+      assert encode_app_versions(app_1: ~c"1\"2", app_2: "1\"2") ==
+               ~S'new Map([["app_1", Type.list([49, 34, 50])], ["app_2", Type.bitstring("1\"2")]])'
+    end
+
+    test "application name with a quote and a backslash" do
+      assert encode_app_versions([{:"my\"app\\", ~c"1"}]) ==
+               ~S'new Map([["my\"app\\", Type.list([49])]])'
+    end
+
+    test "no applications" do
+      assert encode_app_versions([]) == "new Map([])"
+    end
+
+    test "gives an empty map when client stacktraces are disabled" do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert encode_app_versions(my_app: ~c"0.1") == "new Map([])"
+    end
+  end
+
   describe "encode_as_class_name/1" do
     test "Elixir module alias without camel case segments" do
       assert encode_as_class_name(Aaa.Bbb.Ccc) == "Elixir_Aaa_Bbb_Ccc"

@@ -72,7 +72,7 @@ function attributeValue(entry, given, name) {
   }
 
   if (name === "id") {
-    return Elixir_Hologram_Entity["generate_id/0"]();
+    return generateId();
   }
 
   if (entry.serverOnly.has(name)) {
@@ -1015,16 +1015,14 @@ export function defineStructFunctions() {
   }
 }
 
-const Elixir_Hologram_Entity = {
-  "generate_id/0": () => Type.bitstring(Utils.entityId()),
+const generateId = () => Type.bitstring(Utils.entityId());
 
-  "new/1": (entityType) => newEntity(entityType, Type.map([])),
+const new1 = (entityType) => newEntity(entityType, Type.map([]));
 
-  "new/2": (entityType, values) => newEntity(entityType, values),
-
-  "validate/1": (entity) => validateEntity(entity),
-
-  "validate/2": (entityType, changes) => validateChanges(entityType, changes),
+export {
+  generateId as "generate_id/0",
+  new1 as "new/1",
+  newEntity as "new/2",
+  validateEntity as "validate/1",
+  validateChanges as "validate/2",
 };
-
-export default Elixir_Hologram_Entity;

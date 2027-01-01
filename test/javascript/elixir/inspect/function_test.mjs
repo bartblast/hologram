@@ -10,7 +10,7 @@ import {
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_Function from "../../../../assets/js/elixir/inspect/function.mjs";
+import * as Elixir_Inspect_Function from "../../../../assets/js/elixir/inspect/function.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();

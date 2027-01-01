@@ -11,7 +11,7 @@ import {
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_BitString from "../../../../assets/js/elixir/inspect/bit_string.mjs";
+import * as Elixir_Inspect_BitString from "../../../../assets/js/elixir/inspect/bit_string.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 

@@ -316,7 +316,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     """
 
     setup_js = """
-    const {default: port} = await import("#{import_url("assets/js/elixir/string/tokenizer.mjs")}");
+    const port = await import("#{import_url("assets/js/elixir/string/tokenizer.mjs")}");
     Interpreter.defineManuallyPortedFunction("String.Tokenizer", "tokenize/1", "public", port["tokenize/1"]);
     """
 

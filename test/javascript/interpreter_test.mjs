@@ -38,10 +38,10 @@ import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
-import Elixir_Exception from "../../assets/js/elixir/exception.mjs";
-import Elixir_Inspect_Hologram_Query from "../../assets/js/elixir/inspect/hologram/query.mjs";
-import Elixir_IO from "../../assets/js/elixir/io.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
+import * as Elixir_Exception from "../../assets/js/elixir/exception.mjs";
+import * as Elixir_Inspect_Hologram_Query from "../../assets/js/elixir/inspect/hologram/query.mjs";
+import * as Elixir_IO from "../../assets/js/elixir/io.mjs";
+import * as Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
@@ -19399,6 +19399,52 @@ describe("Interpreter", () => {
 
       // The frame on the live call stack stays as it was.
       assert.equal(ownFrame.function, "my_port_fun");
+    });
+
+    it("keeps a frame of each calling function when several are given", () => {
+      const ownFrame = {
+        module: "MyPort",
+        function: "my_port_fun",
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
+      const callerFrame = {...ownFrame, module: "MyModule", function: "my_fun"};
+
+      CallStack.push(callerFrame);
+      CallStack.push(ownFrame);
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "maps",
+          "from_list",
+          [Type.atom("a")],
+          "erl_stdlib_errors",
+          null,
+          [
+            {function: "inner_helper", arityOrArgs: 2},
+            {module: "other", function: "outer_helper", arityOrArgs: 3},
+          ],
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace.slice(1), [
+        {...ownFrame, function: "inner_helper", arityOrArgs: 2},
+        {
+          ...ownFrame,
+          module: "other",
+          function: "outer_helper",
+          arityOrArgs: 3,
+        },
+        callerFrame,
+      ]);
     });
 
     it("the raising frame stands alone when the calling function is given and frame tracking is disabled", () => {

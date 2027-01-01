@@ -5,20 +5,16 @@ import Bitstring from "../../../bitstring.mjs";
 import Interpreter from "../../../interpreter.mjs";
 import Type from "../../../type.mjs";
 
-const Elixir_Hologram_Router_Helpers = {
-  "asset_path/1": (staticPath) => {
-    const assetPath = AssetPathRegistry.lookup(staticPath);
+const assetPath = (staticPath) => {
+  const assetPath = AssetPathRegistry.lookup(staticPath);
 
-    if (Type.isNil(assetPath)) {
-      const message = `there is no such asset: "${Bitstring.toText(
-        staticPath,
-      )}"`;
+  if (Type.isNil(assetPath)) {
+    const message = `there is no such asset: "${Bitstring.toText(staticPath)}"`;
 
-      Interpreter.raiseError("Hologram.AssetNotFoundError", message);
-    }
+    Interpreter.raiseError("Hologram.AssetNotFoundError", message);
+  }
 
-    return assetPath;
-  },
+  return assetPath;
 };
 
-export default Elixir_Hologram_Router_Helpers;
+export {assetPath as "asset_path/1"};

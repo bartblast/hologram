@@ -1722,7 +1722,9 @@ defmodule Hologram.ControllerTest do
       error_page_fields = %{fields | requested_page: requested_page}
 
       boot_data = build_boot_data(error_page_fields)
-      payload = build_page_data_payload(Map.put(error_page_fields, :tree, []))
+
+      payload =
+        build_page_data_payload(Map.merge(error_page_fields, %{ported_functions: nil, tree: []}))
 
       assert fragment_json(boot_data.requestedPage.pageModule) == Serializer.serialize!(Module2)
       assert Jason.encode!(boot_data.requestedPage) == Jason.encode!(payload.requestedPage)
@@ -1735,12 +1737,14 @@ defmodule Hologram.ControllerTest do
 
       assert build_boot_data(error_page_fields).serverError == lines
 
-      assert build_page_data_payload(Map.put(error_page_fields, :tree, [])).serverError == lines
+      assert build_page_data_payload(
+               Map.merge(error_page_fields, %{ported_functions: nil, tree: []})
+             ).serverError == lines
     end
 
     test "builds the page fields as a navigation's payload does", %{fields: fields} do
       boot_data = build_boot_data(fields)
-      payload = build_page_data_payload(Map.put(fields, :tree, []))
+      payload = build_page_data_payload(Map.merge(fields, %{ported_functions: nil, tree: []}))
 
       for key <- Map.keys(payload) -- [:tree, :type] do
         assert Jason.encode!(boot_data[key]) == Jason.encode!(payload[key])
@@ -1816,6 +1820,7 @@ defmodule Hologram.ControllerTest do
           sync_tokens_digest: "0123456789abcdef0123456789abcdef"
         },
         page_digest: "abcdef1234567890",
+        ported_functions: nil,
         requested_page: nil,
         self_echoes: [%Component.Action{name: :refresh, params: %{}, target: "page"}],
         server_error: nil,
@@ -1975,6 +1980,12 @@ defmodule Hologram.ControllerTest do
                :tree,
                :type
              ]
+    end
+
+    test "carries the names of the ported functions when they are given", %{fields: fields} do
+      payload = build_page_data_payload(%{fields | ported_functions: ["String.trim/1"]})
+
+      assert payload.portedFunctions == ["String.trim/1"]
     end
 
     test "carries the requested page of an error page", %{fields: fields} do
@@ -11578,6 +11589,46 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert conn.resp_body =~ "path = /hologram-test-fixtures-controller-module67/abc"
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 ported functions" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module4, :dummy_module_4_digest)
+
+      stub_page_module_resolver([Module4])
+    end
+
+    defp request_page_with_ported_functions_digest(extra_entries) do
+      "/hologram-test-fixtures-runtime-controller-module4"
+      |> subsequent_page_request_conn(%{}, extra_entries)
+      |> handle_subsequent_page_request(Module4)
+      |> Map.fetch!(:resp_body)
+      |> Jason.decode!()
+    end
+
+    test "names the build's to a tab whose runtime defines others" do
+      digest_term = "b0#{binary_to_hex("7766554433221100")}"
+      response = request_page_with_ported_functions_digest(ported_functions_digest: digest_term)
+
+      assert response["type"] == "page"
+      assert response["portedFunctions"] == ["Kernel.inspect/2", "String.trim/1"]
+    end
+
+    test "names none to a tab whose runtime defines the same" do
+      digest_term = "b0#{binary_to_hex("0011223344556677")}"
+      response = request_page_with_ported_functions_digest(ported_functions_digest: digest_term)
+
+      assert response["type"] == "page"
+      refute Map.has_key?(response, "portedFunctions")
+    end
+
+    # A tab of an earlier release.
+    test "names none to a tab that sends no digest" do
+      response = request_page_with_ported_functions_digest([])
+
+      assert response["type"] == "page"
+      refute Map.has_key?(response, "portedFunctions")
     end
   end
 
