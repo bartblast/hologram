@@ -640,7 +640,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
                finds_no_message: :passed,
                leaves_name: :passed,
                finds_no_name: :passed,
-               calls_replaced_functions: :passed
+               calls_replaced_functions: :passed,
+               scales_no_timetraps: :passed
              ]
     end
 

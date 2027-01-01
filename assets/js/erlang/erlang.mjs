@@ -10410,6 +10410,13 @@ const Erlang = {
     const cpuTopology = () =>
       systemFlags.cpuTopology?.formatted ?? Type.atom("undefined");
 
+    const raiseNotImplemented = (itemText) => {
+      throw new HologramInterpreterError(
+        `the ${itemText} system info item is not yet implemented in Hologram`,
+        {isUnported: true},
+      );
+    };
+
     // The details of a clock of the OS, whose time is given in nanoseconds, as a BigInt
     const timeSource = (details, time) =>
       Type.list(
@@ -10424,16 +10431,80 @@ const Erlang = {
       const name = Type.atomToString(item);
 
       switch (name) {
+        // One scheduler of each type, all of them online and active
+        case "all_schedulers_state":
+          return Type.list(
+            ["normal", "dirty_cpu", "dirty_io"].map((type) =>
+              Type.tuple([
+                Type.atom(type),
+                Type.integer(1),
+                Type.integer(1),
+                Type.integer(1),
+              ]),
+            ),
+          );
+
+        // The features that the client doesn't have, or has turned off as the BEAM's default is. There's no
+        // time correction, see time_offset/0.
+        case "async_dist":
+        case "break_ignored":
+        case "debug_compiled":
+        case "dynamic_trace_probes":
+        case "ets_always_compress":
+        case "ets_realloc_moves":
+        case "io_thread":
+        case "kernel_poll":
+        case "lock_checking":
+        case "lock_counting":
+        case "port_parallelism":
+        case "time_correction":
+          return Type.boolean(false);
+
         case "atom_count":
           return Type.integer(Type.atomCount());
+
+        // The BEAM's default limits, which the client doesn't enforce
+        case "atom_limit":
+        case "dist_buf_busy_limit":
+        case "process_limit":
+          return Type.integer(1_048_576);
 
         // The BEAM's regular build, not a debug one
         case "build_type":
           return Type.atom("opt");
 
+        // What the BEAM gives for a compiler it doesn't know
+        case "c_compiler_used":
+          return Type.tuple([Type.atom("undefined"), Type.atom("undefined")]);
+
+        // The lists of things that the client never has. The BEAM fills some of them, but they describe
+        // its own polling, threads and locks.
+        case "check_io":
+        case "decentralized_counter_groups_map":
+        case "dist_ctrl":
+        case "ethread_info":
+        case "reader_groups_map":
+        case "taints":
+          return Type.list();
+
+        // The OTP release, see the otp_release item
+        case "compat_rel":
+          return Type.integer(29);
+
+        // Always true on the BEAM, smp_support even with one scheduler
+        case "constant_pool_support":
+        case "eager_check_io":
+        case "port_tasks":
+        case "smp_support":
+        case "threads":
+          return Type.boolean(true);
+
         // The BEAM's fixed budget of reductions per scheduled run
         case "context_reductions":
           return Type.integer(4000);
+
+        case "cpu_quota":
+          return Type.atom("unknown");
 
         // The creation the client's own PIDs, ports and references carry. A BEAM without
         // distribution gives 0, which is the one its own identifiers carry.
@@ -10444,8 +10515,28 @@ const Erlang = {
         case "cpu_topology":
           return cpuTopology();
 
-        case "debug_compiled":
-          return Type.boolean(false);
+        // The client never drops a node entry, and the BEAM's default is to wait for a flush without a limit.
+        case "delayed_node_table_gc":
+        case "halt_flush_timeout":
+          return Type.atom("infinity");
+
+        // The one of ERTS 17.0, like the nif_version
+        case "driver_version":
+          return Type.charlist("3.3");
+
+        case "dynamic_trace":
+          return Type.atom("none");
+
+        // The client has none of the C libraries that the BEAM can be built with.
+        case "embedded_3pps":
+          return Type.map([
+            [Type.atom("included"), Type.list()],
+            [Type.atom("excluded"), Type.list()],
+          ]);
+
+        // The BEAM's emulator without the JIT
+        case "emu_flavor":
+          return Type.atom("emu");
 
         // The BEAM's regular emulator, not a debug one
         case "emu_type":
@@ -10460,17 +10551,12 @@ const Erlang = {
         case "endian":
           return Type.atom("little");
 
-        // The BEAM's default. ETS tables are compressed only when they ask for it.
-        case "ets_always_compress":
-          return Type.boolean(false);
-
         // The tables of the thread that asks
         case "ets_count":
           return Type.integer(ERTS.etsTables.count());
 
-        // The client has no thread library to describe.
-        case "ethread_info":
-          return Type.list();
+        case "ets_limit":
+          return Type.integer(8192);
 
         case "fullsweep_after":
         case "min_bin_vheap_size":
@@ -10507,6 +10593,10 @@ const Erlang = {
         case "heap_type":
           return Type.atom("private");
 
+        case "hipe_architecture":
+        case "modified_timing_level":
+          return Type.atom("undefined");
+
         // The browser gives one number, and none when it doesn't tell.
         case "logical_processors":
         case "logical_processors_available":
@@ -10515,6 +10605,9 @@ const Erlang = {
 
           return count ? Type.integer(count) : Type.atom("unknown");
         }
+
+        case "machine":
+          return Type.charlist("BEAM");
 
         // The map alone, while the BEAM's docs say {max_heap_size, Map}
         case "max_heap_size":
@@ -10534,6 +10627,9 @@ const Erlang = {
         case "multi_scheduling_blockers":
         case "normal_multi_scheduling_blockers":
           return Type.list();
+
+        case "nif_version":
+          return Type.charlist("2.18");
 
         // The browser's own clock, without what ERTS.monotonicTime() adds to it. The resolutions, in ticks
         // per second, are nominal, since browsers don't tell how much they round the time.
@@ -10581,6 +10677,10 @@ const Erlang = {
         case "port_count":
           return Type.integer(0);
 
+        // The BEAM's default. It raises the limit when the OS lets it open more files.
+        case "port_limit":
+          return Type.integer(65_536);
+
         // The processes of the thread that asks. Without the scheduler there are only the root process
         // and the standard output devices.
         case "process_count":
@@ -10596,11 +10696,41 @@ const Erlang = {
         case "scheduler_bindings":
           return Type.tuple([Type.atom("unbound")]);
 
-        // All Elixir code runs on the main thread.
+        // All Elixir code runs on the main thread. The thread_pool_size is the BEAM's default.
+        case "dirty_cpu_schedulers":
         case "dirty_cpu_schedulers_online":
+        case "dirty_io_schedulers":
+        case "run_queues":
+        case "scheduler_id":
         case "schedulers":
+        case "schedulers_active":
         case "schedulers_online":
+        case "schedulers_total":
+        case "thread_pool_size":
           return Type.integer(1);
+
+        // The total, online and active ones
+        case "schedulers_state":
+          return Type.tuple([
+            Type.integer(1),
+            Type.integer(1),
+            Type.integer(1),
+          ]);
+
+        // What a BEAM that doesn't collect the statistics gives
+        case "scheduling_statistics":
+        case "total_scheduling_statistics":
+          return Type.list(
+            [
+              "process_max",
+              "process_high",
+              "process_normal",
+              "process_low",
+              "port",
+            ].map((type) =>
+              Type.tuple([Type.atom(type), Type.integer(0), Type.integer(0)]),
+            ),
+          );
 
         // As on the BEAM, reading it is what drops a tracer that has ended.
         case "sequential_tracer":
@@ -10616,101 +10746,63 @@ const Erlang = {
             systemFlags.sequentialTracer ?? Type.boolean(false),
           ]);
 
-        // Always true on the BEAM, even with one scheduler
-        case "smp_support":
-          return Type.boolean(true);
-
         // The client's monotonic clock starts at 0.
         case "start_time":
           return Type.integer(0);
 
+        case "system_architecture":
+          return Type.charlist("javascript-unknown-web");
+
         case "system_logger":
           return systemFlags.systemLogger ?? Type.atom("logger");
+
+        // The BEAM's text for one scheduler of each type, without the JIT
+        case "system_version":
+          return Type.charlist(
+            "Erlang/OTP 29 [erts-17.0] [source] [64-bit] [smp:1:1] [ds:1:1:1] [async-threads:1]\n",
+          );
+
+        case "time_offset":
+          return Type.atom("volatile");
 
         // The client's time offset can change at any time, as the system clock does.
         case "time_warp_mode":
           return Type.atom("multi_time_warp");
 
+        // Only a BEAM with time correction has it.
+        case "tolerant_timeofday":
+          return Type.atom("disabled");
+
         case "trace_control_word":
           return Type.integer(systemFlags.traceControlWord);
+
+        case "update_cpu_info":
+          return Type.atom("unchanged");
+
+        // The ERTS of OTP 29.0, to go with the otp_release item
+        case "version":
+          return Type.charlist("17.0");
 
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
           return Type.integer(8);
 
         // The items that the BEAM has and the client doesn't yet
-        case "all_schedulers_state":
         case "alloc_util_allocators":
         case "allocated_areas":
         case "allocator":
-        case "async_dist":
-        case "atom_limit":
         case "beam_jump_table":
-        case "break_ignored":
-        case "c_compiler_used":
-        case "check_io":
-        case "compat_rel":
         case "compile_info":
-        case "constant_pool_support":
-        case "cpu_quota":
-        case "decentralized_counter_groups_map":
-        case "delayed_node_table_gc":
-        case "dirty_cpu_schedulers":
-        case "dirty_io_schedulers":
         case "dist":
-        case "dist_buf_busy_limit":
-        case "dist_ctrl":
-        case "driver_version":
-        case "dynamic_trace":
-        case "dynamic_trace_probes":
-        case "eager_check_io":
-        case "embedded_3pps":
         case "emu_args":
-        case "emu_flavor":
         case "ethread_used_tse":
-        case "ets_limit":
-        case "ets_realloc_moves":
-        case "halt_flush_timeout":
-        case "hipe_architecture":
         case "info":
-        case "io_thread":
-        case "kernel_poll":
         case "literal_test":
         case "loaded":
-        case "lock_checking":
-        case "lock_counting":
-        case "machine":
-        case "modified_timing_level":
-        case "nif_version":
-        case "port_limit":
-        case "port_parallelism":
-        case "port_tasks":
-        case "process_limit":
         case "procs":
-        case "reader_groups_map":
-        case "run_queues":
-        case "scheduler_id":
-        case "schedulers_active":
-        case "schedulers_state":
-        case "schedulers_total":
-        case "scheduling_statistics":
         case "snifs":
-        case "system_architecture":
-        case "system_version":
-        case "taints":
-        case "thread_pool_size":
         case "thread_progress":
-        case "threads":
-        case "time_correction":
-        case "time_offset":
-        case "tolerant_timeofday":
-        case "total_scheduling_statistics":
-        case "update_cpu_info":
-        case "version":
-          throw new HologramInterpreterError(
-            `the :${name} system info item is not yet implemented in Hologram`,
-            {isUnported: true},
-          );
+          raiseNotImplemented(`:${name}`);
       }
     }
 
@@ -10727,6 +10819,24 @@ const Erlang = {
       if (Interpreter.isStrictlyEqual(kind, Type.atom("detected"))) {
         return Type.atom("undefined");
       }
+    }
+
+    // The rest of the memory_checker tuples raise, as on a BEAM without a memory checker, which
+    // test_server:memory_checker/0 counts on.
+    if (Type.isRecordTuple(item, "memory_checker", 2)) {
+      const action = Type.tupleGet(item, 1);
+
+      if (Interpreter.isStrictlyEqual(action, Type.atom("test_leak"))) {
+        return Type.atom("ok");
+      }
+
+      if (Interpreter.isStrictlyEqual(action, Type.atom("test_overflow"))) {
+        raiseNotImplemented("{:memory_checker, :test_overflow}");
+      }
+    }
+
+    if (Type.isRecordTuple(item, "internal_cpu_topology", 2)) {
+      raiseNotImplemented("{:internal_cpu_topology, _}");
     }
 
     // In bytes, like the wordsize item. Both sizes are the same on a 64-bit BEAM.

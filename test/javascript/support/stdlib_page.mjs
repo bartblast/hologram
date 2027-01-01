@@ -5,8 +5,8 @@
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
 // defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
-// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(),
-// defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions()
+// and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -378,15 +378,6 @@ function defineTimeZoneCommand() {
     Intl.DateTimeFormat().resolvedOptions().timeZone === TIME_ZONE
       ? Type.charlist("CET\n")
       : null,
-  );
-}
-
-// Replaces test_server:timetrap_scale_factor/0 with one that answers as on a regular build of the BEAM.
-// The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
-// the client can't answer. The cases use the factor only to scale their work or their time limits.
-function defineTimetrapScaleFactor() {
-  replaceFunction("test_server", "timetrap_scale_factor", 0, () =>
-    Type.integer(1),
   );
 }
 
@@ -854,6 +845,5 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimeZoneCommand();
-  defineTimetrapScaleFactor();
   defineTraceSessions();
 }

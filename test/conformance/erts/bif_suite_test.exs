@@ -23,7 +23,8 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
            :process_info_blast,
            :verify_middle_queue_save
          ]},
-        {"asks for the number of dirty schedulers, which the client doesn't have",
+        {"waits for a message, which a case can't do until it runs in its own process (#2996), " <>
+           "and past that runs processes on dirty schedulers, which the client doesn't have",
          [:group_leader_prio_dirty]},
         {"traces calls, which the client can't do yet (#2329)",
          [:error_stacktrace_during_call_trace]},

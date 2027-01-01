@@ -25027,6 +25027,111 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info({:wordsize, :external}) == 8
     end
 
+    # The JS test expects the client's own value for the items checked only by their shape here, which
+    # depend on the machine, the OTP release or the build of the BEAM, or on features that only the BEAM has.
+    # It also covers reader_groups_map, which no test here may ask for, since a BEAM with one scheduler
+    # crashes on it.
+    test "returns the constant items" do
+      positive_integer? = &(is_integer(&1) and &1 >= 1)
+      version? = &(List.to_string(&1) =~ ~r/^\d+(\.\d+)+$/)
+
+      scheduler_state? = fn {total, online, active} ->
+        Enum.all?([total, online, active], positive_integer?)
+      end
+
+      scheduling_statistics = [
+        {:process_max, 0, 0},
+        {:process_high, 0, 0},
+        {:process_normal, 0, 0},
+        {:process_low, 0, 0},
+        {:port, 0, 0}
+      ]
+
+      items = [
+        all_schedulers_state: fn states ->
+          Enum.map(states, &elem(&1, 0)) == [:normal, :dirty_cpu, :dirty_io] and
+            Enum.all?(states, &scheduler_state?.(Tuple.delete_at(&1, 0)))
+        end,
+        async_dist: false,
+        atom_limit: 1_048_576,
+        break_ignored: &is_boolean/1,
+        c_compiler_used: &match?({name, _version} when is_atom(name), &1),
+        check_io: &is_list/1,
+        compat_rel: &(&1 in [28, 29]),
+        constant_pool_support: true,
+        cpu_quota: &(&1 == :unknown or positive_integer?.(&1)),
+        decentralized_counter_groups_map: &is_list/1,
+        delayed_node_table_gc: 60,
+        dirty_cpu_schedulers: positive_integer?,
+        dirty_io_schedulers: positive_integer?,
+        dist_buf_busy_limit: 1_048_576,
+        dist_ctrl: &is_list/1,
+        driver_version: version?,
+        dynamic_trace: :none,
+        dynamic_trace_probes: false,
+        eager_check_io: true,
+        embedded_3pps: &match?(%{included: [_lib | _rest], excluded: _excluded}, &1),
+        emu_flavor: &(&1 in [:emu, :jit]),
+        ets_limit: 8192,
+        ets_realloc_moves: false,
+        halt_flush_timeout: :infinity,
+        hipe_architecture: :undefined,
+        io_thread: false,
+        kernel_poll: &is_boolean/1,
+        lock_checking: false,
+        lock_counting: false,
+        machine: ~c"BEAM",
+        modified_timing_level: :undefined,
+        nif_version: version?,
+        port_limit: positive_integer?,
+        port_parallelism: false,
+        port_tasks: true,
+        process_limit: 1_048_576,
+        run_queues: positive_integer?,
+        scheduler_id: positive_integer?,
+        schedulers_active: positive_integer?,
+        schedulers_state: scheduler_state?,
+        schedulers_total: positive_integer?,
+        scheduling_statistics: scheduling_statistics,
+        system_architecture: &match?([_char | _rest], &1),
+        system_version: &match?(~c"Erlang/OTP " ++ _rest, &1),
+        taints: &is_list/1,
+        thread_pool_size: 1,
+        threads: true,
+        time_correction: &is_boolean/1,
+        time_offset: :volatile,
+        tolerant_timeofday: :disabled,
+        total_scheduling_statistics: scheduling_statistics,
+        update_cpu_info: &(&1 in [:changed, :unchanged]),
+        version: version?
+      ]
+
+      for {item, expected} <- items do
+        result = :erlang.system_info(item)
+        valid? = if is_function(expected), do: expected.(result), else: result == expected
+
+        assert valid?, "unexpected #{item}: #{inspect(result)}"
+      end
+    end
+
+    test "returns that there's no memory checker" do
+      assert :erlang.system_info({:memory_checker, :test_leak}) == :ok
+
+      for item <- [
+            {:memory_checker},
+            {:memory_checker, :running},
+            {:memory_checker, :check_leaks},
+            {:memory_checker, :print},
+            {:memory_checker, :log},
+            {:memory_checker, :print, ~c"a"},
+            {:memory_checker, :log, ~c"a"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid system info item"),
+                     {:erlang, :system_info, [item]}
+      end
+    end
+
     test "raises ArgumentError on non-atom item" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),

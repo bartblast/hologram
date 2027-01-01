@@ -52,14 +52,18 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :t_process_info
            ]},
           {"lists the processes, which the client can't do yet (#2312)",
-           [:garbage_collect, :spawn_huge_arglist]},
+           [:garbage_collect, :processes_iter, :spawn_huge_arglist]},
           {"calls the logger process, which the client doesn't have",
            [:spawn_opt_max_heap_size, :trap_exit_badarg]},
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
            [:bump_reductions]},
           {"traces processes, which the client can't do yet (#2329)", [:yield2]},
           {"asks for system info that the client doesn't have yet (#3234)",
-           [:processes_iter, :processes_this_tab, :system_task_failed_enqueue, :yield]},
+           [:processes_this_tab]},
+          {"needs the folder that Common Test gives a case for its files, which the page " <>
+             "doesn't have, and past that compiles code and loads it (#2330), which the client " <>
+             "can't do yet, while other processes run on dirty schedulers, which it doesn't have",
+           [:system_task_failed_enqueue]},
           {"looks at the BEAM's internal state, which the client doesn't have",
            [
              :gc_request_blast_when_gc_disabled,

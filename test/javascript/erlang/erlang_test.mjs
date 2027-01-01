@@ -44392,6 +44392,122 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(8));
     });
 
+    // Each item with the value that the test "returns the constant items" of the Elixir file expects, or the
+    // shape it checks when the BEAM's value differs
+    it("returns the constant items", () => {
+      const one = Type.integer(1);
+      const defaultLimit = Type.integer(1048576);
+      const emptyList = Type.list();
+      const isFalse = Type.boolean(false);
+      const isTrue = Type.boolean(true);
+      const undefinedAtom = Type.atom("undefined");
+
+      const schedulingStatistics = Type.list(
+        [
+          "process_max",
+          "process_high",
+          "process_normal",
+          "process_low",
+          "port",
+        ].map((type) => Type.tuple([Type.atom(type), integer0, integer0])),
+      );
+
+      const items = {
+        all_schedulers_state: Type.list(
+          ["normal", "dirty_cpu", "dirty_io"].map((type) =>
+            Type.tuple([Type.atom(type), one, one, one]),
+          ),
+        ),
+        async_dist: isFalse,
+        atom_limit: defaultLimit,
+        break_ignored: isFalse,
+        c_compiler_used: Type.tuple([undefinedAtom, undefinedAtom]),
+        check_io: emptyList,
+        compat_rel: Type.integer(29),
+        constant_pool_support: isTrue,
+        cpu_quota: Type.atom("unknown"),
+        decentralized_counter_groups_map: emptyList,
+        delayed_node_table_gc: Type.atom("infinity"),
+        dirty_cpu_schedulers: one,
+        dirty_io_schedulers: one,
+        dist_buf_busy_limit: defaultLimit,
+        dist_ctrl: emptyList,
+        driver_version: Type.charlist("3.3"),
+        dynamic_trace: Type.atom("none"),
+        dynamic_trace_probes: isFalse,
+        eager_check_io: isTrue,
+        embedded_3pps: Type.map([
+          [Type.atom("included"), emptyList],
+          [Type.atom("excluded"), emptyList],
+        ]),
+        emu_flavor: Type.atom("emu"),
+        ets_limit: Type.integer(8192),
+        ets_realloc_moves: isFalse,
+        halt_flush_timeout: Type.atom("infinity"),
+        hipe_architecture: undefinedAtom,
+        io_thread: isFalse,
+        kernel_poll: isFalse,
+        lock_checking: isFalse,
+        lock_counting: isFalse,
+        machine: Type.charlist("BEAM"),
+        modified_timing_level: undefinedAtom,
+        nif_version: Type.charlist("2.18"),
+        port_limit: Type.integer(65_536),
+        port_parallelism: isFalse,
+        port_tasks: isTrue,
+        process_limit: defaultLimit,
+        // Client-only, since a BEAM with one scheduler crashes on it
+        reader_groups_map: emptyList,
+        run_queues: one,
+        scheduler_id: one,
+        schedulers_active: one,
+        schedulers_state: Type.tuple([one, one, one]),
+        schedulers_total: one,
+        scheduling_statistics: schedulingStatistics,
+        system_architecture: Type.charlist("javascript-unknown-web"),
+        system_version: Type.charlist(
+          "Erlang/OTP 29 [erts-17.0] [source] [64-bit] [smp:1:1] [ds:1:1:1] [async-threads:1]\n",
+        ),
+        taints: emptyList,
+        thread_pool_size: one,
+        threads: isTrue,
+        time_correction: isFalse,
+        time_offset: Type.atom("volatile"),
+        tolerant_timeofday: Type.atom("disabled"),
+        total_scheduling_statistics: schedulingStatistics,
+        update_cpu_info: Type.atom("unchanged"),
+        version: Type.charlist("17.0"),
+      };
+
+      for (const [name, expected] of Object.entries(items)) {
+        assert.deepStrictEqual(system_info(Type.atom(name)), expected, name);
+      }
+    });
+
+    it("returns that there's no memory checker", () => {
+      const memoryChecker = Type.atom("memory_checker");
+
+      assert.deepStrictEqual(
+        system_info(Type.tuple([memoryChecker, Type.atom("test_leak")])),
+        Type.atom("ok"),
+      );
+
+      for (const item of [
+        Type.tuple([memoryChecker]),
+        ...["running", "check_leaks", "print", "log"].map((action) =>
+          Type.tuple([memoryChecker, Type.atom(action)]),
+        ),
+        Type.tuple([memoryChecker, Type.atom("print"), Type.charlist("a")]),
+        Type.tuple([memoryChecker, Type.atom("log"), Type.charlist("a")]),
+      ]) {
+        assertBoxedError(
+          () => system_info(item),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+      }
+    });
+
     it("raises ArgumentError on non-atom item", () => {
       assertBoxedError(
         () => system_info(Type.integer(123)),
@@ -44412,11 +44528,31 @@ describe("Erlang", () => {
 
     // Client-only
     it("throws on an item that the client doesn't have yet", () => {
-      assert.throw(
-        () => system_info(Type.atom("snifs")),
-        HologramInterpreterError,
-        "the :snifs system info item is not yet implemented in Hologram",
-      );
+      const items = [
+        [Type.atom("beam_jump_table"), ":beam_jump_table"],
+        [Type.atom("compile_info"), ":compile_info"],
+        [Type.atom("emu_args"), ":emu_args"],
+        [Type.atom("ethread_used_tse"), ":ethread_used_tse"],
+        [Type.atom("literal_test"), ":literal_test"],
+        [Type.atom("snifs"), ":snifs"],
+        [Type.atom("thread_progress"), ":thread_progress"],
+        [
+          Type.tuple([Type.atom("internal_cpu_topology"), Type.atom("used")]),
+          "{:internal_cpu_topology, _}",
+        ],
+        [
+          Type.tuple([Type.atom("memory_checker"), Type.atom("test_overflow")]),
+          "{:memory_checker, :test_overflow}",
+        ],
+      ];
+
+      for (const [item, text] of items) {
+        assert.throw(
+          () => system_info(item),
+          HologramInterpreterError,
+          `the ${text} system info item is not yet implemented in Hologram`,
+        );
+      }
     });
 
     it("raises ArgumentError on an invalid cpu_topology tuple", () => {

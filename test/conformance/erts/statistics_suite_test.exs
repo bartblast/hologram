@@ -17,12 +17,9 @@ defmodule Hologram.Conformance.ERTS.StatisticsSuiteTest do
            :wall_clock_update,
            :wall_clock_zero_diff
          ]},
-        {"asks for system info that the client doesn't have yet (#3234)",
-         [
-           :msb_scheduler_wall_time,
-           :scheduler_wall_time,
-           :scheduler_wall_time_all
-         ]}
+        {"asks for the BEAM's statistics, which the client doesn't have yet (#2312), and past " <>
+           "that runs processes on dirty schedulers, which it doesn't have either",
+         [:msb_scheduler_wall_time, :scheduler_wall_time, :scheduler_wall_time_all]}
       ],
       not_run: [
         {"keeps a process running without a pause, which blocks the page until the client " <>
