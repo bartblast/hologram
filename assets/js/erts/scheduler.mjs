@@ -12,6 +12,7 @@ import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import ProcessNumber from "./process_number.mjs";
+import RemoteAsk from "./remote_ask.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
@@ -111,6 +112,12 @@ import WaitingCall from "./waiting_call.mjs";
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
 //    block of a compiled function that can pause, and it gets a call stack frame as in 8.
+//    A port that can ask another slot, defined with Interpreter.defineAskingPort(), has one too, made by
+//    askingPortEntry(). The block runs the port itself, with one more argument that tells it whether it
+//    can wait. The port then returns its result, and the process doesn't pause, or a RemoteAsk
+//    (erts/remote_ask.mjs) with the question, which the block asks. The call stack frame is there only
+//    while the process waits for the answer. Elsewhere the port is called like any other, without that
+//    argument, and raises when the answer is in another slot.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -1467,6 +1474,14 @@ function callNoParensRemote(stack) {
   return Scheduler.apply(module, name, Type.list());
 }
 
+// Asks what a port's RemoteAsk says, and ends the port's block with the result that the answer gives.
+function enterRemoteAsk(stack, {slot, op, args, finish}) {
+  const next =
+    finish === null ? stack.pop() : () => finishPlainCall(finish(state.x[0]));
+
+  return Scheduler.ask(slot, op, args, next);
+}
+
 // Makes the call a port waits for, and goes on in finishWaitingCall() with its result, or in
 // settleWaitingCall() when the port handles the call's errors too. A tail call takes the port's place
 // instead, so nothing of the port is left on the stack.
@@ -2433,6 +2448,21 @@ export default class Scheduler {
     );
   }
 
+  // Makes the entry block of a port that can ask another slot (see 12 in the header). In code that can't
+  // pause the port is given false, so it raises instead of asking. It runs with a frame of its own, like in
+  // any plain call, and the given one is on the call stack while the process waits for the answer.
+  static askingPortEntry(frame, port, arity) {
+    return (stack) => {
+      const result = port(...state.x.slice(0, arity), canPause());
+
+      return result instanceof RemoteAsk
+        ? Scheduler.tracedEntry(frame, () => enterRemoteAsk(stack, result))(
+            stack,
+          )
+        : finishPlainCall(result);
+    };
+  }
+
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
   // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the reason is
   // thrown to the continuations on the stack, as the error JsError.wrap() gives for it. So is what the
@@ -3377,6 +3407,23 @@ export default class Scheduler {
     const process = Scheduler.current();
     dropReceiveTimer(process);
     process.mailbox.remove();
+  }
+
+  // For ports that can ask another slot: what one returns to have its entry block do it. The args are those of
+  // RemoteAsk. It's here since the code of the ports can't import the class.
+  static remoteAsk(slot, op, args, finish = null) {
+    return new RemoteAsk(slot, op, args, finish);
+  }
+
+  // The slot that the process with the PID lives on, when that isn't the one the running code acts for. Null
+  // when it is, and for a PID that is no process's here, so lookup() tells all there is to know then.
+  // For a slot that isn't null, lookup() can't: it finds the processes of every slot that this thread stands
+  // in for, also while a signal to one is still on its way.
+  static remoteSlotOf(pid) {
+    const slot = ownSlot();
+    const pidSlot = slotOfPid(pid, slot);
+
+    return pidSlot === slot ? null : pidSlot;
   }
 
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled

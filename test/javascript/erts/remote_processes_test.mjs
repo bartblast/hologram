@@ -2224,6 +2224,175 @@ describe("RemoteProcesses", () => {
     });
   });
 
+  describe("erlang:is_process_alive/1", () => {
+    const module = "erlang";
+    const originalPort = Erlang["is_process_alive/1"];
+
+    let isAlive;
+
+    beforeEach(() => {
+      // The page's bundle defines the port like this.
+      isAlive = Interpreter.defineAskingPort(
+        module,
+        "is_process_alive",
+        1,
+        originalPort,
+      );
+    });
+
+    afterEach(() => {
+      Erlang["is_process_alive/1"] = originalPort;
+    });
+
+    // Starts a process that lives on the slot and asks for the process with the PID. Before that it calls
+    // fun.
+    const startAsking = (slot, pid, fun = () => {}) => {
+      const process = actingFor(slot, () =>
+        Scheduler.spawn(() => {
+          fun();
+          return isAlive.entry;
+        }, [pid]),
+      );
+
+      Scheduler.run();
+
+      return process;
+    };
+
+    const resultOf = async (process) => {
+      await waitUntil(() => process.exitReason !== null);
+      assert.strictEqual(process.status, "done");
+
+      return process.result;
+    };
+
+    it("answers for a process of the slot's own without a pause", () => {
+      const {pid} = startOn(0);
+      const process = startAsking(0, pid);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(true));
+    });
+
+    it("answers for a process of the slot's own without a pause in an adopted slot", () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1);
+      const process = startAsking(1, pid);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(true));
+    });
+
+    it("answers for an ended process of the slot's own without a pause", () => {
+      const target = startOn(0);
+      kill(target);
+
+      const process = startAsking(0, target.pid);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(false));
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+      [1, 2],
+    ]) {
+      it(`asks slot ${targetSlot} from slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+        adoptSlot(2);
+
+        if (slot === 1 && targetSlot === 2) {
+          const [port1, port2] = openChannel();
+          Threads.connect(1, 2, port1);
+          Threads.connect(2, 1, port2);
+        }
+
+        const target = startOn(targetSlot);
+        const process = startAsking(slot, target.pid);
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(await resultOf(process), Type.boolean(true));
+
+        kill(target);
+
+        assert.deepStrictEqual(
+          await resultOf(startAsking(slot, target.pid)),
+          Type.boolean(false),
+        );
+      });
+    }
+
+    it("comes after the exit signal that the asker has sent", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+
+      const process = startAsking(0, target.pid, () =>
+        Erlang["exit/2"](target.pid, Type.atom("kill")),
+      );
+
+      assert.isNull(target.exitReason);
+      assert.deepStrictEqual(await resultOf(process), Type.boolean(false));
+    });
+
+    it("asks a worker and gives its answer", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const process = startAsking(0, pid);
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(body.type, "ask");
+      assert.strictEqual(body.op, "isAlive");
+
+      postFrom(1, {
+        type: "answer",
+        id: body.id,
+        status: "ok",
+        content: Serializer.serialize(Type.boolean(true), "client"),
+      });
+
+      assert.deepStrictEqual(await resultOf(process), Type.boolean(true));
+    });
+
+    it("counts a made-up PID of a slot that can't have a process as ended, and asks nobody", () => {
+      const ask = sinon.spy(RemoteProcesses, "ask");
+      const process = startAsking(0, remotePid(5));
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(false));
+      sinon.assert.notCalled(ask);
+    });
+
+    it("gives false for a PID of a started slot that no process has", async () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, remotePid(1, 999))),
+        Type.boolean(false),
+      );
+    });
+
+    it("raises in code that can't wait only when it has to ask", () => {
+      adoptSlot(1);
+
+      const local = startOn(0);
+      const remote = startOn(1);
+
+      assert.deepStrictEqual(isAlive(local.pid), Type.boolean(true));
+      assert.deepStrictEqual(isAlive(remotePid(5)), Type.boolean(false));
+
+      assert.throws(
+        () => isAlive(remote.pid),
+        HologramBoxedError,
+        "can't wait for :erlang.is_process_alive/1 here",
+      );
+    });
+  });
+
   describe("links and exit signals", () => {
     const killAtom = Type.atom("kill");
     const killed = Type.atom("killed");

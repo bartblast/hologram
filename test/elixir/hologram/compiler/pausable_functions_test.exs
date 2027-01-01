@@ -92,6 +92,20 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       assert list_pausable(functions, %{}, [{:n, :port, 1}]) == [{:m, :a, 0}, {:m, :b, 0}]
     end
 
+    test "callers of the hand ports that can wait in a build, by default" do
+      pause_targets = %{
+        {:a, 0} => MapSet.new([{:erlang, :is_process_alive, 1}]),
+        {:b, 0} => MapSet.new([{:file, :read_file, 1}]),
+        {:c, 0} => MapSet.new([{:erlang, :is_pid, 1}])
+      }
+
+      plt = PLT.start(items: [m: info_of(pause_targets)])
+      result = list(plt)
+      PLT.stop(plt)
+
+      assert result == MapSet.new([{:m, :a, 0}, {:m, :b, 0}])
+    end
+
     test "function that calls itself, and its caller" do
       functions = %{
         {:m, :a, 0} => [{:m, :b, 0}],

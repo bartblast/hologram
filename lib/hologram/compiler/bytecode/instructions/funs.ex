@@ -119,7 +119,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   end
 
   # A function left out of the output (implemented in C, skipped or in another bundle) has no JS
-  # name, so its proxy entry is read at call time. A hand port that waits for a promise needs an
+  # name, so its proxy entry is read at call time. A hand port that can wait needs an
   # entry block, so a fun of it can wait too: a block that goes on at the port's own one.
   defp lambda(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do

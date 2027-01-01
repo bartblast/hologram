@@ -729,6 +729,32 @@ export default class Interpreter {
       : null;
   }
 
+  // Registers a port that can ask another slot: a JS function that takes terms and returns a term, or
+  // has a process wait for the answer of another slot. In code that can wait it's given true after its own
+  // args, and returns what Scheduler.remoteAsk() gives when it has to ask. So an answer of the slot's own needs
+  // no pause. In any other code, and when JS code calls it, it isn't given true, and calls
+  // raisePortCantWaitError() when it has to ask. Without the scheduler there's only the root process, so it's
+  // a plain port then.
+  static defineAskingPort(moduleExName, functionName, arity, port) {
+    const fun = Interpreter.defineErlangFunction(
+      moduleExName,
+      functionName,
+      arity,
+      port,
+    );
+
+    if (ERTS.scheduler !== null) {
+      const frame = Interpreter.#functionFrame(
+        moduleExName,
+        functionName,
+        arity,
+      );
+      fun.entry = ERTS.scheduler.askingPortEntry(frame, fun, arity);
+    }
+
+    return fun;
+  }
+
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
@@ -980,18 +1006,11 @@ export default class Interpreter {
     }
 
     if (globalThis.Hologram.config.stacktraces) {
-      const frame = {
-        module: moduleExName,
-        moduleIsAtom: true,
-        function: functionName,
-        arityOrArgs: arity,
-        file: null,
-        line: null,
-        errorInfo: null,
-        hidden: false,
-        site: 0,
-      };
-
+      const frame = Interpreter.#functionFrame(
+        moduleExName,
+        functionName,
+        arity,
+      );
       fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
     } else {
       fun.entry = code;
@@ -1721,8 +1740,9 @@ export default class Interpreter {
     );
   }
 
-  // Raises for a call of a port that waits (see defineWaitingPort()) in code that can't wait. It names
-  // the port, since in a build without client stacktraces nothing else tells which call it was.
+  // Raises for a call of a port that waits (see defineWaitingPort()), or has to ask another slot (see
+  // defineAskingPort()), in code that can't wait. It names the port, since in a build without client
+  // stacktraces nothing else tells which call it was.
   static raisePortCantWaitError(moduleExName, functionName, arity) {
     const module = Interpreter.inspect(Type.atom(moduleExName));
     const name = Interpreter.inspectAtomAs("remote_call", functionName);
@@ -3394,6 +3414,21 @@ export default class Interpreter {
       // didn't hold, as in the server's blame.
       return false;
     }
+  }
+
+  // The call stack frame of an Erlang function that the scheduler's blocks run, for Scheduler.tracedEntry().
+  static #functionFrame(moduleExName, functionName, arity) {
+    return {
+      module: moduleExName,
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: arity,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+      site: 0,
+    };
   }
 
   // Groups entries whose first item is a key by the key's type, lowest type

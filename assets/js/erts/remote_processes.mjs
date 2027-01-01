@@ -76,7 +76,9 @@ export default class RemoteProcesses {
   // asks and the one that is asked, and returns a term or throws an Erlang error. It can't wait, so two
   // threads that ask each other both get their answers. Like the handlers below, it runs as code of the root
   // process, and has to name its slot in what it posts.
-  static askHandlers = {};
+  static askHandlers = {
+    isAlive: ([pid]) => Type.boolean(ERTS.scheduler.lookup(pid) !== null),
+  };
 
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
   // its process, since a handler acts for its thread's own slot, and Scheduler.send() would post a message

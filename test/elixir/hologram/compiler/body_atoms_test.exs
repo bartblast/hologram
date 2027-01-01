@@ -344,6 +344,17 @@ defmodule Hologram.Compiler.BodyAtomsTest do
       assert list(js) == []
     end
 
+    test "the words of a port that can ask another slot" do
+      js = """
+      Interpreter.defineAskingPort("aaa", "f", 1, (term, canWait = false) => {
+          raiseBadarg("notalive");
+        });
+      """
+
+      assert list(js) == ["notalive"]
+      assert list_all(js) == ["aaa", "f", "notalive"]
+    end
+
     test "no words of the functions around the ports" do
       js = """
       Interpreter.defineErlangFunction("aaa", "f", 1, (term) => {

@@ -28,8 +28,8 @@ defmodule Hologram.Compiler.PausableFunctions do
 
     1. one of the hand ports listed as calling callbacks (see
        `Hologram.Compiler.CallGraph.pausable_ported_erlang_mfas/0`), since a callback can pause,
-    2. one of the hand ports that wait for a promise (see
-       `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`),
+    2. one of the hand ports that wait for a promise or ask another slot (see
+       `Hologram.Compiler.CallGraph.waitable_ported_mfas/0`),
     3. a function of an Elixir-named module: it's hand-ported, one the compiler can't compile, or
        of a module with no info, and a hand-ported one can call callbacks.
   """
@@ -52,12 +52,12 @@ defmodule Hologram.Compiler.PausableFunctions do
   whose info lists no functions though it has a BEAM file (see
   `Hologram.Compiler.CompiledErlang.unlisted_info/3`).
 
-  The given hand ports that wait for a promise (by default the ones of
-  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) count as functions that can pause for their
+  The given hand ports that can wait (by default the ones of
+  `Hologram.Compiler.CallGraph.waitable_ported_mfas/0`) count as functions that can pause for their
   callers. They aren't compiled, so they aren't in the result.
   """
   @spec list(PLT.t(), [mfa]) :: MapSet.t(pausable)
-  def list(erlang_info_plt, waiting_ports \\ CallGraph.waiting_ported_mfas()) do
+  def list(erlang_info_plt, waiting_ports \\ CallGraph.waitable_ported_mfas()) do
     infos = PLT.get_all(erlang_info_plt)
 
     called = called_mfas(infos)

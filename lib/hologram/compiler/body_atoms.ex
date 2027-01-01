@@ -28,7 +28,7 @@ defmodule Hologram.Compiler.BodyAtoms do
   @missing_module "#{@interpreter}missingModule\\(\\s*"
 
   # The define functions that put a function on a module.
-  @define_erlang "#{@interpreter}define(?:(?:NotImplemented)?Erlang|Pausable)Function\\(\\s*"
+  @define_erlang "#{@interpreter}(?:define(?:(?:NotImplemented)?Erlang|Pausable)Function|defineAskingPort)\\(\\s*"
 
   @doc """
   Returns the sorted texts of the atoms that the function bodies in the given JS name, without the
@@ -160,7 +160,7 @@ defmodule Hologram.Compiler.BodyAtoms do
   # indented, so it ends at the next statement that isn't.
   defp port_words(js) do
     for port_js <- Regex.split(~r/^(?=\$?Interpreter[._]|\(\(\) => |const )/m, js),
-        port_js =~ ~r/\AInterpreter\.defineErlangFunction\("/,
+        port_js =~ ~r/\AInterpreter\.define(?:ErlangFunction|AskingPort)\("/,
         word <- all_strings(port_js),
         word =~ ~r/\A[a-z_][A-Za-z0-9_@]*[?!]?\z/,
         do: word

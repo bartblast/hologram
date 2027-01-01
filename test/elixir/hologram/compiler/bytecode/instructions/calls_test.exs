@@ -45,8 +45,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   end
 
   # f/1 with the given body, compiled in pausable mode, unless opts say otherwise, with :aaa.bbb/1
-  # and the module's own :m.port/1, which the output leaves out, as the hand ports that wait for a
-  # promise. Client stacktraces are off.
+  # and the module's own :m.port/1, which the output leaves out, as the hand ports that can
+  # wait. Client stacktraces are off.
   defp compile_waiting_port_call(body, opts \\ []) do
     :m
     |> beam_file([function(:f, 1, 2, body), function(:port, 1, 4, [:return])])
@@ -1255,6 +1255,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         )
 
       assert js =~ ~s/X[0] = x0; return Erlang["iolist_to_binary\/1"].entry;\n/
+      refute js =~ "dropFrame"
+    end
+
+    test "a call to a hand port that can ask another slot enters it by default" do
+      ext = {:extfunc, :erlang, :is_process_alive, 1}
+
+      assert compile_pausable([{:call_ext, 1, ext}, :return], []) =~
+               ~s/return Erlang["is_process_alive\/1"].entry;\ncase 3:\n/
+
+      # It's a C function on the BEAM.
+      js = compile_pausable([{:call_ext_only, 1, ext}], [])
+      assert js =~ ~s/return Erlang["is_process_alive\/1"].entry;\n/
       refute js =~ "dropFrame"
     end
 

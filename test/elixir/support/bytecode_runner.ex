@@ -257,7 +257,8 @@ defmodule Hologram.Test.BytecodeRunner do
       them to `prepare_other_modules/2` instead (default: none)
     * `:waiting_ports` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules, as a list, also for the `:listed` ones of `:pausable`. The run's
-      `:setup_js` has to define them, with `Interpreter.defineWaitingPort`. A port of one of the
+      `:setup_js` has to define them, with `Interpreter.defineWaitingPort`
+      or `Interpreter.defineAskingPort`. A port of one of the
       run's own modules has to be given in `:ported` too (default: the ones of a build)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
@@ -1438,7 +1439,7 @@ defmodule Hologram.Test.BytecodeRunner do
     import Scheduler from "#{import_url("assets/js/erts/scheduler.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
-    import {defineWaitingPorts, installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
+    import {defineAskingPorts, defineWaitingPorts, installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     console.error = console.log;
     console.warn = console.log;
@@ -1449,6 +1450,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     defineWaitingPorts(#{Jason.encode!(Enum.map(CallGraph.waiting_ported_mfas(), &mfa_json/1))});
+    defineAskingPorts(#{Jason.encode!(Enum.map(CallGraph.asking_ported_mfas(), &mfa_json/1))});
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
@@ -1625,5 +1627,5 @@ defmodule Hologram.Test.BytecodeRunner do
     do: {:js_term, Map.fetch!(@js_term_types, type), text}
 
   defp waiting_ports(opts),
-    do: Keyword.get_lazy(opts, :waiting_ports, &CallGraph.waiting_ported_mfas/0)
+    do: Keyword.get_lazy(opts, :waiting_ports, &CallGraph.waitable_ported_mfas/0)
 end

@@ -2309,6 +2309,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Digraph.vertices(graph) == [:vertex_3]
   end
 
+  test "asking_ported_mfas/0" do
+    assert asking_ported_mfas() == [{:erlang, :is_process_alive, 1}]
+  end
+
   describe "beam_module_def/2" do
     setup do
       [ir_plt: PLT.start()]
@@ -16567,6 +16571,10 @@ defmodule Hologram.Compiler.CallGraphTest do
                }
              }
     end
+  end
+
+  test "waitable_ported_mfas/0" do
+    assert waitable_ported_mfas() == waiting_ported_mfas() ++ asking_ported_mfas()
   end
 
   test "waiting_ported_mfas/0" do

@@ -1220,6 +1220,135 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "a hand port that can ask another slot" do
+    @describetag :tmp_dir
+
+    # The port answers now itself, with {here, now}. For any other term it asks, which here gives
+    # {answer, X} after a turn of the event loop, or raises oops for the atom oops.
+    defp asking_ports_opts(extra_opts) do
+      setup_js = """
+      const Atom = Type.atom;
+      const pauses = [];
+
+      const answer = async (x) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+
+        if (Type.isAtom(x) && Type.atomToString(x) === "oops") {
+          throw new HologramBoxedError(x);
+        }
+
+        return Type.tuple([Atom("answer"), x]);
+      };
+
+      Scheduler.ask = (_slot, _op, [x], next) => {
+        pauses.push(x);
+        return Scheduler.awaitTerm(answer(x), next);
+      };
+
+      const port = (module, name) => (x, canWait = false) => {
+        if (Type.isAtom(x) && Type.atomToString(x) === "now") {
+          return Type.tuple([Atom("here"), x]);
+        }
+
+        if (!canWait) {
+          Interpreter.raisePortCantWaitError(module, name, 1);
+        }
+
+        return Scheduler.remoteAsk(1, "my_op", [x]);
+      };
+
+      for (const [module, name] of [["#{@waiting_ports_module}", "own_port"], ["#{@waiting_ports_js_module}", "port"]]) {
+        Interpreter.defineAskingPort(module, name, 1, port(module, name));
+      }
+
+      Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "call", 2, (fun, x) => Interpreter.callAnonymousFunction(fun, [x]));
+      Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "started", 0, () => Type.integer(pauses.length));
+      """
+
+      [setup_js: setup_js]
+      |> waiting_ports_opts()
+      |> Keyword.merge(extra_opts)
+    end
+
+    defp expected_reads(result, x) do
+      for form <- @waiting_port_forms do
+        name = Atom.to_string(form)
+
+        if String.ends_with?(name, "_tail"),
+          do: {:ok, result},
+          else: {:ok, {result, x}}
+      end
+    end
+
+    test "gives its own answer without asking", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      reads = for form <- @waiting_port_forms, do: {:read, [form, :now]}
+      calls = Enum.concat(reads, started: [])
+      own_reads = expected_reads({:here, :now}, :now)
+      expected = Enum.concat(own_reads, ok: 0)
+
+      for pausable <- [:listed, nil] do
+        assert run_js(binary, calls, tmp_dir, asking_ports_opts(pausable: pausable)) == expected
+      end
+    end
+
+    test "gives the caller the other slot's answer", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- @waiting_port_forms, do: {:read, [form, 1]}
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, asking_ports_opts(stacktraces: stacktraces?)) ==
+                 expected_reads({:answer, 1}, 1)
+      end
+    end
+
+    test "raises the other slot's error in the caller", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- [:caught | @waiting_port_forms], do: {:read, [form, :oops]}
+
+      assert run_js(binary, calls, tmp_dir, asking_ports_opts([])) == [
+               {:ok, {:caught, :error, :oops, :oops}}
+               | List.duplicate({:error, :error, :oops}, length(@waiting_port_forms))
+             ]
+    end
+
+    test "leaves the call stack as before the call", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- @waiting_port_forms, do: {:frames, [form]}
+      setup_js = asking_ports_opts([])[:setup_js] <> frames_js(@waiting_ports_module)
+
+      for result <-
+            run_js(
+              binary,
+              calls,
+              tmp_dir,
+              asking_ports_opts(setup_js: setup_js, stacktraces: true)
+            ) do
+        assert {:ok, {_result, [frames: _line]}} = result
+      end
+    end
+
+    test "raises instead of asking in code that can't wait", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+
+      assert [{:error, :error, %MisuseError{message: message}}, {:ok, 0}] =
+               run_js(
+                 binary,
+                 [read: [:called_by_js, 1], started: []],
+                 tmp_dir,
+                 asking_ports_opts([])
+               )
+
+      assert message =~ "can't wait for :#{@waiting_ports_js_module}.port/1 here"
+
+      calls = for form <- @waiting_port_forms, do: {:read, [form, 1]}
+
+      for result <- run_js(binary, calls, tmp_dir, asking_ports_opts(pausable: nil)) do
+        assert {:error, :error, %MisuseError{}} = result
+      end
+    end
+  end
+
   describe "a hand port that waits for an output device" do
     @describetag :tmp_dir
 

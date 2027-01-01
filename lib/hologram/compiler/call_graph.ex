@@ -1189,6 +1189,14 @@ defmodule Hologram.Compiler.CallGraph do
     {:file, :make_symlink, 2} | @file_system_mfas
   ]
 
+  # Ported Erlang functions that ask another slot of the worker pool, when only that one can tell or do
+  # what's asked. A function that calls one can pause, like with the ones above. An answer of the slot's
+  # own needs no pause, also in code that can't wait, where a call that has to ask raises. The compiler
+  # registers them with Interpreter.defineAskingPort(), whether the build has the pool or not.
+  @asking_ported_mfas [
+    {:erlang, :is_process_alive, 1}
+  ]
+
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
   # * the transpiled output is deeply nested
@@ -1850,6 +1858,14 @@ defmodule Hologram.Compiler.CallGraph do
     update_graph(pid, &Digraph.add_vertex(&1, vertex))
     call_graph
   end
+
+  @doc """
+  Returns the list of ported Erlang MFAs that can ask another slot of the worker pool. Each is a JS function
+  that returns a term, or what `Scheduler.remoteAsk()` gives when it has to ask (see
+  `Interpreter.defineAskingPort()`). Then only code that runs as a process can call it.
+  """
+  @spec asking_ported_mfas :: [mfa]
+  def asking_ported_mfas, do: @asking_ported_mfas
 
   @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
@@ -3965,6 +3981,14 @@ defmodule Hologram.Compiler.CallGraph do
   def vertices(%{pid: pid}) do
     read_graph(pid, &Digraph.vertices/1)
   end
+
+  @doc """
+  Returns the list of ported MFAs that can wait, so have an entry block of their own: the ones that wait
+  for a promise (see `waiting_ported_mfas/0`) and the ones that ask another slot (see
+  `asking_ported_mfas/0`). Pausable code enters them like compiled functions that can pause.
+  """
+  @spec waitable_ported_mfas :: [mfa]
+  def waitable_ported_mfas, do: @waiting_ported_mfas ++ @asking_ported_mfas
 
   @doc """
   Returns the list of ported MFAs, Erlang and Elixir ones, that wait for a promise. Each is a JS

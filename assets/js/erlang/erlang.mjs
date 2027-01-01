@@ -7669,19 +7669,33 @@ const Erlang = {
   // Deps: []
 
   // Start is_process_alive/1
-  "is_process_alive/1": (pid) => {
+  "is_process_alive/1": (pid, canWait = false) => {
     // A PID of the client's node from another creation is fine, its process has ended.
     if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
       Interpreter.raiseBifError("badarg", "erlang", "is_process_alive", [pid]);
     }
 
     // Without a scheduler the root process is the only one that lives.
-    const isAlive =
-      ERTS.scheduler === null
-        ? Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)
-        : ERTS.scheduler.lookup(pid) !== null;
+    if (ERTS.scheduler === null) {
+      return Type.boolean(Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID));
+    }
 
-    return Type.boolean(isAlive);
+    const slot = ERTS.scheduler.remoteSlotOf(pid);
+
+    if (slot === null) {
+      return Type.boolean(ERTS.scheduler.lookup(pid) !== null);
+    }
+
+    // No process can have the PID, so nobody is asked.
+    if (!ERTS.threads.canHaveProcess(slot)) {
+      return Type.boolean(false);
+    }
+
+    if (!canWait) {
+      Interpreter.raisePortCantWaitError("erlang", "is_process_alive", 1);
+    }
+
+    return ERTS.scheduler.remoteAsk(slot, "isAlive", [pid]);
   },
   // End is_process_alive/1
   // Deps: []

@@ -1026,13 +1026,17 @@ defmodule HologramFeatureTests.Helpers do
     args = ~s'"#{function}",#{arity},'
 
     # What calls a define function of the runtime: its short name, or its full name in a hand port.
-    # A function that can pause has a define function of its own.
+    # A function that can pause has a define function of its own, and so has a hand port that can wait.
     short_names =
-      ~r/[{,]define(?:Erlang|Pausable)Function:([\w$]+)(?=[,}])/
+      ~r/[{,]define(?:(?:Erlang|Pausable)Function|(?:Asking|Waiting)Port):([\w$]+)(?=[,}])/
       |> Regex.scan(bundle, capture: :all_but_first)
       |> Enum.map(fn [short_name] -> "(?<![\\w$.])" <> Regex.escape(short_name) end)
 
-    callees = Enum.join(["\\.define(?:Erlang|Pausable)Function" | short_names], "|")
+    callees =
+      Enum.join(
+        ["\\.define(?:(?:Erlang|Pausable)Function|(?:Asking|Waiting)Port)" | short_names],
+        "|"
+      )
 
     # A module's code ends with its IIFE, as another module can use the same variable name.
     code_by_name =

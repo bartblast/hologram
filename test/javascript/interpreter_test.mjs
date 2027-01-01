@@ -3768,6 +3768,7 @@ describe("Interpreter", () => {
     const fun = () => null;
 
     const defineCalls = {
+      defineAskingPort: ["aaa_bbb", "my_fun", 1, fun],
       defineErlangFunction: ["aaa_bbb", "my_fun", 1, fun, false],
       defineManuallyPortedFunction: ["Aaa.Bbb", "my_fun/1", "private", fun],
       defineNotImplementedErlangFunction: ["aaa_bbb", "my_fun", 1],
@@ -5866,6 +5867,172 @@ describe("Interpreter", () => {
         // eslint-disable-next-line hologram/no-term-field-access -- not a term
         assert.equal(badFun.type, "BadFunctionError");
       });
+    });
+  });
+
+  describe("defineAskingPort()", () => {
+    const term = Type.atom("my_term");
+    const answer = Type.atom("my_answer");
+    const args = [Type.integer(1), Type.integer(2)];
+    let port, askStub;
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+
+      port = sinon.spy(() => term);
+
+      // The answer comes once the process waits.
+      askStub = sinon
+        .stub(Scheduler, "ask")
+        .callsFake((_slot, _op, _args, next) =>
+          Scheduler.awaitTerm(Promise.resolve(answer), next),
+        );
+    });
+
+    afterEach(() => {
+      sinon.restore();
+      ERTS.scheduler = null;
+      Scheduler.reset();
+      globalThis.Hologram.config.stacktraces = false;
+      CallStack.reset();
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    const definePort = (port) =>
+      Interpreter.defineAskingPort("aaa_bbb", "my_fun_a", 2, port);
+
+    const startProcess = (entry) => {
+      const process = Scheduler.spawn(entry, args);
+      Scheduler.run();
+
+      return process;
+    };
+
+    const runInProcess = async (entry) => {
+      const process = startProcess(entry);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      return process;
+    };
+
+    it("puts an exported function on the module proxy and returns it", () => {
+      const fun = definePort(port);
+
+      assert.strictEqual(globalThis.Erlang_Aaa_Bbb["my_fun_a/2"], fun);
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/2"]),
+      );
+    });
+
+    it("doesn't pause for a term that the port returns, and tells the port that it can wait", () => {
+      const process = startProcess(definePort(port).entry);
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, term);
+      sinon.assert.calledOnceWithExactly(port, ...args, true);
+      sinon.assert.notCalled(askStub);
+    });
+
+    it("asks what the port says, and gives the answer", async () => {
+      const fun = definePort(() => Scheduler.remoteAsk(3, "my_op", args));
+      const process = startProcess(fun.entry);
+
+      assert.strictEqual(process.status, "waiting");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, answer);
+      sinon.assert.calledOnceWithMatch(askStub, 3, "my_op", args);
+    });
+
+    it("gives what the port makes of the answer", async () => {
+      const finish = sinon.spy(() => term);
+
+      const fun = definePort(() =>
+        Scheduler.remoteAsk(3, "my_op", args, finish),
+      );
+
+      const process = await runInProcess(fun.entry);
+
+      assert.strictEqual(process.result, term);
+      sinon.assert.calledOnceWithExactly(finish, answer);
+    });
+
+    for (const isFinishThrowing of [false, true]) {
+      it(`has its frame on the call stack only while it waits, ${isFinishThrowing ? "finish throws" : "finish returns"}`, async () => {
+        globalThis.Hologram.config.stacktraces = true;
+
+        const functionNames = () =>
+          CallStack.snapshot().map((frame) => frame.function);
+
+        let framesInFinish = null;
+        let framesAfter = null;
+
+        const fun = definePort(() =>
+          Scheduler.remoteAsk(3, "my_op", [], () => {
+            framesInFinish = functionNames();
+
+            if (isFinishThrowing) {
+              throw new HologramBoxedError(term);
+            }
+
+            return term;
+          }),
+        );
+
+        const catcher = (stack) => {
+          framesAfter = functionNames();
+          return stack.pop();
+        };
+
+        catcher.catches = true;
+
+        const process = await runInProcess((stack) => {
+          stack.push(catcher, 1);
+          return fun.entry;
+        });
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(framesInFinish, ["my_fun_a"]);
+        assert.deepStrictEqual(framesAfter, []);
+      });
+    }
+
+    it("gives apply and an external capture the entry block", () => {
+      const module = Type.atom("aaa_bbb");
+      const name = Type.atom("my_fun_a");
+      const fun = definePort(port);
+      const capture = Interpreter.buildFunctionCapture(module, name, 2);
+
+      assert.strictEqual(Scheduler.funEntry(capture, args), fun.entry);
+
+      assert.strictEqual(
+        Scheduler.applyEntry(module, name, Type.list(args)),
+        fun.entry,
+      );
+    });
+
+    it("tells the port that it can't wait when the entry block runs in a call from JS", () => {
+      const fun = definePort(port);
+
+      assert.strictEqual(Scheduler.callEntry(fun.entry, args), term);
+      sinon.assert.calledOnceWithExactly(port, ...args, false);
+    });
+
+    it("gives the port only its own args when JS code calls it", () => {
+      assert.strictEqual(definePort(port)(...args), term);
+      sinon.assert.calledOnceWithExactly(port, ...args);
+    });
+
+    it("is a plain port without the scheduler", () => {
+      ERTS.scheduler = null;
+      const fun = definePort(port);
+
+      assert.isUndefined(fun.entry);
+      assert.strictEqual(fun(...args), term);
     });
   });
 

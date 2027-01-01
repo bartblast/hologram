@@ -422,6 +422,24 @@ defmodule Hologram.Compiler.JsCodeTest do
              )
     end
 
+    test "when function is a port that can ask another slot" do
+      result = encode_erlang_function(:erlang, :+, 2, @erlang_js_dir, [], [{:erlang, :+, 2}])
+
+      assert String.starts_with?(
+               result,
+               ~s/Interpreter.defineAskingPort("erlang", "+", 2, (left, right) => {/
+             )
+    end
+
+    test "when function is one of the build's ports that can ask another slot" do
+      result = encode_erlang_function(:erlang, :is_process_alive, 1, @erlang_js_dir)
+
+      assert String.starts_with?(
+               result,
+               ~s/Interpreter.defineAskingPort("erlang", "is_process_alive", 1, (pid, canWait = false) => {/
+             )
+    end
+
     test "when function is in the given ports, with another arity" do
       result = encode_erlang_function(:erlang, :+, 2, @erlang_js_dir, [{:erlang, :+, 1}])
 
