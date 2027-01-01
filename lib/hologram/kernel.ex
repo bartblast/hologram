@@ -20,6 +20,13 @@ defmodule :hologram_kernel do
   # elixir_config is Elixir's server that runs changes of its settings one at a time, and the functions
   # that trap signals. Elixir runs it under a supervisor of its own, the client without one.
   #
+  # Each server is its own parent, as OTP makes a process that is started without a link. A server of
+  # OTP's ends when its parent sends it an exit signal, even a normal one, so no process of the page can
+  # be the parent. Two things differ from the BEAM: $ancestors has the server itself instead of its
+  # supervisor, and a server that traps exits ends when it sends itself an exit signal, which it ignores
+  # there. The scheduler makes all of them but elixir_config trap exits before they first run, so an exit
+  # signal sent before that doesn't end them either.
+  #
   # Only the client runs them. The server has OTP's and Elixir's own.
 
   @behaviour :supervisor
@@ -47,46 +54,46 @@ defmodule :hologram_kernel do
 
   @doc """
   The first function of the elixir_config process: runs Elixir's config server as a process that
-  proc_lib started from the given parent.
+  proc_lib started, with itself as its parent.
   """
-  @spec start_elixir_config(pid) :: no_return
-  def start_elixir_config(parent) do
+  @spec start_elixir_config() :: no_return
+  def start_elixir_config do
     # The state is the one :elixir_config.init/1 gives, which does nothing else.
     args = [:elixir_config, [], [], {:local, :elixir_config}]
 
-    :proc_lib.init_p(parent, [], :gen_server, :enter_loop, args)
+    :proc_lib.init_p(self(), [], :gen_server, :enter_loop, args)
   end
 
   @doc """
   The first function of the erl_signal_server process: runs the event manager as a process that
-  proc_lib started from the given parent.
+  proc_lib started, with itself as its parent.
   """
-  @spec start_erl_signal_server(pid) :: no_return
-  def start_erl_signal_server(parent) do
+  @spec start_erl_signal_server() :: no_return
+  def start_erl_signal_server do
     # The event manager tells its starter that it's ready. Nobody waits for that here, and a message to
-    # a plain reference is dropped, so it doesn't end up in the parent's mailbox.
+    # a plain reference is dropped, so it doesn't end up in the server's own mailbox.
     starter = make_ref()
     name = {:local, :erl_signal_server}
-    args = [starter, parent, name, :gen_event, [], []]
+    args = [starter, self(), name, :gen_event, [], []]
 
-    :proc_lib.init_p(parent, [], :gen_event, :init_it, args)
+    :proc_lib.init_p(self(), [], :gen_event, :init_it, args)
   end
 
   @doc """
   The first function of the global_name_server process: runs the server as a process that proc_lib
-  started from the given parent.
+  started, with itself as its parent.
   """
-  @spec start_global_name_server(pid) :: no_return
-  def start_global_name_server(parent) do
-    :proc_lib.init_p(parent, [], :hologram_global_name_server, :run, [])
+  @spec start_global_name_server() :: no_return
+  def start_global_name_server do
+    :proc_lib.init_p(self(), [], :hologram_global_name_server, :run, [])
   end
 
   @doc """
   The first function of the kernel_sup process: runs the supervisor as a process that proc_lib
-  started from the given parent.
+  started, with itself as its parent.
   """
-  @spec start_kernel_sup(pid) :: no_return
-  def start_kernel_sup(parent) do
-    :proc_lib.init_p(parent, [], :hologram_kernel, :run, [])
+  @spec start_kernel_sup() :: no_return
+  def start_kernel_sup do
+    :proc_lib.init_p(self(), [], :hologram_kernel, :run, [])
   end
 end

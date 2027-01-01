@@ -189,13 +189,13 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     } do
       enable_pausable_execution()
       calls = list_calls(beam_file)
-      starter = {:hologram_kernel, :start_kernel_sup, 1}
+      starter = {:hologram_kernel, :start_kernel_sup, 0}
 
       assert calls[{:operand, 0}] == MapSet.new([starter, {:supervisor, :which_children, 1}])
       assert calls[{:literal, 0}] == MapSet.new([starter])
 
       assert calls[{:other_server, 0}] ==
-               MapSet.new([{:hologram_kernel, :start_erl_signal_server, 1}])
+               MapSet.new([{:hologram_kernel, :start_erl_signal_server, 0}])
 
       assert calls[{:neither, 0}] == MapSet.new()
     end

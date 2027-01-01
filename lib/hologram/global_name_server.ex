@@ -52,12 +52,11 @@ defmodule :hologram_global_name_server do
   end
 
   @doc """
-  Makes the running process, already registered as global_name_server, the server. Never returns.
+  Makes the running process, already registered as global_name_server and trapping exits, the server.
+  Never returns.
   """
   @spec run() :: no_return
   def run do
-    :erlang.process_flag(:trap_exit, true)
-
     :gen_server.enter_loop(:hologram_global_name_server, [], [], {:local, :global_name_server})
   end
 

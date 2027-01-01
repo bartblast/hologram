@@ -4032,11 +4032,11 @@ describe("Scheduler", () => {
     });
   });
 
-  for (const nameText of [
-    "elixir_config",
-    "erl_signal_server",
-    "global_name_server",
-    "kernel_sup",
+  for (const [nameText, trapsExits] of [
+    ["elixir_config", false],
+    ["erl_signal_server", true],
+    ["global_name_server", true],
+    ["kernel_sup", true],
   ]) {
     describe(`${nameText}, started on demand`, () => {
       const deviceNames = StandardDevices.registeredNames();
@@ -4049,7 +4049,7 @@ describe("Scheduler", () => {
         Interpreter.definePausableFunction(
           "hologram_kernel",
           `start_${nameText}`,
-          1,
+          0,
           () => {
             startArgs.push([...x]);
             return pauser();
@@ -4083,7 +4083,7 @@ describe("Scheduler", () => {
         assert.isFalse(Scheduler.unregister(name));
       });
 
-      it("starts registered when it's looked up, with the root process as its parent", () => {
+      it("starts registered when it's looked up, without args", () => {
         defineKernel();
         assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
 
@@ -4099,7 +4099,25 @@ describe("Scheduler", () => {
         Scheduler.run();
 
         assert.strictEqual(process.status, "waiting");
-        assert.deepStrictEqual(startArgs, [[ERTS.INIT_PID]]);
+        assert.deepStrictEqual(startArgs, [[]]);
+      });
+
+      it(`${trapsExits ? "traps" : "doesn't trap"} exits before its first run`, () => {
+        defineKernel();
+
+        const process = Scheduler.lookupName(name);
+
+        assert.strictEqual(process.status, "runnable");
+        assert.strictEqual(process.trapExit, trapsExits);
+
+        Scheduler.exitSignal(
+          ERTS.INIT_PID,
+          process,
+          Type.atom("my_reason"),
+          "exit",
+        );
+
+        assert.strictEqual(process.status, trapsExits ? "runnable" : "exited");
       });
 
       it("has user as its group leader, whatever the asker's is", () => {
@@ -4117,7 +4135,7 @@ describe("Scheduler", () => {
         Interpreter.definePausableFunction(
           "hologram_kernel",
           `start_${nameText}`,
-          1,
+          0,
           () => {
             child = Scheduler.spawn(identity, []);
             return pauser();
@@ -4224,7 +4242,7 @@ describe("Scheduler", () => {
       Interpreter.definePausableFunction(
         "hologram_kernel",
         `start_${nameText}`,
-        1,
+        0,
         pauser,
       );
     }

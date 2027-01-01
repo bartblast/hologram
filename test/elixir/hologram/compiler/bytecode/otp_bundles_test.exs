@@ -143,7 +143,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     mfas = [
       {:gen_server, :stop, 1},
-      {:hologram_kernel, :start_kernel_sup, 1},
+      {:hologram_kernel, :start_kernel_sup, 0},
       {:supervisor, :which_children, 1},
       {:sys, :get_state, 2},
       {:sys, :replace_state, 3}
@@ -188,7 +188,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert {:global, :register_name, 3} in reached_mfas
     refute {:global, :init, 1} in reached_mfas
     refute {:global, :handle_call, 3} in reached_mfas
-    refute {:hologram_kernel, :start_global_name_server, 1} in reached_mfas
+    refute {:hologram_kernel, :start_global_name_server, 0} in reached_mfas
   end
 
   test "a global lock is reached without the code of the server of global names" do
@@ -206,7 +206,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     refute {:global, :init, 1} in reached_mfas
     refute {:global, :handle_call, 3} in reached_mfas
     refute {:gen_server, :multi_call, 3} in reached_mfas
-    refute {:hologram_kernel, :start_global_name_server, 1} in reached_mfas
+    refute {:hologram_kernel, :start_global_name_server, 0} in reached_mfas
   end
 
   test "the server of global names", %{tmp_dir: tmp_dir} do
@@ -235,8 +235,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     reached_mfas = reached_mfas([{:global, :sync, 0}])
 
     needed_mfas = [
-      {:erlang, :process_flag, 2},
-      {:hologram_kernel, :start_global_name_server, 1},
+      {:hologram_kernel, :start_global_name_server, 0},
       {:logger, :log, 3},
       {:logger, :log_allowed, 4}
     ]
@@ -1481,7 +1480,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     # gen_server hands sys its own name, so its vertex is reached from its loop.
     test "kernel_sup leads to no other server" do
-      reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 1}])
+      reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 0}])
 
       assert {:supervisor, :init, 1} in reached_mfas
 

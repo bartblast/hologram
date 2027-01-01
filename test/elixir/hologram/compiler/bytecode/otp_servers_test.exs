@@ -30,6 +30,15 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     :unicode
   ]
 
+  # Defines bytecode_runner_js:exit_from_root/2, which sends a process an exit signal from the page's
+  # root process, like erlang:exit/2 does in the code of a page.
+  @exit_from_root_js """
+  Interpreter.defineErlangFunction("bytecode_runner_js", "exit_from_root", 2, (pid, reason) => {
+    Scheduler.exitSignal(ERTS.INIT_PID, Scheduler.lookup(pid), reason, "exit");
+    return Type.boolean(true);
+  });
+  """
+
   @moduletag :tmp_dir
 
   # OTP's own modules run compiled, with the hand ports of their functions, as in a build. Only in
@@ -93,6 +102,51 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     {call_results, [{:ok, printed}]} = Enum.split(results, -1)
 
     {call_results, printed}
+  end
+
+  # Checks that exit signals don't end the server with the given name, and print nothing. Each signal is
+  # sent to a new server, before its first run and after it, from a process and from the page's root
+  # process. The ask code is an Erlang expression that calls the server.
+  defp assert_outlives_exit_signals(name, ask, tmp_dir, otp_modules) do
+    source = """
+    -module(otp_servers_test_exit_signals).
+    -export([f/3, printed/0]).
+    printed() -> bytecode_runner_js:printed().
+    f(Sender, Reason, before_first_run) ->
+      Pid = whereis(#{name}),
+      send(Sender, Pid, Reason),
+      outlived(Pid);
+    f(Sender, Reason, after_first_run) ->
+      Pid = whereis(#{name}),
+      #{ask},
+      send(Sender, Pid, Reason),
+      outlived(Pid).
+    send(process, Pid, Reason) -> exit(Pid, Reason);
+    send(root, Pid, Reason) -> bytecode_runner_js:exit_from_root(Pid, Reason).
+    outlived(Pid) ->
+      #{ask},
+      Outlived = whereis(#{name}) =:= Pid,
+      exit(Pid, kill),
+      Outlived.
+    """
+
+    calls =
+      for sender <- [:process, :root],
+          reason <- [:my_reason, :normal],
+          time <- [:before_first_run, :after_first_run] do
+        {:f, [sender, reason, time]}
+      end
+
+    {results, printed} =
+      source
+      |> compile_erlang()
+      |> run_js_with_console(calls, tmp_dir,
+        otp_modules: otp_modules,
+        setup_js: @exit_from_root_js
+      )
+
+    assert Enum.zip(calls, results) == Enum.map(calls, &{&1, {:ok, true}})
+    assert printed == []
   end
 
   describe "global" do
@@ -607,6 +661,37 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  # The expected results are written out instead of taken from the BEAM, where this would end the test
+  # VM's own server.
+  describe "elixir_config" do
+    test "an exit signal ends it, and a new one starts", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_elixir_config).
+      -export([f/1]).
+      f(Time) ->
+        Pid = whereis(elixir_config),
+        case Time of
+          before_first_run -> ok;
+          after_first_run -> ok = elixir_config:put(my_key, 1)
+        end,
+        Ref = monitor(process, Pid),
+        exit(Pid, my_reason),
+        Reason = receive {'DOWN', Ref, process, Pid, R} -> R end,
+        ok = elixir_config:put(my_key, 2),
+        {Reason, elixir_config:get(my_key), whereis(elixir_config) =:= Pid}.
+      """
+
+      results =
+        source
+        |> compile_erlang()
+        |> run_js_with_otp([f: [:before_first_run], f: [:after_first_run]], tmp_dir,
+          otp_modules: [:elixir_config, :hologram_kernel]
+        )
+
+      assert results == [ok: {:my_reason, 2, false}, ok: {:my_reason, 2, false}]
+    end
+  end
+
   # The expected results are written out instead of taken from the BEAM, whose own erl_signal_server
   # has OTP's erl_signal_handler.
   describe "erl_signal_server" do
@@ -664,6 +749,13 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
       assert run_js_with_erl_signal_server(source, [f: []], tmp_dir) ==
                [ok: {false, info, :none}]
+    end
+
+    test "exit signals don't end it", %{tmp_dir: tmp_dir} do
+      ask = "[] = gen_event:which_handlers(erl_signal_server)"
+      otp_modules = [:gen_event, :hologram_kernel]
+
+      assert_outlives_exit_signals(:erl_signal_server, ask, tmp_dir, otp_modules)
     end
 
     test "a new one starts after it was killed", %{tmp_dir: tmp_dir} do
@@ -768,24 +860,15 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
                [ok: {false, true, true, info}]
     end
 
-    test "an exit signal from a process that isn't its parent doesn't end it once it runs", %{
-      tmp_dir: tmp_dir
-    } do
-      source = """
-      -module(otp_servers_test_global_exit_signal).
-      -export([f/0, printed/0]).
-      printed() -> bytecode_runner_js:printed().
-      f() ->
-        ok = global:sync(),
-        Pid = whereis(global_name_server),
-        exit(Pid, my_reason),
-        {global:sync(), whereis(global_name_server) =:= Pid}.
-      """
+    test "exit signals don't end it", %{tmp_dir: tmp_dir} do
+      ask = "ok = global:sync()"
 
-      assert source
-             |> compile_erlang()
-             |> run_js_with_console([f: []], tmp_dir, otp_modules: @global_name_server_modules) ==
-               {[ok: {:ok, true}], []}
+      assert_outlives_exit_signals(
+        :global_name_server,
+        ask,
+        tmp_dir,
+        @global_name_server_modules
+      )
     end
 
     test "a new one starts after global:stop/0", %{tmp_dir: tmp_dir} do
@@ -876,12 +959,12 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
   # The expected results are written out instead of taken from the BEAM, whose own kernel_sup has
   # children and ends the whole node when it ends.
   describe "kernel_sup" do
-    defp run_js_with_kernel_sup(source, calls, tmp_dir) do
-      otp_modules = [Node, :erl_distribution, :hologram_kernel, :net_kernel, :supervisor]
+    @kernel_sup_modules [Node, :erl_distribution, :hologram_kernel, :net_kernel, :supervisor]
 
+    defp run_js_with_kernel_sup(source, calls, tmp_dir, opts \\ []) do
       source
       |> compile_erlang()
-      |> run_js_with_otp(calls, tmp_dir, otp_modules: otp_modules)
+      |> run_js_with_otp(calls, tmp_dir, [otp_modules: @kernel_sup_modules] ++ opts)
     end
 
     test "Node.stop/0 without distribution", %{tmp_dir: tmp_dir} do
@@ -935,6 +1018,36 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       """
 
       assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [ok: {[], true}]
+    end
+
+    test "exit signals don't end it", %{tmp_dir: tmp_dir} do
+      ask = "[] = supervisor:which_children(kernel_sup)"
+
+      assert_outlives_exit_signals(:kernel_sup, ask, tmp_dir, @kernel_sup_modules)
+    end
+
+    test "keeps its children when it gets exit signals", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_keeps).
+      -behaviour(gen_server).
+      -export([f/0, start_link/0, init/1, handle_call/3, handle_cast/2]).
+      f() ->
+        Spec = \#{id => my_child, start => {otp_servers_test_kernel_sup_keeps, start_link, []}},
+        {ok, Child} = supervisor:start_child(kernel_sup, Spec),
+        Pid = whereis(kernel_sup),
+        exit(Pid, my_reason),
+        bytecode_runner_js:exit_from_root(Pid, my_reason),
+        bytecode_runner_js:exit_from_root(Pid, normal),
+        [{my_child, Kept, worker, _}] = supervisor:which_children(kernel_sup),
+        {Kept =:= Child, gen_server:call(Child, ping, infinity), whereis(kernel_sup) =:= Pid}.
+      start_link() -> gen_server:start_link(otp_servers_test_kernel_sup_keeps, [], []).
+      init([]) -> {ok, nil}.
+      handle_call(ping, _From, State) -> {reply, pong, State}.
+      handle_cast(_Msg, State) -> {noreply, State}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir, setup_js: @exit_from_root_js) ==
+               [ok: {true, :pong, true}]
     end
 
     test "a new one starts after it was killed", %{tmp_dir: tmp_dir} do
