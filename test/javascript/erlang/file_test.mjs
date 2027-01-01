@@ -1,6 +1,7 @@
 "use strict";
 
 import {File} from "node:buffer";
+import {gunzipSync} from "node:zlib";
 
 import {
   assert,
@@ -1881,6 +1882,277 @@ describe("Erlang_File", () => {
       assert.deepStrictEqual(result, error("badarg"));
     });
 
+    describe("encodings", () => {
+      const text = Bitstring.fromBytes([97, 127, 128, 255]);
+      const utf8 = [97, 127, 194, 128, 195, 191];
+      const utf16 = [0, 97, 0, 127, 0, 128, 0, 255];
+      const utf32 = [0, 0, 0, 97, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0, 255];
+
+      const encoding = (value) => Type.tuple([Type.atom("encoding"), value]);
+
+      const withByteOrder = (name, byteOrder) =>
+        encoding(Type.tuple([Type.atom(name), Type.atom(byteOrder)]));
+
+      const cases = [
+        ["latin1 mode", [Type.atom("latin1")], [97, 127, 128, 255]],
+        ["unicode mode", [Type.atom("unicode")], utf8],
+        ["latin1", [encoding(Type.atom("latin1"))], [97, 127, 128, 255]],
+        ["unicode", [encoding(Type.atom("unicode"))], utf8],
+        ["utf8", [encoding(Type.atom("utf8"))], utf8],
+        ["utf16", [encoding(Type.atom("utf16"))], utf16],
+        ["big-endian utf16", [withByteOrder("utf16", "big")], utf16],
+        [
+          "little-endian utf16",
+          [withByteOrder("utf16", "little")],
+          [97, 0, 127, 0, 128, 0, 255, 0],
+        ],
+        ["utf32", [encoding(Type.atom("utf32"))], utf32],
+        ["big-endian utf32", [withByteOrder("utf32", "big")], utf32],
+        [
+          "little-endian utf32",
+          [withByteOrder("utf32", "little")],
+          [97, 0, 0, 0, 127, 0, 0, 0, 128, 0, 0, 0, 255, 0, 0, 0],
+        ],
+        [
+          "the last of many encodings",
+          [Type.atom("unicode"), encoding(Type.atom("utf16"))],
+          utf16,
+        ],
+        [
+          "latin1 after another encoding",
+          [encoding(Type.atom("utf16")), Type.atom("latin1")],
+          [97, 127, 128, 255],
+        ],
+        [
+          "an atom that is only an encoding, not a mode",
+          [Type.atom("utf8")],
+          [97, 127, 128, 255],
+        ],
+        [
+          "raw, which ignores encodings",
+          [Type.atom("raw"), Type.atom("unicode")],
+          [97, 127, 128, 255],
+        ],
+      ];
+
+      for (const [label, encodingModes, content] of cases) {
+        it(label, async () => {
+          const result = await write_file(path, text, Type.list(encodingModes));
+
+          assert.deepStrictEqual(result, Type.atom("ok"));
+          await assertContent(path, content);
+        });
+      }
+
+      it("append", async () => {
+        const result = await write_file(path, text, modes("unicode", "append"));
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertContent(path, [98, 0, 255, ...utf8]);
+      });
+
+      it("no data", async () => {
+        const result = await write_file(
+          path,
+          Type.bitstring(""),
+          Type.list([encoding(Type.atom("utf16"))]),
+        );
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertContent(path, []);
+      });
+
+      const wrongEncodings = [
+        ["unknown name", Type.atom("abc")],
+        ["binary name", Type.bitstring("utf8")],
+        [
+          "unknown byte order",
+          Type.tuple([Type.atom("utf16"), Type.atom("abc")]),
+        ],
+        [
+          "byte order of utf8",
+          Type.tuple([Type.atom("utf8"), Type.atom("big")]),
+        ],
+        [
+          "tuple with three elements",
+          Type.tuple([Type.atom("utf16"), Type.atom("big"), Type.integer(1)]),
+        ],
+      ];
+
+      for (const [label, value] of wrongEncodings) {
+        it(`wrong encoding, ${label}`, async () => {
+          const result = await write_file(
+            path,
+            text,
+            Type.list([encoding(value)]),
+          );
+
+          assert.deepStrictEqual(result, error("badarg"));
+          await assertContent(path, [98, 0, 255]);
+        });
+      }
+
+      it("wrong encoding, before a valid one", async () => {
+        const result = await write_file(
+          path,
+          text,
+          Type.list([encoding(Type.atom("abc")), Type.atom("unicode")]),
+        );
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+
+      it("wrong encoding, before an empty path", async () => {
+        const result = await write_file(
+          Type.bitstring(""),
+          text,
+          Type.list([encoding(Type.atom("abc"))]),
+        );
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+    });
+
+    describe("compressed", () => {
+      const zstd = (value) => Type.tuple([Type.atom("zstd"), value]);
+
+      const assertUnzipped = async (writtenPath, bytes) => {
+        const result = await Erlang_File["read_file/1"](writtenPath);
+        const content = Bitstring.toBytes(Type.tupleGet(result, 1));
+
+        assert.deepStrictEqual([...gunzipSync(content)], bytes);
+      };
+
+      const cases = [
+        ["compressed", "x", modes("compressed"), [120]],
+        ["raw", "x", modes("compressed", "raw"), [120]],
+        ["exclusive", "x", modes("compressed", "exclusive"), [120]],
+        ["no data", "", modes("compressed"), []],
+      ];
+
+      for (const [label, content, compressedModes, bytes] of cases) {
+        it(`${label}, new file`, async () => {
+          const result = await write_file(
+            newPath,
+            Type.bitstring(content),
+            compressedModes,
+          );
+
+          assert.deepStrictEqual(result, Type.atom("ok"));
+          await assertUnzipped(newPath, bytes);
+        });
+      }
+
+      it("existing file", async () => {
+        const result = await write_file(path, data, modes("compressed"));
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertUnzipped(path, [120]);
+      });
+
+      it("an encoding is applied first", async () => {
+        const result = await write_file(
+          path,
+          Bitstring.fromBytes([233]),
+          modes("compressed", "unicode"),
+        );
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertUnzipped(path, [195, 169]);
+      });
+
+      const errors = [
+        ["append", modes("compressed", "append"), "einval"],
+        ["read", modes("compressed", "read"), "einval"],
+        ["directory mode", modes("compressed", "directory"), "einval"],
+        [
+          "exclusive, existing file",
+          modes("compressed", "exclusive"),
+          "eexist",
+        ],
+        [
+          "compressed twice",
+          modes("compressed", "compressed"),
+          "function_clause",
+        ],
+        ["compressed_one", modes("compressed_one"), "function_clause"],
+        ["compressed_one, append", modes("compressed_one", "append"), "einval"],
+        [
+          "compressed_one, directory mode",
+          modes("compressed_one", "directory"),
+          "function_clause",
+        ],
+        [
+          "compressed and zstd",
+          Type.list([Type.atom("compressed"), zstd(Type.map())]),
+          "function_clause",
+        ],
+        [
+          "zstd, append",
+          Type.list([zstd(Type.map()), Type.atom("append")]),
+          "einval",
+        ],
+        [
+          "zstd with parameters that aren't a map",
+          Type.list([zstd(Type.integer(1))]),
+          "badarg",
+        ],
+        [
+          "compressed_one, after a wrong encoding",
+          Type.list([
+            Type.atom("compressed_one"),
+            Type.tuple([Type.atom("encoding"), Type.atom("abc")]),
+          ]),
+          "badarg",
+        ],
+      ];
+
+      for (const [label, wrongModes, reason] of errors) {
+        it(label, async () => {
+          const result = await write_file(path, data, wrongModes);
+
+          assert.deepStrictEqual(result, error(reason));
+          await assertContent(path, [98, 0, 255]);
+        });
+      }
+
+      const wrongPaths = [
+        ["empty path", Type.bitstring(""), modes("compressed"), "enoent"],
+        [
+          "append, before an empty path",
+          Type.bitstring(""),
+          modes("compressed", "append"),
+          "einval",
+        ],
+        [
+          "append, before a path with a null character",
+          Type.bitstring("a\0"),
+          modes("compressed", "append"),
+          "einval",
+        ],
+        [
+          "append, after a term that can't be a path",
+          Type.integer(1),
+          modes("compressed", "append"),
+          "badarg",
+        ],
+        [
+          "append and raw, before a term that can't be a path",
+          Type.integer(1),
+          modes("compressed", "append", "raw"),
+          "einval",
+        ],
+      ];
+
+      for (const [label, wrongPath, wrongModes, reason] of wrongPaths) {
+        it(label, async () => {
+          const result = await write_file(wrongPath, data, wrongModes);
+
+          assert.deepStrictEqual(result, error(reason));
+        });
+      }
+    });
+
     // Client-only, with no Elixir consistency twin - a server has no such place.
     it("path that can't be changed", async () => {
       const result = await write_file(
@@ -1895,10 +2167,10 @@ describe("Erlang_File", () => {
     // Client-only, with no Elixir consistency twin - the BEAM supports these modes.
     describe("modes that aren't ported", () => {
       const cases = [
-        ["encodings", Type.atom("unicode")],
-        ["encodings", Type.tuple([Type.atom("encoding"), Type.atom("utf8")])],
-        ["compressed files", Type.atom("compressed")],
-        ["compressed files", Type.tuple([Type.atom("zstd"), Type.map()])],
+        [
+          "files compressed with zstd",
+          Type.tuple([Type.atom("zstd"), Type.map()]),
+        ],
       ];
 
       for (const [unportedCase, mode] of cases) {

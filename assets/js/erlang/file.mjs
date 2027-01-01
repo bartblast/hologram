@@ -100,18 +100,104 @@ const Erlang_File = {
   // End _iodata_bytes/1
   // Deps: [:erlang.iolist_to_binary/1]
 
+  // Encodes the characters with the given code points, one in each byte, with an encoding that
+  // _find_encoding/1 gives. The port of the unicode module can do it too, but it's much larger.
+  // Start _encode_bytes/2
+  "_encode_bytes/2": (bytes, {isLittle, name}) => {
+    if (name === "latin1") {
+      return bytes;
+    }
+
+    if (name === "utf8") {
+      const encoded = new Uint8Array(bytes.length * 2);
+      let size = 0;
+
+      for (const byte of bytes) {
+        if (byte < 0x80) {
+          encoded[size++] = byte;
+        } else {
+          encoded[size++] = 0xc0 | (byte >> 6);
+          encoded[size++] = 0x80 | (byte & 0x3f);
+        }
+      }
+
+      return encoded.subarray(0, size);
+    }
+
+    const unitSize = name === "utf16" ? 2 : 4;
+    const encoded = new Uint8Array(bytes.length * unitSize);
+    const offset = isLittle ? 0 : unitSize - 1;
+
+    for (let i = 0; i < bytes.length; ++i) {
+      encoded[i * unitSize + offset] = bytes[i];
+    }
+
+    return encoded;
+  },
+  // End _encode_bytes/2
+  // Deps: []
+
+  // Gives the encoding that the modes of file:open/2, a JS array, set for the content, with its name and
+  // the byte order. The last one counts, and without one it's latin1. Returns null when one of them is
+  // wrong. It's parse_options/1 of the file_io_server module.
+  // Start _find_encoding/1
+  "_find_encoding/1": (items) => {
+    const atomName = (term) =>
+      Type.isAtom(term) ? Type.atomToString(term) : null;
+
+    let encoding = {name: "latin1"};
+
+    for (const item of items) {
+      let value = item;
+
+      if (Erlang_File["_is_tagged/2"](item, "encoding")) {
+        value = Type.tupleGet(item, 1);
+      } else if (!["latin1", "unicode"].includes(atomName(item))) {
+        continue;
+      }
+
+      const hasByteOrder = Type.isTuple(value) && Type.tupleSize(value) === 2;
+      const name = atomName(hasByteOrder ? Type.tupleGet(value, 0) : value);
+
+      const byteOrder = hasByteOrder
+        ? atomName(Type.tupleGet(value, 1))
+        : "big";
+
+      const isValid =
+        ["utf16", "utf32"].includes(name) ||
+        (!hasByteOrder && ["latin1", "unicode", "utf8"].includes(name));
+
+      if (!isValid || !["big", "little"].includes(byteOrder)) {
+        return null;
+      }
+
+      encoding = {
+        isLittle: byteOrder === "little",
+        name: name === "unicode" ? "utf8" : name,
+      };
+    }
+
+    return encoding;
+  },
+  // End _find_encoding/1
+  // Deps: [:file._is_tagged/2]
+
+  // Checks if an option is a tuple of the given atom and a value.
+  // Start _is_tagged/2
+  "_is_tagged/2": (term, tag) =>
+    Type.isTuple(term) &&
+    Type.tupleSize(term) === 2 &&
+    Interpreter.isStrictlyEqual(Type.tupleGet(term, 0), Type.atom(tag)),
+  // End _is_tagged/2
+  // Deps: []
+
   // Gives the first {error, Reason} of the options, a JS array of terms, or undefined. The BEAM checks
   // options the way it checks paths, so it takes such a tuple for an error and returns it.
   // Start _find_error/1
   "_find_error/1": (items) =>
-    items.find(
-      (item) =>
-        Type.isTuple(item) &&
-        Type.tupleSize(item) === 2 &&
-        Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom("error")),
-    ),
+    items.find((item) => Erlang_File["_is_tagged/2"](item, "error")),
   // End _find_error/1
-  // Deps: []
+  // Deps: [:file._is_tagged/2]
 
   // Calls the function with the path's text, or gives the error of a path that can't name anything.
   // Start _with_path/2
@@ -816,13 +902,6 @@ const Erlang_File = {
     }
 
     // From here on the list is proper, as an improper one gets past the first lookup only with raw.
-    const hasTaggedMode = (tag) =>
-      items.some(
-        (item) =>
-          Type.isTuple(item) &&
-          Type.tupleSize(item) === 2 &&
-          Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom(tag)),
-      );
 
     // The BEAM writes to memory and drops it. It takes the path for the first content of that memory.
     if (isRam) {
@@ -838,6 +917,9 @@ const Erlang_File = {
       return isValid ? Promise.resolve(Type.atom("ok")) : error("badarg");
     }
 
+    // With raw the bytes are written as they are.
+    let encoding = {name: "latin1"};
+
     if (!isRaw) {
       if (!Type.isBinary(path) && Erlang_File["_name_chars/1"](path) === null) {
         return error("badarg");
@@ -849,23 +931,46 @@ const Erlang_File = {
         return Promise.resolve(errorMode);
       }
 
-      if (hasMode("latin1", "unicode") || hasTaggedMode("encoding")) {
+      encoding = Erlang_File["_find_encoding/1"](items);
+
+      if (encoding === null) {
+        return error("badarg");
+      }
+    }
+
+    const compressionModes = items.filter(
+      (item) =>
+        Erlang_File["_is_tagged/2"](item, "zstd") ||
+        (Type.isAtom(item) &&
+          ["compressed", "compressed_one"].includes(Type.atomToString(item))),
+    );
+
+    if (compressionModes.length > 0) {
+      if (hasMode("append", "read")) {
+        return error("einval");
+      }
+
+      const [mode] = compressionModes;
+
+      // The process that compresses on the BEAM has no clause for these. It takes compressed_one only for
+      // reading.
+      if (compressionModes.length > 1 || hasMode("compressed_one")) {
+        return error("function_clause");
+      }
+
+      if (Type.isTuple(mode)) {
+        if (!Type.isMap(Type.tupleGet(mode, 1))) {
+          return error("badarg");
+        }
+
+        // Browsers can't make zstd, and an encoder would be too large for the bundle.
         Interpreter.raiseNotYetPortedError(
           "file",
           "write_file",
           3,
-          "encodings",
+          "files compressed with zstd",
         );
       }
-    }
-
-    if (hasMode("compressed", "compressed_one") || hasTaggedMode("zstd")) {
-      Interpreter.raiseNotYetPortedError(
-        "file",
-        "write_file",
-        3,
-        "compressed files",
-      );
     }
 
     // The mode is there to read a folder, so the system refuses it for writing, whatever the path is.
@@ -876,15 +981,20 @@ const Erlang_File = {
     }
 
     return Erlang_File["_with_path_status/2"](path, (text) =>
-      ERTS.fileSystem.writeFile(text, bytes, {
-        append: hasMode("append"),
-        exclusive: hasMode("exclusive"),
-        keep: hasMode("read"),
-      }),
+      ERTS.fileSystem.writeFile(
+        text,
+        Erlang_File["_encode_bytes/2"](bytes, encoding),
+        {
+          append: hasMode("append"),
+          compressed: compressionModes.length > 0,
+          exclusive: hasMode("exclusive"),
+          keep: hasMode("read"),
+        },
+      ),
     );
   },
   // End write_file/3
-  // Deps: [:file._find_error/1, :file._iodata_bytes/1, :file._name_chars/1, :file._path_text/1, :file._with_path_status/2, :lists.member/2]
+  // Deps: [:file._encode_bytes/2, :file._find_encoding/1, :file._find_error/1, :file._iodata_bytes/1, :file._is_tagged/2, :file._name_chars/1, :file._path_text/1, :file._with_path_status/2, :lists.member/2]
 };
 
 export default Erlang_File;

@@ -186,11 +186,12 @@ export default class FileSystem {
   // leaves the file as it was, and doesn't leave a new one.
   //
   // With append, the bytes go after the old content. With keep, they go over the start of it, and what is
-  // after them stays. With exclusive, a file that is there is an error.
+  // after them stays. With exclusive, a file that is there is an error. With compressed, the file gets the
+  // bytes compressed with gzip.
   static writeFile(
     path,
     bytes,
-    {append = false, exclusive = false, keep = false} = {},
+    {append = false, compressed = false, exclusive = false, keep = false} = {},
   ) {
     return $.#change([path], async (absolutePath) => {
       const entry = await $.#locateEntry(absolutePath);
@@ -226,7 +227,8 @@ export default class FileSystem {
         await $.#open(entry.directory, {create: true}),
         entry.name,
         {append, isNew: !kind, keep},
-        (writable) => $.#writeBytes(writable, bytes),
+        async (writable) =>
+          $.#writeBytes(writable, compressed ? await $.#gzip(bytes) : bytes),
       );
 
       return Type.nil();
@@ -474,6 +476,20 @@ export default class FileSystem {
         yield* (await $.#folderEntries(folder)).map(({name}) => name);
       },
     };
+  }
+
+  // Gives the bytes compressed with gzip.
+  static async #gzip(bytes) {
+    // Firefox has it since version 113, and can write files since 111.
+    if (!globalThis.CompressionStream) {
+      throw $.#error("enotsup");
+    }
+
+    const stream = new Response(bytes).body.pipeThrough(
+      new CompressionStream("gzip"),
+    );
+
+    return new Uint8Array(await new Response(stream).arrayBuffer());
   }
 
   // Calls the method of a directory that gives the handle of an entry. The options are the ones of OPFS.
@@ -744,8 +760,11 @@ export default class FileSystem {
 
   // Writes the bytes to a writable of OPFS.
   static async #writeBytes(writable, bytes) {
+    // Safari writes the whole buffer of an array that is only a part of it, so such a part is copied.
+    const isWhole = bytes.byteLength === bytes.buffer.byteLength;
+
     try {
-      await writable.write(bytes);
+      await writable.write(isWhole ? bytes : bytes.slice());
     } catch (error) {
       // Chrome can give an AbortError in place of a QuotaExceededError.
       throw error.name === "AbortError" ? $.#error("enospc") : error;

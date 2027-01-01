@@ -1,6 +1,7 @@
 "use strict";
 
 import {File} from "node:buffer";
+import {gunzipSync} from "node:zlib";
 
 import {
   assert,
@@ -1533,12 +1534,91 @@ describe("FileSystem", () => {
       );
     });
 
+    it("writes only a part of a buffer in Safari, which ignores the bounds of a part", async () => {
+      wrapFiles((handle) => ({
+        ...handle,
+        createWritable: async (...args) => {
+          const writable = await handle.createWritable(...args);
+
+          return {
+            ...writable,
+            write: ({buffer}) => writable.write(new Uint8Array(buffer)),
+          };
+        },
+      }));
+
+      await FileSystem.writeFile(
+        "new.txt",
+        bytes("abcd").slice().subarray(1, 3),
+      );
+
+      await assertContent("new.txt", "bc");
+    });
+
     it("writes no bytes", async () => {
       assert.deepStrictEqual(await write("new.txt", ""), ok(Type.nil()));
       assert.deepStrictEqual(await write("a.txt", ""), ok(Type.nil()));
 
       await assertContent("new.txt", "");
       await assertContent("a.txt", "");
+    });
+
+    describe("compressed", () => {
+      const assertUnzipped = async (path, text) => {
+        const result = await FileSystem.readFile(path);
+        const content = Bitstring.toBytes(Type.tupleGet(result, 1));
+
+        assert.strictEqual(gunzipSync(content).toString(), text);
+      };
+
+      for (const [label, text] of [
+        ["text", "new"],
+        ["no bytes", ""],
+        [
+          "compressed content of more than one chunk",
+          // Text that gzip can't make much smaller
+          Array.from({length: 100_000}, (_item, i) =>
+            Math.imul(i, 2_654_435_761).toString(36),
+          ).join(""),
+        ],
+      ]) {
+        it(label, async () => {
+          assert.deepStrictEqual(
+            await write("a.txt", text, {compressed: true}),
+            ok(Type.nil()),
+          );
+
+          await assertUnzipped("a.txt", text);
+        });
+      }
+
+      it("no CompressionStream", async () => {
+        const original = globalThis.CompressionStream;
+        delete globalThis.CompressionStream;
+
+        try {
+          for (const path of ["a.txt", "new.txt"]) {
+            assert.deepStrictEqual(
+              await write(path, "new", {compressed: true}),
+              error("enotsup"),
+            );
+          }
+        } finally {
+          globalThis.CompressionStream = original;
+        }
+
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+
+      it("keeps the order of the calls", async () => {
+        const results = await Promise.all([
+          write("new.txt", "first", {compressed: true}),
+          write("new.txt", "second"),
+        ]);
+
+        assert.deepStrictEqual(results, [ok(Type.nil()), ok(Type.nil())]);
+        await assertContent("new.txt", "second");
+      });
     });
 
     it("makes the directory of the app's files", async () => {
@@ -1957,7 +2037,12 @@ describe("FileSystem", () => {
       ];
 
       for (const [label, reason, cause] of causes) {
-        for (const opts of [{}, {append: true}, {keep: true}]) {
+        for (const opts of [
+          {},
+          {append: true},
+          {compressed: true},
+          {keep: true},
+        ]) {
           const mode = Object.keys(opts)[0] ?? "replace";
 
           for (const path of ["a.txt", "dir/new.txt"]) {
