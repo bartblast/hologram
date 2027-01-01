@@ -11,6 +11,7 @@ import {
 
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -3399,6 +3400,78 @@ describe("RemoteProcesses", () => {
 
         assert.deepStrictEqual(messagesOf(parent), [downMessage(ref, pid, a)]);
       });
+
+      it("spawn_request/4 with the monitor option gives the reply, then the DOWN with the same reference", async () => {
+        const parent = startOn(0);
+
+        const ref = runIn(parent, () => {
+          Threads.nextSpawnSlot = 1;
+
+          return Erlang_Erts_Internal["spawn_request/4"](
+            erlang,
+            Type.atom("exit"),
+            Type.list([a]),
+            Type.list([Type.atom("monitor")]),
+          );
+        });
+
+        const pid = Scheduler.pidFor(ProcessNumber.encode(0, 1, 3));
+
+        await waitUntil(() => messagesOf(parent).length > 1);
+
+        assert.deepStrictEqual(messagesOf(parent), [
+          Type.tuple([Type.atom("spawn_reply"), ref, Type.atom("ok"), pid]),
+          downMessage(ref, pid, a),
+        ]);
+      });
+    });
+
+    it("a monitor from a third slot waits for the spawn of its target", async () => {
+      const received = connectWorker(2);
+      connectWorker(1);
+
+      const number = ProcessNumber.encode(1, 0, 3);
+      const key = Type.encodeMapKey(referenceOf(2));
+      const from = ProcessNumber.encode(2, 2, 3);
+
+      postFrom(2, {type: "monitor", number: number, from: from, key: key}, [
+        [ProcessNumber.slotPair(1, 0), 1],
+      ]);
+
+      for (let i = 0; i < 10; ++i) {
+        await waitForEventLoop();
+      }
+
+      // No noproc.
+      assert.deepStrictEqual(await bodiesSoFar(received, 2), []);
+
+      postFrom(1, {
+        type: "spawn",
+        number: number,
+        entryType: "apply",
+        entry: Serializer.serialize(
+          Type.tuple([erlang, Type.atom("exit"), Type.list([a])]),
+          "client",
+        ),
+        flags: null,
+        groupLeader: Serializer.serialize(StandardDevices.userPid, "client"),
+        origin: null,
+        parentNumber: ProcessNumber.encode(1, 1, 3),
+        isLinked: false,
+        monitorKey: null,
+      });
+
+      await receive(received, 1);
+
+      assert.deepStrictEqual(await bodiesSoFar(received, 2), [
+        {
+          type: "down",
+          number: from,
+          from: number,
+          key: key,
+          reason: Serializer.serialize(a, "client"),
+        },
+      ]);
     });
 
     // What io:request/2 does, whose code waits for the reply or the DOWN.
