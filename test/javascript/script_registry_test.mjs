@@ -356,6 +356,22 @@ describe("ScriptRegistry", () => {
         sinon.assert.calledOnceWithExactly(define, deps);
       });
 
+      it("keeps one that loaded for a request, was marked failed later and runs once more", () => {
+        ScriptRegistry.request([scriptA]);
+        ScriptRegistry.outdateScripts();
+        ScriptRegistry.request([scriptA]);
+
+        // A copy of the script's element from another tool runs before the registry's own element fails.
+        arrive("AAAAAAAA");
+        requestedScripts()[0].onerror();
+        assert.isTrue(ScriptRegistry.hasFailed(["AAAAAAAA"]));
+
+        assert.deepStrictEqual(arrive("AAAAAAAA", define), []);
+
+        sinon.assert.notCalled(define);
+        assert.isTrue(ScriptRegistry.isKept("AAAAAAAA"));
+      });
+
       it("defines a script nobody requested, which the tab never heard of", () => {
         ScriptRegistry.markRequested([scriptB]);
         ScriptRegistry.outdateScripts();
