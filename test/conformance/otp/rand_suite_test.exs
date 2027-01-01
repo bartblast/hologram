@@ -1,5 +1,5 @@
 defmodule Hologram.Conformance.OTP.RandSuiteTest do
-  use Hologram.Test.StdlibCase, async: false, ci_job: :slow
+  use Hologram.Test.StdlibCase, async: false, ci_job: :slow_1
 
   # A case that hangs runs again in a new browser, so it takes twice its case_timeout. Without room
   # for that, the test would time out before it can name the case.

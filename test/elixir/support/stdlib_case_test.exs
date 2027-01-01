@@ -78,6 +78,13 @@ defmodule Hologram.Test.StdlibCaseTest do
       assert from_otp(release + 1, case_list) == []
     end
 
+    test "takes a list of modules" do
+      release = String.to_integer(System.otp_release())
+
+      assert from_otp(release, [:my_module]) == [:my_module]
+      assert from_otp(release + 1, [:my_module]) == []
+    end
+
     test "takes a full version" do
       version = StdlibSources.version(:otp)
       case_list = [{"my reason", [:a]}]
@@ -334,11 +341,12 @@ defmodule Hologram.Test.StdlibCaseTest do
 
     test "is the CI job" do
       assert stdlib_tag!(async: false, ci_job: :bs_utf) == :bs_utf
-      assert stdlib_tag!(async: false, ci_job: :slow) == :slow
+      assert stdlib_tag!(async: false, ci_job: :slow_1) == :slow_1
+      assert stdlib_tag!(async: false, ci_job: :slow_2) == :slow_2
     end
 
     test "raises for an unknown CI job" do
-      expected_msg = "unknown :ci_job :slwo, expected one of: [:bs_utf, :slow]"
+      expected_msg = "unknown :ci_job :slwo, expected one of: [:bs_utf, :slow_1, :slow_2]"
 
       assert_raise ArgumentError, expected_msg, fn ->
         stdlib_tag!(async: false, ci_job: :slwo)

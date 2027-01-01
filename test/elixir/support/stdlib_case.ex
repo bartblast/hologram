@@ -7,9 +7,9 @@ defmodule Hologram.Test.StdlibCase do
   # goes to another job with the :ci_job option, which sets the value of the :stdlib tag that
   # the jobs in ci.yml select by:
   #
-  #     use Hologram.Test.StdlibCase, async: false, ci_job: :slow
+  #     use Hologram.Test.StdlibCase, async: false, ci_job: :slow_1
   #
-  # - :slow - the job that all the slow suites share
+  # - :slow_1, :slow_2 - the jobs that the slow suites share
   # - :bs_utf - the job that runs bs_utf_SUITE alone
   #
   # `mix test --only stdlib` selects the suites of all the jobs.
@@ -30,7 +30,7 @@ defmodule Hologram.Test.StdlibCase do
   @type suite_kind :: :elixir | :erts | :otp
 
   # Each one needs a job in ci.yml that selects it.
-  @ci_jobs [:bs_utf, :slow]
+  @ci_jobs [:bs_utf, :slow_1, :slow_2]
 
   using opts do
     stdlib_tag = stdlib_tag!(opts)
@@ -146,19 +146,19 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Returns the case list when the running OTP is the given release or a later one, and an empty list
-  otherwise, for the cases an earlier release doesn't have, or that behave differently on it. The
-  release is a major one, like `29`, or a full version, like `"28.5.0.9"`, for a change that came in
-  a patch release.
+  Returns the list when the running OTP is the given release or a later one, and an empty list
+  otherwise, for the cases an earlier release doesn't have, or that behave differently on it, and for
+  the `:called` modules it doesn't have. The release is a major one, like `29`, or a full version,
+  like `"28.5.0.9"`, for a change that came in a patch release.
   """
-  @spec from_otp(pos_integer | String.t(), case_list) :: case_list
-  def from_otp(release, case_list) when is_integer(release) do
-    if String.to_integer(System.otp_release()) >= release, do: case_list, else: []
+  @spec from_otp(pos_integer | String.t(), [item]) :: [item] when item: var
+  def from_otp(release, list) when is_integer(release) do
+    if String.to_integer(System.otp_release()) >= release, do: list, else: []
   end
 
-  def from_otp(version, case_list) do
+  def from_otp(version, list) do
     running_version = StdlibSources.version(:otp)
-    if version_parts(running_version) >= version_parts(version), do: case_list, else: []
+    if version_parts(running_version) >= version_parts(version), do: list, else: []
   end
 
   @doc """
