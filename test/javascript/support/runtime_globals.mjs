@@ -30,6 +30,7 @@ import Erlang_Elixir_Errors from "../../../assets/js/erlang/elixir_errors.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Error_Handler from "../../../assets/js/erlang/error_handler.mjs";
 import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import Erlang_Erts_Debug from "../../../assets/js/erlang/erts_debug.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
@@ -67,6 +68,7 @@ import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 import {PROPERTY_NAMES} from "./regex_property_names.mjs";
 import {buildRegexUnicode} from "./regex_unicode.mjs";
@@ -539,9 +541,7 @@ function defineGlobalModule(moduleJsName, moduleObj) {
   // The define functions of the interpreter, which a bundle uses, register these names as atoms.
   Type.registerAtoms([
     atomTextOfModule(moduleJsName),
-    ...exportedKeys.map((key) =>
-      key.slice(0, key.lastIndexOf("/")).replace(/@async$/, ""),
-    ),
+    ...exportedKeys.map((key) => key.slice(0, key.lastIndexOf("/"))),
   ]);
 }
 
@@ -593,7 +593,13 @@ export function defineRuntimeGlobals() {
   });
 
   // The error bundle does this in a browser.
-  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+  ErrorPorts.provideDeps({
+    Bitstring,
+    HologramBoxedError,
+    Interpreter,
+    Type,
+    WaitingCall,
+  });
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
@@ -614,6 +620,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
+  defineGlobalModule("Erlang_Error_Handler", Erlang_Error_Handler);
   defineGlobalModule("Erlang_Erts_Code_Purger", Erlang_Erts_Code_Purger);
   defineGlobalModule("Erlang_Erts_Debug", Erlang_Erts_Debug);
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);

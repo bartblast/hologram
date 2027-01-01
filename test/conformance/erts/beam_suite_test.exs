@@ -8,12 +8,13 @@ defmodule Hologram.Conformance.ERTS.BeamSuiteTest do
       case_timeout: 50_000,
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler",
-         [:beam_init_yregs, :beam_register_cache, :select_tuple_arity]},
-        {"wait for a message, which a case can't do until it runs in its own process " <>
-           "(#2996), and past that compile code at runtime, and the client doesn't have the " <>
-           "compiler", [:packed_registers, :select_val]},
-        {"waits for a message, which a case can't do until it runs in its own process (#2996)",
-         [:apply_last]}
+         [
+           :beam_init_yregs,
+           :beam_register_cache,
+           :packed_registers,
+           :select_tuple_arity,
+           :select_val
+         ]}
       ]
     )
   end

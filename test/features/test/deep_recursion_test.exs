@@ -10,6 +10,16 @@ defmodule HologramFeatureTests.DeepRecursionTest do
     |> assert_text(css("#result"), DeepRecursionPage.enum_result())
   end
 
+  feature "Enum.filter/2 gives the server's result on 50,000 items with a callback that awaits a task for each",
+          %{session: session} do
+    expected = DeepRecursionPage.filter_result(&(rem(&1, 3) == 0))
+
+    session
+    |> visit(DeepRecursionPage)
+    |> click(button("Run awaiting filter"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "List functions give the server's results on 50,000 items", %{session: session} do
     session
     |> visit(DeepRecursionPage)

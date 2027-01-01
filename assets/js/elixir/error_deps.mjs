@@ -7,10 +7,12 @@ export let Bitstring = null;
 export let HologramBoxedError = null;
 export let Interpreter = null;
 export let Type = null;
+export let WaitingCall = null;
 
 export function provideDeps(deps) {
   Bitstring = deps.Bitstring;
   HologramBoxedError = deps.HologramBoxedError;
   Interpreter = deps.Interpreter;
   Type = deps.Type;
+  WaitingCall = deps.WaitingCall;
 }

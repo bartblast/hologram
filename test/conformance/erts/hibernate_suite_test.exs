@@ -11,8 +11,7 @@ defmodule Hologram.Conformance.ERTS.HibernateSuiteTest do
       not_run: [
         {"waits until process_info/2 says that a process hibernates, which the client " <>
            "can't tell yet (#2312)", [:no_heap]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

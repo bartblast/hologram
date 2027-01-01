@@ -273,7 +273,10 @@ export default class Hologram {
     // The workers of the pool load every script the page has loaded.
     if (ERTS.workerPool !== null) {
       ScriptRegistry.loadHandler = (script) =>
-        ERTS.workerPool.addScript(script);
+        ERTS.workerPool.addScript(
+          script,
+          ScriptRegistry.isOutdated(script.digest),
+        );
     }
 
     ScriptRegistry.markRequested(InitialScripts.list());

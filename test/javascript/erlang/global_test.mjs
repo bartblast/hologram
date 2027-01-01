@@ -3,8 +3,11 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedFalse,
   assertBoxedStrictEqual,
+  assertBoxedTrue,
   assertPortOnceInTrace,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   raiseWithFrames,
@@ -12,6 +15,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Global from "../../../assets/js/erlang/global.mjs";
+import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -19,10 +23,12 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+const del_lock = Erlang_Global["del_lock/2"];
 const re_register_name = Erlang_Global["re_register_name/3"];
 const register_name = Erlang_Global["register_name/3"];
 const register_name_external = Erlang_Global["register_name_external/3"];
 const registered_names = Erlang_Global["registered_names/0"];
+const set_lock_on_nodes = Erlang_Global["set_lock_on_nodes/2"];
 const unregister_name = Erlang_Global["unregister_name/1"];
 const whereis_name = Erlang_Global["whereis_name/1"];
 
@@ -37,8 +43,141 @@ const yes = Type.atom("yes");
 
 const resolver = Type.tuple([Type.atom("my_module"), Type.atom("my_fun")]);
 
+const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+const otherNode = Type.atom("my_node@my_host");
+
+const resource = Type.atom("my_resource");
+const lockId = Type.tuple([resource, Type.atom("my_requester_1")]);
+const otherLockId = Type.tuple([resource, Type.atom("my_requester_2")]);
+
+const badarg = ["ArgumentError", "argument error"];
+const notList = ["ArgumentError", buildArgumentErrorMsg(2, "not a list")];
+
+const notProperList = [
+  "ArgumentError",
+  buildArgumentErrorMsg(2, "not a proper list"),
+];
+
+// The node lists that both functions of global locks are tested with:
+// - hasNode: whether lists:member/2 finds the client's node, so a taken lock gives false
+// - reachesNode: whether the walk gets to the client's node before it ends or raises
+// - setError, delError: the type and the message of the error each function raises, if any
+const nodeLists = [
+  {
+    title: "empty list",
+    nodes: Type.list(),
+    hasNode: false,
+    reachesNode: false,
+  },
+  {
+    title: "own node",
+    nodes: Type.list([clientNode]),
+    hasNode: true,
+    reachesNode: true,
+  },
+  {
+    title: "own node twice",
+    nodes: Type.list([clientNode, clientNode]),
+    hasNode: true,
+    reachesNode: true,
+  },
+  {
+    title: "another node",
+    nodes: Type.list([otherNode]),
+    hasNode: false,
+    reachesNode: false,
+  },
+  {
+    title: "another node before own node",
+    nodes: Type.list([otherNode, clientNode]),
+    hasNode: true,
+    reachesNode: true,
+  },
+  {
+    title: "another node after own node",
+    nodes: Type.list([clientNode, otherNode]),
+    hasNode: true,
+    reachesNode: true,
+  },
+  {
+    title: "not a list",
+    nodes: Type.atom("abc"),
+    hasNode: false,
+    reachesNode: false,
+    setError: notList,
+    delError: [
+      "FunctionClauseError",
+      buildFunctionClauseErrorMsg(":gen_server.multi_call/3", [
+        Type.atom("abc"),
+        Type.atom("global_name_server"),
+        Type.tuple([Type.atom("del_lock"), lockId]),
+      ]),
+    ],
+  },
+  {
+    title: "improper list with own node",
+    nodes: Type.improperList([clientNode, otherNode]),
+    hasNode: true,
+    reachesNode: true,
+    setError: badarg,
+    delError: badarg,
+  },
+  {
+    title: "improper list without own node",
+    nodes: Type.improperList([otherNode, clientNode]),
+    hasNode: false,
+    reachesNode: false,
+    setError: notProperList,
+    delError: badarg,
+  },
+  {
+    title: "non-atom before own node",
+    nodes: Type.list([Type.integer(1), clientNode]),
+    hasNode: true,
+    reachesNode: false,
+    setError: badarg,
+    delError: badarg,
+  },
+  {
+    title: "non-atom after own node",
+    nodes: Type.list([clientNode, Type.integer(1)]),
+    hasNode: true,
+    reachesNode: true,
+    setError: badarg,
+    delError: badarg,
+  },
+];
+
+// Checks that the function returns true, or raises the error, given as its type and message.
+function assertTrueOrError(callable, error) {
+  if (error) {
+    assertBoxedError(callable, ...error);
+  } else {
+    assertBoxedTrue(callable());
+  }
+}
+
+// Calls the function in a new process, which stays alive, and returns the result.
+function callInOtherProcess(callable) {
+  let result;
+
+  Scheduler.spawn(() => {
+    result = callable();
+
+    return Scheduler.pause(null);
+  }, []);
+
+  Scheduler.run();
+
+  return result;
+}
+
 function funOfArity(arity) {
   return Type.functionCapture("MyModule", "my_fun", arity, []);
+}
+
+function isFree() {
+  return ERTS.globalNames.isLockable(...Type.tupleToArray(otherLockId));
 }
 
 function setMultiNameAction(action) {
@@ -179,6 +318,99 @@ describe("Erlang_Global", () => {
       );
     });
   }
+
+  describe("del_lock/2", () => {
+    describe("node lists", () => {
+      for (const {title, nodes, reachesNode, delError} of nodeLists) {
+        it(title, () => {
+          set_lock_on_nodes(lockId, Type.list([clientNode]));
+
+          assertTrueOrError(() => del_lock(lockId, nodes), delError);
+          assert.strictEqual(isFree(), reachesNode);
+        });
+      }
+    });
+
+    it("resource nobody locked", () => {
+      assertBoxedTrue(del_lock(lockId, Type.list([clientNode])));
+    });
+
+    it("keeps the lock of another requester ID", () => {
+      set_lock_on_nodes(lockId, Type.list([clientNode]));
+
+      assertBoxedTrue(del_lock(otherLockId, Type.list([clientNode])));
+      assert.isFalse(isFree());
+    });
+
+    it("keeps the lock of another process with the same requester ID", () => {
+      callInOtherProcess(() =>
+        set_lock_on_nodes(lockId, Type.list([clientNode])),
+      );
+
+      assertBoxedTrue(del_lock(lockId, Type.list([clientNode])));
+      assert.isFalse(isFree());
+    });
+
+    it("raises FunctionClauseError if the ID is not a pair, before it checks the nodes", () => {
+      for (const id of [
+        Type.atom("abc"),
+        Type.tuple([resource]),
+        Type.tuple([resource, Type.integer(1), Type.integer(2)]),
+      ]) {
+        const args = [id, Type.atom("abc")];
+
+        assertBoxedError(
+          () => del_lock(...args),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":global.del_lock/2", args),
+        );
+      }
+    });
+
+    it("is in the trace under gen_server:multi_call/3 when the nodes are not a list", () => {
+      const port = Interpreter.defineErlangFunction(
+        "global",
+        "del_lock",
+        2,
+        del_lock,
+        false,
+      );
+
+      const error = raiseWithFrames(() => port(lockId, Type.atom("abc")));
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [
+          frame.module,
+          frame.function,
+          frame.arityOrArgs,
+        ]),
+        [
+          [
+            "gen_server",
+            "multi_call",
+            Type.list([
+              Type.atom("abc"),
+              Type.atom("global_name_server"),
+              Type.tuple([Type.atom("del_lock"), lockId]),
+            ]),
+          ],
+          ["global", "del_lock", 2],
+        ],
+      );
+    });
+
+    // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.
+    it("is in the trace once when a node is invalid", () => {
+      assertPortOnceInTrace(
+        "global",
+        Erlang_Global,
+        "del_lock",
+        [lockId, Type.list([Type.integer(1)])],
+        "_for_client_node",
+        4,
+      );
+    });
+  });
 
   describe("re_register_name/3", () => {
     testArgs("re_register_name");
@@ -376,6 +608,130 @@ describe("Erlang_Global", () => {
         name1,
         name2,
       ]);
+    });
+  });
+
+  // The function is private in OTP, so the Elixir consistency tests call set_lock/3 with no retries.
+  describe("set_lock_on_nodes/2", () => {
+    describe("node lists, free lock", () => {
+      for (const {title, nodes, reachesNode, setError} of nodeLists) {
+        it(title, () => {
+          assertTrueOrError(() => set_lock_on_nodes(lockId, nodes), setError);
+          assert.strictEqual(isFree(), !reachesNode);
+        });
+      }
+    });
+
+    describe("node lists, taken lock", () => {
+      for (const {title, nodes, hasNode, setError} of nodeLists) {
+        it(title, () => {
+          callInOtherProcess(() =>
+            set_lock_on_nodes(lockId, Type.list([clientNode])),
+          );
+
+          if (hasNode) {
+            assertBoxedFalse(set_lock_on_nodes(otherLockId, nodes));
+          } else {
+            assertTrueOrError(
+              () => set_lock_on_nodes(otherLockId, nodes),
+              setError,
+            );
+          }
+
+          assert.isFalse(isFree());
+        });
+      }
+    });
+
+    it("same process and requester ID twice", () => {
+      const nodes = Type.list([clientNode]);
+
+      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
+      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
+
+      del_lock(lockId, nodes);
+      assert.isTrue(isFree());
+    });
+
+    it("same process, another requester ID", () => {
+      const nodes = Type.list([clientNode]);
+
+      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
+      assertBoxedFalse(set_lock_on_nodes(otherLockId, nodes));
+    });
+
+    it("two processes with the same requester ID", () => {
+      const nodes = Type.list([clientNode]);
+
+      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
+
+      assertBoxedTrue(
+        callInOtherProcess(() => set_lock_on_nodes(lockId, nodes)),
+      );
+
+      del_lock(lockId, nodes);
+      assert.isFalse(isFree());
+    });
+
+    // Client-only: on the BEAM there's always a process.
+    it("takes the lock for the root process when there is no scheduler", () => {
+      const nodes = Type.list([clientNode]);
+      ERTS.scheduler = null;
+
+      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
+      assert.isFalse(isFree());
+
+      ERTS.globalNames.releaseOwnedBy(ERTS.INIT_PID);
+      assert.isTrue(isFree());
+    });
+
+    // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.
+    it("is in the trace once when a node is invalid", () => {
+      assertPortOnceInTrace(
+        "global",
+        Erlang_Global,
+        "set_lock_on_nodes",
+        [lockId, Type.list([Type.integer(1)])],
+        "_for_client_node",
+        4,
+      );
+    });
+
+    // Client-only: on the BEAM the frame of the private local_lock_check/2 is between the two.
+    it("is in the trace under lists:member/2 when the nodes are not a list", () => {
+      const memberPort = Erlang_Lists["member/2"];
+
+      // The ports wrapped the way a bundle registers them, so each pushes a frame of its own.
+      const wrapPort = (module, name, port) =>
+        Interpreter.defineErlangFunction(module, name, 2, port, false);
+
+      Erlang_Lists["member/2"] = wrapPort("lists", "member", memberPort);
+
+      let error;
+
+      try {
+        error = raiseWithFrames(() =>
+          wrapPort(
+            "global",
+            "set_lock_on_nodes",
+            set_lock_on_nodes,
+          )(lockId, Type.atom("abc")),
+        );
+      } finally {
+        Erlang_Lists["member/2"] = memberPort;
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [
+          frame.module,
+          frame.function,
+          frame.arityOrArgs,
+        ]),
+        [
+          ["lists", "member", Type.list([clientNode, Type.atom("abc")])],
+          ["global", "set_lock_on_nodes", 2],
+        ],
+      );
     });
   });
 

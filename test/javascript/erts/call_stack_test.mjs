@@ -456,6 +456,19 @@ describe("CallStack", () => {
     });
   });
 
+  describe("hintOf()", () => {
+    it("gives the hint of the frame an entry was made from, which the entry doesn't show", () => {
+      const entry = CallStack.boxFrame({...myModuleFrame, hint: "my hint"});
+
+      assert.equal(CallStack.hintOf(entry), "my hint");
+      assert.deepStrictEqual(entry, CallStack.boxFrame(myModuleFrame));
+    });
+
+    it("gives null for an entry whose frame has no hint", () => {
+      assert.isNull(CallStack.hintOf(CallStack.boxFrame(myModuleFrame)));
+    });
+  });
+
   describe("peek()", () => {
     it("returns the innermost frame", () => {
       CallStack.push(myModuleFrame);

@@ -20,8 +20,7 @@ defmodule Hologram.Conformance.ERTS.ErlLinkSuiteTest do
            :otp_5772_dist_monitor,
            :otp_7946
          ]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

@@ -21,6 +21,10 @@ import Type from "../type.mjs";
 // BEAM does by their addresses. It never shows in a trace. A frame can lack it, which stands for 0.
 // The raising frame of a call of a fun without code also has a fun, which stands in place of the
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
+// The top frame of an undef's trace can have a hint, a JS string that the error's message adds. It
+// stays out of the boxed entry, which code sees, but hintOf() gives it for the entry, so it also
+// follows an entry that :erlang.raise/3 raises again. An undef with an empty trace has the hint itself
+// (see HologramBoxedError's hint).
 // An error the runtime raises with no function running has a nameless raising frame, with a null
 // module and function and no fun. It's there for its args and errorInfo, which the error's struct
 // and message are worked out from, so the reports a developer reads leave it out.
@@ -35,6 +39,9 @@ export default class CallStack {
   static backtraceDepth = CallStack.DEFAULT_BACKTRACE_DEPTH;
 
   static #frames = [];
+
+  // The hints of the boxed stacktrace entries whose frames have one, by entry.
+  static #hints = new WeakMap();
 
   // Converts a frame to the boxed Erlang stacktrace entry tuple
   // {module, function, arity_or_args, location}. The location is a keyword list with :file,
@@ -83,16 +90,20 @@ export default class CallStack {
       location.push(Type.tuple([Type.atom("error_info"), frame.errorInfo]));
     }
 
-    if (frame.fun) {
-      return Type.tuple([frame.fun, arityOrArgsTerm, Type.list(location)]);
+    const entry = frame.fun
+      ? Type.tuple([frame.fun, arityOrArgsTerm, Type.list(location)])
+      : Type.tuple([
+          moduleTerm,
+          functionTerm,
+          arityOrArgsTerm,
+          Type.list(location),
+        ]);
+
+    if (frame.hint) {
+      $.#hints.set(entry, frame.hint);
     }
 
-    return Type.tuple([
-      moduleTerm,
-      functionTerm,
-      arityOrArgsTerm,
-      Type.list(location),
-    ]);
+    return entry;
   }
 
   // Boxes frames, given innermost first, to the stacktrace the BEAM gives code: at most maxDepth
@@ -142,6 +153,12 @@ export default class CallStack {
     }
   }
 
+  // Returns the hint of the frame that the boxed stacktrace entry was made from, or null when it had
+  // none.
+  static hintOf(entry) {
+    return $.#hints.get(entry) ?? null;
+  }
+
   // Whether the frame names nothing that was running (see the header).
   static isNameless(frame) {
     return frame.module === null && frame.function === null && !frame.fun;
@@ -173,7 +190,9 @@ export default class CallStack {
   // call, when apply/3 calls exit/1, throw/1 or error/1,2,3, or when apply
   // itself fails. In the latter case the frame gets a site that no waiting frame
   // has, since the BEAM has it at the call, and the frames of the same function
-  // below after it. The next location compiled code sets replaces it.
+  // below after it. The next location compiled code sets replaces it. The BEAM
+  // also keeps the frame that called a fun without code, by apply or not, when
+  // the process's own error handler can't answer for the call.
   static revealApplyCaller(applyFailed = false) {
     let index = $.#frames.length - 1;
 

@@ -18,7 +18,9 @@ defmodule HologramFeatureTests.OtpPage do
     <p>
       <button $click="use_agent"> Use agent </button>
       <button $click="use_gen_server"> Use GenServer </button>
+      <button $click="use_global_lock"> Use global lock </button>
       <button $click="use_global_name"> Use global name </button>
+      <button $click="use_name_server"> Use name server </button>
       <button $click="use_supervisor"> Use supervisor </button>
     </p>
     <p>
@@ -57,6 +59,45 @@ defmodule HologramFeatureTests.OtpPage do
     )
   end
 
+  # The holder sends :holder_done while it still has the lock, so the last function finds the message
+  # only when it ran after the holder left.
+  def action(:use_global_lock, _params, component) do
+    action_pid = self()
+    lock_id = {"counter", action_pid}
+
+    holder_pid =
+      spawn_link(fn ->
+        :global.trans({"counter", self()}, fn ->
+          send(action_pid, :holder_in)
+
+          receive do
+            :leave -> :ok
+          end
+
+          Process.sleep(100)
+          send(action_pid, :holder_done)
+        end)
+      end)
+
+    receive do
+      :holder_in -> :ok
+    end
+
+    result_while_held = :global.trans(lock_id, fn -> :not_aborted end, [node()], 0)
+    send(holder_pid, :leave)
+
+    ran_after_holder? =
+      :global.trans(lock_id, fn ->
+        receive do
+          :holder_done -> true
+        after
+          0 -> false
+        end
+      end)
+
+    put_state(component, :result, {result_while_held, ran_after_holder?})
+  end
+
   def action(:use_global_name, _params, component) do
     name = {:global, "counter"}
     {:ok, pid} = CounterServerFixture.start_link(count: 1, name: name)
@@ -71,6 +112,14 @@ defmodule HologramFeatureTests.OtpPage do
       :result,
       {cast_result, count, registered?, stop_result, :global.whereis_name("counter")}
     )
+  end
+
+  def action(:use_name_server, _params, component) do
+    sync_result = :global.sync()
+    disconnect_result = :global.disconnect()
+    info = GenServer.call(:global_name_server, :info)
+
+    put_state(component, :result, {sync_result, disconnect_result, info})
   end
 
   # The supervisor gets the exit signal of the killed child before the action gets the DOWN message, so

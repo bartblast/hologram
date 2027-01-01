@@ -18,8 +18,7 @@ defmodule Hologram.Conformance.ERTS.MapSuiteTest do
           {"reads the BEAM's own tuple of a map's keys, which the client doesn't have",
            [:t_bif_map_merge]},
           {"starts another node, which the browser can't do", [:t_gc_rare_map_overflow]},
-          {"wait for a message, which a case can't do until it runs in its own process (#2996)",
-           [:t_guard_receive, :t_guard_receive_large, :t_map_compare]},
+          {"calls :erts_debug.copy_shared/2, which the client doesn't have", [:t_map_compare]},
           {"traces calls, which the client can't do yet (#2329)", [:t_tracing]}
         ] ++
           from_otp("28.5.0.9", [

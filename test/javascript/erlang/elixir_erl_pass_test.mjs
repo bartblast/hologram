@@ -3,9 +3,10 @@
 import {
   assert,
   assertBoxedError,
-  buildCantWaitErrorMsg,
+  assertCallbackCantWaitError,
   buildUndefinedFunctionErrorMsg,
   defineRuntimeGlobals,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import Erlang_Elixir_Erl_Pass from "../../../assets/js/erlang/elixir_erl_pass.mjs";
@@ -81,67 +82,18 @@ describe("Erlang_Elixir_Erl_Pass", () => {
 
     // Client-only: the server's processes wait without JavaScript promises.
     describe("client-only behaviour", () => {
-      it("raises Hologram.MisuseError if the function awaits a task", () => {
-        Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 0, async () =>
-          Type.integer(123),
+      it("raises Hologram.MisuseError if the function waits", () => {
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "my_fun",
+          0,
+          waitingFunFixture([]).lambda,
         );
 
-        assertBoxedError(
-          () => no_parens_remote(Type.atom("aaa_bbb"), key),
-          "Hologram.MisuseError",
-          buildCantWaitErrorMsg(
-            ":aaa_bbb.my_fun/0",
-            "it was called from code that can't wait for it",
-          ),
+        assertCallbackCantWaitError(() =>
+          no_parens_remote(Type.atom("aaa_bbb"), key),
         );
       });
-    });
-  });
-
-  // Client-only: the version of the port that waits for JavaScript promises.
-  describe("no_parens_remote@async/2", () => {
-    const no_parens_remote = Erlang_Elixir_Erl_Pass["no_parens_remote@async/2"];
-    const key = Type.atom("my_fun");
-
-    afterEach(() => {
-      delete globalThis.Erlang_Aaa_Bbb;
-    });
-
-    it("waits for the function of a module", async () => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 0, async () =>
-        Type.integer(123),
-      );
-
-      assert.deepStrictEqual(
-        await no_parens_remote(Type.atom("aaa_bbb"), key),
-        Type.tuple([Type.atom("ok"), Type.integer(123)]),
-      );
-    });
-
-    it("calls the waiting version of the function when it has one", async () => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 0, () =>
-        Type.atom("plain"),
-      );
-
-      Interpreter.defineAsyncErlangFunction("aaa_bbb", "my_fun", 0, async () =>
-        Type.atom("waiting"),
-      );
-
-      assert.deepStrictEqual(
-        await no_parens_remote(Type.atom("aaa_bbb"), key),
-        Type.tuple([Type.atom("ok"), Type.atom("waiting")]),
-      );
-    });
-
-    it("returns what the port returns for a term that isn't a module", async () => {
-      const map = Type.map([[Type.atom("a"), Type.integer(1)]]);
-
-      for (const term of [map, Type.nil(), Type.boolean(true)]) {
-        assert.deepStrictEqual(
-          await no_parens_remote(term, key),
-          Erlang_Elixir_Erl_Pass["no_parens_remote/2"](term, key),
-        );
-      }
     });
   });
 

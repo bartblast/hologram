@@ -736,11 +736,10 @@ describe("defineRuntimeGlobals()", () => {
       sinon.assert.calledWithExactly(atom, "erl_erts_errors");
       sinon.assert.calledWithExactly(atom, "Elixir.Hologram.Router.Helpers");
 
-      // From "//2", "binary_to_atom/2" and "apply@async/2".
+      // From "//2", "binary_to_atom/2" and "apply/2".
       sinon.assert.calledWithExactly(atom, "/");
       sinon.assert.calledWithExactly(atom, "binary_to_atom");
       sinon.assert.calledWithExactly(atom, "apply");
-      sinon.assert.neverCalledWith(atom, "apply@async");
     } finally {
       atom.restore();
     }

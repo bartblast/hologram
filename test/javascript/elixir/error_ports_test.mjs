@@ -7,6 +7,7 @@ import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -20,7 +21,13 @@ describe("ErrorPorts", () => {
     "Elixir_Protocol_UndefinedError",
   ];
 
-  const deps = {Bitstring, HologramBoxedError, Interpreter, Type};
+  const deps = {
+    Bitstring,
+    HologramBoxedError,
+    Interpreter,
+    Type,
+    WaitingCall,
+  };
 
   let originals;
 

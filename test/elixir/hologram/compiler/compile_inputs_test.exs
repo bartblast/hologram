@@ -201,7 +201,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
             digest: "my_digest",
             named_types: [Module1]
           },
-          my_module: %{beam_md5: nil, beam_stamp: nil, digest: :missing, named_types: []}
+          my_module: %{beam_md5: nil, beam_stamp: nil, digest: {:missing, []}, named_types: []}
         })
         |> Map.put(:js_inputs, [{"/app/assets/js/hooks.mjs", {:digest, 123}}])
 
@@ -325,7 +325,7 @@ defmodule Hologram.Compiler.CompileInputsTest do
     end
 
     test "an Erlang module that was missing is there", %{opts: opts, record: record} do
-      refute unchanged?(put_in(record.erlang_digests[:lists].digest, :missing), opts)
+      refute unchanged?(put_in(record.erlang_digests[:lists].digest, {:missing, []}), opts)
     end
 
     @tag :tmp_dir

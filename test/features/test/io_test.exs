@@ -82,11 +82,11 @@ defmodule HologramFeatureTests.IOTest do
         * 1st argument: wrong number of arguments
       """
 
-      assert_client_error session, ArgumentError, expected_msg, fn ->
+      assert_client_error(session, ArgumentError, expected_msg, fn ->
         session
         |> visit(IOPage)
         |> click(button("Format badly"))
-      end
+      end)
     end
 
     feature "raises for an argument of a wrong type", %{session: session} do
@@ -96,11 +96,11 @@ defmodule HologramFeatureTests.IOTest do
         * 2nd argument: element 1 must be of type string
       """
 
-      assert_client_error session, ArgumentError, expected_msg, fn ->
+      assert_client_error(session, ArgumentError, expected_msg, fn ->
         session
         |> visit(IOPage)
         |> click(button("Format wrong type"))
-      end
+      end)
     end
 
     feature "raises for an invalid control character", %{session: session} do
@@ -110,11 +110,11 @@ defmodule HologramFeatureTests.IOTest do
         * 1st argument: format string invalid (invalid control ~y)
       """
 
-      assert_client_error session, ArgumentError, expected_msg, fn ->
+      assert_client_error(session, ArgumentError, expected_msg, fn ->
         session
         |> visit(IOPage)
         |> click(button("Format invalid control"))
-      end
+      end)
     end
   end
 
@@ -126,11 +126,11 @@ defmodule HologramFeatureTests.IOTest do
         * 2nd argument: failed to format string
       """
 
-      assert_client_error session, ArgumentError, expected_msg, fn ->
+      assert_client_error(session, ArgumentError, expected_msg, fn ->
         session
         |> visit(IOPage)
         |> click(button("Format to stderr badly"))
-      end
+      end)
     end
   end
 
@@ -255,11 +255,11 @@ defmodule HologramFeatureTests.IOTest do
     end
 
     feature "raises for a device that doesn't exist", %{session: session} do
-      assert_client_error session, ArgumentError, unknown_device_msg(), fn ->
+      assert_client_error(session, ArgumentError, unknown_device_msg(), fn ->
         session
         |> visit(IOPage)
         |> click(button("Inspect to unknown device"))
-      end
+      end)
     end
 
     feature "prints to the app's own process as the group leader", %{session: session} do
@@ -306,11 +306,11 @@ defmodule HologramFeatureTests.IOTest do
     end
 
     feature "raises for a device that doesn't exist", %{session: session} do
-      assert_client_error session, ArgumentError, unknown_device_msg(), fn ->
+      assert_client_error(session, ArgumentError, unknown_device_msg(), fn ->
         session
         |> visit(IOPage)
         |> click(button("Puts to unknown device"))
-      end
+      end)
     end
 
     feature "raises for a dead process", %{session: session} do
@@ -320,11 +320,11 @@ defmodule HologramFeatureTests.IOTest do
         * 1st argument: the device has terminated
       """
 
-      assert_client_error session, ErlangError, expected_msg, fn ->
+      assert_client_error(session, ErlangError, expected_msg, fn ->
         session
         |> visit(IOPage)
         |> click(button("Puts to dead process"))
-      end
+      end)
     end
   end
 

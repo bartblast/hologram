@@ -11,10 +11,7 @@ defmodule Hologram.Conformance.ERTS.HashSuiteTest do
       case_timeout: 300_000,
       failing:
         [
-          {"asks for the BEAM's memory allocators, which the client doesn't have",
-           [:test_phash2_10MB_plus_bin]},
-          {"get a config Common Test refuses in one of their groups, and in the other wait for " <>
-             "a message, which a case can't do until it runs in its own process (#2996)",
+          {"get a config Common Test refuses in one of their groups",
            [
              :test_phash2_deep_list,
              :test_phash2_deep_tiny,

@@ -3727,7 +3727,7 @@ describe("inspect()", () => {
             Type.list(),
             Type.atom("trace"),
           ),
-        () => Erlang["system_info/1"](Type.atom("my_item")),
+        () => Erlang["system_info/1"](Type.atom("snifs")),
         () => Erlang["term_to_binary/1"]({entity: "MyEntity"}),
         () => Elixir_Exception["format_stacktrace/1"](Type.nil()),
         () =>
@@ -4337,7 +4337,7 @@ describe("inspect()", () => {
 
     // Client-only: on the server the function would break the tests that run at the same time.
     //
-    // The report of the error prints terms too, so it can't use the function, which would raise again.
+    // The report of the error prints terms too, with the function, which raises again.
     it("raises what a default function that raises for every term raises", () => {
       const term = Type.list([Type.integer(1)]);
       let callCount = 0;
@@ -4371,7 +4371,8 @@ describe("inspect()", () => {
 
       assert.isTrue(HologramBoxedError.is(thrownError));
       assert.deepEqual(thrownError.kind, Type.atom("throw"));
-      assert.include(thrownError.message, "[1]");
+      assert.include(thrownError.message, "a value that can't be inspected");
+      assert.notInclude(thrownError.message, "[1]");
 
       assert.isBelow(callCount, 20);
     });
@@ -4388,8 +4389,8 @@ describe("inspect()", () => {
           "Function :erlang.process_info/2 is not yet ported for the :memory item.",
         ],
         [
-          () => Erlang["system_info/1"](Type.atom("my_item")),
-          "the :my_item system info item is not yet implemented in Hologram",
+          () => Erlang["system_info/1"](Type.atom("snifs")),
+          "the :snifs system info item is not yet implemented in Hologram",
         ],
       ];
 

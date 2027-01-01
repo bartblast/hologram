@@ -4,10 +4,7 @@ defmodule Hologram.Conformance.OTP.JsonSuiteTest do
   test "json_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "json_SUITE"}, tmp_dir,
       # error_info calls the functions of json by a module name known only at run time.
-      called: [:json],
-      failing: [
-        {"reads files of the suite, which the page doesn't have", [:test_json_test_suite]}
-      ]
+      called: [:json]
     )
   end
 end

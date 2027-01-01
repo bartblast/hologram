@@ -11,10 +11,8 @@ defmodule Hologram.Conformance.ERTS.ExceptionSuiteTest do
            "(#2312)", [:line_numbers]},
         {"expects as many entries in a stack trace as the depth it sets, up to 8, but a case has " <>
            "fewer callers on the page", [:backtrace_depth]},
-        {"asks for the BEAM's memory allocators, which the client doesn't have, and past that " <>
-           "starts another node, which the client can't do", [:error_info]}
-      ],
-      own_process: true
+        {"starts another node, which the client can't do", [:error_info]}
+      ]
     )
   end
 end

@@ -205,6 +205,31 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([Access, Supervisor], @exports) == [init: 1]
     end
 
+    test "undefined function handler is a callback of every OTP behaviour" do
+      handler = {:"$handle_undefined_function", 2}
+
+      behaviours = [
+        :gen_event,
+        :gen_fsm,
+        :gen_server,
+        :gen_statem,
+        :supervisor,
+        :supervisor_bridge,
+        :sys,
+        DynamicSupervisor,
+        GenServer,
+        Supervisor
+      ]
+
+      for behaviour <- behaviours do
+        assert {behaviour, callbacks([behaviour], [handler, {:start_link, 0}])} ==
+                 {behaviour, [handler]}
+      end
+
+      assert callbacks([GenServer], "$handle_undefined_function": 1) == []
+      assert callbacks([Access], [handler]) == []
+    end
+
     test "no OTP behaviour" do
       assert callbacks([], @exports) == []
       assert callbacks([Access, Hologram.Component], @exports) == []
@@ -337,6 +362,28 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
                system_replace_state: 2,
                system_terminate: 4
              ) == [init: 1]
+    end
+
+    # The first one has the shape of format_status_statem, a module of OTP's gen_statem_SUITE.
+    test "callbacks of every OTP behaviour, when an undefined function handler is exported" do
+      handler = {:"$handle_undefined_function", 2}
+
+      assert server_callbacks([], [handler, format_status: 1, start_link: 1, terminate: 3]) ==
+               [handler, format_status: 1, terminate: 3]
+
+      # A state function of a gen_fsm
+      assert server_callbacks([], [handler, idle: 2, start_link: 1]) == [handler, idle: 2]
+
+      assert server_callbacks([], [handler, start_link: 1, system_terminate: 4]) ==
+               [handler, system_terminate: 4]
+    end
+
+    test "no server handlers of a page or a component with an undefined function handler" do
+      handler = {:"$handle_undefined_function", 2}
+      exports = [handler, command: 3, init: 3, open: 3]
+
+      assert server_callbacks([Hologram.Page], exports) == [handler, open: 3]
+      assert server_callbacks([Hologram.Component], exports) == [handler, open: 3]
     end
 
     test "same callbacks whatever OTP behaviour other than :gen_fsm is declared" do

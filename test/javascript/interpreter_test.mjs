@@ -3,14 +3,12 @@
 import {
   assert,
   assertBoxedError,
-  assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   assertRaisedReason,
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
-  buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -25,7 +23,6 @@ import {
   defineRuntimeGlobals,
   nativeRecordFixture,
   sinon,
-  waitForEventLoop,
 } from "./support/helpers.mjs";
 
 import {types} from "node:util";
@@ -33,6 +30,7 @@ import {types} from "node:util";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
@@ -82,23 +80,6 @@ function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
     12345,
     env,
     (...args) => Type.tuple(args),
-  );
-}
-
-// A compiled fun of arity 1 whose lambda returns :plain, its arg and env values in a tuple, and
-// whose waiting copy returns :copy and the same values.
-function compiledFunWithAsyncLambdaFixture() {
-  return Type.compiledFunction(
-    Type.atom("my_module"),
-    "-my_fun/0-fun-0-",
-    1,
-    0,
-    12345,
-    [Type.atom("a")],
-    (...args) => Type.tuple([Type.atom("plain"), ...args]),
-    null,
-    null,
-    async (...args) => Type.tuple([Type.atom("copy"), ...args]),
   );
 }
 
@@ -609,7 +590,7 @@ describe("Interpreter", () => {
       delete globalThis.Erlang_Aaa_Bbb;
     });
 
-    it("returns what a function that doesn't wait returns", () => {
+    it("returns the function's result", () => {
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) =>
         Type.tuple([Type.atom("plain"), x]),
       );
@@ -626,22 +607,27 @@ describe("Interpreter", () => {
       );
     });
 
-    it("raises for a function that waits, naming it", () => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, async (x) => x);
-
-      assertBoxedError(
-        () =>
-          Interpreter.applySync(
-            Type.atom("aaa_bbb"),
-            Type.atom("my_fun"),
-            Type.list([Type.integer(1)]),
-          ),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          ":aaa_bbb.my_fun/1",
-          "it was called from code that can't wait for it",
-        ),
+    it("raises for a function that waits", () => {
+      Interpreter.definePausableFunction("aaa_bbb", "my_fun", 0, () =>
+        Scheduler.waitForMessage(null),
       );
+
+      ERTS.scheduler = Scheduler;
+
+      try {
+        assertBoxedError(
+          () =>
+            Interpreter.applySync(
+              Type.atom("aaa_bbb"),
+              Type.atom("my_fun"),
+              Type.list(),
+            ),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait for a message"),
+        );
+      } finally {
+        ERTS.scheduler = null;
+      }
     });
 
     it("raises ArgumentError for invalid args, as the apply/3 port does", () => {
@@ -654,766 +640,6 @@ describe("Interpreter", () => {
           ),
         "ArgumentError",
         buildArgumentErrorMsg(3, "not a list"),
-      );
-    });
-  });
-
-  describe("asyncApply()", () => {
-    const buildFrame = (functionName, hidden = false) => ({
-      module: "my_module",
-      moduleIsAtom: true,
-      function: functionName,
-      arityOrArgs: 1,
-      file: "my_module.erl",
-      line: 7,
-      errorInfo: null,
-      hidden,
-    });
-
-    // The apply/3 port wrapped the way a bundle registers it.
-    const applyPort = () =>
-      Interpreter.defineErlangFunction(
-        "erlang",
-        "apply",
-        3,
-        Erlang["apply/3"],
-        false,
-      );
-
-    const raiseWithFrames = async (fun) => {
-      globalThis.Hologram.config.stacktraces = true;
-      CallStack.push(buildFrame("my_fun", true));
-
-      try {
-        await fun();
-      } catch (error) {
-        return error;
-      } finally {
-        globalThis.Hologram.config.stacktraces = false;
-        CallStack.reset();
-      }
-
-      assert.fail("nothing was raised");
-    };
-
-    beforeEach(() => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) =>
-        Type.tuple([Type.atom("plain"), x]),
-      );
-    });
-
-    afterEach(() => {
-      globalThis.Hologram.config.stacktraces = false;
-      CallStack.reset();
-      delete globalThis.Erlang_Aaa_Bbb;
-    });
-
-    it("calls the function itself when it has no waiting copy", async () => {
-      const result = await Interpreter.asyncApply(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("plain"), Type.integer(1)]),
-      );
-    });
-
-    it("resolves to the awaited result of the function's waiting copy", async () => {
-      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun", 1, async (x) =>
-        Type.tuple([Type.atom("copy"), x]),
-      );
-
-      const result = await Interpreter.asyncApply(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1)]),
-      );
-    });
-
-    it("raises SystemLimitError for 1024 args", async () => {
-      await assertBoxedErrorAsync(
-        () =>
-          Interpreter.asyncApply(
-            Type.atom("aaa_bbb"),
-            Type.atom("my_fun"),
-            Type.list(Array(1024).fill(Type.integer(1))),
-          ),
-        "SystemLimitError",
-        "a system limit has been reached",
-      );
-    });
-
-    it("calls the waiting copy of a function it's given through apply/3", async () => {
-      applyPort();
-
-      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun", 1, async (x) =>
-        Type.tuple([Type.atom("copy"), x]),
-      );
-
-      const result = await Interpreter.asyncApply(
-        Type.atom("erlang"),
-        Type.atom("apply"),
-        Type.list([
-          Type.atom("aaa_bbb"),
-          Type.atom("my_fun"),
-          Type.list([Type.integer(1)]),
-        ]),
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1)]),
-      );
-    });
-
-    it("shows no frame of its own while the function runs", async () => {
-      let framesDuringCall;
-
-      Interpreter.defineErlangFunctionCopy(
-        "aaa_bbb",
-        "my_fun",
-        1,
-        async (x) => {
-          framesDuringCall = CallStack.snapshot();
-          return x;
-        },
-      );
-
-      const callerFrame = buildFrame("my_fun");
-      CallStack.push(callerFrame);
-      globalThis.Hologram.config.stacktraces = true;
-
-      await Interpreter.asyncApply(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-      );
-
-      assert.deepStrictEqual(
-        framesDuringCall.map((frame) => frame.function),
-        ["my_fun", "my_fun"],
-      );
-
-      assert.equal(framesDuringCall[1], callerFrame);
-    });
-
-    it("raises ArgumentError for invalid args, with the apply/3 port's stack trace", async () => {
-      const args = [Type.integer(1), Type.atom("my_fun"), Type.list()];
-
-      const error = await raiseWithFrames(() =>
-        Interpreter.asyncApply(...args),
-      );
-      const portError = await raiseWithFrames(() => applyPort()(...args));
-
-      assert.deepStrictEqual(error.stacktrace, portError.stacktrace);
-
-      assert.deepStrictEqual(
-        error.stacktrace.map((frame) => frame.function),
-        ["apply", "my_fun"],
-      );
-
-      assert.equal(
-        boxedErrorMessage(error),
-        "(ArgumentError) you attempted to apply a function named :my_fun on 1. If you are using Kernel.apply/3, make sure the module is an atom. If you are using the dot syntax, such as module.function(), make sure the left-hand side of the dot is an atom representing a module",
-      );
-    });
-
-    it("keeps the caller a tail call hid when it calls error/1, as the apply/3 port does", async () => {
-      const args = [
-        Type.atom("erlang"),
-        Type.atom("error"),
-        Type.list([Type.atom("my_reason")]),
-      ];
-
-      const error = await raiseWithFrames(() =>
-        Interpreter.asyncApply(...args),
-      );
-      const portError = await raiseWithFrames(() => applyPort()(...args));
-
-      assert.deepStrictEqual(error.stacktrace, portError.stacktrace);
-      assert.equal(error.stacktrace.at(-1).function, "my_fun");
-    });
-  });
-
-  describe("asyncCallAnonymousFunction()", () => {
-    const context = contextFixture({module: Type.alias("Aaa.Bbb")});
-
-    const clausesReturning = (tag) => [
-      {
-        params: (_context) => [Type.variablePattern("x")],
-        guards: [],
-        body: (context) => Type.tuple([Type.atom(tag), context.vars.x]),
-      },
-    ];
-
-    beforeEach(() => {
-      // def my_fun(x), do: {:plain, x}
-      defineFunctionFixture(
-        "Aaa.Bbb",
-        "my_fun",
-        1,
-        "public",
-        clausesReturning("plain"),
-      );
-
-      // def my_fun(x), do: {:copy, x}, the waiting copy
-      Interpreter.defineErlangFunctionCopy(
-        "Elixir.Aaa.Bbb",
-        "my_fun",
-        1,
-        async (x) => Type.tuple([Type.atom("copy"), x]),
-      );
-
-      // defp my_private(x), do: {:plain, x}
-      defineFunctionFixture(
-        "Aaa.Bbb",
-        "my_private",
-        1,
-        "private",
-        clausesReturning("plain"),
-      );
-
-      // defp my_private(x), do: {:copy, x}, the waiting copy
-      Interpreter.defineErlangFunctionCopy(
-        "Elixir.Aaa.Bbb",
-        "my_private",
-        1,
-        async (x) => Type.tuple([Type.atom("copy"), x]),
-      );
-    });
-
-    afterEach(() => {
-      delete globalThis.Elixir_Aaa_Bbb;
-      delete globalThis.Erlang_Aaa_Bbb;
-    });
-
-    it("calls the waiting copy of an Elixir function a capture names", async () => {
-      const fun = Interpreter.buildFunctionCapture(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1)]),
-      );
-    });
-
-    it("calls the waiting copy of a private function a capture in its module names", async () => {
-      // &my_private/1, built in Aaa.Bbb
-      const fun = Type.functionCapture("Aaa.Bbb", "my_private", 1, context);
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1)]),
-      );
-    });
-
-    it("calls the async version of an Erlang function a capture names", async () => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, () =>
-        Type.atom("sync"),
-      );
-
-      Interpreter.defineAsyncErlangFunction("aaa_bbb", "my_fun", 1, async () =>
-        Type.atom("async"),
-      );
-
-      const fun = Interpreter.buildFunctionCapture(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(result, Type.atom("async"));
-    });
-
-    // Like &Hologram.DB.sql/1
-    it("raises UndefinedFunctionError for a capture of a function the client doesn't have", () => {
-      const missingFunction = Interpreter.buildFunctionCapture(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("missing"),
-        1,
-      );
-
-      const missingModule = Interpreter.buildFunctionCapture(
-        Type.alias("Xxx"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      const args = [Type.integer(1)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(missingFunction, args),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "missing", 1),
-      );
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(missingModule, args),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
-      );
-    });
-
-    it("raises BadFunctionError for a term that isn't a fun", () => {
-      const term = Type.integer(1);
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(term, [Type.integer(1)]),
-        "BadFunctionError",
-        buildBadFunctionErrorMsg(term),
-      );
-    });
-
-    it("calls a compiled fun's lambda with the args followed by the env", () => {
-      const fun = compiledFunFixture();
-
-      const result = Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
-      );
-    });
-
-    it("calls a compiled fun's waiting lambda with the args followed by the env", async () => {
-      const fun = compiledFunWithAsyncLambdaFixture();
-
-      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1), Type.atom("a")]),
-      );
-    });
-
-    it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
-      const fun = compiledFunFixture();
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    it("raises BadArityError when a capture gets the wrong number of args", () => {
-      const fun = Interpreter.buildFunctionCapture(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallAnonymousFunction(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    describe("frame tracking", () => {
-      beforeEach(() => {
-        CallStack.reset();
-        globalThis.Hologram.config = {stacktraces: true};
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.config = {stacktraces: false};
-      });
-
-      it("pushes no frame of its own for a capture", async () => {
-        let framesDuringCall;
-
-        Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun",
-          1,
-          async (_x) => {
-            framesDuringCall = CallStack.snapshot();
-            return Type.atom("ok");
-          },
-        );
-
-        const fun = Interpreter.buildFunctionCapture(
-          Type.alias("Aaa.Bbb"),
-          Type.atom("my_fun"),
-          1,
-        );
-
-        await Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(1)]);
-
-        assert.deepStrictEqual(
-          framesDuringCall.map((frame) => frame.function),
-          ["my_fun"],
-        );
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-    });
-  });
-
-  describe("asyncCallFunLast()", () => {
-    const buildFrame = (functionName) => ({
-      module: "my_module",
-      moduleIsAtom: true,
-      function: functionName,
-      arityOrArgs: 1,
-      file: "my_module.erl",
-      line: 7,
-      errorInfo: null,
-      hidden: false,
-    });
-
-    afterEach(() => {
-      CallStack.reset();
-    });
-
-    it("resolves to the result of the fun's waiting lambda", async () => {
-      const result = await Interpreter.asyncCallFunLast(
-        compiledFunWithAsyncLambdaFixture(),
-        [Type.integer(1)],
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1), Type.atom("a")]),
-      );
-    });
-
-    it("calls the lambda of a fun with no waiting lambda", async () => {
-      const result = await Interpreter.asyncCallFunLast(compiledFunFixture(), [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
-      );
-    });
-
-    it("hides the caller's frame while the fun runs", async () => {
-      let framesDuringCall;
-
-      const fun = Type.compiledFunction(
-        Type.atom("my_module"),
-        "-my_fun/0-fun-0-",
-        1,
-        0,
-        12345,
-        [],
-        (x) => x,
-        null,
-        null,
-        async (x) => {
-          framesDuringCall = CallStack.snapshot();
-          return x;
-        },
-      );
-
-      const outerFrame = buildFrame("my_outer_fun");
-      CallStack.push(outerFrame);
-      CallStack.push(buildFrame("my_fun"));
-
-      await Interpreter.asyncCallFunLast(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(framesDuringCall, [outerFrame]);
-    });
-
-    it("raises BadFunctionError for a term that isn't a fun", () => {
-      const term = Type.integer(1);
-
-      assertBoxedError(
-        () => Interpreter.asyncCallFunLast(term, [Type.integer(1)]),
-        "BadFunctionError",
-        buildBadFunctionErrorMsg(term),
-      );
-    });
-
-    it("raises BadArityError when the fun gets the wrong number of args", () => {
-      const fun = compiledFunWithAsyncLambdaFixture();
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallFunLast(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    it("calls a capture of a named function, hiding the caller's frame", async () => {
-      globalThis.Hologram.config = {stacktraces: true};
-
-      try {
-        let framesDuringCall;
-
-        Interpreter.defineErlangFunction(
-          "aaa_bbb",
-          "my_captured_fun",
-          1,
-          (_x) => Type.atom("plain"),
-        );
-
-        Interpreter.defineErlangFunctionCopy(
-          "aaa_bbb",
-          "my_captured_fun",
-          1,
-          async (x) => {
-            framesDuringCall = CallStack.snapshot();
-            return x;
-          },
-        );
-
-        const fun = Interpreter.buildFunctionCapture(
-          Type.atom("aaa_bbb"),
-          Type.atom("my_captured_fun"),
-          1,
-        );
-
-        CallStack.push(buildFrame("my_outer_fun"));
-        CallStack.push(buildFrame("my_fun"));
-
-        const result = await Interpreter.asyncCallFunLast(fun, [
-          Type.integer(1),
-        ]);
-
-        assert.deepStrictEqual(result, Type.integer(1));
-
-        assert.deepStrictEqual(
-          framesDuringCall.map((frame) => frame.function),
-          ["my_captured_fun", "my_outer_fun"],
-        );
-      } finally {
-        globalThis.Hologram.config = {stacktraces: false};
-        delete globalThis.Erlang_Aaa_Bbb;
-      }
-    });
-
-    it("raises UndefinedFunctionError for a capture of a missing function", () => {
-      const fun = Interpreter.buildFunctionCapture(
-        Type.alias("Xxx"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      assertBoxedError(
-        () => Interpreter.asyncCallFunLast(fun, [Type.integer(1)]),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
-      );
-    });
-
-    it("raises BadArityError when a capture gets the wrong number of args", () => {
-      const fun = Interpreter.buildFunctionCapture(
-        Type.atom("erlang"),
-        Type.atom("abs"),
-        1,
-      );
-
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.asyncCallFunLast(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    testPendingLambda(Interpreter.asyncCallFunLast, {tailCall: true});
-  });
-
-  describe("asyncCallNamedFunction()", () => {
-    beforeEach(() => {
-      // def my_fun(x), do: {:plain, x}
-      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [],
-          body: (context) => Type.tuple([Type.atom("plain"), context.vars.x]),
-        },
-      ]);
-
-      // defp my_private(x), do: x
-      defineFunctionFixture("Aaa.Bbb", "my_private", 1, "private", [
-        {
-          params: (_context) => [Type.variablePattern("x")],
-          guards: [],
-          body: (context) => context.vars.x,
-        },
-      ]);
-    });
-
-    afterEach(() => {
-      delete globalThis.Elixir_Aaa_Bbb;
-      delete globalThis.Erlang_Aaa_Bbb;
-    });
-
-    it("calls the function itself when it has no waiting copy", async () => {
-      const result = await Interpreter.asyncCallNamedFunction(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-        contextFixture(),
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("plain"), Type.integer(1)]),
-      );
-    });
-
-    it("calls the waiting copy", async () => {
-      // def my_fun(x), do: {:copy, x}
-      Interpreter.defineErlangFunctionCopy(
-        "Elixir.Aaa.Bbb",
-        "my_fun",
-        1,
-        async (x) => Type.tuple([Type.atom("copy"), x]),
-      );
-
-      const result = await Interpreter.asyncCallNamedFunction(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-        contextFixture(),
-      );
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("copy"), Type.integer(1)]),
-      );
-    });
-
-    it("calls the async version of an Erlang function that has one", async () => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, () =>
-        Type.atom("sync"),
-      );
-
-      Interpreter.defineAsyncErlangFunction("aaa_bbb", "my_fun", 1, async () =>
-        Type.atom("async"),
-      );
-
-      const result = await Interpreter.asyncCallNamedFunction(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-        contextFixture(),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("async"));
-    });
-
-    it("calls an Erlang function that has no async version", () => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, () =>
-        Type.atom("sync"),
-      );
-
-      const result = Interpreter.asyncCallNamedFunction(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_fun"),
-        Type.list([Type.integer(1)]),
-        contextFixture(),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("sync"));
-    });
-
-    it("calls a manually ported function, which has no waiting version", () => {
-      Interpreter.defineManuallyPortedFunction(
-        "Aaa.Bbb",
-        "my_ported/1",
-        "public",
-        () => Type.atom("ported"),
-      );
-
-      const result = Interpreter.asyncCallNamedFunction(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_ported"),
-        Type.list([Type.integer(1)]),
-        contextFixture(),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("ported"));
-    });
-
-    it("calls a private function from its own module", async () => {
-      const result = await Interpreter.asyncCallNamedFunction(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_private"),
-        Type.list([Type.integer(1)]),
-        contextFixture({module: Type.alias("Aaa.Bbb")}),
-      );
-
-      assert.deepStrictEqual(result, Type.integer(1));
-    });
-
-    it("raises UndefinedFunctionError for a private function of another module", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.asyncCallNamedFunction(
-            Type.alias("Aaa.Bbb"),
-            Type.atom("my_private"),
-            Type.list([Type.integer(1)]),
-            contextFixture({module: Type.alias("Ccc")}),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_private", 1),
-      );
-    });
-
-    it("raises UndefinedFunctionError for an undefined function", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.asyncCallNamedFunction(
-            Type.alias("Aaa.Bbb"),
-            Type.atom("my_fun"),
-            Type.list([Type.integer(1), Type.integer(2)]),
-            contextFixture(),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun", 2),
-      );
-    });
-
-    it("raises UndefinedFunctionError for a module that isn't available", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.asyncCallNamedFunction(
-            Type.alias("Xxx"),
-            Type.atom("my_fun"),
-            Type.list([Type.integer(1)]),
-            contextFixture(),
-          ),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
       );
     });
   });
@@ -1569,12 +795,33 @@ describe("Interpreter", () => {
         "function Kernel.not_a_function/1 is undefined or private",
       );
     });
-  });
 
-  describe("asyncCallAnonymousFunction() pending lambda", () => {
-    testPendingLambda(Interpreter.asyncCallAnonymousFunction, {
-      tailCall: false,
-    });
+    for (const name of ["callAnonymousFunctionSync", "callFunLast"]) {
+      it(`${name}() raises for a capture of a function that waits`, () => {
+        ERTS.scheduler = Scheduler;
+
+        try {
+          Interpreter.definePausableFunction("aaa_bbb", "my_fun", 0, () =>
+            Scheduler.waitForMessage(null),
+          );
+
+          const capture = Interpreter.buildFunctionCapture(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            0,
+          );
+
+          assertBoxedError(
+            () => Interpreter[name](capture, []),
+            "Hologram.MisuseError",
+            buildCantWaitHereErrorMsg("wait for a message"),
+          );
+        } finally {
+          ERTS.scheduler = null;
+          delete globalThis.Erlang_Aaa_Bbb;
+        }
+      });
+    }
   });
 
   describe("callAnonymousFunction()", () => {
@@ -1595,17 +842,6 @@ describe("Interpreter", () => {
       const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
 
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
-    });
-
-    it("calls a compiled fun's lambda, not its waiting lambda", () => {
-      const fun = compiledFunWithAsyncLambdaFixture();
-
-      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("plain"), Type.integer(1), Type.atom("a")]),
-      );
     });
 
     it("raises BadFunctionError for a term that isn't a fun", () => {
@@ -1715,9 +951,7 @@ describe("Interpreter", () => {
       },
     ];
 
-    const waitingClauses = clauses(async (context) => context.vars.x);
-
-    it("returns what a callback that doesn't wait returns", () => {
+    it("returns the callback's result", () => {
       const fun = clauseFunFixture(
         1,
         clauses((context) => context.vars.x),
@@ -1731,195 +965,69 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
-    it("names the caller when code in the callback can't wait", () => {
-      const fun = clauseFunFixture(
-        1,
-        clauses(() => Interpreter.raiseCantWaitHereError("wait")),
-        context,
-      );
+    describe("callback that awaits a task", () => {
+      const awaitAction = "await a task with Task.await/1";
+      let fun;
 
-      assertBoxedError(
-        () =>
-          Interpreter.callAnonymousFunctionSync(
-            fun,
-            [Type.integer(1)],
-            "Aaa.my_fun/1",
-          ),
-        "Hologram.MisuseError",
-        buildCantWaitHereErrorMsg("wait", "a callback passed to Aaa.my_fun/1"),
-      );
-    });
-
-    it("raises for a compiled fun that waits, naming where it was defined", () => {
-      const fun = Type.compiledFunction(
-        Type.alias("Aaa.Bbb"),
-        "-my_fun/0-fun-0-",
-        1,
-        0,
-        12345,
-        [],
-        async (x) => x,
-      );
-
-      assertBoxedError(
-        () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in Aaa.Bbb.my_fun/0",
-          "it was called from code that can't wait for it",
-        ),
-      );
-    });
-
-    it("raises for a capture of a function that waits", () => {
-      defineFunctionFixture("Aaa.Bbb", "my_fun", 1, "public", waitingClauses);
-
-      const fun = Interpreter.buildFunctionCapture(
-        Type.alias("Aaa.Bbb"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      try {
-        assertBoxedError(
-          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-          "Hologram.MisuseError",
-          buildCantWaitErrorMsg(
-            "the function &Aaa.Bbb.my_fun/1",
-            "it was called from code that can't wait for it",
-          ),
-        );
-      } finally {
-        delete globalThis.Elixir_Aaa_Bbb;
-      }
-    });
-
-    it("quotes the names of a capture that need it", () => {
-      Interpreter.defineErlangFunction("a-b", "my fun", 1, async (x) => x);
-
-      // &:"a-b"."my fun"/1
-      const fun = Interpreter.buildFunctionCapture(
-        Type.atom("a-b"),
-        Type.atom("my fun"),
-        1,
-      );
-
-      try {
-        assertBoxedError(
-          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-          "Hologram.MisuseError",
-          buildCantWaitErrorMsg(
-            'the function &:"a-b"."my fun"/1',
-            "it was called from code that can't wait for it",
-          ),
-        );
-      } finally {
-        delete globalThis[Interpreter.moduleJsName("a-b")];
-      }
-    });
-
-    it("names the caller when given", () => {
-      const fun = clauseFunFixture(1, waitingClauses, context);
-
-      assertBoxedError(
-        () =>
-          Interpreter.callAnonymousFunctionSync(
-            fun,
-            [Type.integer(1)],
-            "IO.warn_once/3",
-          ),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in Aaa.Bbb",
-          "it was called from IO.warn_once/3, which can't wait for it",
-        ),
-      );
-    });
-
-    describe("plain function reached from waiting code by a call the compiler can't follow", () => {
       beforeEach(() => {
-        // def run(fun), do: fun.(1), with no waiting copy, so its waiting key is the plain
-        // function itself
-        defineFunctionFixture("Aaa.Bbb", "run", 1, "public", [
-          {
-            params: (_context) => [Type.variablePattern("fun")],
-            guards: [],
-            body: (context) =>
-              Interpreter.callAnonymousFunctionSync(context.vars.fun, [
-                Type.integer(1),
-              ]),
-          },
-        ]);
+        ERTS.scheduler = Scheduler;
+        globalThis.Elixir_Task = Elixir_Task;
+
+        const task = ERTS.registerPromise(Promise.resolve(42));
+
+        // fn _x -> Task.await(task) end
+        fun = Type.compiledFunction(
+          Type.alias("Aaa.Bbb"),
+          "-my_fun/0-fun-0-",
+          1,
+          0,
+          12345,
+          [task],
+          Interpreter.definePausableFunction(
+            "Elixir.Aaa.Bbb",
+            "-my_fun/0-fun-0-",
+            2,
+            () => {
+              const {x} = ERTS.scheduler.state;
+              x[0] = x[1];
+
+              return Scheduler.awaitTask();
+            },
+            false,
+          ),
+        );
       });
 
       afterEach(() => {
+        ERTS.promiseRegistry.clear();
+        ERTS.scheduler = null;
         delete globalThis.Elixir_Aaa_Bbb;
+        delete globalThis.Elixir_Task;
       });
 
-      const callback = () => clauseFunFixture(1, waitingClauses, context);
-
-      const expectedMessage = buildCantWaitErrorMsg(
-        "the anonymous function in Aaa.Bbb",
-        "it was called from code that can't wait for it",
-      );
-
-      it("raises when reached through apply/3", () => {
+      it("raises an error that names the caller when it's given", () => {
         assertBoxedError(
           () =>
-            Interpreter.asyncCallNamedFunction(
-              Type.alias("Aaa.Bbb"),
-              Type.atom("run"),
-              Type.list([callback()]),
-              context,
+            Interpreter.callAnonymousFunctionSync(
+              fun,
+              [Type.integer(1)],
+              "Aaa.my_fun/1",
             ),
           "Hologram.MisuseError",
-          expectedMessage,
+          buildCantWaitHereErrorMsg(
+            awaitAction,
+            "a callback passed to Aaa.my_fun/1",
+          ),
         );
       });
 
-      it("raises when reached through a capture passed around", () => {
-        const capture = Interpreter.buildFunctionCapture(
-          Type.alias("Aaa.Bbb"),
-          Type.atom("run"),
-          1,
-        );
-
+      it("raises an error without a place when the caller isn't given", () => {
         assertBoxedError(
-          () => Interpreter.asyncCallAnonymousFunction(capture, [callback()]),
+          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
           "Hologram.MisuseError",
-          expectedMessage,
+          buildCantWaitHereErrorMsg(awaitAction),
         );
       });
-    });
-
-    it("leaves no unhandled rejection when the callback's promise rejects", async () => {
-      const unhandledRejections = [];
-      const onUnhandledRejection = (reason) => unhandledRejections.push(reason);
-
-      process.on("unhandledRejection", onUnhandledRejection);
-
-      try {
-        const fun = clauseFunFixture(
-          1,
-          clauses(async (_context) => {
-            await waitForEventLoop();
-            Interpreter.raiseArgumentError("rejected later");
-          }),
-          context,
-        );
-
-        assert.throws(
-          () => Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
-          HologramBoxedError,
-        );
-
-        await waitForEventLoop();
-        await waitForEventLoop();
-      } finally {
-        process.off("unhandledRejection", onUnhandledRejection);
-      }
-
-      assert.deepStrictEqual(unhandledRejections, []);
     });
 
     it("calls a compiled fun's lambda with the args followed by the env", () => {
@@ -2011,27 +1119,6 @@ describe("Interpreter", () => {
         () => Interpreter.callFun(fun, [Type.integer(1)]),
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
-      );
-    });
-
-    it("raises for a compiled fun whose lambda waits", () => {
-      const fun = Type.compiledFunction(
-        Type.atom("my_module"),
-        "-my_fun/0-fun-0-",
-        1,
-        0,
-        12345,
-        [],
-        async (x) => x,
-      );
-
-      assertBoxedError(
-        () => Interpreter.callFun(fun, [Type.integer(1)]),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in :my_module.my_fun/0",
-          "it was called from code that can't wait for it",
-        ),
       );
     });
   });
@@ -2193,34 +1280,6 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
       );
-    });
-
-    it("raises for a capture of a function that waits", () => {
-      Interpreter.defineErlangFunction(
-        "aaa_bbb",
-        "my_captured_fun",
-        1,
-        async (x) => x,
-      );
-
-      const fun = Interpreter.buildFunctionCapture(
-        Type.atom("aaa_bbb"),
-        Type.atom("my_captured_fun"),
-        1,
-      );
-
-      try {
-        assertBoxedError(
-          () => Interpreter.callFunLast(fun, [Type.integer(1)]),
-          "Hologram.MisuseError",
-          buildCantWaitErrorMsg(
-            "the function &:aaa_bbb.my_captured_fun/1",
-            "it was called from code that can't wait for it",
-          ),
-        );
-      } finally {
-        delete globalThis.Erlang_Aaa_Bbb;
-      }
     });
 
     it("raises BadArityError when a capture gets the wrong number of args", () => {
@@ -2453,6 +1512,7 @@ describe("Interpreter", () => {
           blameError,
           Type.atom("my_reason"),
           limited,
+          null,
         );
       } finally {
         blameError.restore();
@@ -4537,9 +3597,7 @@ describe("Interpreter", () => {
     const fun = () => null;
 
     const defineCalls = {
-      defineAsyncErlangFunction: ["aaa_bbb", "my_fun", 1, fun],
       defineErlangFunction: ["aaa_bbb", "my_fun", 1, fun, false],
-      defineErlangFunctionCopy: ["aaa_bbb", "my_fun", 1, fun, false],
       defineManuallyPortedFunction: ["Aaa.Bbb", "my_fun/1", "private", fun],
       defineNotImplementedErlangFunction: ["aaa_bbb", "my_fun", 1],
       definePausableFunction: ["aaa_bbb", "my_fun", 1, fun, false],
@@ -4563,102 +3621,58 @@ describe("Interpreter", () => {
     }
   });
 
-  describe("defineAsyncErlangFunction()", () => {
-    beforeEach(() => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
-        Type.atom("sync"),
-      );
+  // A name like this is an ordinary one, so neither function may replace the other.
+  describe("a function whose name ends in @async", () => {
+    const result = (tag) => () => Type.atom(tag);
 
-      Interpreter.defineAsyncErlangFunction(
-        "aaa_bbb",
-        "my_fun_a",
-        1,
-        async () => Type.atom("async"),
-      );
+    const definers = {
+      defineErlangFunction: (module, name) =>
+        Interpreter.defineErlangFunction(module, name, 1, result(name)),
+      definePausableFunction: (module, name) =>
+        Interpreter.definePausableFunction(module, name, 1, () => {
+          const {stack, x} = ERTS.scheduler.state;
+          x[0] = result(name)();
+
+          return stack.pop();
+        }),
+    };
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
+      ERTS.scheduler = null;
+      delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
-      delete globalThis.Erlang_Ddd;
     });
 
-    it("initiates the module global var if it is not initiated yet", () => {
-      assert.isUndefined(globalThis.Erlang_Ddd);
+    for (const [definer, define] of Object.entries(definers)) {
+      for (const module of ["aaa_bbb", "Elixir.Aaa.Bbb"]) {
+        for (const names of [
+          ["foo", "foo@async"],
+          ["foo@async", "foo"],
+        ]) {
+          it(`${definer}() keeps both, ${module}, ${names.join(" first, then ")}`, () => {
+            names.forEach((name) => define(module, name));
 
-      Interpreter.defineAsyncErlangFunction("ddd", "my_fun_d", 3, async () =>
-        Type.atom("ok"),
-      );
+            const proxy = globalThis[Interpreter.moduleJsName(module)];
 
-      assert.isDefined(globalThis.Erlang_Ddd);
-      assert.isDefined(globalThis.Erlang_Ddd["my_fun_d@async/3"]);
-    });
+            for (const name of names) {
+              assert.deepStrictEqual(
+                proxy[`${name}/1`](Type.integer(1)),
+                Type.atom(name),
+              );
+            }
 
-    it("defines the function under the async key, next to the port", async () => {
-      const result = await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"](
-        Type.integer(1),
-      );
-
-      assert.deepStrictEqual(result, Type.atom("async"));
-
-      assert.deepStrictEqual(
-        globalThis.Erlang_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
-        Type.atom("sync"),
-      );
-    });
-
-    it("doesn't export the function", () => {
-      assert.deepStrictEqual(
-        globalThis.Erlang_Aaa_Bbb.__exports__,
-        new Set(["my_fun_a/1"]),
-      );
-    });
-
-    describe("frame tracking", () => {
-      beforeEach(() => {
-        CallStack.reset();
-        globalThis.Hologram.config = {stacktraces: true};
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.config = {stacktraces: false};
-      });
-
-      it("pushes the port's frame until the function's promise settles", async () => {
-        let framesDuringCall;
-
-        Interpreter.defineAsyncErlangFunction(
-          "aaa_bbb",
-          "my_fun_b",
-          2,
-          async () => {
-            await Promise.resolve();
-            framesDuringCall = CallStack.snapshot();
-            return Type.atom("ok");
-          },
-        );
-
-        await globalThis.Erlang_Aaa_Bbb["my_fun_b@async/2"](
-          Type.integer(1),
-          Type.integer(2),
-        );
-
-        assert.deepStrictEqual(framesDuringCall, [
-          {
-            module: "aaa_bbb",
-            moduleIsAtom: true,
-            function: "my_fun_b",
-            arityOrArgs: 2,
-            file: null,
-            line: null,
-            errorInfo: null,
-            hidden: false,
-            site: 0,
-          },
-        ]);
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-    });
+            assert.deepStrictEqual(
+              proxy.__exports__,
+              new Set(["foo/1", "foo@async/1"]),
+            );
+          });
+        }
+      }
+    }
   });
 
   describe("defineCompiledLambda()", () => {
@@ -4911,376 +3925,6 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
     });
-
-    describe("waiting copy defined in a script", () => {
-      const defineCopy = () =>
-        Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_i", 0, () =>
-          Type.atom("copy"),
-        );
-
-      const definePlain = () =>
-        Interpreter.defineErlangFunction("aaa_bbb", "my_fun_i", 0, () =>
-          Type.atom("plain"),
-        );
-
-      afterEach(() => {
-        Interpreter.definingScriptDigest = null;
-      });
-
-      it("is dropped once a live reload released every script that defined it", () => {
-        Interpreter.definingScriptDigest = "erlang_page_a_digest";
-        definePlain();
-        defineCopy();
-
-        Interpreter.releaseScriptCopies("erlang_page_a_digest");
-
-        Interpreter.definingScriptDigest = "erlang_page_b_digest";
-        definePlain();
-
-        assert.isFalse("my_fun_i@async/0" in globalThis.Erlang_Aaa_Bbb);
-      });
-
-      it("is defined again by a script after being dropped", () => {
-        Interpreter.definingScriptDigest = "erlang_page_c_digest";
-        defineCopy();
-
-        Interpreter.releaseScriptCopies("erlang_page_c_digest");
-        definePlain();
-
-        Interpreter.definingScriptDigest = "erlang_page_d_digest";
-        defineCopy();
-
-        Interpreter.definingScriptDigest = "erlang_page_e_digest";
-        definePlain();
-
-        assert.deepStrictEqual(
-          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
-          Type.atom("copy"),
-        );
-      });
-
-      it("is kept while a script that defined it isn't released", () => {
-        Interpreter.definingScriptDigest = "erlang_page_f_digest";
-        defineCopy();
-
-        Interpreter.definingScriptDigest = "erlang_page_g_digest";
-        defineCopy();
-
-        Interpreter.releaseScriptCopies("erlang_page_g_digest");
-
-        Interpreter.definingScriptDigest = "erlang_page_h_digest";
-        definePlain();
-
-        assert.deepStrictEqual(
-          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
-          Type.atom("copy"),
-        );
-      });
-
-      it("is kept when defined outside a script", () => {
-        defineCopy();
-        definePlain();
-
-        assert.deepStrictEqual(
-          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
-          Type.atom("copy"),
-        );
-      });
-    });
-
-    it("keeps an async twin no script defined", async () => {
-      Interpreter.defineAsyncErlangFunction(
-        "aaa_bbb",
-        "my_fun_a",
-        2,
-        async () => Type.atom("async"),
-      );
-
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 2, () =>
-        Type.atom("expr_a"),
-      );
-
-      assert.deepStrictEqual(
-        await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/2"](),
-        Type.atom("async"),
-      );
-    });
-
-    describe("function of an Elixir module", () => {
-      afterEach(() => {
-        Interpreter.definingScriptDigest = null;
-        delete globalThis.Elixir_Aaa_Bbb;
-      });
-
-      it("is registered under the async key, which isn't exported", () => {
-        Interpreter.defineErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("plain"),
-          true,
-        );
-
-        assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"]);
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
-        );
-
-        assert.deepStrictEqual(
-          globalThis.Elixir_Aaa_Bbb.__exports__,
-          new Set(["my_fun_a/2"]),
-        );
-      });
-
-      it("doesn't register a local function under the async key", () => {
-        Interpreter.defineErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("plain"),
-          false,
-        );
-
-        assert.isFalse("my_fun_a@async/2" in globalThis.Elixir_Aaa_Bbb);
-      });
-
-      it("doesn't replace a waiting copy whose script isn't released", () => {
-        Interpreter.definingScriptDigest = "compiled_page_a_digest";
-
-        const copy = Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("copy"),
-        );
-
-        Interpreter.definingScriptDigest = "compiled_page_b_digest";
-        Interpreter.defineErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("plain"),
-          true,
-        );
-
-        assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], copy);
-      });
-
-      it("replaces a waiting copy whose script is released", () => {
-        Interpreter.definingScriptDigest = "compiled_page_c_digest";
-
-        Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("copy"),
-        );
-
-        Interpreter.releaseScriptCopies("compiled_page_c_digest");
-
-        Interpreter.definingScriptDigest = "compiled_page_d_digest";
-        Interpreter.defineErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("plain"),
-          true,
-        );
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
-        );
-      });
-
-      describe("waiting copy defined before", () => {
-        const defineCopy = () =>
-          Interpreter.defineErlangFunctionCopy(
-            "Elixir.Aaa.Bbb",
-            "my_fun_b",
-            0,
-            () => Type.atom("copy"),
-          );
-
-        const definePlain = () =>
-          Interpreter.defineErlangFunction(
-            "Elixir.Aaa.Bbb",
-            "my_fun_b",
-            0,
-            () => Type.atom("plain"),
-          );
-
-        const callWaiting = () =>
-          globalThis.Elixir_Aaa_Bbb["my_fun_b@async/0"]();
-
-        it("is kept when defined outside a script", () => {
-          defineCopy();
-          definePlain();
-
-          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
-        });
-
-        it("is kept when a live reload released another script", () => {
-          Interpreter.definingScriptDigest = "compiled_page_e_digest";
-          defineCopy();
-
-          Interpreter.releaseScriptCopies("compiled_page_f_digest");
-          definePlain();
-
-          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
-        });
-
-        it("is kept until every script that defined it is released", () => {
-          Interpreter.definingScriptDigest = "compiled_page_g_digest";
-          defineCopy();
-
-          Interpreter.definingScriptDigest = "compiled_page_h_digest";
-          defineCopy();
-
-          Interpreter.releaseScriptCopies("compiled_page_h_digest");
-
-          Interpreter.definingScriptDigest = "compiled_page_i_digest";
-          definePlain();
-
-          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
-
-          Interpreter.releaseScriptCopies("compiled_page_g_digest");
-          definePlain();
-
-          assert.deepStrictEqual(callWaiting(), Type.atom("plain"));
-        });
-      });
-    });
-
-    it("doesn't register a function of an Erlang module under the async key", () => {
-      Interpreter.defineErlangFunction(
-        "aaa_bbb",
-        "my_fun_a",
-        2,
-        () => Type.atom("plain"),
-        true,
-      );
-
-      assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
-    });
-  });
-
-  describe("defineErlangFunctionCopy()", () => {
-    beforeEach(() => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
-        Type.atom("plain"),
-      );
-
-      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 1, async () =>
-        Type.atom("copy"),
-      );
-    });
-
-    afterEach(() => {
-      delete globalThis.Erlang_Aaa_Bbb;
-      delete globalThis.Erlang_Ddd;
-    });
-
-    it("initiates the module global var if it is not initiated yet", () => {
-      assert.isUndefined(globalThis.Erlang_Ddd);
-
-      Interpreter.defineErlangFunctionCopy("ddd", "my_fun_d", 3, async () =>
-        Type.atom("ok"),
-      );
-
-      assert.isDefined(globalThis.Erlang_Ddd);
-      assert.isDefined(globalThis.Erlang_Ddd["my_fun_d@async/3"]);
-    });
-
-    it("defines the copy under the async key, next to the function", async () => {
-      assert.deepStrictEqual(
-        await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"](Type.integer(1)),
-        Type.atom("copy"),
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Erlang_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
-        Type.atom("plain"),
-      );
-    });
-
-    it("returns the registered wrapper", () => {
-      const result = Interpreter.defineErlangFunctionCopy(
-        "aaa_bbb",
-        "my_fun_b",
-        0,
-        async () => Type.atom("copy"),
-      );
-
-      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_b@async/0"]);
-    });
-
-    it("doesn't export the copy", () => {
-      assert.deepStrictEqual(
-        globalThis.Erlang_Aaa_Bbb.__exports__,
-        new Set(["my_fun_a/1"]),
-      );
-    });
-
-    it("returns a local copy's wrapper without putting it on the module proxy", async () => {
-      const wrapper = Interpreter.defineErlangFunctionCopy(
-        "aaa_bbb",
-        "my_fun_c",
-        0,
-        async () => Type.atom("copy"),
-        false,
-      );
-
-      assert.deepStrictEqual(await wrapper(), Type.atom("copy"));
-      assert.isFalse("my_fun_c@async/0" in globalThis.Erlang_Aaa_Bbb);
-      assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
-    });
-
-    it("pushes the function's own frame until the copy's promise settles", async () => {
-      CallStack.reset();
-      globalThis.Hologram.config = {stacktraces: true};
-
-      let framesDuringCall;
-
-      Interpreter.defineErlangFunctionCopy(
-        "aaa_bbb",
-        "my_fun_e",
-        2,
-        async () => {
-          await Promise.resolve();
-          framesDuringCall = CallStack.snapshot();
-          return Type.atom("ok");
-        },
-      );
-
-      try {
-        await globalThis.Erlang_Aaa_Bbb["my_fun_e@async/2"](
-          Type.integer(1),
-          Type.integer(2),
-        );
-
-        assert.deepStrictEqual(framesDuringCall, [
-          {
-            module: "aaa_bbb",
-            moduleIsAtom: true,
-            function: "my_fun_e",
-            arityOrArgs: 2,
-            file: null,
-            line: null,
-            errorInfo: null,
-            hidden: false,
-            site: 0,
-          },
-        ]);
-
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      } finally {
-        globalThis.Hologram.config = {stacktraces: false};
-        CallStack.reset();
-      }
-    });
   });
 
   describe("defineFunctionClauseHeads()", () => {
@@ -5368,42 +4012,6 @@ describe("Interpreter", () => {
       );
     });
 
-    it("registers the function under its async key too", () => {
-      Interpreter.defineManuallyPortedFunction(
-        "MyModuleExName",
-        "my_defined_fun/3",
-        "public",
-        () => "my_defined_fun/3 result",
-      );
-
-      assert.equal(
-        globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"](),
-        "my_defined_fun/3 result",
-      );
-
-      assert.isFalse(
-        globalThis.Elixir_MyModuleExName.__exports__.has(
-          "my_defined_fun@async/3",
-        ),
-      );
-    });
-
-    it("registers the waiting version under the async key when there is one", async () => {
-      Interpreter.defineManuallyPortedFunction(
-        "MyModuleExName",
-        "my_defined_fun/3",
-        "public",
-        () => "plain result",
-        async () => "waiting result",
-      );
-
-      const proxy = globalThis.Elixir_MyModuleExName;
-
-      assert.equal(proxy["my_defined_fun/3"](), "plain result");
-      assert.equal(await proxy["my_defined_fun@async/3"](), "waiting result");
-      assert.deepStrictEqual(proxy.__exports__, new Set(["my_defined_fun/3"]));
-    });
-
     it("keeps the other functions of the module", () => {
       const define = (functionArityStr) =>
         Interpreter.defineManuallyPortedFunction(
@@ -5422,7 +4030,7 @@ describe("Interpreter", () => {
       );
     });
 
-    it("replaces the function under both keys when defined again", () => {
+    it("replaces the function when defined again", () => {
       for (const result of ["first", "second"]) {
         Interpreter.defineManuallyPortedFunction(
           "MyModuleExName",
@@ -5435,36 +4043,6 @@ describe("Interpreter", () => {
       assert.equal(
         globalThis.Elixir_MyModuleExName["my_defined_fun/3"](),
         "second",
-      );
-
-      assert.equal(
-        globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"](),
-        "second",
-      );
-    });
-
-    it("keeps a copy defined before", async () => {
-      Interpreter.defineErlangFunctionCopy(
-        "Elixir.MyModuleExName",
-        "my_defined_fun",
-        3,
-        async () => Type.atom("copy"),
-      );
-
-      Interpreter.defineManuallyPortedFunction(
-        "MyModuleExName",
-        "my_defined_fun/3",
-        "public",
-        () => "my_defined_fun/3 result",
-      );
-
-      assert.deepStrictEqual(
-        await globalThis.Elixir_MyModuleExName["my_defined_fun@async/3"](
-          Type.integer(1),
-          Type.integer(2),
-          Type.integer(3),
-        ),
-        Type.atom("copy"),
       );
     });
 
@@ -5507,9 +4085,6 @@ describe("Interpreter", () => {
         errorInfo: null,
         site: 0,
       };
-
-      // The frame as the wrapper pushes it, still live on the call stack.
-      const liveFrame = {...frame, hidden: false};
 
       beforeEach(() => {
         CallStack.reset();
@@ -5570,57 +4145,6 @@ describe("Interpreter", () => {
 
         assert.instanceOf(error, HologramBoxedError);
         assert.deepStrictEqual(error.stacktrace, [frame]);
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("keeps the frame until the promise of an async function settles", async () => {
-        let framesAfterAwait;
-
-        Interpreter.defineManuallyPortedFunction(
-          "MyModuleExName",
-          "my_defined_fun/0",
-          "public",
-          async () => {
-            await Promise.resolve();
-            framesAfterAwait = CallStack.snapshot();
-            return Type.atom("ok");
-          },
-        );
-
-        const resultPromise =
-          globalThis.Elixir_MyModuleExName["my_defined_fun/0"]();
-
-        assert.deepStrictEqual(CallStack.snapshot(), [liveFrame]);
-
-        assert.deepStrictEqual(await resultPromise, Type.atom("ok"));
-
-        assert.deepStrictEqual(framesAfterAwait, [liveFrame]);
-        assert.deepStrictEqual(CallStack.snapshot(), []);
-      });
-
-      it("keeps the function's own frame until the waiting version settles", async () => {
-        let framesAfterAwait;
-
-        Interpreter.defineManuallyPortedFunction(
-          "MyModuleExName",
-          "my_defined_fun/0",
-          "public",
-          () => Type.atom("plain"),
-          async () => {
-            await Promise.resolve();
-            framesAfterAwait = CallStack.snapshot();
-            return Type.atom("ok");
-          },
-        );
-
-        const resultPromise =
-          globalThis.Elixir_MyModuleExName["my_defined_fun@async/0"]();
-
-        assert.deepStrictEqual(CallStack.snapshot(), [liveFrame]);
-
-        assert.deepStrictEqual(await resultPromise, Type.atom("ok"));
-
-        assert.deepStrictEqual(framesAfterAwait, [liveFrame]);
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
 
@@ -5942,84 +4466,6 @@ describe("Interpreter", () => {
         delete globalThis.Elixir_Aaa_Bbb;
       }
     });
-
-    describe("function of an Elixir module", () => {
-      afterEach(() => {
-        Interpreter.definingScriptDigest = null;
-        delete globalThis.Elixir_Aaa_Bbb;
-      });
-
-      it("is registered under the async key, which isn't exported", () => {
-        Interpreter.defineNotImplementedErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-        );
-
-        assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"]);
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
-        );
-
-        assert.deepStrictEqual(
-          globalThis.Elixir_Aaa_Bbb.__exports__,
-          new Set(),
-        );
-      });
-
-      it("doesn't replace a waiting copy whose script isn't released", () => {
-        Interpreter.definingScriptDigest = "not_implemented_page_a_digest";
-
-        const copy = Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("copy"),
-        );
-
-        Interpreter.definingScriptDigest = "not_implemented_page_b_digest";
-        Interpreter.defineNotImplementedErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-        );
-
-        assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], copy);
-      });
-
-      it("replaces a waiting copy whose script is released", () => {
-        Interpreter.definingScriptDigest = "not_implemented_page_c_digest";
-
-        Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("copy"),
-        );
-
-        Interpreter.releaseScriptCopies("not_implemented_page_c_digest");
-
-        Interpreter.definingScriptDigest = "not_implemented_page_d_digest";
-        Interpreter.defineNotImplementedErlangFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-        );
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
-        );
-      });
-    });
-
-    it("doesn't register a function of an Erlang module under the async key", () => {
-      Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "my_fun_a", 2);
-
-      assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
-    });
   });
 
   describe("definePausableFunction()", () => {
@@ -6245,148 +4691,1010 @@ describe("Interpreter", () => {
         }
       });
     });
+  });
 
-    describe("waiting copy defined in a script", () => {
-      const defineCopy = () =>
-        Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 2, () =>
-          Type.atom("copy"),
+  describe("defineUndefinedFunctionHandler()", () => {
+    const module = Type.atom("aaa_bbb");
+    const a = Type.integer(1);
+    const b = Type.integer(2);
+
+    const handled = (functionName, args) =>
+      Type.tuple([
+        Type.atom("handled"),
+        Type.atom(functionName),
+        Type.list(args),
+      ]);
+
+    const defineHandler = () =>
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "$handle_undefined_function",
+        2,
+        (name, args) => Type.tuple([Type.atom("handled"), name, args]),
+      );
+
+    const register = () =>
+      Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+        "$handle_undefined_function/2",
+        "my_fun/1",
+        "not_bundled/1",
+      ]);
+
+    const assertUndefined = (call, functionName, arity) =>
+      assertBoxedError(
+        call,
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(module, functionName, arity),
+      );
+
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) => x);
+
+      // The stub is on the module proxy, also for a private function.
+      Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 1);
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Elixir_Aaa_Bbb;
+    });
+
+    it("initializes the module proxy if it hasn't been initialized", () => {
+      Interpreter.defineUndefinedFunctionHandler("Elixir.Aaa.Bbb", []);
+
+      assert.deepStrictEqual(
+        globalThis.Elixir_Aaa_Bbb.__exModule__,
+        Type.alias("Aaa.Bbb"),
+      );
+    });
+
+    it("keeps the module's functions and exports, also when called again", () => {
+      defineHandler();
+      register();
+      register();
+
+      const moduleProxy = globalThis.Erlang_Aaa_Bbb;
+
+      assert.deepStrictEqual(moduleProxy["my_fun/1"](a), a);
+
+      assert.deepStrictEqual(
+        moduleProxy.__exports__,
+        new Set(["my_fun/1", "$handle_undefined_function/2"]),
+      );
+    });
+
+    describe("function read from the module proxy", () => {
+      it("runs the handler for a missing function", () => {
+        defineHandler();
+        register();
+
+        const moduleProxy = globalThis.Erlang_Aaa_Bbb;
+
+        assert.deepStrictEqual(
+          moduleProxy["missing/2"](a, b),
+          handled("missing", [a, b]),
         );
 
-      afterEach(() => {
-        Interpreter.definingScriptDigest = null;
+        assert.deepStrictEqual(
+          moduleProxy["missing/0"](),
+          handled("missing", []),
+        );
       });
 
-      for (const isExported of [true, false]) {
-        it(`is dropped once its script is released, ${isExported ? "exported" : "local"} function`, () => {
-          const digest = `pausable_page_a_${isExported}_digest`;
+      it("runs the handler for a missing arity and for a name with a slash", () => {
+        defineHandler();
+        register();
 
-          Interpreter.definingScriptDigest = digest;
-          defineCopy();
+        const moduleProxy = globalThis.Erlang_Aaa_Bbb;
 
-          Interpreter.releaseScriptCopies(digest);
+        assert.deepStrictEqual(
+          moduleProxy["my_fun/2"](a, b),
+          handled("my_fun", [a, b]),
+        );
 
-          Interpreter.definingScriptDigest = `pausable_page_b_${isExported}_digest`;
+        assert.deepStrictEqual(moduleProxy["..///1"](a), handled("..//", [a]));
+      });
 
-          Interpreter.definePausableFunction(
-            "aaa_bbb",
-            "my_fun_a",
-            2,
-            entry,
-            isExported,
+      it("looks for the handler when the function is called, not when it's read", () => {
+        const fun = globalThis.Erlang_Aaa_Bbb["missing/1"];
+
+        assertUndefined(() => fun(a), "missing", 1);
+
+        defineHandler();
+        register();
+
+        assert.deepStrictEqual(fun(a), handled("missing", [a]));
+      });
+
+      it("raises undef for a function that is exported but not on the page", () => {
+        defineHandler();
+        register();
+
+        assertUndefined(
+          () => globalThis.Erlang_Aaa_Bbb["not_bundled/1"](a),
+          "not_bundled",
+          1,
+        );
+      });
+
+      it("raises undef when the exports aren't registered", () => {
+        defineHandler();
+
+        assertUndefined(
+          () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
+          "missing",
+          1,
+        );
+      });
+
+      it("raises undef when the handler isn't on the page", () => {
+        register();
+
+        assertUndefined(
+          () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
+          "missing",
+          1,
+        );
+      });
+
+      it("leaves only the handler's frame in the stack trace", () => {
+        Interpreter.defineErlangFunction(
+          "aaa_bbb",
+          "$handle_undefined_function",
+          2,
+          () => {
+            throw new HologramBoxedError(Type.atom("my_reason"));
+          },
+        );
+
+        register();
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          let error = null;
+
+          try {
+            globalThis.Erlang_Aaa_Bbb["missing/1"](a);
+          } catch (thrown) {
+            error = thrown;
+          }
+
+          assert.deepStrictEqual(
+            error.stacktrace.map((frame) => frame.function),
+            ["$handle_undefined_function"],
+          );
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+          CallStack.reset();
+        }
+      });
+    });
+
+    describe("entry block of a function read from the module proxy", () => {
+      const x = Scheduler.state.x;
+
+      beforeEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ERTS.scheduler = null;
+        Scheduler.state.stack = null;
+        Scheduler.reset();
+      });
+
+      it("enters a handler that can pause, with the name and the args in the registers", () => {
+        const entry = () => null;
+
+        Interpreter.definePausableFunction(
+          "aaa_bbb",
+          "$handle_undefined_function",
+          2,
+          entry,
+        );
+
+        register();
+
+        // The last register is one the caller used for something else.
+        x.push(a, b, Type.integer(3));
+
+        assert.strictEqual(
+          globalThis.Erlang_Aaa_Bbb["missing/2"].entry(),
+          entry,
+        );
+
+        assert.deepStrictEqual(x.slice(0, 2), [
+          Type.atom("missing"),
+          Type.list([a, b]),
+        ]);
+      });
+
+      it("calls a handler that can't pause and returns the continuation", () => {
+        const continuation = () => null;
+
+        defineHandler();
+        register();
+
+        x.push(a);
+        Scheduler.state.stack = [continuation];
+
+        assert.strictEqual(
+          globalThis.Erlang_Aaa_Bbb["missing/1"].entry(),
+          continuation,
+        );
+
+        assert.deepStrictEqual(x[0], handled("missing", [a]));
+      });
+
+      it("raises undef for a function that is exported but not on the page", () => {
+        defineHandler();
+        register();
+        x.push(a);
+
+        assertUndefined(
+          globalThis.Erlang_Aaa_Bbb["not_bundled/1"].entry,
+          "not_bundled",
+          1,
+        );
+      });
+    });
+
+    // Each case calls the function by its name with the args, from outside the module.
+    for (const [name, call] of [
+      [
+        "callNamedFunction()",
+        (functionName, args) =>
+          Interpreter.callNamedFunction(
+            module,
+            Type.atom(functionName),
+            Type.list(args),
+            Interpreter.buildContext(),
+          ),
+      ],
+      [
+        "namedFunction()",
+        (functionName, args) =>
+          Interpreter.namedFunction(
+            module,
+            functionName,
+            args,
+            Interpreter.buildContext(),
+          )(...args),
+      ],
+      [
+        "applySync()",
+        (functionName, args) =>
+          Interpreter.applySync(
+            module,
+            Type.atom(functionName),
+            Type.list(args),
+          ),
+      ],
+      [
+        "a call of a capture",
+        (functionName, args) =>
+          Interpreter.callAnonymousFunction(
+            Interpreter.buildFunctionCapture(
+              module,
+              Type.atom(functionName),
+              args.length,
+            ),
+            args,
+          ),
+      ],
+    ]) {
+      describe(name, () => {
+        it("runs the handler for a missing function", () => {
+          defineHandler();
+          register();
+
+          assert.deepStrictEqual(
+            call("missing", [a, b]),
+            handled("missing", [a, b]),
           );
 
-          assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
+          assert.deepStrictEqual(call("missing", []), handled("missing", []));
+        });
+
+        it("runs the handler for a private function", () => {
+          defineHandler();
+          register();
+
+          assert.deepStrictEqual(call("priv", [a]), handled("priv", [a]));
+        });
+
+        it("calls an exported function", () => {
+          defineHandler();
+          register();
+
+          assert.deepStrictEqual(call("my_fun", [a]), a);
+        });
+
+        it("raises undef for a function that is exported but not on the page", () => {
+          defineHandler();
+          register();
+
+          assertUndefined(() => call("not_bundled", [a]), "not_bundled", 1);
+        });
+
+        it("raises undef when the exports aren't registered", () => {
+          defineHandler();
+
+          assertUndefined(() => call("missing", [a]), "missing", 1);
+          assertUndefined(() => call("priv", [a]), "priv", 1);
+        });
+      });
+    }
+
+    it("namedFunction() gives a missing function an entry block", () => {
+      const entry = () => null;
+
+      Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "$handle_undefined_function",
+        2,
+        entry,
+      );
+
+      register();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        Scheduler.state.x.push(a);
+
+        const fun = Interpreter.namedFunction(
+          module,
+          "priv",
+          [a],
+          Interpreter.buildContext(),
+        );
+
+        assert.strictEqual(fun.entry(), entry);
+
+        assert.deepStrictEqual(Scheduler.state.x, [
+          Type.atom("priv"),
+          Type.list([a]),
+        ]);
+      } finally {
+        ERTS.scheduler = null;
+        Scheduler.reset();
+      }
+    });
+
+    it("lets the module's own code call its private function", () => {
+      const alias = Type.alias("Aaa.Bbb");
+
+      Interpreter.defineManuallyPortedFunction(
+        "Aaa.Bbb",
+        "priv/1",
+        "private",
+        (x) => x,
+      );
+
+      Interpreter.defineManuallyPortedFunction(
+        "Aaa.Bbb",
+        "$handle_undefined_function/2",
+        "public",
+        (name, args) => Type.tuple([Type.atom("handled"), name, args]),
+      );
+
+      Interpreter.defineUndefinedFunctionHandler("Elixir.Aaa.Bbb", [
+        "$handle_undefined_function/2",
+      ]);
+
+      const call = (context) =>
+        Interpreter.callNamedFunction(
+          alias,
+          Type.atom("priv"),
+          Type.list([a]),
+          context,
+        );
+
+      assert.deepStrictEqual(
+        call(Interpreter.buildContext({module: alias})),
+        a,
+      );
+
+      assert.deepStrictEqual(
+        call(Interpreter.buildContext()),
+        handled("priv", [a]),
+      );
+    });
+
+    it("dotOperator() runs the handler for a missing function", () => {
+      defineHandler();
+      register();
+
+      assert.deepStrictEqual(
+        Interpreter.dotOperator(module, Type.atom("missing")),
+        handled("missing", []),
+      );
+    });
+
+    it("leaves the missing function unexported", () => {
+      defineHandler();
+      register();
+
+      for (const functionName of ["missing", "not_bundled", "priv"]) {
+        assert.deepStrictEqual(
+          Erlang["function_exported/3"](
+            module,
+            Type.atom(functionName),
+            Type.integer(1),
+          ),
+          Type.boolean(false),
+        );
+      }
+    });
+  });
+
+  describe("error handler of the current process", () => {
+    const module = Type.atom("aaa_bbb");
+    const missingModule = Type.atom("aaa_missing");
+    const a = Type.integer(1);
+    const b = Type.integer(2);
+
+    const x = Scheduler.state.x;
+
+    const answer = (tag, args) => Type.tuple([Type.atom(tag), ...args]);
+
+    const handled = (calledModule, functionName, args) =>
+      answer("undefined_function", [
+        calledModule,
+        Type.atom(functionName),
+        Type.list(args),
+      ]);
+
+    const defineErrorHandler = () => {
+      for (const functionName of ["undefined_function", "undefined_lambda"]) {
+        Interpreter.defineErlangFunction(
+          "aaa_handler",
+          functionName,
+          3,
+          (...args) => answer(functionName, args),
+        );
+      }
+    };
+
+    const hintFor = (functionArityStr) =>
+      `The process's error handler, :aaa_handler, has no ${functionArityStr} on the page. It is bundled only when client code names the module directly in the call that sets it, such as Process.flag(:error_handler, :aaa_handler).`;
+
+    // The module's own handler for the functions it doesn't export.
+    const defineModuleHandler = () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "$handle_undefined_function",
+        2,
+        (...args) => answer("module_handler", args),
+      );
+
+      Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+        "$handle_undefined_function/2",
+        "my_fun/1",
+        "not_bundled/1",
+      ]);
+    };
+
+    const setErrorHandler = (name) =>
+      Erlang["process_flag/2"](Type.atom("error_handler"), Type.atom(name));
+
+    const buildPendingFun = (funModule = "aaa_no_code") =>
+      Type.compiledFunction(
+        Type.atom(funModule),
+        null,
+        1,
+        0,
+        123,
+        [b],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+    const caught = (call) => {
+      try {
+        call();
+      } catch (error) {
+        return error;
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    const assertUndefined = (call, calledModule, functionName, arity) =>
+      assertBoxedError(
+        call,
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(calledModule, functionName, arity),
+      );
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (arg) => arg);
+
+      // The stub is on the module proxy, also for a private function.
+      Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 1);
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Handler;
+      ERTS.scheduler = null;
+      Scheduler.state.stack = null;
+      Scheduler.reset();
+    });
+
+    // Each case calls the module's function by its name with the args, from outside the module.
+    for (const [name, call] of [
+      [
+        "a function read from the module proxy",
+        (calledModule, functionName, args) =>
+          (Interpreter.moduleProxy(calledModule) ??
+            Interpreter.missingModule(Type.atomToString(calledModule)))[
+            `${functionName}/${args.length}`
+          ](...args),
+      ],
+      [
+        "callNamedFunction()",
+        (calledModule, functionName, args) =>
+          Interpreter.callNamedFunction(
+            calledModule,
+            Type.atom(functionName),
+            Type.list(args),
+            Interpreter.buildContext(),
+          ),
+      ],
+      [
+        "namedFunction()",
+        (calledModule, functionName, args) =>
+          Interpreter.namedFunction(
+            calledModule,
+            functionName,
+            args,
+            Interpreter.buildContext(),
+          )(...args),
+      ],
+      [
+        "applySync()",
+        (calledModule, functionName, args) =>
+          Interpreter.applySync(
+            calledModule,
+            Type.atom(functionName),
+            Type.list(args),
+          ),
+      ],
+      [
+        "a call of a capture",
+        (calledModule, functionName, args) =>
+          Interpreter.callAnonymousFunction(
+            Interpreter.buildFunctionCapture(
+              calledModule,
+              Type.atom(functionName),
+              args.length,
+            ),
+            args,
+          ),
+      ],
+    ]) {
+      describe(name, () => {
+        it("runs undefined_function/3 for a missing function", () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(module, "missing", [a, b]),
+            handled(module, "missing", [a, b]),
+          );
+
+          assert.deepStrictEqual(
+            call(module, "missing", []),
+            handled(module, "missing", []),
+          );
+        });
+
+        it("runs undefined_function/3 for a missing module", () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(missingModule, "my_fun", [a]),
+            handled(missingModule, "my_fun", [a]),
+          );
+        });
+
+        it("runs undefined_function/3 rather than the module's own handler", () => {
+          defineErrorHandler();
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(module, "missing", [a]),
+            handled(module, "missing", [a]),
+          );
+        });
+
+        it("runs undefined_function/3 for a function that isn't on the page", () => {
+          defineErrorHandler();
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(
+            call(module, "not_bundled", [a]),
+            handled(module, "not_bundled", [a]),
+          );
+        });
+
+        it("calls an exported function", () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          assert.deepStrictEqual(call(module, "my_fun", [a]), a);
+        });
+
+        it("raises undef, with a hint, when the error handler has no undefined_function/3", () => {
+          Interpreter.defineErlangFunction("aaa_handler", "other", 0, () => a);
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+
+          assertBoxedError(
+            () => call(module, "missing", [a]),
+            "UndefinedFunctionError",
+            `${buildUndefinedFunctionErrorMsg(module, "missing", 1)}. ${hintFor("undefined_function/3")}`,
+          );
+        });
+
+        it("raises undef for the original call, with a hint, when the error handler isn't on the page", () => {
+          setErrorHandler("aaa_handler");
+
+          const error = caught(() => call(missingModule, "my_fun", [a]));
+
+          assert.include(
+            boxedErrorMessage(error),
+            hintFor("undefined_function/3"),
+          );
+
+          assert.deepStrictEqual(
+            Type.listToArray(Interpreter.boxStacktrace(error))[0],
+            Type.tuple([
+              missingModule,
+              Type.atom("my_fun"),
+              Type.list([a]),
+              Type.list(),
+            ]),
+          );
+        });
+
+        it("asks the module's own handler again once the flag is set back", () => {
+          defineErrorHandler();
+          defineModuleHandler();
+          setErrorHandler("aaa_handler");
+          setErrorHandler("error_handler");
+
+          assert.deepStrictEqual(
+            call(module, "missing", [a]),
+            answer("module_handler", [Type.atom("missing"), Type.list([a])]),
+          );
+
+          assertBoxedError(
+            () => call(missingModule, "my_fun", [a]),
+            "UndefinedFunctionError",
+            "function :aaa_missing.my_fun/1 is undefined (module :aaa_missing is not available)",
+          );
+        });
+      });
+    }
+
+    it("runs undefined_function/3 for a private function called by name", () => {
+      defineErrorHandler();
+      setErrorHandler("aaa_handler");
+
+      assert.deepStrictEqual(
+        Interpreter.applySync(module, Type.atom("priv"), Type.list([a])),
+        handled(module, "priv", [a]),
+      );
+    });
+
+    it("keeps the error of a function that isn't ported yet, called directly", () => {
+      defineErrorHandler();
+      setErrorHandler("aaa_handler");
+
+      const error = caught(() => globalThis.Erlang_Aaa_Bbb["priv/1"](a));
+
+      assert.instanceOf(error, HologramInterpreterError);
+      assert.include(error.message, "is not yet ported");
+    });
+
+    it("keeps the hint when the flag is set back and the error is raised again before it's read", () => {
+      const previous = HologramBoxedError.deferring;
+
+      setErrorHandler("aaa_handler");
+      HologramBoxedError.deferring = true;
+
+      try {
+        // Without args, as all empty lists are the same term.
+        const error = caught(() => globalThis.Erlang_Aaa_Bbb["missing/0"]());
+
+        setErrorHandler("error_handler");
+
+        const raisedAgain = caught(() =>
+          Erlang["raise/3"](
+            Type.atom("error"),
+            Type.atom("undef"),
+            Interpreter.boxStacktrace(error),
+          ),
+        );
+
+        for (const raised of [error, raisedAgain]) {
+          assert.include(
+            boxedErrorMessage(raised),
+            hintFor("undefined_function/3"),
+          );
+        }
+      } finally {
+        HologramBoxedError.deferring = previous;
+      }
+    });
+
+    it("gives no hint for an undef that wasn't raised by a call", () => {
+      setErrorHandler("aaa_handler");
+
+      const error = caught(() => Erlang["error/1"](Type.atom("undef")));
+
+      assert.notInclude(boxedErrorMessage(error), "error handler");
+    });
+
+    it("isn't asked in a build without the scheduler", () => {
+      defineErrorHandler();
+      setErrorHandler("aaa_handler");
+      ERTS.scheduler = null;
+
+      assertUndefined(
+        () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
+        module,
+        "missing",
+        1,
+      );
+    });
+
+    it("leaves only the error handler's frame in the stack trace", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_handler",
+        "undefined_function",
+        3,
+        () => {
+          throw new HologramBoxedError(Type.atom("my_reason"));
+        },
+      );
+
+      setErrorHandler("aaa_handler");
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        const error = caught(() => globalThis.Erlang_Aaa_Bbb["missing/1"](a));
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["undefined_function"],
+        );
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+    });
+
+    it("is entered through the entry block of a missing function", () => {
+      const entry = () => null;
+
+      Interpreter.definePausableFunction(
+        "aaa_handler",
+        "undefined_function",
+        3,
+        entry,
+      );
+
+      setErrorHandler("aaa_handler");
+
+      for (const proxy of [
+        globalThis.Erlang_Aaa_Bbb,
+        Interpreter.missingModule("aaa_missing"),
+      ]) {
+        // The last register is one the caller used for something else.
+        x.splice(0, x.length, a, b, Type.integer(3), Type.integer(4));
+
+        assert.strictEqual(proxy["missing/2"].entry(), entry);
+
+        assert.deepStrictEqual(x, [
+          proxy.__exModule__,
+          Type.atom("missing"),
+          Type.list([a, b]),
+          Type.integer(4),
+        ]);
+      }
+    });
+
+    describe("fun whose code isn't on the page", () => {
+      for (const [name, call] of [
+        ["callAnonymousFunction()", Interpreter.callAnonymousFunction],
+        ["callFun()", Interpreter.callFun],
+        ["callFunLast()", Interpreter.callFunLast],
+      ]) {
+        it(`${name} runs undefined_lambda/3`, () => {
+          defineErrorHandler();
+          setErrorHandler("aaa_handler");
+
+          const fun = buildPendingFun();
+
+          assert.deepStrictEqual(
+            call(fun, [a]),
+            answer("undefined_lambda", [
+              Type.atom("aaa_no_code"),
+              fun,
+              Type.list([a]),
+            ]),
+          );
         });
       }
 
-      it("is kept while its script isn't released", () => {
-        Interpreter.definingScriptDigest = "pausable_page_c_digest";
-        defineCopy();
+      describe("when the error handler has no undefined_lambda/3", () => {
+        const stackOf = (functionNames) =>
+          functionNames.map((name) => ({
+            module: name === "apply" ? "erlang" : "aaa_bbb",
+            moduleIsAtom: true,
+            function: name,
+            arityOrArgs: 0,
+            file: null,
+            line: null,
+            errorInfo: null,
+          }));
 
-        Interpreter.definingScriptDigest = "pausable_page_d_digest";
-        Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", 2, entry);
+        // Runs the call in the given functions, the outermost one first.
+        const traceOf = (functionNames, call) => {
+          const previousFrames = CallStack.swap(stackOf(functionNames));
+
+          try {
+            const error = caught(call);
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+            assert.include(
+              boxedErrorMessage(error),
+              hintFor("undefined_lambda/3"),
+            );
+
+            return Interpreter.boxStacktrace(error);
+          } finally {
+            CallStack.swap(previousFrames);
+          }
+        };
+
+        const boxedStackOf = (functionNames) =>
+          Type.list(stackOf(functionNames).map(CallStack.boxFrame));
+
+        beforeEach(() => {
+          Interpreter.defineErlangFunction("aaa_handler", "other", 0, () => a);
+          setErrorHandler("aaa_handler");
+        });
+
+        it("raises undef with the caller on top", () => {
+          assert.deepStrictEqual(
+            traceOf(["outer", "inner"], () =>
+              Interpreter.callFun(buildPendingFun(), [a]),
+            ),
+            boxedStackOf(["inner", "outer"]),
+          );
+        });
+
+        it("raises undef with the caller on top after a tail call", () => {
+          assert.deepStrictEqual(
+            traceOf(["outer", "inner"], () =>
+              Interpreter.callFunLast(buildPendingFun(), [a]),
+            ),
+            boxedStackOf(["inner", "outer"]),
+          );
+        });
+
+        it("raises undef with the caller of apply/2 on top after a tail call", () => {
+          assert.deepStrictEqual(
+            traceOf(["outer", "inner"], () => {
+              Interpreter.markTailCall();
+              CallStack.push(stackOf(["apply"])[0]);
+
+              Erlang["apply/2"](buildPendingFun(), Type.list([a]));
+            }),
+            boxedStackOf(["inner", "outer"]),
+          );
+        });
+
+        it("leaves the hint off the caller's own frame", () => {
+          const frames = stackOf(["inner"]);
+          const previousFrames = CallStack.swap(frames);
+
+          try {
+            caught(() => Interpreter.callFun(buildPendingFun(), [a]));
+          } finally {
+            CallStack.swap(previousFrames);
+          }
+
+          assert.notProperty(frames[0], "hint");
+        });
+
+        // As with client stacktraces off. traceOf() checks that the message still has the hint.
+        it("raises undef with an empty stacktrace when there's no frame", () => {
+          const trace = traceOf([], () =>
+            Interpreter.callFun(buildPendingFun(), [a]),
+          );
+
+          assert.deepStrictEqual(trace, Type.list());
+        });
+
+        it("gives the hint to the rescued struct when there's no frame", () => {
+          const previousFrames = CallStack.swap([]);
+
+          try {
+            const {struct} = caught(() =>
+              Interpreter.callFun(buildPendingFun(), [a]),
+            );
+
+            assert.include(
+              Interpreter.resolveErrorMessage(struct),
+              hintFor("undefined_lambda/3"),
+            );
+          } finally {
+            CallStack.swap(previousFrames);
+          }
+        });
+      });
+
+      it("raises undef with the fun on top when the process has the default error handler", () => {
+        const fun = buildPendingFun();
+        const error = caught(() => Interpreter.callFun(fun, [a]));
 
         assert.deepStrictEqual(
-          globalThis.Erlang_Aaa_Bbb["my_fun_a@async/2"](),
-          Type.atom("copy"),
+          Type.listToArray(Interpreter.boxStacktrace(error))[0],
+          Type.tuple([fun, Type.list([a]), Type.list()]),
         );
-      });
-    });
 
-    describe("function of an Elixir module", () => {
-      afterEach(() => {
-        Interpreter.definingScriptDigest = null;
-        delete globalThis.Elixir_Aaa_Bbb;
+        assert.notInclude(boxedErrorMessage(error), "error handler");
       });
 
-      it("is registered under the async key, which isn't exported", () => {
-        Interpreter.definePausableFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          entry,
-          true,
-        );
+      it("raises undef with a hint when the error handler isn't on the page", () => {
+        setErrorHandler("aaa_handler");
 
-        assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"]);
+        const error = caught(() => Interpreter.callFun(buildPendingFun(), [a]));
 
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
-        );
-
-        assert.deepStrictEqual(
-          globalThis.Elixir_Aaa_Bbb.__exports__,
-          new Set(["my_fun_a/2"]),
-        );
+        assert.include(boxedErrorMessage(error), hintFor("undefined_lambda/3"));
       });
 
-      it("doesn't register a local function under the async key", () => {
-        Interpreter.definePausableFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
+      it("still raises badarity and badfun", () => {
+        defineErrorHandler();
+        setErrorHandler("aaa_handler");
+
+        // Another version of the fun's module.
+        Interpreter.defineCompiledLambda(
+          "aaa_other_version",
+          "-my_fun/0-fun-0-",
           2,
-          entry,
-          false,
+          0,
+          456,
+          () => a,
         );
 
-        assert.isFalse("my_fun_a@async/2" in globalThis.Elixir_Aaa_Bbb);
+        const badArity = caught(() =>
+          Interpreter.callFun(buildPendingFun(), []),
+        );
+
+        const badFun = caught(() =>
+          Interpreter.callFun(buildPendingFun("aaa_other_version"), [a]),
+        );
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(badArity.type, "BadArityError");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(badFun.type, "BadFunctionError");
       });
-
-      it("doesn't replace a waiting copy whose script isn't released", () => {
-        Interpreter.definingScriptDigest = "compiled_pausable_page_a_digest";
-
-        const copy = Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("copy"),
-        );
-
-        Interpreter.definingScriptDigest = "compiled_pausable_page_b_digest";
-        Interpreter.definePausableFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          entry,
-          true,
-        );
-
-        assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], copy);
-      });
-
-      it("replaces a waiting copy whose script is released", () => {
-        Interpreter.definingScriptDigest = "compiled_pausable_page_c_digest";
-
-        Interpreter.defineErlangFunctionCopy(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          () => Type.atom("copy"),
-        );
-
-        Interpreter.releaseScriptCopies("compiled_pausable_page_c_digest");
-
-        Interpreter.definingScriptDigest = "compiled_pausable_page_d_digest";
-        Interpreter.definePausableFunction(
-          "Elixir.Aaa.Bbb",
-          "my_fun_a",
-          2,
-          entry,
-          true,
-        );
-
-        assert.strictEqual(
-          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
-          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
-        );
-      });
-    });
-
-    it("doesn't register a function of an Erlang module under the async key", () => {
-      Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", 2, entry, true);
-
-      assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
     });
   });
 
@@ -6524,23 +5832,6 @@ describe("Interpreter", () => {
         globalThis.Hologram.config.stacktraces = false;
         CallStack.reset();
       }
-    });
-
-    it("registers a function of an Elixir module under the async key too, which isn't exported", () => {
-      const fun = Interpreter.defineWaitingPort(
-        "Elixir.Aaa.Bbb",
-        "my_fun_a",
-        2,
-        port,
-      );
-
-      assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"], fun);
-      assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], fun);
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Aaa_Bbb.__exports__,
-        new Set(["my_fun_a/2"]),
-      );
     });
 
     it("names a function of an Elixir module in the error like Elixir does", () => {
@@ -7500,6 +6791,40 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isMissingLambda()", () => {
+    const args = Type.list([Type.integer(1)]);
+
+    it("is true for a compiled fun whose code isn't on the page", () => {
+      const fun = pendingFunFixture("is_missing_lambda_test_pending");
+
+      assert.isTrue(Interpreter.isMissingLambda(fun, args));
+    });
+
+    it("is false for a fun whose code is there", () => {
+      assert.isFalse(Interpreter.isMissingLambda(compiledFunFixture(), args));
+    });
+
+    it("is false for a fun whose code was registered after the fun was made", () => {
+      const fun = pendingFunFixture("is_missing_lambda_test_registered");
+      defineLambdaFixture("is_missing_lambda_test_registered", 0, 12345);
+
+      assert.isFalse(Interpreter.isMissingLambda(fun, args));
+    });
+
+    it("is false for what can't be called with the args", () => {
+      const fun = pendingFunFixture("is_missing_lambda_test_bad_call");
+
+      for (const [term, badArgs] of [
+        [Type.atom("a"), args],
+        [fun, Type.list()],
+        [fun, Type.atom("a")],
+        [fun, Type.improperList([Type.integer(1), Type.integer(2)])],
+      ]) {
+        assert.isFalse(Interpreter.isMissingLambda(term, badArgs));
+      }
+    });
+  });
+
   describe("isNativeRecordAccessible()", () => {
     const isNativeRecordAccessible = Interpreter.isNativeRecordAccessible;
 
@@ -8412,6 +7737,19 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isUnexported()", () => {
+    it("tells whether the proxy's list of exports lacks the function", () => {
+      const moduleProxy = {__exports__: new Set(["my_fun/1"])};
+
+      assert.isFalse(Interpreter.isUnexported(moduleProxy, "my_fun/1"));
+      assert.isTrue(Interpreter.isUnexported(moduleProxy, "my_fun/2"));
+    });
+
+    it("is false for a proxy without a list of exports", () => {
+      assert.isFalse(Interpreter.isUnexported({}, "my_fun/1"));
+    });
+  });
+
   describe("keywordDeleteKey()", () => {
     const key = Type.atom("b");
     const pairA = Type.tuple([Type.atom("a"), Type.integer(1)]);
@@ -8639,6 +7977,50 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("loadedModuleNames()", () => {
+    afterEach(() => {
+      delete globalThis.Erlang_Loaded_Names_Test;
+      delete globalThis.loadedNamesTest;
+    });
+
+    it("gives the names of the modules whose proxies are globals", () => {
+      globalThis.Erlang_Loaded_Names_Test = {
+        __exModule__: Type.atom("loaded_names_test"),
+      };
+
+      assert.includeMembers(Interpreter.loadedModuleNames(), [
+        "erlang",
+        "lists",
+        "Elixir.String.Chars",
+        "loaded_names_test",
+      ]);
+    });
+
+    it("leaves out a global named like a module that isn't one", () => {
+      const names = Interpreter.loadedModuleNames();
+      globalThis.Erlang_Loaded_Names_Test = {};
+
+      assert.deepStrictEqual(Interpreter.loadedModuleNames(), names);
+    });
+
+    it("doesn't read the globals that aren't named like a module", () => {
+      let isRead = false;
+
+      Object.defineProperty(globalThis, "loadedNamesTest", {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          isRead = true;
+          return null;
+        },
+      });
+
+      Interpreter.loadedModuleNames();
+
+      assert.isFalse(isRead);
+    });
+  });
+
   describe("maybeInitModuleProxy()", () => {
     beforeEach(() => {
       delete globalThis.Elixir_MyModuleExName;
@@ -8747,16 +8129,12 @@ describe("Interpreter", () => {
           );
         };
 
-        it("is named without the async key's suffix", () => {
-          assertUndefined("my_fun_x@async/2", "my_fun_x", 2);
+        it("with a name that ends in @async", () => {
+          assertUndefined("my_fun_x@async/2", "my_fun_x@async", 2);
         });
 
         it("with a slash in its name", () => {
           assertUndefined("..///3", "..//", 3);
-        });
-
-        it("with a slash in its name, called by its async key", () => {
-          assertUndefined("..//@async/3", "..//", 3);
         });
       });
 
@@ -8886,38 +8264,33 @@ describe("Interpreter", () => {
 
       it("raises nothing when its key is read", () => {
         assert.isFunction(globalThis.Erlang_My_Module["my_undefined_fun/2"]);
-        assert.isFunction(
-          globalThis.Erlang_My_Module["my_undefined_fun@async/2"],
-        );
       });
 
-      for (const key of ["my_undefined_fun/2", "my_undefined_fun@async/2"]) {
-        it(`raises undef with the args when its key ${key} is called`, () => {
-          const args = [Type.atom("a"), Type.atom("b")];
-          let caught;
+      it("raises undef with the args when it's called", () => {
+        const args = [Type.atom("a"), Type.atom("b")];
+        let caught;
 
-          try {
-            globalThis.Erlang_My_Module[key](...args);
-          } catch (error) {
-            caught = error;
-          }
+        try {
+          globalThis.Erlang_My_Module["my_undefined_fun/2"](...args);
+        } catch (error) {
+          caught = error;
+        }
 
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          assert.deepStrictEqual(caught.value, Type.atom("undef"));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(caught.value, Type.atom("undef"));
 
-          assert.deepStrictEqual(
-            Interpreter.boxStacktrace(caught),
-            Type.list([
-              Type.tuple([
-                Type.atom("my_module"),
-                Type.atom("my_undefined_fun"),
-                Type.list(args),
-                Type.list(),
-              ]),
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(caught),
+          Type.list([
+            Type.tuple([
+              Type.atom("my_module"),
+              Type.atom("my_undefined_fun"),
+              Type.list(args),
+              Type.list(),
             ]),
-          );
-        });
-      }
+          ]),
+        );
+      });
 
       it("evaluates the args before it raises", () => {
         const evaluated = [];
@@ -9094,21 +8467,6 @@ describe("Interpreter", () => {
           ),
         "UndefinedFunctionError",
         "function Aaa.Nomod.my_fun/1 is undefined (module Aaa.Nomod is not available)",
-      );
-    });
-
-    it("names the function a waiting call reads", () => {
-      const fun = Interpreter.missingModule("nomod")["my_fun@async/1"];
-      const error = raised(() => fun(Type.integer(1)));
-
-      assert.deepStrictEqual(
-        Erlang["hd/1"](Interpreter.boxStacktrace(error)),
-        Type.tuple([
-          Type.atom("nomod"),
-          Type.atom("my_fun"),
-          Type.list([Type.integer(1)]),
-          Type.list(),
-        ]),
       );
     });
 
@@ -9371,6 +8729,84 @@ describe("Interpreter", () => {
       const result = Interpreter.moduleProxy(alias);
 
       assert.equal(result, Elixir_String_Chars);
+    });
+  });
+
+  describe("namedFunction()", () => {
+    beforeEach(() => {
+      // def my_fun(x), do: x
+      // defp my_private(x), do: x
+      for (const [name, visibility] of [
+        ["my_fun", "public"],
+        ["my_private", "private"],
+      ]) {
+        defineFunctionFixture("Aaa.Bbb", name, 1, visibility, [
+          {
+            params: (_context) => [Type.variablePattern("x")],
+            guards: [],
+            body: (context) => context.vars.x,
+          },
+        ]);
+      }
+    });
+
+    afterEach(() => {
+      delete globalThis.Elixir_Aaa_Bbb;
+    });
+
+    const namedFunction = (module, name, args, callerModule = null) =>
+      Interpreter.namedFunction(
+        Type.alias(module),
+        name,
+        args,
+        contextFixture({
+          module: callerModule === null ? null : Type.alias(callerModule),
+        }),
+      );
+
+    it("returns a public function", () => {
+      const result = namedFunction("Aaa.Bbb", "my_fun", [Type.integer(1)]);
+
+      assert.deepStrictEqual(result(Type.integer(1)), Type.integer(1));
+    });
+
+    it("returns a private function to its own module", () => {
+      const result = namedFunction(
+        "Aaa.Bbb",
+        "my_private",
+        [Type.integer(1)],
+        "Aaa.Bbb",
+      );
+
+      assert.deepStrictEqual(result(Type.integer(1)), Type.integer(1));
+    });
+
+    it("raises UndefinedFunctionError for a private function of another module", () => {
+      assertBoxedError(
+        () => namedFunction("Aaa.Bbb", "my_private", [Type.integer(1)], "Ccc"),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_private", 1),
+      );
+    });
+
+    it("raises UndefinedFunctionError for an undefined function", () => {
+      assertBoxedError(
+        () =>
+          namedFunction("Aaa.Bbb", "my_fun", [
+            Type.integer(1),
+            Type.integer(2),
+          ]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "my_fun", 2),
+      );
+    });
+
+    it("raises UndefinedFunctionError for a module that isn't available", () => {
+      assertBoxedError(
+        () => namedFunction("Xxx", "my_fun", [Type.integer(1)]),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
+      );
     });
   });
 
@@ -12453,6 +11889,15 @@ describe("Interpreter", () => {
       // cleanup
       delete globalThis.Elixir_MyDerivedError;
     });
+
+    it("gives U+FFFD for the invalid bytes of the message", () => {
+      const struct = Type.struct("MyError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("message"), Bitstring.fromBytes([97, 255])],
+      ]);
+
+      assert.equal(Interpreter.resolveErrorMessage(struct), "a\uFFFD");
+    });
   });
 
   describe("resolveCompiledFun()", () => {
@@ -12869,56 +12314,57 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  describe("waitingFunction()", () => {
-    beforeEach(() => {
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
-        Type.atom("plain_a"),
-      );
-
-      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 1, async () =>
-        Type.atom("copy_a"),
-      );
-
-      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_b", 1, () =>
-        Type.atom("plain_b"),
-      );
-    });
+  describe("withFrame()", () => {
+    const frame = {
+      module: "MyModule",
+      moduleIsAtom: false,
+      function: "my_fun",
+      arityOrArgs: 2,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+      site: 0,
+    };
 
     afterEach(() => {
-      delete globalThis.Erlang_Aaa_Bbb;
+      globalThis.Hologram.config.stacktraces = false;
     });
 
-    it("returns the copy when the module has one", () => {
-      const result = Interpreter.waitingFunction(
-        globalThis.Erlang_Aaa_Bbb,
-        "my_fun_a",
-        1,
-      );
+    it("returns the result, with a copy of the frame on the call stack during the call", () => {
+      globalThis.Hologram.config.stacktraces = true;
 
-      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"]);
+      const result = Interpreter.withFrame(frame, () => {
+        assert.deepStrictEqual(CallStack.frames(), [frame]);
+        assert.notStrictEqual(CallStack.peek(), frame);
+        return 7;
+      });
+
+      assert.strictEqual(result, 7);
+      assert.deepStrictEqual(CallStack.frames(), []);
     });
 
-    it("returns the function itself when the module has no copy", () => {
-      const result = Interpreter.waitingFunction(
-        globalThis.Erlang_Aaa_Bbb,
-        "my_fun_b",
-        1,
+    it("takes the frame away when the call throws", () => {
+      globalThis.Hologram.config.stacktraces = true;
+      const error = new Error("my error");
+
+      assert.throws(
+        () =>
+          Interpreter.withFrame(frame, () => {
+            throw error;
+          }),
+        error,
       );
 
-      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_b/1"]);
+      assert.deepStrictEqual(CallStack.frames(), []);
     });
 
-    it("returns a function raising UndefinedFunctionError for a missing function", () => {
-      const fun = Interpreter.waitingFunction(
-        globalThis.Erlang_Aaa_Bbb,
-        "my_fun_c",
-        1,
-      );
+    it("only makes the call with stacktraces off", () => {
+      globalThis.Hologram.config.stacktraces = false;
 
-      assertBoxedError(
-        () => fun(Type.integer(1)),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
+      assert.deepStrictEqual(
+        Interpreter.withFrame(frame, () => [...CallStack.frames()]),
+        [],
       );
     });
   });

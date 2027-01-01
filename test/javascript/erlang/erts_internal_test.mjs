@@ -2675,6 +2675,14 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("no_aux_work_threads/0", () => {
+    it("returns the number of threads", () => {
+      const result = Erlang_Erts_Internal["no_aux_work_threads/0"]();
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+  });
+
   describe("open_port/2", () => {
     const openPort = Erlang_Erts_Internal["open_port/2"];
 
