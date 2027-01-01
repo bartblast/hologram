@@ -1282,6 +1282,22 @@ describe("CodeLoader", () => {
       assert.deepStrictEqual(lockResult, Type.boolean(true));
       assert.equal(ERTS.globalNames.locks.size, formerLockCount);
 
+      let flagResult = null;
+
+      loadFromRoot(() => {
+        Erlang["exit/2"](self(), Type.atom("kill"));
+
+        flagResult = Erlang["system_flag/2"](
+          Type.atom("multi_scheduling"),
+          Type.atom("block"),
+        );
+
+        return Type.atom("ok");
+      });
+
+      assert.deepStrictEqual(flagResult, Type.atom("blocked"));
+      assert.equal(ERTS.systemFlags.multiSchedulingState(), "enabled");
+
       assert.equal(Scheduler.current(), root);
       assert.isNull(root.exitReason);
     });

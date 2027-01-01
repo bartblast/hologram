@@ -351,9 +351,7 @@ function runOnLoad(name, file) {
       // Outside the scheduler's loop a signal ends the process at once, and the function goes on.
       if (process.exitReason !== null) {
         isKept = false;
-        ERTS.etsTables.releaseOwnedBy(process.pid);
-        ERTS.etsTables.releaseFixedBy(process.pid);
-        ERTS.globalNames.releaseOwnedBy(process.pid);
+        scheduler.releaseHeldBy(process.pid);
       } else {
         process.trapExit = false;
 

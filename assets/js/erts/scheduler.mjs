@@ -548,10 +548,7 @@ function closeProcess(process, status, reason, signals) {
   process.switchOut = null;
   process.mailbox = null;
   processTable.delete(process.id);
-  ERTS.etsTables.releaseOwnedBy(process.pid);
-  ERTS.etsTables.releaseFixedBy(process.pid);
-  ERTS.systemFlags.releaseHeldBy(process.pid);
-  ERTS.globalNames.releaseOwnedBy(process.pid);
+  Scheduler.releaseHeldBy(process.pid);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -2262,6 +2259,17 @@ export default class Scheduler {
       processNames.values(),
       (process) => process.registeredName,
     );
+  }
+
+  // Frees what a process that ended holds outside the scheduler, given its own PID object: its ETS
+  // tables and fixations, system flags, global names and global locks. The process must be out of the
+  // process table, so one that is the heir of its own table counts as ended. It can run again for the
+  // same process, for one whose code went on after it ended (see runOnLoad() in erts/code_loader.mjs).
+  static releaseHeldBy(pid) {
+    ERTS.etsTables.releaseOwnedBy(pid);
+    ERTS.etsTables.releaseFixedBy(pid);
+    ERTS.systemFlags.releaseHeldBy(pid);
+    ERTS.globalNames.releaseOwnedBy(pid);
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
