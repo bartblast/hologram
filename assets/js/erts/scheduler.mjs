@@ -220,11 +220,11 @@ import WaitingCall from "./waiting_call.mjs";
 // Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
 // for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
 // page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
-// of them starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server
-// that's because the BEAM stops the whole node then, which a page can't do. For elixir_config it's
-// because its supervisor on the BEAM starts a new one. While a server lives without its name, nothing
-// starts another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't
-// go to the asker's group leader either.
+// of them starts it. When it ends, the next ask starts a new one. For kernel_sup, erl_signal_server
+// and global_name_server that's because the BEAM stops the whole node then, which a page can't do. For
+// elixir_config it's because its supervisor on the BEAM starts a new one. While a server lives without
+// its name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM
+// its output doesn't go to the asker's group leader either.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -325,6 +325,7 @@ import WaitingCall from "./waiting_call.mjs";
 const ON_DEMAND_SERVERS = new Map([
   ["elixir_config", "start_elixir_config/1"],
   ["erl_signal_server", "start_erl_signal_server/1"],
+  ["global_name_server", "start_global_name_server/1"],
   ["kernel_sup", "start_kernel_sup/1"],
 ]);
 

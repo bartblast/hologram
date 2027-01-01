@@ -2044,6 +2044,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
         {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
         {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+        {{:hologram_kernel, :start_global_name_server, 1},
+         {:hologram_global_name_server, :run, 0}},
         {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]

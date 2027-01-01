@@ -683,6 +683,196 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  # The expected results are written out instead of taken from the BEAM, where info/0 gives the state
+  # of OTP's server and stop/0 ends the whole node.
+  describe "global_name_server" do
+    @global_name_server_modules [
+      :global,
+      :global_group,
+      :hologram_global_name_server,
+      :hologram_kernel
+    ]
+
+    defp run_js_with_global_name_server(source, calls, tmp_dir) do
+      source
+      |> compile_erlang()
+      |> run_js_with_otp(calls, tmp_dir, otp_modules: @global_name_server_modules)
+    end
+
+    test "answers the functions of global like a node without others", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_calls).
+      -export([f/0]).
+      f() ->
+        {
+          global:sync(),
+          global:sync([]),
+          global:sync([node()]),
+          global:sync([other@host]),
+          global:disconnect(),
+          global:info()
+        }.
+      """
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) ==
+               [ok: {:ok, :ok, :ok, :ok, [], []}]
+    end
+
+    test "answers calls made straight to it", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_direct_calls).
+      -export([f/0]).
+      f() ->
+        Answer = gen_server:call(global_name_server, info),
+        {Replies, BadNodes} =
+          gen_server:multi_call([node(), other@host], global_name_server, info),
+        {Answer, Replies =:= [{node(), []}], BadNodes}.
+      """
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) ==
+               [ok: {[], true, [:other@host]}]
+    end
+
+    # The locker is a process of OTP's server, and the client's has none.
+    test "has no locker for global:get_locker/0 to return", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_locker).
+      -export([f/0]).
+      f() -> global:get_locker().
+      """
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) ==
+               [{:error, :error, {:badmatch, []}}]
+    end
+
+    test "starts with the first ask, and is the same process each time", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_name_server).
+      -export([f/0]).
+      f() ->
+        Before = lists:member(global_name_server, registered()),
+        ok = global:sync(),
+        Pid = whereis(global_name_server),
+        ok = global:sync(),
+        {
+          Before,
+          whereis(global_name_server) =:= Pid,
+          lists:member(global_name_server, registered()),
+          process_info(Pid, [registered_name, trap_exit, links])
+        }.
+      """
+
+      info = [registered_name: :global_name_server, trap_exit: true, links: []]
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) ==
+               [ok: {false, true, true, info}]
+    end
+
+    test "an exit signal from a process that isn't its parent doesn't end it once it runs", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(otp_servers_test_global_exit_signal).
+      -export([f/0, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        ok = global:sync(),
+        Pid = whereis(global_name_server),
+        exit(Pid, my_reason),
+        {global:sync(), whereis(global_name_server) =:= Pid}.
+      """
+
+      assert source
+             |> compile_erlang()
+             |> run_js_with_console([f: []], tmp_dir, otp_modules: @global_name_server_modules) ==
+               {[ok: {:ok, true}], []}
+    end
+
+    test "a new one starts after global:stop/0", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_stop).
+      -export([f/0]).
+      f() ->
+        ok = global:sync(),
+        Pid = whereis(global_name_server),
+        Ref = monitor(process, Pid),
+        Stopped = global:stop(),
+        Reason = receive {'DOWN', Ref, process, Pid, R} -> R end,
+        Registered = lists:member(global_name_server, registered()),
+        {Stopped, Reason, Registered, global:sync(), whereis(global_name_server) =:= Pid}.
+      """
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) ==
+               [ok: {:stopped, :normal, false, :ok, false}]
+    end
+
+    test "a new one starts after it was killed", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_killed).
+      -export([f/0]).
+      f() ->
+        ok = global:sync(),
+        Pid = whereis(global_name_server),
+        exit(Pid, kill),
+        Registered = lists:member(global_name_server, registered()),
+        {Registered, global:sync(), whereis(global_name_server) =:= Pid}.
+      """
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) == [ok: {false, :ok, false}]
+    end
+
+    test "global names and locks stay when it ends", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_kept).
+      -export([f/0]).
+      f() ->
+        yes = global:register_name(my_name, self()),
+        true = global:set_lock({my_resource, my_requester}),
+        stopped = global:stop(),
+        ok = global:sync(),
+        {
+          global:whereis_name(my_name) =:= self(),
+          global:set_lock({my_resource, other_requester}, [node()], 0)
+        }.
+      """
+
+      assert run_js_with_global_name_server(source, [f: []], tmp_dir) == [ok: {true, false}]
+    end
+
+    test "prints OTP's warnings for unexpected messages", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_global_unexpected).
+      -export([f/0, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        Call =
+          try gen_server:call(global_name_server, my_call, 50)
+          catch exit:{Reason, _} -> Reason
+          end,
+        Pid = whereis(global_name_server),
+        ok = gen_server:cast(global_name_server, my_cast),
+        global_name_server ! my_message,
+        {Call, global:sync(), whereis(global_name_server) =:= Pid}.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir, otp_modules: @global_name_server_modules)
+
+      assert results == [ok: {:timeout, :ok, true}]
+
+      assert [{_method_1, call_text}, {_method_2, cast_text}, {_method_3, info_text}] = printed
+
+      prefix = "[warning] The global_name_server received an unexpected message:\n"
+
+      assert String.starts_with?(call_text, prefix <> "handle_call(my_call, {<")
+      assert String.ends_with?(call_text, ", _)\n")
+      assert cast_text == prefix <> "handle_cast(my_cast, _)\n"
+      assert info_text == prefix <> "handle_info(my_message, _)\n"
+    end
+  end
+
   # The expected results are written out instead of taken from the BEAM, whose own kernel_sup has
   # children and ends the whole node when it ends.
   describe "kernel_sup" do

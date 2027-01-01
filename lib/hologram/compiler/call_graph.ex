@@ -457,6 +457,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
     {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
     {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
+    {{:hologram_kernel, :start_global_name_server, 1}, {:hologram_global_name_server, :run, 0}},
     {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},

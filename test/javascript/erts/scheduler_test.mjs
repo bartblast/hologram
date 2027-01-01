@@ -4032,7 +4032,12 @@ describe("Scheduler", () => {
     });
   });
 
-  for (const nameText of ["elixir_config", "erl_signal_server", "kernel_sup"]) {
+  for (const nameText of [
+    "elixir_config",
+    "erl_signal_server",
+    "global_name_server",
+    "kernel_sup",
+  ]) {
     describe(`${nameText}, started on demand`, () => {
       const deviceNames = StandardDevices.registeredNames();
       const name = Type.atom(nameText);
@@ -4208,7 +4213,12 @@ describe("Scheduler", () => {
   }
 
   it("each server started on demand starts while the others live", () => {
-    const names = ["elixir_config", "erl_signal_server", "kernel_sup"];
+    const names = [
+      "elixir_config",
+      "erl_signal_server",
+      "global_name_server",
+      "kernel_sup",
+    ];
 
     for (const nameText of names) {
       Interpreter.definePausableFunction(

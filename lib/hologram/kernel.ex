@@ -14,6 +14,9 @@ defmodule :hologram_kernel do
   # manager that tells its handlers about Unix signals. It has none at first, not even OTP's
   # erl_signal_handler, since no signal reaches a browser and that handler only halts or stops the VM.
   # OTP runs it under kernel_sup, the client on its own, so a page can have it without the supervisor.
+  # global_name_server answers the calls that functions of :global send it, like the one of
+  # :global.sync/0. The global names and locks aren't in it (see :hologram_global_name_server). OTP runs
+  # it under kernel_sup too, the client on its own.
   # elixir_config is Elixir's server that runs changes of its settings one at a time, and the functions
   # that trap signals. Elixir runs it under a supervisor of its own, the client without one.
   #
@@ -67,6 +70,15 @@ defmodule :hologram_kernel do
     args = [starter, parent, name, :gen_event, [], []]
 
     :proc_lib.init_p(parent, [], :gen_event, :init_it, args)
+  end
+
+  @doc """
+  The first function of the global_name_server process: runs the server as a process that proc_lib
+  started from the given parent.
+  """
+  @spec start_global_name_server(pid) :: no_return
+  def start_global_name_server(parent) do
+    :proc_lib.init_p(parent, [], :hologram_global_name_server, :run, [])
   end
 
   @doc """
