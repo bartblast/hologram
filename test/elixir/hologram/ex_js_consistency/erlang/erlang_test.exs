@@ -20756,15 +20756,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "process_info/2" do
     # The client-only tests have no counterpart here:
-    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
-    #   another process runs"
+    # "current_function, current_location and backtrace: a process that hasn't run yet" (it can run
+    #   before it's asked about here)
+    # "current_function, current_location and backtrace: a standard output device"
+    # "current_function, current_location and backtrace: a waiting process without frames, whose
+    #   functions are on its stack"
+    # "current_function, current_location and backtrace: aren't limited by the backtrace_depth"
+    # "current_function, current_location and backtrace: backtrace gives no location for a frame
+    #   without one, and quotes the names"
+    # "current_function, current_location and backtrace: the process itself without frames, whose
+    #   callers are on its stack"
+    # "current_function, current_location and backtrace: the root process while another process runs"
     # "current_stacktrace: a process that hasn't run yet"
     # "current_stacktrace: a standard output device"
     # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"
     # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "heap_size, reductions and stack_size: the root process while another process runs"
+    # "initial_call: a standard output device"
+    # "initial_call: the root process, also while another process runs"
     # "last_calls: is false also with the save_calls flag set"
+    # "parent: the root process and a standard output device, which have none"
     # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
     # "the flag items and garbage_collection: give a default changed by a system flag only for a
@@ -20802,24 +20815,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # The client gives the same placeholder values for every process, so only their shapes are
     # compared here.
     defp assert_placeholder_shapes(pid) do
-      assert [
-               current_function: {module, function, arity},
-               heap_size: heap_size,
-               initial_call: {:erlang, :apply, 2},
-               reductions: reductions,
-               stack_size: stack_size
-             ] =
-               :erlang.process_info(pid, [
-                 :current_function,
-                 :heap_size,
-                 :initial_call,
-                 :reductions,
-                 :stack_size
-               ])
-
-      assert is_atom(module)
-      assert is_atom(function)
-      assert is_integer(arity)
+      assert [heap_size: heap_size, reductions: reductions, stack_size: stack_size] =
+               :erlang.process_info(pid, [:heap_size, :reductions, :stack_size])
 
       for size <- [heap_size, reductions, stack_size] do
         assert is_integer(size)
@@ -20940,6 +20937,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_info(pid, :trace, 0)
     end
 
+    test "parent: the process itself" do
+      test_pid = self()
+
+      spawn_link(fn -> send(test_pid, {:info, :erlang.process_info(self(), :parent)}) end)
+
+      assert_receive {:info, {:parent, ^test_pid}}
+    end
+
+    test "parent: a process spawned by another one that ended" do
+      test_pid = self()
+
+      {parent_pid, ref} =
+        spawn_monitor(fn ->
+          send(test_pid, {:child, spawn(fn -> Process.sleep(:infinity) end)})
+        end)
+
+      assert_receive {:child, child_pid}
+      assert_receive {:DOWN, ^ref, :process, ^parent_pid, :normal}
+
+      assert_info(child_pid, :parent, parent_pid)
+      Process.exit(child_pid, :kill)
+    end
+
     test "binary, magic_ref, sequential_trace_token and trace: the process itself" do
       run_in_new_process(fn -> assert_constants(self()) end)
     end
@@ -20988,6 +21008,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_info(pid, :catchlevel, 1)
     end
 
+    test "initial_call: the process itself" do
+      run_in_new_process(fn -> assert_info(self(), :initial_call, {:erlang, :apply, 2}) end)
+    end
+
+    test "initial_call: a process spawned with a fun" do
+      assert_info(spawn_waiting_process(), :initial_call, {:erlang, :apply, 2})
+    end
+
+    test "initial_call: a process spawned with a module, a function and args" do
+      pid = :erlang.spawn(:timer, :sleep, [:infinity])
+      assert_info(pid, :initial_call, {:timer, :sleep, 1})
+      Process.exit(pid, :kill)
+
+      opt_pid = :erlang.spawn_opt(:timer, :sleep, [:infinity], [:link])
+      assert_info(opt_pid, :initial_call, {:timer, :sleep, 1})
+    end
+
     test "label: the process itself" do
       run_in_new_process(fn ->
         assert_info(self(), :label, :undefined)
@@ -21019,20 +21056,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_info(spawn_waiting_process(), :last_calls, false)
     end
 
-    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
-      test_pid = self()
-
-      # The test process is spawned with a module and function, which give another initial call.
-      spawn_link(fn ->
-        assert_placeholder_shapes(self())
-        send(test_pid, :done)
-      end)
-
-      assert_receive :done
+    test "heap_size, reductions and stack_size: the process itself" do
+      assert_placeholder_shapes(self())
     end
 
-    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
+    test "heap_size, reductions and stack_size: a waiting process" do
       assert_placeholder_shapes(spawn_waiting_process())
+    end
+
+    test "current_function, current_location and backtrace: the process itself" do
+      assert {:current_function, {__MODULE__, function, 1}} =
+               :erlang.process_info(self(), :current_function)
+
+      assert Atom.to_string(function) =~ "the process itself"
+
+      assert {:current_location, {__MODULE__, ^function, 1, [file: file, line: line]}} =
+               :erlang.process_info(self(), :current_location)
+
+      assert List.to_string(file) =~ "erlang_test.exs"
+      assert is_integer(line)
+
+      assert {:backtrace, backtrace} = :erlang.process_info(self(), :backtrace)
+      assert backtrace =~ "the process itself'/1"
+    end
+
+    test "current_function, current_location and backtrace: a waiting process" do
+      pid = spawn_waiting_process()
+
+      assert_info(pid, :current_function, {Process, :sleep, 1})
+
+      assert {:current_location, {Process, :sleep, 1, [file: file, line: line]}} =
+               :erlang.process_info(pid, :current_location)
+
+      assert List.to_string(file) =~ "process.ex"
+      assert is_integer(line)
+
+      assert {:backtrace, backtrace} = :erlang.process_info(pid, :backtrace)
+      assert backtrace =~ ~r/^Program counter: .*\('Elixir\.Process':sleep\/1/
+      assert backtrace =~ "Return addr"
+    end
+
+    test "current_function, current_location and backtrace: a process that hibernates with a function to wake up in" do
+      pid = spawn_link(fn -> :erlang.hibernate(:erlang, :self, []) end)
+      wait_for_status(pid, :waiting)
+
+      assert_info(pid, :current_function, {:erlang, :hibernate, 3})
+      assert_info(pid, :current_location, {:erlang, :hibernate, 3, []})
+
+      assert {:backtrace, backtrace} = :erlang.process_info(pid, :backtrace)
+      assert backtrace =~ ~r/^Program counter: .*\(unknown function\)/
     end
 
     test "current_stacktrace: the process itself" do
@@ -21406,8 +21478,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_info(pid, :dictionary, [])
       assert_info(pid, {:dictionary, :a}, :undefined)
       assert_info(pid, {:dictionary, :"$process_label"}, :undefined)
+      assert_info(pid, :backtrace, "")
 
       # The other items stay, like these ones
+      assert {:current_function, {_module, _function, 1}} =
+               :erlang.process_info(pid, :current_function)
+
       assert_info(pid, :label, :b)
       assert_info(pid, :message_queue_len, 1)
     end
@@ -25693,6 +25769,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:loaded) =~ ~r/^erlang_test_report \d+ \(\d+ old\)$/m
     end
 
+    @tag timeout: 120_000
+    test "returns the call a process was spawned with" do
+      entry =
+        eval_on_process_report_peer(
+          quote do
+            :timer
+            |> spawn_link(:sleep, [:infinity])
+            |> process_entry.()
+          end
+        )
+
+      assert "Spawned as: timer:sleep/1" in entry
+    end
+
     # The BEAM gives more lines for each process.
     @tag timeout: 120_000
     test "returns the processes" do
@@ -25727,6 +25817,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert "State: Running" in own_entry
       assert "State: Waiting" in pid_entry
       assert "Name: 'system info report'" in pid_entry
+      assert "Spawned as: erlang:apply/2" in pid_entry
       assert "Message queue length: 1" in pid_entry
       assert Enum.any?(pid_entry, &(&1 =~ ~r/^Reductions: \d+$/))
 

@@ -1639,21 +1639,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                """)
     end
 
-    test "a tail call to erlang:yield/0 enters the scheduler's block and keeps the frame" do
-      for instruction <- [
-            {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
-            {:call_ext_last, 0, {:extfunc, :erlang, :yield, 0}, 1}
-          ] do
-        js = compile_pausable([instruction], [], {~c"m.erl", 5})
-
-        assert js =~
-                 ~s/let x0 = X[0];\nInterpreter.setFrameLocation("m.erl", 5);\nreturn $.yield;\n});\n/
-
-        refute js =~ "dropFrame"
-        refute js =~ "S.push"
-      end
-    end
-
     test "a call to erlang:hibernate/3 ends the block and enters the scheduler's block" do
       body = [
         {:allocate, 1, 3},
@@ -1672,6 +1657,42 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                y0 = S.pop();
                X[0] = x0; return S.pop();
                """)
+    end
+
+    test "a call to erlang:hibernate/0 ends the block and enters the scheduler's block" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call_ext, 0, {:extfunc, :erlang, :hibernate, 0}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+               normalize_newlines("""
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5, 2);
+               S.push(y0, p, 3); return $.hibernateInPlace;
+               case 3:
+               y0 = S.pop();
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "a tail call to erlang:hibernate/0 or erlang:yield/0 is a split call followed by a return" do
+      for {name, block} <- [hibernate: "hibernateInPlace", yield: "yield"],
+          instruction <- [
+            {:call_ext_only, 0, {:extfunc, :erlang, name, 0}},
+            {:call_ext_last, 0, {:extfunc, :erlang, name, 0}, 1}
+          ] do
+        assert compile_pausable([instruction], [], {~c"m.erl", 5}) =~
+                 normalize_newlines("""
+                 Interpreter.setFrameLocation("m.erl", 5);
+                 S.push(p, 3); return $.#{block};
+                 case 3:
+                 X[0] = x0; return S.pop();
+                 """)
+      end
     end
 
     test "a tail call to erlang:hibernate/3 enters the scheduler's block and keeps the frame" do
@@ -1790,6 +1811,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
             {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
+            {:call_ext, 0, {:extfunc, :erlang, :hibernate, 0}},
+            {:call_ext_only, 0, {:extfunc, :erlang, :hibernate, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext, 3, {:extfunc, IO, :inspect, 3}},

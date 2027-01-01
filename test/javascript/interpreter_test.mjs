@@ -4752,6 +4752,20 @@ describe("Interpreter", () => {
       }
     });
 
+    it("keeps the function's frame on the function and its code", () => {
+      const code = () => null;
+
+      const fun = Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        code,
+      );
+
+      assert.deepStrictEqual(fun.frame, frame);
+      assert.deepStrictEqual(code.frame, frame);
+    });
+
     it("marks the code as catching errors only when told to", () => {
       const define = (code, ...opts) =>
         Interpreter.definePausableFunction(

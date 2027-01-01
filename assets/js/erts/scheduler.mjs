@@ -86,12 +86,18 @@ import WaitingCall from "./waiting_call.mjs";
 //    mustn't push before a call that may raise in the same block, since its saved values would stay
 //    on the stack. It asks funEntry(), applyFunEntry() or applyEntry() for the entry block first,
 //    then either pushes and returns the entry, or, with null, makes the plain call.
-// 10. erlang:yield/0 and erlang:hibernate/3 are implemented in C on the BEAM, and can pause the
-//    process. Their entry blocks are Scheduler.yield and Scheduler.hibernate, which compiled code
-//    returns like the entry block of a compiled function. As on the BEAM, a tail call of one leaves
-//    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
-//    and the entry blocks call them where blocks run but can't pause. In code that can pause,
-//    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
+// 10. erlang:yield/0 and erlang:hibernate/0,3 can pause the process. Their entry blocks are
+//    Scheduler.yield, Scheduler.hibernateInPlace and Scheduler.hibernate, which compiled code returns
+//    like the entry block of a compiled function. Plain code calls the ports of yield/0 and hibernate/3
+//    instead, and their entry blocks call them where blocks run but can't pause.
+//    hibernate/3 is implemented in C on the BEAM. As there, a tail call of it leaves the caller's frame:
+//    the function doesn't call dropFrame(). In code that can pause, Scheduler.hibernate never returns
+//    to its caller: it empties the stack down to the exit block.
+//    yield/0 and hibernate/0 only call themselves in the BEAM file of erlang, and the BEAM's loader
+//    turns each call of them into an instruction of the caller. So their blocks have no frame, and the
+//    caller stays on the stack also for a tail call, so that stackFrames() finds it. A call through a fun
+//    or an apply isn't such an instruction, so it enters the function itself, which has a frame: for
+//    yield/0 that's the entry block Scheduler.yieldWithFrame, and hibernate/0 is a compiled function.
 // 11. String.replace/3, elixir_erl_pass:no_parens_remote/2, file:format_error/1,
 //    error_handler:undefined_function/3 and error_handler:undefined_lambda/3 are ported by hand and call
 //    a function that can wait. Their entry blocks are Scheduler.replaceString, Scheduler.noParensRemote,
@@ -409,6 +415,14 @@ const NO_PARENS_REMOTE_FRAME = {
   errorInfo: null,
   hidden: false,
   site: 0,
+};
+
+// The call stack frame of Scheduler.yieldWithFrame.
+const YIELD_FRAME = {
+  ...FORMAT_FILE_ERROR_FRAME,
+  module: "erlang",
+  function: "yield",
+  arityOrArgs: 0,
 };
 
 const state = {process: null, stack: null, x: []};
@@ -736,10 +750,18 @@ function canPause() {
 
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
 // the current process. The defaults of its flags are the ones the system flags give at this moment.
-function createProcess(entry, args) {
+// initialCall is the frame of the call it's spawned with, by default the one of a fun.
+function createProcess(
+  entry,
+  args,
+  initialCall = CallStack.newFrame("erlang", "apply", 2),
+) {
   const slot = ERTS.threads?.actingSlot ?? 0;
   const number = ProcessNumber.next(slot, slot);
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
+  process.parent = Scheduler.current().pid;
+  process.initialCall = initialCall;
+  process.restingCall = initialCall;
   process.flags = ERTS.systemFlags.changedProcessFlags();
   process.groupLeader = Scheduler.current().groupLeader;
   process.origin = Scheduler.originForSpawn();
@@ -796,6 +818,7 @@ function getRootProcess() {
     rootProcess.x = null;
     rootProcess.status = "running";
     rootProcess.frames = null;
+    rootProcess.initialCall = ERTS.initCall();
 
     // Not ERTS.groupLeader, which would ask for the root process again.
     rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
@@ -848,6 +871,7 @@ function installDevices() {
     process.status = "waiting";
     process.frames = null;
     process.groupLeader = ERTS.standardDevices.userPid;
+    process.initialCall = CallStack.newFrame("erlang", "apply", 2);
     process.handler = (message) => handleDeviceMessage(pid, message);
 
     processTable.set(process.id, process);
@@ -1015,15 +1039,15 @@ function awaitSettled(next, subscribe) {
       return;
     }
 
-    process.next = (stack) => {
-      // On the stack while something can throw, so that a continuation that catches errors has its
-      // label, and a frame marker pops its frame.
-      stack.push(next);
-      return finishPlainCall(takeValue());
-    };
+    process.next = () => finishPlainCall(takeValue());
 
     Scheduler.resume(process);
   };
+
+  // On the stack until the process goes on, so that it's there whenever something can throw or ask what
+  // the process is in: a continuation that catches errors gets its label, a frame marker pops its frame,
+  // and stackFrames() reads the label.
+  process.stack.push(next);
 
   // Before the process is marked, so a then() that throws does it while the process still runs.
   try {
@@ -1036,7 +1060,7 @@ function awaitSettled(next, subscribe) {
     }
   }
 
-  const paused = Scheduler.pause(next);
+  const paused = Scheduler.pause(returnToCaller);
   process.awaiting = token;
   isWaiting = true;
 
@@ -1129,6 +1153,13 @@ function finishWaitingPort(stack, result) {
     ? enterWaitingCall(stack, result)
     : finishPlainCall(result);
 }
+
+// The continuation of Scheduler.yieldWithFrame. Its frame is for stackFrames().
+function finishYield(stack) {
+  return stack.pop();
+}
+
+finishYield.frame = YIELD_FRAME;
 
 // The continuation of enterWaitingCall() for a port that handles the errors of its call. The
 // WaitingCall is off the stack before its functions run, so what they throw goes on to the caller.
@@ -1295,7 +1326,7 @@ function schedulerEntry(moduleText, key) {
           return Scheduler.hibernate;
 
         case "yield/0":
-          return Scheduler.yield;
+          return Scheduler.yieldWithFrame;
 
         default:
           return null;
@@ -1491,6 +1522,8 @@ function runProcess(process) {
     const block = process.next;
     process.next = null;
     process.status = "running";
+    process.restingCall = null;
+    process.hibernating = false;
 
     // The error of a process made by start() gets its report here, since its caller gets the error. It's
     // built while the process is switched in, as message/1 can read what belongs to the process, and
@@ -1674,6 +1707,11 @@ function takeFromQueue() {
   }
 
   return process;
+}
+
+// The block that goes on at the continuation on top of the stack, with x as it is.
+function returnToCaller(stack) {
+  return stack.pop();
 }
 
 // Pops the running process's stack down to the nearest function above base that catches errors, along
@@ -2165,13 +2203,35 @@ export default class Scheduler {
     stack.push(exitBlock);
     CallStack.reset();
 
+    const process = Scheduler.current();
     const next = () => Scheduler.apply(module, name, argsList);
 
     // Any message counts, also one before the receive cursor, which can be past the first message (see
     // the header).
-    return Scheduler.current().mailbox.length === 0
-      ? Scheduler.waitForMessage(next)
-      : next();
+    if (process.mailbox.length > 0) {
+      return next();
+    }
+
+    process.restingCall = CallStack.newFrame("erlang", "hibernate", 3);
+    process.hibernating = true;
+
+    return Scheduler.waitForMessage(next);
+  }
+
+  // The entry block of erlang:hibernate/0: returns ok once there is a message at the receive cursor,
+  // which can be at once. The message stays there for the next receive. It has no frame (see the
+  // header). In code that can't pause it raises when it would have to wait.
+  static hibernateInPlace(stack) {
+    if (Scheduler.peekMessage() !== undefined) {
+      state.x[0] = Type.atom("ok");
+
+      return stack.pop();
+    }
+
+    const next = Scheduler.waitForMessage(Scheduler.hibernateInPlace);
+    Scheduler.current().hibernating = true;
+
+    return next;
   }
 
   // Whether the loop runs or a call from JS is in progress, so start() can't be called. It's always
@@ -2649,12 +2709,48 @@ export default class Scheduler {
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
-  // process.
-  static spawn(entry, args) {
-    const process = createProcess(entry, args);
+  // process. initialCall is the frame of the call that process_info/2 gives for it, by default the one
+  // of a process spawned with a fun (see CallStack.newFrame()).
+  static spawn(entry, args, initialCall) {
+    const process = createProcess(entry, args, initialCall);
     enqueue(process);
 
     return process;
+  }
+
+  // The call stack frames, with no location, of the compiled functions whose continuations are on the
+  // process's stack, innermost first. It tells what a process is in when client stacktraces are off. What
+  // isn't compiled code, like a port or a part of the runtime, isn't there. The first one of a running
+  // process is null, since the function that runs isn't on its stack. Empty when the stack has none.
+  static stackFrames(process) {
+    const frames = [];
+
+    process.stack.forEach((entry, index) => {
+      if (typeof entry !== "function") {
+        return;
+      }
+
+      if (entry.frame !== undefined) {
+        frames.push(entry.frame);
+      } else if (entry.members !== undefined) {
+        // The functions of a group share one JS function, and each has the labels from its first one in
+        // the list up to the next one's. The label to go on at is above the function, or it's the next
+        // block when the process waits in the function itself.
+        const label = process.stack[index + 1] ?? process.next;
+
+        const [, fun] = entry.members
+          .filter(([firstLabel]) => firstLabel <= label)
+          .at(-1);
+
+        frames.push(fun.frame);
+      }
+    });
+
+    if (frames.length > 0 && process.status === "running") {
+      frames.push(null);
+    }
+
+    return frames.reverse();
   }
 
   // For JS code outside the loop: runs the JS function with the args (a JS array of terms) in a
@@ -3005,5 +3101,19 @@ export default class Scheduler {
     Scheduler.resume(state.process, [Type.boolean(true)]);
 
     return null;
+  }
+
+  // The entry block of erlang:yield/0 for a call through a fun or an apply: Scheduler.yield with a frame
+  // of its own (see 10 in the header). Its continuation is pushed with a label, as only a function under
+  // its label stays on the stack while the process is out of its turn.
+  static yieldWithFrame(stack) {
+    if (!canPause()) {
+      return Scheduler.yield(stack);
+    }
+
+    return Scheduler.tracedEntry(YIELD_FRAME, () => {
+      stack.push(finishYield, 0);
+      return Scheduler.yield;
+    })(stack);
   }
 }

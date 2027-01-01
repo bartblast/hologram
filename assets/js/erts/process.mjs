@@ -25,6 +25,13 @@ import Mailbox from "./mailbox.mjs";
 // - exitReason: the reason term it ended with, as on the BEAM: normal when done, the reason
 //   of the exit or {Reason, Stacktrace} when it failed, and the one the exit signal gave when it
 //   exited. Null until then, and always for the root process, which never ends.
+// - parent: the PID of the process that spawned it, which can have ended. Null for the root process and
+//   for a native one.
+// - initialCall: the call it was spawned with, as a call stack frame (see CallStack.newFrame()). For a
+//   process spawned with a fun that's erlang:apply/2, as on the BEAM. Every process has one.
+// - restingCall: the call it's at while it has no frame that says so, as a call stack frame too: the
+//   initial call until it first runs, and erlang:hibernate/3 while it hibernates with it. Null otherwise.
+// - hibernating: whether it waits in erlang:hibernate/0 or erlang:hibernate/3.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
 // - flags: the other process flags it was spawned with, set itself or got from another process (only
 //   save_calls), as a map of their boxed values by the flag's name. A default that a system flag had
@@ -89,6 +96,10 @@ export default class Process {
     this.result = null;
     this.error = null;
     this.exitReason = null;
+    this.parent = null;
+    this.initialCall = null;
+    this.restingCall = null;
+    this.hibernating = false;
     this.trapExit = false;
     this.flags = null;
     this.links = null;

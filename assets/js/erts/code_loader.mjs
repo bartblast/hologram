@@ -306,6 +306,7 @@ function runOnLoad(name, file) {
   // The scheduler's loop skips a process that isn't runnable.
   const process = scheduler.spawn(null, []);
   process.status = "running";
+  process.restingCall = null;
 
   // The function goes on when a signal ends its process outside the scheduler's loop (see below), so the
   // process keeps its stack. Without it the scheduler couldn't unwind a ProcessExit of the root.
@@ -630,8 +631,8 @@ export default class CodeLoader {
       // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
       // later, so one that starts with a fun of a version runs the version's code from the start.
       // erlang:spawn/3 doesn't give what it starts, which would make every page that has it bigger.
-      ERTS.scheduler.spawn = (entry, args) => {
-        const process = spawn.call(ERTS.scheduler, entry, args);
+      ERTS.scheduler.spawn = (entry, args, initialCall) => {
+        const process = spawn.call(ERTS.scheduler, entry, args, initialCall);
         const marker = startMarker(args);
 
         if (marker !== undefined) {

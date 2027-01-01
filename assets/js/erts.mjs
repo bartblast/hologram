@@ -388,6 +388,11 @@ export default class ERTS {
     return result;
   }
 
+  // The call stack frame of the call that the init process was spawned with, as on the BEAM.
+  static initCall() {
+    return CallStack.newFrame("erl_init", "start", 2);
+  }
+
   // Whether the Task struct is one that registerPromise() made for a JS promise, also when its promise
   // was taken already. Any other task was made in Elixir, like with Task.async/1, and never had one.
   static isPromiseTask(taskStruct) {

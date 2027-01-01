@@ -959,6 +959,10 @@ export default class Interpreter {
   // don't read the setting, which would make them slower, and never have a call stack frame. One
   // defined with them on reads the setting on each call, like a plain function. So Hologram.config
   // and ERTS.scheduler have to be set before the functions are defined.
+  //
+  // The code and the function returned both keep a call stack frame of the function, which tells what a
+  // waiting process is in when it has no frames (see Scheduler.stackFrames()). The code of a group of functions,
+  // which each enter it through an arrow function of their own, has the list of its members instead.
   static definePausableFunction(
     moduleExName,
     functionName,
@@ -979,23 +983,13 @@ export default class Interpreter {
       code.catches = true;
     }
 
-    if (globalThis.Hologram.config.stacktraces) {
-      const frame = {
-        module: moduleExName,
-        moduleIsAtom: true,
-        function: functionName,
-        arityOrArgs: arity,
-        file: null,
-        line: null,
-        errorInfo: null,
-        hidden: false,
-        site: 0,
-      };
+    const frame = CallStack.newFrame(moduleExName, functionName, arity);
+    code.frame = frame;
+    fun.frame = frame;
 
-      fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
-    } else {
-      fun.entry = code;
-    }
+    fun.entry = globalThis.Hologram.config.stacktraces
+      ? Interpreter.scheduler().tracedEntry(frame, code)
+      : code;
 
     const moduleProxy = globalThis[moduleJsName];
 

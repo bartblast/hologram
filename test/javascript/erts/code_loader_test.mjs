@@ -157,6 +157,23 @@ describe("CodeLoader", () => {
       assert.isFalse(CodeLoader.isOnLoadRunning(NAME));
     });
 
+    it("runs the function in a process that is in no call it was spawned with", () => {
+      let restingCall = null;
+
+      const code = prepare(NAME, "v1", (stack) => {
+        restingCall = Scheduler.current().restingCall;
+        Scheduler.state.x[0] = Type.atom("ok");
+
+        return stack.pop();
+      });
+
+      CodeLoader.finishLoading([code]);
+      restingCall = "not run";
+      CodeLoader.callOnLoad(NAME);
+
+      assert.isNull(restingCall);
+    });
+
     it("still runs after a nested call of the function returns", () => {
       const isRunningIn = [];
       let isNested = false;
@@ -697,6 +714,16 @@ describe("CodeLoader", () => {
       Scheduler.lookup(
         Type.isPid(result) ? result : Type.tupleToArray(result)[0],
       );
+
+    it("has the call it was spawned with as its initial call", () => {
+      loadWithFun();
+      const {initialCall} = processOf(otherStarts["spawn/3 of a function"]());
+
+      assert.deepStrictEqual(
+        initialCall,
+        ERTS.callStack.newFrame(NAME, "wait", 0),
+      );
+    });
 
     for (const [title, start] of Object.entries(funStarts)) {
       it(`${title} with its fun runs it before its first turn`, () => {

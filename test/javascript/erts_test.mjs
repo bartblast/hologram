@@ -229,6 +229,15 @@ describe("ERTS", () => {
     });
   });
 
+  describe("initCall()", () => {
+    it("is the frame of erl_init:start/2", () => {
+      assert.deepStrictEqual(
+        ERTS.initCall(),
+        ERTS.callStack.newFrame("erl_init", "start", 2),
+      );
+    });
+  });
+
   describe("isPromiseTask()", () => {
     it("returns true for a task registered for a promise", () => {
       const task = ERTS.registerPromise(Promise.resolve(42));

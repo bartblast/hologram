@@ -6,17 +6,9 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
   test "gen_server_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "gen_server_SUITE"}, tmp_dir,
       called: [:dummy_via, :format_status_server, :gen_server_SUITE, :oc_server],
-      case_timeout: 15_000,
+      # start_event_timeout waits for about 36 seconds.
+      case_timeout: 60_000,
       failing: [
-        {"ask process_info/2 for the current function of a process, which the client doesn't know " <>
-           "(#2312)",
-         [
-           :auto_hibernate,
-           :handle_event_timeout,
-           :handle_event_timeout_infinity,
-           :hibernate,
-           :start_event_timeout
-         ]},
         {"start another node, which the client can't do",
          [
            :call_remote1,

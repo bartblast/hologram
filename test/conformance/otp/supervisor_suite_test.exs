@@ -18,8 +18,6 @@ defmodule Hologram.Conformance.OTP.SupervisorSuiteTest do
       # 101,000 children, which takes about 15 seconds on CI.
       case_timeout: 60_000,
       failing: [
-        {"ask process_info/2 for the current function of a process, which the client doesn't know " <>
-           "(#2312)", [:auto_hibernate, :child_adm, :child_adm_simple]},
         {"needs the logger's process, handlers and table, which the client doesn't have (#3219)",
          [:external_start_no_progress_log]},
         {"needs the logger's process, handlers and table, which the client doesn't have (#3219), " <>

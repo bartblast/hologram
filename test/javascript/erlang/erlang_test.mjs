@@ -37023,9 +37023,11 @@ describe("Erlang", () => {
 
     const itemNames = [
       "async_dist",
+      "backtrace",
       "binary",
       "catchlevel",
       "current_function",
+      "current_location",
       "current_stacktrace",
       "dictionary",
       "error_handler",
@@ -37046,6 +37048,7 @@ describe("Erlang", () => {
       "min_heap_size",
       "monitored_by",
       "monitors",
+      "parent",
       "priority",
       "priority_messages",
       "reductions",
@@ -37354,17 +37357,9 @@ describe("Erlang", () => {
       });
     });
 
-    describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
+    describe("heap_size, reductions and stack_size", () => {
       function assertInfos(pid) {
-        assertInfo(pid, "current_function", Type.atom("undefined"));
         assertInfo(pid, "heap_size", integer0);
-
-        assertInfo(
-          pid,
-          "initial_call",
-          Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
-        );
-
         assertInfo(pid, "reductions", integer0);
         assertInfo(pid, "stack_size", integer0);
       }
@@ -37381,6 +37376,320 @@ describe("Erlang", () => {
       // Client-only
       it("the root process while another process runs", () => {
         runInProcess(() => assertInfos(ERTS.INIT_PID));
+      });
+    });
+
+    describe("initial_call", () => {
+      const call = (module, fun, arity) =>
+        Type.tuple([Type.atom(module), Type.atom(fun), Type.integer(arity)]);
+
+      it("the process itself", () => {
+        runInProcess(() =>
+          assertInfo(
+            Scheduler.current().pid,
+            "initial_call",
+            call("erlang", "apply", 2),
+          ),
+        );
+      });
+
+      it("a process spawned with a fun", () => {
+        assertInfo(
+          spawnWaiting().pid,
+          "initial_call",
+          call("erlang", "apply", 2),
+        );
+      });
+
+      it("a process spawned with a module, a function and args", () => {
+        const args = [atomA, atomB, Type.list([integer1])];
+        const expected = call("a", "b", 1);
+
+        assertInfo(Erlang["spawn/3"](...args), "initial_call", expected);
+
+        assertInfo(
+          Erlang["spawn_opt/4"](...args, Type.list()),
+          "initial_call",
+          expected,
+        );
+      });
+
+      // Client-only: the process of an Elixir test isn't init.
+      it("the root process, also while another process runs", () => {
+        const expected = call("erl_init", "start", 2);
+
+        assertInfo(ERTS.INIT_PID, "initial_call", expected);
+
+        runInProcess(() => assertInfo(ERTS.INIT_PID, "initial_call", expected));
+      });
+
+      // Client-only
+      it("a standard output device", () => {
+        assertInfo(
+          StandardDevices.userPid,
+          "initial_call",
+          call("erlang", "apply", 2),
+        );
+      });
+    });
+
+    describe("parent", () => {
+      it("the process itself", () => {
+        runInProcess(() =>
+          assertInfo(Scheduler.current().pid, "parent", ERTS.INIT_PID),
+        );
+      });
+
+      it("a process spawned by another one that ended", () => {
+        let parentPid = null;
+        let childPid = null;
+
+        runInProcess(() => {
+          parentPid = Scheduler.current().pid;
+          childPid = Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
+        });
+
+        assertInfo(childPid, "parent", parentPid);
+      });
+
+      // Client-only: the process of an Elixir test has a parent.
+      it("the root process and a standard output device, which have none", () => {
+        for (const pid of [ERTS.INIT_PID, StandardDevices.userPid]) {
+          assertInfo(pid, "parent", Type.atom("undefined"));
+        }
+      });
+    });
+
+    describe("current_function, current_location and backtrace", () => {
+      const undefinedAtom = Type.atom("undefined");
+
+      function buildFrame(functionName, location = {}) {
+        return {
+          ...CallStack.newFrame("my_module", functionName, 1),
+          file: "my_module.erl",
+          line: 3,
+          ...location,
+        };
+      }
+
+      const frames = [
+        buildFrame("outer"),
+        {...buildFrame("tail_caller"), hidden: true},
+        buildFrame("inner", {line: 5}),
+      ];
+
+      const backtrace =
+        "Program counter: (my_module:inner/1 at my_module.erl:5)\n\n" +
+        "Return addr (my_module:outer/1 at my_module.erl:3)\n";
+
+      // The call is the module, the function and the arity, or null.
+      function assertCall(pid, call, location, backtrace) {
+        const mfa =
+          call === null
+            ? null
+            : [Type.atom(call[0]), Type.atom(call[1]), Type.integer(call[2])];
+
+        assertInfo(
+          pid,
+          "current_function",
+          mfa === null ? undefinedAtom : Type.tuple(mfa),
+        );
+
+        assertInfo(
+          pid,
+          "current_location",
+          mfa === null ? undefinedAtom : Type.tuple([...mfa, location]),
+        );
+
+        assertInfo(pid, "backtrace", Type.bitstring(backtrace));
+      }
+
+      function assertInner(pid) {
+        assertCall(
+          pid,
+          ["my_module", "inner", 1],
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+            Type.tuple([Type.atom("line"), Type.integer(5)]),
+          ]),
+          backtrace,
+        );
+      }
+
+      // Defines functions whose stacks are like the ones of the compiled code: wait/1 waits in itself,
+      // and outer/0 calls it.
+      function defineWaiting() {
+        const wait = Interpreter.definePausableFunction(
+          "process_info_test",
+          "wait",
+          1,
+          (stack) => {
+            stack.push(wait.code);
+            return Scheduler.pause(() => null);
+          },
+        );
+
+        wait.code = wait.entry;
+
+        const code = (stack) => {
+          stack.push(code, 2);
+          return wait.entry;
+        };
+
+        return Interpreter.definePausableFunction(
+          "process_info_test",
+          "outer",
+          0,
+          code,
+        );
+      }
+
+      afterEach(() => {
+        delete globalThis.Erlang_Process_Info_Test;
+      });
+
+      it("the process itself", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        assertInner(ERTS.INIT_PID);
+
+        runInProcess(() => {
+          const {pid} = Scheduler.current();
+          assertCall(pid, null, null, "");
+
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          assertInner(pid);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = Scheduler.spawn(() => {
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertInner(process.pid);
+      });
+
+      it("a process that hasn't run yet", () => {
+        assertCall(
+          Erlang["spawn/3"](atomA, atomB, Type.list([integer1])),
+          ["a", "b", 1],
+          Type.list(),
+          "Program counter: (a:b/1)\n",
+        );
+
+        assertCall(
+          Scheduler.spawn(() => null, []).pid,
+          ["erlang", "apply", 2],
+          Type.list(),
+          "Program counter: (erlang:apply/2)\n",
+        );
+      });
+
+      it("a process that hibernates with a function to wake up in", () => {
+        const process = Scheduler.spawn(() => {
+          ["erlang", "self", Type.list()].forEach((arg, index) => {
+            Scheduler.state.x[index] =
+              typeof arg === "string" ? Type.atom(arg) : arg;
+          });
+
+          return Scheduler.hibernate;
+        }, []);
+
+        Scheduler.run();
+
+        assertCall(
+          process.pid,
+          ["erlang", "hibernate", 3],
+          Type.list(),
+          "Program counter: (unknown function)\n",
+        );
+      });
+
+      // Client-only: the BEAM always has a stacktrace.
+      it("a waiting process without frames, whose functions are on its stack", () => {
+        const process = Scheduler.spawn(defineWaiting().entry, []);
+        Scheduler.run();
+
+        assertCall(
+          process.pid,
+          ["process_info_test", "wait", 1],
+          Type.list(),
+          "Program counter: (process_info_test:wait/1)\n\n" +
+            "Return addr (process_info_test:outer/0)\n",
+        );
+      });
+
+      // Client-only: the BEAM always has a stacktrace.
+      it("the process itself without frames, whose callers are on its stack", () => {
+        let assertInfos = null;
+
+        const inner = () => {
+          assertInfos();
+          return Scheduler.state.stack.pop();
+        };
+
+        const code = (stack, label) => {
+          if (label === 2) return stack.pop();
+
+          stack.push(code, 2);
+          return inner;
+        };
+
+        const outer = Interpreter.definePausableFunction(
+          "process_info_test",
+          "outer",
+          0,
+          code,
+        );
+
+        assertInfos = () =>
+          assertCall(
+            Scheduler.current().pid,
+            null,
+            null,
+            "Program counter: (unknown function)\n\n" +
+              "Return addr (process_info_test:outer/0)\n",
+          );
+
+        const process = Scheduler.spawn(outer.entry, []);
+        Scheduler.run();
+
+        assert.strictEqual(process.error, null);
+        assert.strictEqual(process.status, "done");
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertCall(ERTS.INIT_PID, null, null, ""));
+
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        runInProcess(() => assertInner(ERTS.INIT_PID));
+      });
+
+      // Client-only
+      it("a standard output device", () => {
+        assertCall(StandardDevices.userPid, null, null, "");
+      });
+
+      // Client-only: the Elixir tests can't change the depth of the node they run on.
+      it("aren't limited by the backtrace_depth", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        CallStack.backtraceDepth = 0;
+
+        assertInner(ERTS.INIT_PID);
+      });
+
+      // Client-only: the text has the BEAM's addresses and values there.
+      it("backtrace gives no location for a frame without one, and quotes the names", () => {
+        ERTS.callStack.push(CallStack.newFrame("Elixir.My.Module", "a b", 0));
+
+        assertInfo(
+          ERTS.INIT_PID,
+          "backtrace",
+          Type.bitstring("Program counter: ('Elixir.My.Module':'a b'/0)\n"),
+        );
       });
     });
 
@@ -37842,6 +38151,7 @@ describe("Erlang", () => {
       function makeSensitive() {
         ERTS.processDictionary.put(atomA, integer1);
         ERTS.processDictionary.put(labelKey, atomB);
+        ERTS.callStack.push(CallStack.newFrame("my_module", "my_fun", 1));
 
         Erlang["process_flag/2"](Type.atom("sensitive"), Type.boolean(true));
       }
@@ -37853,8 +38163,15 @@ describe("Erlang", () => {
         assertInfo(pid, "dictionary", Type.list());
         assertInfo(pid, keyItem, Type.atom("undefined"));
         assertInfo(pid, labelKeyItem, Type.atom("undefined"));
+        assertInfo(pid, "backtrace", Type.bitstring(""));
 
         // The other items stay, like these ones
+        assertInfo(
+          pid,
+          "current_function",
+          Type.tuple([Type.atom("my_module"), Type.atom("my_fun"), integer1]),
+        );
+
         assertInfo(pid, "label", atomB);
         assertInfo(pid, "message_queue_len", integer1);
       }
@@ -38133,11 +38450,8 @@ describe("Erlang", () => {
     // Client-only
     it("throws the error of a function that isn't ported for the other valid items", () => {
       const items = [
-        "backtrace",
-        "current_location",
         "garbage_collection_info",
         "memory",
-        "parent",
         "total_heap_size",
       ].map((name) => Type.atom(name));
 
@@ -38158,7 +38472,7 @@ describe("Erlang", () => {
         ERTS.scheduler = null;
       });
 
-      it("gives the current stacktrace of the root process", () => {
+      it("gives the current function, location, stacktrace and backtrace of the root process", () => {
         ERTS.callStack.push({
           module: "my_module",
           moduleIsAtom: true,
@@ -38170,21 +38484,28 @@ describe("Erlang", () => {
           hidden: false,
         });
 
+        const mfa = [Type.atom("my_module"), Type.atom("my_fun"), integer1];
+
+        const location = Type.tuple([
+          ...mfa,
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+            Type.tuple([Type.atom("line"), integer3]),
+          ]),
+        ]);
+
+        assertInfo(ERTS.INIT_PID, "current_function", Type.tuple(mfa));
+        assertInfo(ERTS.INIT_PID, "current_location", location);
+
         assertInfo(
           ERTS.INIT_PID,
-          "current_stacktrace",
-          Type.list([
-            Type.tuple([
-              Type.atom("my_module"),
-              Type.atom("my_fun"),
-              integer1,
-              Type.list([
-                Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
-                Type.tuple([Type.atom("line"), integer3]),
-              ]),
-            ]),
-          ]),
+          "backtrace",
+          Type.bitstring(
+            "Program counter: (my_module:my_fun/1 at my_module.erl:3)\n",
+          ),
         );
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list([location]));
       });
 
       it("gives the dictionary of the root process", () => {
@@ -38222,9 +38543,11 @@ describe("Erlang", () => {
 
         for (const [name, expected] of [
           ["async_dist", Type.boolean(false)],
+          ["backtrace", Type.bitstring("")],
           ["binary", Type.list()],
           ["catchlevel", integer0],
           ["current_function", Type.atom("undefined")],
+          ["current_location", Type.atom("undefined")],
           ["error_handler", Type.atom("error_handler")],
           ["fullsweep_after", Type.integer(65535)],
           [
@@ -38241,7 +38564,7 @@ describe("Erlang", () => {
           ["heap_size", integer0],
           [
             "initial_call",
-            Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+            Type.tuple([Type.atom("erl_init"), Type.atom("start"), integer2]),
           ],
           ["label", Type.atom("undefined")],
           ["last_calls", Type.boolean(false)],
@@ -38255,6 +38578,7 @@ describe("Erlang", () => {
           ["min_heap_size", Type.integer(233)],
           ["monitored_by", Type.list()],
           ["monitors", Type.list()],
+          ["parent", Type.atom("undefined")],
           ["priority", Type.atom("normal")],
           ["priority_messages", Type.boolean(false)],
           ["reductions", integer0],
@@ -45087,8 +45411,8 @@ describe("Erlang", () => {
       const refText = (ref) => `#Ref<0.${ref.idWords.toReversed().join(".")}>`;
 
       const deviceEntries =
-        "=proc:<0.1.0>\nState: Waiting\nName: user\nMessage queue length: 0\nReductions: 0\n" +
-        "=proc:<0.2.0>\nState: Waiting\nName: standard_error\nMessage queue length: 0\nReductions: 0\n";
+        "=proc:<0.1.0>\nState: Waiting\nName: user\nSpawned as: erlang:apply/2\nMessage queue length: 0\nReductions: 0\n" +
+        "=proc:<0.2.0>\nState: Waiting\nName: standard_error\nSpawned as: erlang:apply/2\nMessage queue length: 0\nReductions: 0\n";
 
       afterEach(() => {
         CodeTable.reset();
@@ -45181,7 +45505,7 @@ describe("Erlang", () => {
       it("returns the root process and the devices without a scheduler", () => {
         assert.strictEqual(
           report("procs"),
-          `=proc:${root}\nState: Running\nMessage queue length: 0\nReductions: 0\n` +
+          `=proc:${root}\nState: Running\nSpawned as: erl_init:start/2\nMessage queue length: 0\nReductions: 0\n` +
             deviceEntries,
         );
       });
@@ -45198,10 +45522,25 @@ describe("Erlang", () => {
 
           assert.strictEqual(
             report("procs"),
-            `=proc:${root}\nState: Running\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
+            `=proc:${root}\nState: Running\nSpawned as: erl_init:start/2\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
               deviceEntries +
-              `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nMessage queue length: 2\nReductions: 0\n` +
-              `=proc:${pidText(suspended.pid)}\nState: Suspended\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
+              `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nSpawned as: erlang:apply/2\nMessage queue length: 2\nReductions: 0\n` +
+              `=proc:${pidText(suspended.pid)}\nState: Suspended\nSpawned as: erlang:apply/2\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
+          );
+        });
+      });
+
+      it("returns the call a process was spawned with", () => {
+        withScheduler(() => {
+          Erlang["spawn/3"](
+            Type.alias("My.Module"),
+            Type.atom("my fun"),
+            Type.list([atomA]),
+          );
+
+          assert.include(
+            report("procs"),
+            "State: Scheduled\nSpawned as: 'Elixir.My.Module':'my fun'/1\nMessage queue length: 0\n",
           );
         });
       });
