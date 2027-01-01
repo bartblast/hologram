@@ -5,6 +5,7 @@
 import Deserializer from "../deserializer.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
+import HologramRuntimeError from "../errors/runtime_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import ProcessNumber from "./process_number.mjs";
@@ -13,6 +14,9 @@ import Type from "../type.mjs";
 
 // What goes in place of a term that can be neither written nor inspected.
 const UNINSPECTABLE_TEXT = "a term that can't be inspected";
+
+// What goes in place of the text of a thrown value that can't be read.
+const UNREADABLE_ERROR_TEXT = "an error that can't be read";
 
 const serialize = (term) => Serializer.serialize(term, "client");
 
@@ -58,7 +62,22 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "down": the process from has ended for the reason, and the other had the monitor with the key on it.
 // - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
 // - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
+//
+// These let a process wait for something that only another slot can tell or do (see Scheduler.ask()):
+//
+// - "ask": a question, as the op, which names one of the askHandlers, its args, and the id that the asking
+//   thread has given it. It comes after everything that its slot has sent before, like an exit signal.
+// - "answer": what came of the ask with the id, as status and content. For "ok" the content is the term that
+//   the handler returned. For "error" it's {Kind, Reason} of the Erlang error that the handler threw, or that
+//   writing its term did, and the asker raises the same one. For "failure" it's the text of anything else
+//   that was thrown, and the asker fails with it. Every ask gets an answer.
 export default class RemoteProcesses {
+  // The functions that answer the asks, by their op. Each takes the args as an array of terms, the slot that
+  // asks and the one that is asked, and returns a term or throws an Erlang error. It can't wait, so two
+  // threads that ask each other both get their answers. Like the handlers below, it runs as code of the root
+  // process, and has to name its slot in what it posts.
+  static askHandlers = {};
+
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
   // its process, since a handler acts for its thread's own slot, and Scheduler.send() would post a message
   // for a process of an adopted slot back to that slot.
@@ -78,6 +97,11 @@ export default class RemoteProcesses {
       const [refTerm, messageTerm] = $.#read(ref, message);
       ERTS.scheduler.deliverToAlias(refTerm, messageTerm, isPriority);
     },
+
+    answer: ({content, id, status}) =>
+      ERTS.scheduler.handleAnswer(id, () => $.#takeAnswer(status, content)),
+
+    ask: RemoteProcesses.handleAsk,
 
     demonitor: ({key, number}) => ERTS.scheduler.handleDemonitor(number, key),
 
@@ -121,10 +145,44 @@ export default class RemoteProcesses {
     $.#postPairBody({type: "unlinkAnswer", number: number, from: from, id: id});
   }
 
+  // Asks another slot, which must be one that can have a process, from the given one. The answer goes to
+  // Scheduler.handleAnswer() with the id. Raises, with nothing posted, when an arg can't be written.
+  static ask(peerSlot, {args, id, op}, slot) {
+    $.#post(
+      peerSlot,
+      {type: "ask", id: id, op: op, args: args.map((arg) => serialize(arg))},
+      slot,
+    );
+  }
+
   // Takes away the monitor with the key, which the process with the number from made on the process with the
   // number.
   static demonitor({from, key, number}) {
     $.#postPairBody({type: "demonitor", number: number, from: from, key: key});
+  }
+
+  // Handles an "ask" body. What the handler throws goes on to Threads, which reports it, unless it's an
+  // Erlang error. The asker gets its answer first.
+  static handleAsk({args, id, op}, peerSlot, slot) {
+    const answer = (fields) =>
+      $.#post(peerSlot, {type: "answer", id: id, ...fields}, slot);
+
+    // An Erlang error is for the asker, so its report isn't built here.
+    const previousDeferring = HologramBoxedError.deferring;
+    HologramBoxedError.deferring = true;
+
+    try {
+      const term = $.askHandlers[op]($.#read(...args), peerSlot, slot);
+      answer($.#answerFields(term));
+    } catch (error) {
+      answer($.#errorFields(error));
+
+      if (!HologramBoxedError.is(error)) {
+        throw error;
+      }
+    } finally {
+      HologramBoxedError.deferring = previousDeferring;
+    }
   }
 
   // Handles a "spawn" body.
@@ -381,6 +439,38 @@ export default class RemoteProcesses {
       $.#postMessage(homeSlot, number, serializedMessage, false, slot);
   }
 
+  // The status and the content of an answer with the term. When that can't be written, the asker gets the error.
+  static #answerFields(term) {
+    try {
+      return {status: "ok", content: serialize(term)};
+    } catch (error) {
+      return $.#errorFields(error);
+    }
+  }
+
+  // The status and the content of an answer for what was thrown, see "answer" in the header. Never raises.
+  static #errorFields(error) {
+    if (HologramBoxedError.is(error)) {
+      return {
+        status: "error",
+        content: $.#serializeAnyway(error.value, (reason) =>
+          Type.tuple([error.kind, reason]),
+        ),
+      };
+    }
+
+    return {status: "failure", content: $.#errorText(error)};
+  }
+
+  // The text of a thrown value that isn't a boxed error. JS code can throw anything.
+  static #errorText(error) {
+    try {
+      return String(error?.message ?? error);
+    } catch {
+      return UNREADABLE_ERROR_TEXT;
+    }
+  }
+
   // Returns the inspected text of the term. For a struct, it comes from the app's own code. When that fails,
   // its error is reported and a fixed text is returned. A block of a process can end another process, so the
   // deferring flag can be on here. The error goes straight to the browser, so it must have its report.
@@ -515,6 +605,22 @@ export default class RemoteProcesses {
 
       return null;
     }
+  }
+
+  // Returns the term of an answer, or throws its error, as code of the process that asked.
+  static #takeAnswer(status, content) {
+    if (status === "failure") {
+      throw new HologramRuntimeError(content);
+    }
+
+    const [term] = $.#read(content);
+
+    if (status === "ok") {
+      return term;
+    }
+
+    const [kind, reason] = Type.tupleToArray(term);
+    throw new HologramBoxedError(reason, kind);
   }
 }
 

@@ -51,8 +51,8 @@ import Mailbox from "./mailbox.mjs";
 // - mailbox: the messages sent to it, with the cursor of its receive (erts/mailbox.mjs). Null once it
 //   has ended.
 // - waitingForMessage: whether it waits in a receive for a new message.
-// - awaiting: while it waits for a JS promise, an object made for that wait, which tells it from a later
-//   one. Null when it doesn't.
+// - awaiting: while it waits for a JS promise or for an answer from another slot, an object made for that
+//   wait, which tells it from a later one. Null when it doesn't.
 // - receiveTimer: the timer (erts/timer.mjs) of the receive it's in. Null when it's in no receive,
 //   and when the receive has no timeout or hasn't waited yet.
 // - timeoutNext: the block to run, or a label like in next, when the receive it waits in times out.

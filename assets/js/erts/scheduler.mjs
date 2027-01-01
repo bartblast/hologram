@@ -357,6 +357,10 @@ import WaitingCall from "./waiting_call.mjs";
 // runtime's own that gives a term. It doesn't box the value, and an error that isn't a boxed one fails
 // the process.
 //
+// A process waits in the same way for what only another slot can tell or do, with Scheduler.ask(slot, op,
+// args, next). The slot answers in the turn in which the ask arrives, and nothing there waits. So processes
+// that ask each other can't wait in a circle. An answer that comes once the wait is over does nothing.
+//
 // spawn(), spawnDescribed() and resume() called outside a running loop schedule one run() on a
 // microtask. Inside a running loop they only queue, and the running loop takes the process. A call from
 // JS outside the loop isn't a running loop, so the microtask runs the process after the call. Past the
@@ -524,6 +528,13 @@ let activeSignals = null;
 
 // The id of the last unlink of a process on another slot (see the header).
 let lastUnlinkId = 0;
+
+// The asks that wait for their answer (see Scheduler.ask()), as a map from the id of each to the wake() of its
+// wait (see awaitSettled()).
+const pendingAsks = new Map();
+
+// The id of the last ask. Never starts over, so an answer from before a reset() matches no later ask.
+let lastAskId = 0;
 
 // A callEntry() is in progress.
 let calling = false;
@@ -1337,12 +1348,16 @@ function formatCrash(error) {
   }
 }
 
-// The awaitPromise() and awaitTerm() of the scheduler. subscribe() is called with wake(), and makes the
-// promise call it once with a function that gives the term, or throws. That function is called when the
-// process runs again, so its errors are thrown to the continuations.
-function awaitSettled(next, subscribe) {
+// The awaitPromise(), awaitTerm() and ask() of the scheduler. subscribe() is called with wake(), and makes the
+// promise or the answer call it once with a function that gives the term, or throws. That function is called
+// when the process runs again, so its errors are thrown to the continuations. The action is what the error
+// for code that can't wait names.
+function awaitSettled(next, action, subscribe) {
   if (!canPause()) {
-    raiseCantPause("wait for a promise");
+    // So that a continuation that catches the error has its label, and a frame marker pops its frame. There
+    // is no stack when no block runs.
+    state.stack?.push(next);
+    raiseCantPause(action);
   }
 
   const process = state.process;
@@ -1381,6 +1396,8 @@ function awaitSettled(next, subscribe) {
     // As with await in JS, what then() throws after it called back changes nothing. An exit signal
     // and an error of the runtime still go on.
     if (early === null || !HologramBoxedError.is(error)) {
+      // For the same reason as above.
+      process.stack.push(next);
       throw error;
     }
   }
@@ -2392,13 +2409,37 @@ export default class Scheduler {
     );
   }
 
+  // For blocks: asks another slot to run the handler of the op (see RemoteProcesses.askHandlers) with the args,
+  // an array of terms, and makes the running process wait for the answer, with next as the block (or label) to
+  // run with the answer's term in x[0]. An Erlang error that the handler throws is thrown to the
+  // continuations on the stack, and so is the error when an arg can't be written. Any other error fails the
+  // process. The block returns what this returns. The caller checks that the slot can have a process (see
+  // Threads.canHaveProcess()). Raises in the root process and in a call from JS, which can't wait.
+  static ask(slot, op, args, next) {
+    return awaitSettled(
+      next,
+      "wait for an answer from another thread",
+      (wake) => {
+        const id = ++lastAskId;
+
+        ERTS.threads.remoteProcesses.ask(
+          slot,
+          {id: id, op: op, args: args},
+          ownSlot(),
+        );
+
+        pendingAsks.set(id, wake);
+      },
+    );
+  }
+
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
   // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the reason is
   // thrown to the continuations on the stack, as the error JsError.wrap() gives for it. So is what the
   // app's JS throws in the promise's own then() or while the value is boxed. The block returns what
   // this returns. Raises in the root process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
-    return awaitSettled(next, (wake) =>
+    return awaitSettled(next, "wait for a promise", (wake) =>
       runAppJs(() =>
         promise.then(
           (value) => wake(() => runAppJs(() => JsInterop.box(value))),
@@ -2414,7 +2455,7 @@ export default class Scheduler {
   // For blocks: awaitPromise() for a promise of the runtime's own that gives a term, which goes to x[0]
   // as it is. What it's rejected with is thrown as it is too.
   static awaitTerm(promise, next) {
-    return awaitSettled(next, (wake) =>
+    return awaitSettled(next, "wait for a promise", (wake) =>
       promise.then(
         (term) => wake(() => term),
         (error) =>
@@ -2773,6 +2814,15 @@ export default class Scheduler {
     return Interpreter.canCallFun(fun, args)
       ? callableFunEntry(fun, args)
       : null;
+  }
+
+  // Ends the wait of the ask with the id. takeTerm() returns the answer's term or throws its error, and is
+  // called once the process runs. Does nothing when the process has ended or reset() dropped the ask.
+  static handleAnswer(id, takeTerm) {
+    const wake = pendingAsks.get(id);
+
+    pendingAsks.delete(id);
+    wake?.(takeTerm);
   }
 
   // The handle functions of links, monitors and exit signals do what a process on another slot asks for, over the
@@ -3401,6 +3451,7 @@ export default class Scheduler {
     }
 
     messageTimers.clear();
+    pendingAsks.clear();
     processTable.clear();
     processNames.clear();
     hasDevices = false;
@@ -3468,7 +3519,7 @@ export default class Scheduler {
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
-  // wait for a message or a promise too, so neither wakes the process a second time. The timer of a
+  // wait for a message, a promise or an answer too, so none wakes the process a second time. The timer of a
   // receive with a timeout stays, since the receive isn't over.
   static resume(process, values = []) {
     if (process.status !== "waiting") {

@@ -14,6 +14,8 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
@@ -27,6 +29,7 @@ import Type from "../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("RemoteProcesses", () => {
+  const originalAskHandlers = RemoteProcesses.askHandlers;
   const originalHandlers = Threads.handlers;
   const originalScheduler = ERTS.scheduler;
   const originalWorkerPool = ERTS.workerPool;
@@ -329,6 +332,7 @@ describe("RemoteProcesses", () => {
     Scheduler.reset();
     Threads.reset();
 
+    RemoteProcesses.askHandlers = originalAskHandlers;
     Threads.handlers = originalHandlers;
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
@@ -1883,6 +1887,341 @@ describe("RemoteProcesses", () => {
     } finally {
       StandardDevices.reset();
     }
+  });
+
+  describe("asks", () => {
+    const label = 7;
+
+    let originalReportError, reportErrorStub;
+
+    beforeEach(() => {
+      RemoteProcesses.askHandlers = {};
+
+      originalReportError = globalThis.reportError;
+      reportErrorStub = sinon.stub();
+      globalThis.reportError = reportErrorStub;
+    });
+
+    afterEach(() => {
+      globalThis.reportError = originalReportError;
+    });
+
+    // Starts a process that lives on the slot and asks the other one. Its result is {returned} with the
+    // answer's term, or {caught} with the error that its continuation caught.
+    const startAsking = (slot, askedSlot, op, ...args) => {
+      const catcher = (stack, calledLabel, thrown) => {
+        assert.strictEqual(calledLabel, label);
+
+        const {x} = Scheduler.state;
+        x[0] = thrown === undefined ? {returned: x[0]} : {caught: thrown};
+
+        return stack.pop();
+      };
+
+      catcher.catches = true;
+
+      const process = actingFor(slot, () =>
+        Scheduler.spawn((stack) => {
+          stack.push(catcher, label);
+          return Scheduler.ask(askedSlot, op, args, stack.pop());
+        }, []),
+      );
+
+      Scheduler.run();
+
+      return process;
+    };
+
+    const ended = async (process) => {
+      await waitUntil(() => process.exitReason !== null);
+      return process;
+    };
+
+    const assertCaught = ({result}, kind, reason) => {
+      assert.isTrue(HologramBoxedError.is(result.caught));
+      assert.deepStrictEqual(result.caught.kind, Type.atom(kind));
+      assert.deepStrictEqual(result.caught.value, reason);
+    };
+
+    const assertFailed = ({error, status}, message) => {
+      assert.strictEqual(status, "failed");
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.strictEqual(error.message, message);
+    };
+
+    describe("to an adopted slot", () => {
+      beforeEach(() => {
+        sinon.stub(console, "error");
+        adoptSlot(1);
+      });
+
+      it("give the term that the handler returns", async () => {
+        const handler = sinon.spy((args) => Type.tuple(args));
+        RemoteProcesses.askHandlers.my_op = handler;
+
+        const process = startAsking(0, 1, "my_op", a, Type.integer(1));
+        assert.strictEqual(process.status, "waiting");
+
+        await ended(process);
+
+        assert.deepStrictEqual(process.result, {
+          returned: Type.tuple([a, Type.integer(1)]),
+        });
+
+        sinon.assert.calledOnceWithExactly(handler, [a, Type.integer(1)], 0, 1);
+      });
+
+      it("raise the Erlang error that the handler throws, which isn't reported", async () => {
+        const reason = Type.tuple([a, b]);
+        let error;
+
+        RemoteProcesses.askHandlers.my_op = () => {
+          error = new HologramBoxedError(reason, Type.atom("exit"));
+          throw error;
+        };
+
+        assertCaught(await ended(startAsking(0, 1, "my_op")), "exit", reason);
+
+        sinon.assert.notCalled(reportErrorStub);
+        assert.isFalse(Object.hasOwn(error, "message"));
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+
+      it("raise an Erlang error whose reason can't be written with its text", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+
+        RemoteProcesses.askHandlers.my_op = () => {
+          throw new HologramBoxedError(unwritableFun());
+        };
+
+        assertCaught(
+          await ended(startAsking(0, 1, "my_op")),
+          "error",
+          Type.bitstring("my text"),
+        );
+      });
+
+      it("fail the asker when the handler throws a JS error, which is reported", async () => {
+        const error = new TypeError("my message");
+
+        RemoteProcesses.askHandlers.my_op = () => {
+          throw error;
+        };
+
+        assertFailed(await ended(startAsking(0, 1, "my_op")), "my message");
+        sinon.assert.calledOnceWithExactly(reportErrorStub, error);
+      });
+
+      it("fail the asker when the handler throws a value that can't be read", async () => {
+        RemoteProcesses.askHandlers.my_op = () => {
+          throw Object.create(null);
+        };
+
+        assertFailed(
+          await ended(startAsking(0, 1, "my_op")),
+          "an error that can't be read",
+        );
+      });
+
+      it("fail the asker when there's no handler for the op", async () => {
+        const process = await ended(startAsking(0, 1, "my_op"));
+
+        assert.strictEqual(process.status, "failed");
+        sinon.assert.calledOnce(reportErrorStub);
+      });
+
+      it("fail the asker when the answer can't be written", async () => {
+        const fun = unwritableFun();
+        let message;
+
+        try {
+          Serializer.serialize(fun, "client");
+        } catch (error) {
+          message = error.message;
+        }
+
+        RemoteProcesses.askHandlers.my_op = () => fun;
+
+        assertFailed(await ended(startAsking(0, 1, "my_op")), message);
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      it("raise the Erlang error that writing the answer raises", async () => {
+        RemoteProcesses.askHandlers.my_op = () =>
+          termRunning(() => {
+            throw new HologramBoxedError(a);
+          });
+
+        assertCaught(await ended(startAsking(0, 1, "my_op")), "error", a);
+      });
+
+      it("fail the asker when an arg or the answer can't be read", async () => {
+        // The serializer's delimiter is in the name of the node.
+        const unreadable = Type.pid("a\x7Fb@host", [1, 2, 3]);
+        RemoteProcesses.askHandlers.my_op = () => unreadable;
+
+        const process1 = await ended(startAsking(0, 1, "my_op", unreadable));
+        sinon.assert.calledOnce(reportErrorStub);
+
+        const process2 = await ended(startAsking(0, 1, "my_op"));
+        sinon.assert.calledOnce(reportErrorStub);
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "failed");
+      });
+
+      it("are answered after what was sent before them", async () => {
+        const target = startOn(1);
+
+        RemoteProcesses.askHandlers.my_op = () =>
+          Type.boolean(target.exitReason === null);
+
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+        assert.isNull(target.exitReason);
+
+        const process = await ended(startAsking(0, 1, "my_op"));
+
+        assert.deepStrictEqual(process.result, {
+          returned: Type.boolean(false),
+        });
+      });
+
+      it("are answered when both slots ask each other", async () => {
+        RemoteProcesses.askHandlers.my_op = ([term], peerSlot, slot) =>
+          Type.tuple([term, Type.integer(peerSlot), Type.integer(slot)]);
+
+        const process1 = startAsking(0, 1, "my_op", a);
+        const process2 = startAsking(1, 0, "my_op", b);
+
+        assert.strictEqual(process1.status, "waiting");
+        assert.strictEqual(process2.status, "waiting");
+
+        await ended(process1);
+        await ended(process2);
+
+        assert.deepStrictEqual(process1.result, {
+          returned: Type.tuple([a, Type.integer(0), Type.integer(1)]),
+        });
+
+        assert.deepStrictEqual(process2.result, {
+          returned: Type.tuple([b, Type.integer(1), Type.integer(0)]),
+        });
+      });
+    });
+
+    describe("to a worker", () => {
+      let received;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+      });
+
+      const answerFields = (id, term) => ({
+        type: "answer",
+        id: id,
+        status: "ok",
+        content: Serializer.serialize(term, "client"),
+      });
+
+      it("post the op and the args, with an id of their own", async () => {
+        startAsking(0, 1, "my_op", a, b);
+        startAsking(0, 1, "my_op");
+
+        const [body1, body2] = await bodiesSoFar(received);
+
+        assert.deepStrictEqual(body1, {
+          type: "ask",
+          id: body1.id,
+          op: "my_op",
+          args: [a, b].map((term) => Serializer.serialize(term, "client")),
+        });
+
+        assert.deepStrictEqual(body2.args, []);
+        assert.notStrictEqual(body1.id, body2.id);
+      });
+
+      it("give each asker its own answer, in whatever order they come", async () => {
+        const process1 = startAsking(0, 1, "my_op");
+        const process2 = startAsking(0, 1, "my_op");
+        const [body1, body2] = await bodiesSoFar(received);
+
+        postFrom(1, answerFields(body2.id, b));
+        await ended(process2);
+        assert.strictEqual(process1.status, "waiting");
+
+        postFrom(1, answerFields(body1.id, a));
+        await ended(process1);
+
+        assert.deepStrictEqual(process1.result, {returned: a});
+        assert.deepStrictEqual(process2.result, {returned: b});
+      });
+
+      it("raise when an arg can't be written, with nothing sent", async () => {
+        const boxedError = new HologramBoxedError(a);
+
+        const process1 = startAsking(
+          0,
+          1,
+          "my_op",
+          termRunning(() => {
+            throw boxedError;
+          }),
+        );
+
+        assert.strictEqual(process1.result.caught, boxedError);
+
+        sinon.stub(console, "error");
+        const process2 = startAsking(0, 1, "my_op", unwritableFun());
+
+        assert.instanceOf(process2.error, HologramRuntimeError);
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("aren't ended by a message that arrives meanwhile", async () => {
+        const process = startAsking(0, 1, "my_op");
+        const [{id}] = await bodiesSoFar(received);
+
+        Scheduler.send(process.pid, b);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(process.mailbox.toArray(), [b]);
+
+        postFrom(1, answerFields(id, a));
+        await ended(process);
+
+        assert.deepStrictEqual(process.result, {returned: a});
+      });
+
+      it("drop the answer for a process that was killed while it waited", async () => {
+        const process = startAsking(0, 1, "my_op");
+        const [{id}] = await bodiesSoFar(received);
+
+        kill(process);
+        postFrom(1, answerFields(id, a));
+        await settleFrom(1);
+
+        assert.strictEqual(process.status, "exited");
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      it("drop an answer with an unknown id, and a second one", async () => {
+        const process = startAsking(0, 1, "my_op");
+        const [{id}] = await bodiesSoFar(received);
+
+        postFrom(1, answerFields(id + 1, b));
+        await settleFrom(1);
+        assert.strictEqual(process.status, "waiting");
+
+        postFrom(1, answerFields(id, a));
+        postFrom(1, answerFields(id, b));
+        await ended(process);
+        await settleFrom(1);
+
+        assert.deepStrictEqual(process.result, {returned: a});
+        sinon.assert.notCalled(reportErrorStub);
+      });
+    });
   });
 
   describe("links and exit signals", () => {

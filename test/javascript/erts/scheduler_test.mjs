@@ -4936,6 +4936,28 @@ describe("Scheduler", () => {
       assert.isFalse(deferring);
     });
 
+    it("calls the continuation with its label when the promise's own then() throws", () => {
+      class MyPromise extends Promise {
+        then() {
+          throw new TypeError("my error");
+        }
+      }
+
+      const catcher = sinon.spy(buildCatcher());
+      catcher.catches = true;
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), catcher),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      sinon.assert.calledOnce(catcher);
+      assert.strictEqual(catcher.firstCall.args[1], CATCHER_LABEL);
+    });
+
     it("goes on when the promise's own then() calls back before it returns, with what it gave first", () => {
       class MyPromise extends Promise {
         then(onResolved, onRejected) {
@@ -5260,6 +5282,90 @@ describe("Scheduler", () => {
         () => Scheduler.awaitTerm(Promise.resolve(Type.nil()), identity),
         "wait for a promise",
       );
+    });
+  });
+
+  describe("ask() and handleAnswer()", () => {
+    let originalThreads, remoteAsk;
+
+    beforeEach(() => {
+      originalThreads = ERTS.threads;
+      remoteAsk = sinon.stub();
+      ERTS.threads = {actingSlot: 0, remoteProcesses: {ask: remoteAsk}};
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.threads = originalThreads;
+    });
+
+    const spawnAsking = () =>
+      spawnWaiting((stack) =>
+        Scheduler.ask(1, "my_op", [Type.atom("a")], stack.pop()),
+      );
+
+    it("asks from the slot of the process, and goes on with the answer", () => {
+      const process = spawnAsking();
+
+      sinon.assert.calledOnceWithExactly(
+        remoteAsk,
+        1,
+        {id: sinon.match.number, op: "my_op", args: [Type.atom("a")]},
+        0,
+      );
+
+      const term = Type.integer(1);
+      Scheduler.handleAnswer(remoteAsk.firstCall.args[1].id, () => term);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, term);
+      assert.isNull(process.awaiting);
+    });
+
+    it("drops the asks that wait when reset() is called, and uses no id again", () => {
+      const takeTerm = sinon.stub();
+
+      const process1 = spawnAsking();
+      Scheduler.reset();
+      const process2 = spawnAsking();
+
+      Scheduler.handleAnswer(remoteAsk.firstCall.args[1].id, takeTerm);
+      Scheduler.run();
+
+      assert.strictEqual(process1.status, "waiting");
+      assert.strictEqual(process2.status, "waiting");
+      sinon.assert.notCalled(takeTerm);
+    });
+
+    it("raises in the root process, with nothing asked", () => {
+      assertCantWait(
+        () => Scheduler.ask(1, "my_op", [], identity),
+        "wait for an answer from another thread",
+      );
+
+      sinon.assert.notCalled(remoteAsk);
+    });
+
+    it("calls the continuation with its label when it raises in a call from JS", () => {
+      const catcher = sinon.spy(buildCatcher());
+      catcher.catches = true;
+
+      const {caught} = Scheduler.callEntry(
+        buildCaller(
+          (stack) => Scheduler.ask(1, "my_op", [], stack.pop()),
+          catcher,
+        ),
+        [],
+      );
+
+      assertCantWait(() => {
+        throw caught;
+      }, "wait for an answer from another thread");
+
+      sinon.assert.calledOnce(catcher);
+      assert.strictEqual(catcher.firstCall.args[1], CATCHER_LABEL);
+      sinon.assert.notCalled(remoteAsk);
     });
   });
 
