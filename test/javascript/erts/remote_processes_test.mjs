@@ -121,6 +121,29 @@ describe("RemoteProcesses", () => {
     await waitUntil(() => isSettled);
   };
 
+  // Returns once everything that the worker with the slot posted before has been handled.
+  const settleFrom = async (peerSlot) => {
+    let isSettled = false;
+
+    Threads.handlers.settle = () => {
+      isSettled = true;
+    };
+
+    postFrom(peerSlot, {type: "settle"});
+    await waitUntil(() => isSettled);
+  };
+
+  // Returns the bodies of everything posted so far from the slot to the worker, whose envelopes are received.
+  const bodiesSoFar = async (received, peerSlot = 1, slot = 0) => {
+    const isMarker = ({body}) => body.type === "marker";
+
+    Threads.post(peerSlot, {type: "marker"}, slot);
+    await waitUntil(() => received.some(isMarker));
+    received.splice(received.findIndex(isMarker), 1);
+
+    return received.map(({body}) => body);
+  };
+
   // The PID of a process that the slot has started itself. This thread knows nothing of it.
   const remotePid = (slot, index = 3) =>
     Scheduler.pidFor(ProcessNumber.encode(slot, slot, index));
@@ -168,10 +191,29 @@ describe("RemoteProcesses", () => {
     return Scheduler.spawnDescribed(describedEntry, opts);
   };
 
+  // Lets fun run as the code of the process, which startOn() has started. Returns what fun returns.
+  const runIn = (process, fun) => {
+    let result;
+
+    process.stack.push(() => Scheduler.pause((stack) => stack.pop()));
+
+    process.next = (stack) => {
+      result = fun();
+      return stack.pop();
+    };
+
+    Scheduler.resume(process);
+    Scheduler.run();
+
+    return result;
+  };
+
+  const spawnFrom = (parent, slot, describedEntry, opts) =>
+    runIn(parent, () => spawnOn(slot, describedEntry, opts));
+
   // Returns the process with the PID once it has come to its home and ended, along with what it had before
-  // it ran, when its end drops that.
-  const arrival = async (pid) => {
-    const startDescribed = Scheduler.startDescribed;
+  // it ran, when its end drops that. startDescribed is what starts it.
+  const arrival = async (pid, startDescribed = Scheduler.startDescribed) => {
     let atStart = null;
 
     sinon.stub(Scheduler, "startDescribed").callsFake((...args) => {
@@ -414,27 +456,47 @@ describe("RemoteProcesses", () => {
       assert.strictEqual(process.monitoredBy.size, 1);
     });
 
-    for (const name of ["link", "monitor"]) {
-      it(`raises for the ${name} option, with nothing sent`, async () => {
-        const received = connectWorker(1);
+    it("raises for the monitor option, with nothing sent", async () => {
+      const received = connectWorker(1);
 
-        const opts = {
-          link: {link: {isPriority: false}},
-          monitor: {monitor: {ref: ERTS.uniqueReference(), options: {}}},
-        }[name];
+      assert.throws(
+        () =>
+          spawnOn(1, entry, {
+            monitor: {ref: ERTS.uniqueReference(), options: {}},
+          }),
+        "Function :erlang.spawn_opt/4 is not yet ported for the monitor option with a process on another thread",
+      );
 
-        assert.throws(
-          () => spawnOn(1, entry, opts),
-          `Function :erlang.spawn_opt/4 is not yet ported for the ${name} option with a process on another thread`,
-        );
+      // The next spawn goes on here, with the slot taken.
+      assert.strictEqual(Threads.nextSpawnSlot, null);
 
-        // The next spawn goes on here, with the slot taken.
-        assert.strictEqual(Threads.nextSpawnSlot, null);
+      assert.lengthOf(await bodiesSoFar(received), 0);
+    });
 
-        await waitForEventLoop();
-        assert.lengthOf(received, 0);
-      });
-    }
+    it("links the two before the process runs, with the priority option", async () => {
+      const received = connectWorker(1);
+      const parent = startOn(0);
+
+      const pid = spawnFrom(parent, 1, entry, {link: {isPriority: true}});
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(
+        [...parent.links.values()],
+        [{pid, priority: true, unlinkId: null}],
+      );
+
+      assert.isTrue(body.isLinked);
+      assert.strictEqual(body.parentNumber, parent.id);
+    });
+
+    it("links nothing without the link option", async () => {
+      const received = connectWorker(1);
+      spawnOn(1, entry);
+      const [{body}] = await receive(received, 1);
+
+      assert.isNull(Scheduler.current().links);
+      assert.isFalse(body.isLinked);
+    });
 
     it("posts from the slot of the process that spawns", async () => {
       const receivedFromPage = connectWorker(1, 0);
@@ -1014,8 +1076,8 @@ describe("RemoteProcesses", () => {
       };
 
       beforeEach(() => {
-        other = startOn(0);
-        third = startOn(0);
+        other = startOn(1);
+        third = startOn(1);
         third.trapExit = true;
 
         owner = startOn(1, () => {
@@ -1023,13 +1085,16 @@ describe("RemoteProcesses", () => {
         });
       });
 
-      it("ends a linked heir, and the others hear", () => {
-        Scheduler.link(owner, heir);
+      it("ends a linked heir, and the others hear", async () => {
+        Scheduler.linkPid(owner, heir.pid);
         Scheduler.link(owner, third);
-        Scheduler.link(heir, third);
+        Scheduler.linkPid(heir, third.pid);
+        await settle(0, 1);
+        await settle(1, 0);
         inspectWith(() => kill(heir));
 
         kill(owner);
+        await settle(0, 1);
 
         assert.deepStrictEqual(heir.exitReason, killed);
         assert.isFalse(EtsTables.owned.has(heir.pid));
@@ -1070,7 +1135,7 @@ describe("RemoteProcesses", () => {
           hasInspected = true;
         });
 
-        const runningProcess = startOn(0, () => {
+        const runningProcess = startOn(1, () => {
           Scheduler.link(Scheduler.current(), other);
           Scheduler.link(Scheduler.current(), third);
           kill(owner);
@@ -1148,7 +1213,7 @@ describe("RemoteProcesses", () => {
           kill(other);
         });
 
-        const runningProcess = startOn(0, () => {
+        const runningProcess = startOn(1, () => {
           Scheduler.link(Scheduler.current(), other);
           kill(owner);
         });
@@ -1243,7 +1308,7 @@ describe("RemoteProcesses", () => {
       it("unlink/1 drops the exit signal of the link", () => {
         inspectWith(() => Erlang["unlink/1"](owner.pid));
 
-        const runningProcess = startOn(0, () => {
+        const runningProcess = startOn(1, () => {
           Scheduler.link(Scheduler.current(), owner);
           kill(owner);
         });
@@ -1258,13 +1323,49 @@ describe("RemoteProcesses", () => {
           Erlang["unlink/1"](owner.pid);
         });
 
-        const runningProcess = startOn(0, () => {
+        const runningProcess = startOn(1, () => {
           Scheduler.current().trapExit = true;
           Scheduler.link(Scheduler.current(), owner);
           kill(owner);
         });
 
         assert.deepStrictEqual(runningProcess.mailbox.toArray(), []);
+      });
+
+      it("link/1 does nothing while the exit signal of the last link waits", () => {
+        let result;
+
+        inspectWith(() => {
+          result = Erlang["link/1"](owner.pid);
+        });
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.current().trapExit = true;
+          Scheduler.link(Scheduler.current(), owner);
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), [
+          Type.tuple([Type.atom("EXIT"), owner.pid, Type.atom("killed")]),
+        ]);
+      });
+
+      it("link/1 gives noproc while only the exit signal to another process waits", () => {
+        const other = startOn(1);
+        other.trapExit = true;
+        Scheduler.link(other, owner);
+        inspectWith(() => Erlang["link/1"](owner.pid));
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.current().trapExit = true;
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), [
+          Type.tuple([Type.atom("EXIT"), owner.pid, Type.atom("noproc")]),
+        ]);
       });
 
       it("demonitor/2 drops the DOWN message, and counts the monitor as active", () => {
@@ -1274,7 +1375,7 @@ describe("RemoteProcesses", () => {
           wasActive = demonitor(ref);
         });
 
-        const runningProcess = startOn(0, () => {
+        const runningProcess = startOn(1, () => {
           ref = monitor(owner);
           kill(owner);
         });
@@ -1284,7 +1385,7 @@ describe("RemoteProcesses", () => {
       });
 
       it("demonitor/2 flushes a DOWN message that is delivered already", () => {
-        const first = startOn(0);
+        const first = startOn(1);
         Scheduler.link(first, owner);
         let ref, wasActive;
 
@@ -1292,7 +1393,7 @@ describe("RemoteProcesses", () => {
           wasActive = demonitor(ref);
         });
 
-        const runningProcess = startOn(0, () => {
+        const runningProcess = startOn(1, () => {
           ref = monitor(first);
           kill(first);
         });
@@ -1562,6 +1663,1109 @@ describe("RemoteProcesses", () => {
     } finally {
       StandardDevices.reset();
     }
+  });
+
+  describe("links and exit signals", () => {
+    const killAtom = Type.atom("kill");
+    const killed = Type.atom("killed");
+    const noproc = Type.atom("noproc");
+    const normal = Type.atom("normal");
+
+    const exitMessage = (pid, reason) =>
+      Type.tuple([Type.atom("EXIT"), pid, reason]);
+
+    const startTrapping = (slot) => {
+      const process = startOn(slot);
+      process.trapExit = true;
+
+      return process;
+    };
+
+    const exitFrom = (process, dest, reason) =>
+      runIn(process, () => Erlang["exit/2"](dest, reason));
+
+    const linkFrom = (process, pid) =>
+      runIn(process, () => Erlang["link/1"](pid));
+
+    const unlinkFrom = (process, pid) =>
+      runIn(process, () => Erlang["unlink/1"](pid));
+
+    const linksOf = (process) =>
+      Type.listToArray(
+        Type.tupleGet(
+          Erlang["process_info/2"](process.pid, Type.atom("links")),
+          1,
+        ),
+      );
+
+    // Ends the process with the reason of its own code.
+    const end = (process, reason) =>
+      runIn(process, () => Erlang["exit/1"](reason));
+
+    describe("with a process of a worker", () => {
+      let process, received, remote, remoteNumber;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+        process = startOn(0);
+        remote = remotePid(1);
+        remoteNumber = ProcessNumber.encode(1, 1, 3);
+      });
+
+      const fromRemote = async (type, fields = {}) => {
+        postFrom(1, {
+          type: type,
+          number: process.id,
+          from: remoteNumber,
+          ...fields,
+        });
+
+        await settleFrom(1);
+      };
+
+      const linkExit = (reason) =>
+        fromRemote("linkExit", {
+          reason: Serializer.serialize(reason, "client"),
+        });
+
+      const bodies = async (count) =>
+        (await receive(received, count)).map(({body}) => body);
+
+      const reasonOf = ({reason}) => Deserializer.deserialize(reason);
+
+      it("link/1 puts the link in place and tells the other side once", async () => {
+        linkFrom(process, remote);
+        linkFrom(process, remote);
+
+        assert.deepStrictEqual(linksOf(process), [remote]);
+
+        assert.deepStrictEqual(await bodiesSoFar(received), [
+          {type: "link", number: remoteNumber, from: process.id},
+        ]);
+      });
+
+      it("link/2 sets the priority option anew on each call", () => {
+        const priority = Type.list([Type.atom("priority")]);
+        const key = Type.encodeMapKey(remote);
+
+        runIn(process, () => Erlang["link/2"](remote, priority));
+        assert.isTrue(process.links.get(key).priority);
+
+        linkFrom(process, remote);
+        assert.isFalse(process.links.get(key).priority);
+      });
+
+      it("link/1 gives noproc at once for a PID that no process can have", async () => {
+        process.trapExit = true;
+        const pid = remotePid(9);
+
+        linkFrom(process, pid);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(pid, noproc),
+        ]);
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("the other side's link puts a link in place", async () => {
+        await fromRemote("link");
+
+        assert.deepStrictEqual(
+          [...process.links.values()],
+          [{pid: remote, priority: false, unlinkId: null}],
+        );
+      });
+
+      it("the other side's link leaves the priority option of one that is there", async () => {
+        Scheduler.linkPid(process, remote, true);
+        await fromRemote("link");
+
+        const [link] = process.links.values();
+        assert.isTrue(link.priority);
+      });
+
+      it("the link of a process to one that has ended is answered with noproc", async () => {
+        kill(process);
+        await fromRemote("link");
+
+        const [body] = await bodies(1);
+
+        assert.strictEqual(body.type, "linkExit");
+        assert.strictEqual(body.number, remoteNumber);
+        assert.strictEqual(body.from, process.id);
+        assert.deepStrictEqual(reasonOf(body), noproc);
+      });
+
+      it("the end sends the exit signal after the link request and the messages", async () => {
+        runIn(process, () => {
+          Erlang["link/1"](remote);
+          Scheduler.send(remote, a);
+          Erlang["exit/1"](b);
+        });
+
+        const all = await bodies(3);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "message", "linkExit"],
+        );
+
+        assert.strictEqual(all[2].number, remoteNumber);
+        assert.strictEqual(all[2].from, process.id);
+        assert.deepStrictEqual(reasonOf(all[2]), b);
+      });
+
+      it("the end sends nothing through a link that is being unlinked", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        kill(process);
+
+        const all = await bodiesSoFar(received);
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "unlink"],
+        );
+      });
+
+      it("the end inspects a reason that can't be written", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+        linkFrom(process, remote);
+        end(process, unwritableFun());
+
+        const all = await bodies(2);
+        assert.deepStrictEqual(reasonOf(all[1]), Type.bitstring("my text"));
+      });
+
+      it("the end sends nothing in a process's close, only in the delivery", async () => {
+        linkFrom(process, remote);
+        const order = [];
+
+        process.onEnd = () => order.push("closed");
+
+        sinon
+          .stub(RemoteProcesses, "sendLinkExit")
+          .callsFake(() => order.push("sent"));
+
+        kill(process);
+
+        assert.deepStrictEqual(order, ["closed", "sent"]);
+      });
+
+      it("an exit signal ends the process with the reason, and takes the link away", async () => {
+        linkFrom(process, remote);
+        await linkExit(a);
+
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("a normal exit signal leaves the process, without the link", async () => {
+        linkFrom(process, remote);
+        await linkExit(normal);
+
+        assert.isNull(process.exitReason);
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("a kill through the link isn't killed", async () => {
+        linkFrom(process, remote);
+        await linkExit(killAtom);
+
+        assert.deepStrictEqual(process.exitReason, killAtom);
+      });
+
+      it("a process that traps exits gets a message, ahead with the priority option", async () => {
+        process.trapExit = true;
+        Scheduler.linkPid(process, remote, true);
+        Scheduler.send(process.pid, b);
+        await linkExit(a);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(remote, a),
+          b,
+        ]);
+      });
+
+      it("an exit signal without a link is dropped", async () => {
+        await linkExit(a);
+
+        assert.isNull(process.exitReason);
+      });
+
+      it("an exit signal whose reason can't be read gives the text of the error", async () => {
+        linkFrom(process, remote);
+        await linkExit(Type.pid("a\x7Fb@host", [1, 2, 3]));
+
+        assert.isTrue(Type.isBinary(process.exitReason));
+      });
+
+      it("unlink/1 takes the link out at once, and drops an exit signal on its way", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        assert.deepStrictEqual(linksOf(process), []);
+
+        await linkExit(a);
+        assert.isNull(process.exitReason);
+
+        const all = await bodies(2);
+        assert.strictEqual(all[1].type, "unlink");
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("unlink/1 sends nothing without a link, or twice", async () => {
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        const all = await bodiesSoFar(received);
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "unlink"],
+        );
+      });
+
+      it("a link made during an unlink stays when the late answer comes", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+
+        const all = await bodies(3);
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "unlink", "link"],
+        );
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.deepStrictEqual(linksOf(process), [remote]);
+
+        await linkExit(a);
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("the answer to an earlier unlink doesn't end a later one", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        const all = await bodies(4);
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.strictEqual(process.links.size, 1);
+
+        await fromRemote("unlinkAnswer", {id: all[3].id});
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("the other side's unlink takes the link away and is answered", async () => {
+        linkFrom(process, remote);
+        await fromRemote("unlink", {id: 7});
+
+        assert.strictEqual(process.links.size, 0);
+
+        assert.deepStrictEqual((await bodies(2))[1], {
+          type: "unlinkAnswer",
+          number: remoteNumber,
+          from: process.id,
+          id: 7,
+        });
+      });
+
+      it("the unlink of a process that has ended is answered too", async () => {
+        kill(process);
+        await fromRemote("unlink", {id: 7});
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 1)), [
+          "unlinkAnswer",
+        ]);
+      });
+
+      it("the other side's unlink and link during an unlink change nothing here", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        await fromRemote("unlink", {id: 7});
+        await fromRemote("link");
+
+        assert.deepStrictEqual(linksOf(process), []);
+
+        const all = await bodies(3);
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("exit/2 sends the reason and the kind", async () => {
+        exitFrom(process, remote, a);
+
+        runIn(process, () => Erlang["exit_signal/2"](remote, normal));
+
+        const all = await bodies(2);
+
+        assert.deepStrictEqual(
+          all.map(({from, kind, number, type}) => ({from, kind, number, type})),
+          ["exit", "signal"].map((kind) => ({
+            from: process.id,
+            kind: kind,
+            number: remoteNumber,
+            type: "exit",
+          })),
+        );
+
+        assert.deepStrictEqual(all.map(reasonOf), [a, normal]);
+      });
+
+      it("exit/2 inspects a reason that can't be written", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+        exitFrom(process, remote, unwritableFun());
+
+        const [body] = await bodies(1);
+        assert.deepStrictEqual(reasonOf(body), Type.bitstring("my text"));
+      });
+
+      it("exit/2 drops a signal to a PID that no process can have", async () => {
+        exitFrom(process, remotePid(9), a);
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("an exit signal that arrives for a process that has ended is dropped", async () => {
+        const reportErrorStub = sinon.stub(globalThis, "reportError");
+        kill(process);
+
+        await fromRemote("exit", {
+          kind: "exit",
+          reason: Serializer.serialize(a, "client"),
+        });
+
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      for (const type of ["exit", "linkExit"]) {
+        it(`the root process logs and ignores an arriving signal of type ${type}`, async () => {
+          const consoleError = sinon.stub(console, "error");
+          const reportErrorStub = sinon.stub(globalThis, "reportError");
+          const root = Scheduler.current();
+          process = root;
+
+          Scheduler.linkPid(root, remote);
+
+          await fromRemote(type, {
+            kind: "exit",
+            reason: Serializer.serialize(a, "client"),
+          });
+
+          sinon.assert.calledOnce(consoleError);
+          sinon.assert.notCalled(reportErrorStub);
+          assert.isNull(root.exitReason);
+        });
+      }
+
+      it("the root process logs the PID of the process that an arriving signal ended", async () => {
+        const consoleError = sinon.stub(console, "error");
+        Scheduler.link(process, Scheduler.current());
+        linkFrom(process, remote);
+        await linkExit(a);
+
+        assert.deepStrictEqual(process.exitReason, a);
+
+        sinon.assert.calledOnceWithMatch(
+          consoleError,
+          "ignored an exit signal from #PID<0.3.0>",
+        );
+      });
+
+      it("the root process logs and ignores an arriving signal to its alias", async () => {
+        const consoleError = sinon.stub(console, "error");
+        const reportErrorStub = sinon.stub(globalThis, "reportError");
+        const ref = Erlang["alias/1"](Type.list());
+
+        await fromRemote("aliasExit", {
+          ref: Serializer.serialize(ref, "client"),
+          reason: Serializer.serialize(a, "client"),
+          isPriority: false,
+        });
+
+        sinon.assert.calledOnce(consoleError);
+        sinon.assert.notCalled(reportErrorStub);
+        assert.isNull(Scheduler.current().exitReason);
+      });
+
+      it("exit/2 from code that a delivery runs goes out after the signals before it", async () => {
+        const reason = unwritableFun();
+        const otherPid = remotePid(1, 4);
+
+        sinon.stub(Interpreter, "inspect").callsFake(() => {
+          Erlang["exit/2"](otherPid, b);
+          return "my text";
+        });
+
+        linkFrom(process, remote);
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        const all = await bodies(3);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "linkExit", "exit"],
+        );
+
+        assert.deepStrictEqual(all.slice(1).map(reasonOf), [
+          Type.bitstring("my text"),
+          b,
+        ]);
+      });
+
+      it("raises for a link of a process that has ended, with nothing sent", async () => {
+        kill(process);
+        const message = "can't link a process that has ended";
+
+        assert.throws(() => Scheduler.linkPid(process, remote), message);
+
+        sinon.stub(Scheduler, "current").returns(process);
+
+        assert.throws(
+          () => spawnOn(1, entry, {link: {isPriority: false}}),
+          message,
+        );
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("a reset drops the links to other slots", async () => {
+        linkFrom(process, remote);
+        Scheduler.reset();
+
+        assert.strictEqual(process.links.size, 0);
+      });
+    });
+
+    describe("with a process of an adopted slot", () => {
+      beforeEach(() => adoptSlot(1));
+
+      // Everything that the two slots have sent, and what that has made them send, has arrived then.
+      const settleAll = async () => {
+        for (let i = 0; i < 3; ++i) {
+          await settle(0, 1);
+          await settle(1, 0);
+        }
+      };
+
+      it("both sides have the link, and unlink/1 takes both away", async () => {
+        const process1 = startOn(0);
+        const process2 = startOn(1);
+
+        linkFrom(process1, process2.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(linksOf(process1), [process2.pid]);
+        assert.deepStrictEqual(linksOf(process2), [process1.pid]);
+
+        unlinkFrom(process2, process1.pid);
+        await settleAll();
+
+        assert.strictEqual(process1.links.size, 0);
+        assert.strictEqual(process2.links.size, 0);
+
+        kill(process1);
+        await settleAll();
+        assert.isNull(process2.exitReason);
+      });
+
+      it("both sides agree when unlinks and links cross", async () => {
+        // Each step is what the two do before anything arrives: link (l) or unlink (u), in order.
+        const choices = ["", "l", "u", "lu", "ul", "ulu", "ulul"];
+
+        for (const isLinkedBefore of [false, true]) {
+          for (const steps1 of choices) {
+            for (const steps2 of choices) {
+              const process1 = startOn(0);
+              const process2 = startOn(1);
+
+              if (isLinkedBefore) {
+                linkFrom(process1, process2.pid);
+                await settleAll();
+              }
+
+              const act = (process, other, steps) => {
+                for (const step of steps) {
+                  (step === "l" ? linkFrom : unlinkFrom)(process, other.pid);
+                }
+              };
+
+              act(process1, process2, steps1);
+              act(process2, process1, steps2);
+              await settleAll();
+
+              const sizes = [process1, process2].map(
+                ({links}) => links?.size ?? 0,
+              );
+
+              const text = `linked before: ${isLinkedBefore}, ${steps1} and ${steps2}`;
+              assert.strictEqual(sizes[0], sizes[1], text);
+
+              // The outcome is sure when the sides that did something did the same last.
+              const last = new Set(
+                [steps1, steps2]
+                  .filter((steps) => steps !== "")
+                  .map((steps) => steps.at(-1)),
+              );
+
+              if (last.size < 2) {
+                const isLinked =
+                  last.size === 0 ? isLinkedBefore : last.has("l");
+
+                assert.strictEqual(sizes[0], isLinked ? 1 : 0, text);
+              }
+            }
+          }
+        }
+      });
+
+      it("a message sent before the end comes before the exit signal", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(ending, process.pid);
+
+        runIn(ending, () => {
+          Scheduler.send(process.pid, a);
+          Erlang["exit/1"](b);
+        });
+
+        // Nothing goes past the channel.
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          a,
+          exitMessage(ending.pid, b),
+        ]);
+      });
+
+      it("a message sent before the end comes before the exit signal at a worker too", async () => {
+        const received = connectWorker(2, 1);
+        const ending = startOn(1);
+
+        runIn(ending, () => {
+          Erlang["link/1"](remotePid(2));
+          Scheduler.send(remotePid(2), a);
+          Erlang["exit/1"](b);
+        });
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 3)), [
+          "link",
+          "message",
+          "linkExit",
+        ]);
+      });
+
+      it("exit/2 comes after a message sent before it, at a worker too", async () => {
+        const received = connectWorker(2, 1);
+        const process = startOn(1);
+
+        runIn(process, () => {
+          Scheduler.send(remotePid(2), a);
+          Erlang["exit/2"](remotePid(2), b);
+        });
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 2)), [
+          "message",
+          "exit",
+        ]);
+      });
+
+      it("a chain that leaves the slot and comes back goes down", async () => {
+        const process1 = startOn(0);
+        const process2 = startOn(1);
+        const process3 = startOn(0);
+        const process4 = startTrapping(0);
+        linkFrom(process1, process2.pid);
+        linkFrom(process2, process3.pid);
+        linkFrom(process3, process4.pid);
+        await settleAll();
+
+        end(process1, a);
+        await settleAll();
+
+        assert.deepStrictEqual(process2.exitReason, a);
+        assert.deepStrictEqual(process3.exitReason, a);
+
+        assert.deepStrictEqual(process4.mailbox.toArray(), [
+          exitMessage(process3.pid, a),
+        ]);
+      });
+
+      it("link/1 to a process that has ended gives noproc, also without trapping exits", async () => {
+        const ended = startOn(1);
+        kill(ended);
+        const process = startOn(0);
+        const trapping = startTrapping(0);
+
+        linkFrom(process, ended.pid);
+        linkFrom(trapping, ended.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.exitReason, noproc);
+
+        assert.deepStrictEqual(trapping.mailbox.toArray(), [
+          exitMessage(ended.pid, noproc),
+        ]);
+
+        assert.strictEqual(trapping.links.size, 0);
+      });
+
+      it("link/1 to a process whose exit signal is on its way gives that one alone", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        end(ending, a);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(ending.pid, a),
+        ]);
+      });
+
+      it("unlink/1 drops an exit signal that is on its way", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        end(ending, a);
+        unlinkFrom(process, ending.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("a spawned process that ends at once sends its exit signal to the spawner", async () => {
+        const parent = startTrapping(0);
+
+        const pid = spawnFrom(parent, 1, applyEntry("exit", a), {
+          link: {isPriority: false},
+        });
+
+        await waitUntil(() => parent.mailbox.toArray().length > 0);
+
+        assert.deepStrictEqual(parent.mailbox.toArray(), [exitMessage(pid, a)]);
+        assert.strictEqual(parent.links.size, 0);
+      });
+
+      it("a spawned process ends with a spawner that ended before it arrived", async () => {
+        const startDescribed = Scheduler.startDescribed;
+
+        // Keeps the process waiting, so only the exit signal can end it.
+        const startWaiting = (...args) => {
+          const process = startDescribed(...args);
+          process.next = () => Scheduler.pause((stack) => stack.pop());
+
+          return process;
+        };
+
+        const parent = startOn(0);
+
+        const pid = spawnFrom(
+          parent,
+          1,
+          {type: "fun", fun: compiledFun([])},
+          {link: {isPriority: false}},
+        );
+
+        end(parent, a);
+        const {process} = await arrival(pid, startWaiting);
+
+        assert.strictEqual(ProcessNumber.homeSlot(process.id), 1);
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("exit/2 ends a process, kill as killed, and normal does nothing", async () => {
+        const process = startOn(0);
+        const [target1, target2, target3] = [1, 1, 1].map(() => startOn(1));
+        target2.trapExit = true;
+
+        exitFrom(process, target1.pid, a);
+        exitFrom(process, target2.pid, killAtom);
+        exitFrom(process, target3.pid, normal);
+        await settleAll();
+
+        assert.deepStrictEqual(target1.exitReason, a);
+        assert.deepStrictEqual(target2.exitReason, killed);
+        assert.isNull(target3.exitReason);
+      });
+
+      it("exit/2 comes after what the process has sent before", async () => {
+        const process = startOn(0);
+        const target = startTrapping(1);
+
+        runIn(process, () => {
+          Scheduler.send(target.pid, a);
+          Erlang["exit/2"](target.pid, b);
+          Scheduler.send(target.pid, c);
+        });
+
+        await settleAll();
+
+        assert.deepStrictEqual(target.mailbox.toArray(), [
+          a,
+          exitMessage(process.pid, b),
+          c,
+        ]);
+      });
+
+      for (const [hasOption, isAhead] of [
+        [true, true],
+        [false, false],
+      ]) {
+        it(`exit/3 to an alias ${hasOption ? "goes ahead" : "goes last"} ${hasOption ? "with" : "without"} the alias's priority option, which its home knows`, async () => {
+          const process = startOn(0);
+          const target = startTrapping(1);
+
+          const ref = runIn(target, () =>
+            Erlang["alias/1"](
+              Type.list(hasOption ? [Type.atom("priority")] : []),
+            ),
+          );
+
+          Scheduler.sendFor(target.pid, target, c);
+
+          runIn(process, () =>
+            Erlang["exit/3"](ref, a, Type.list([Type.atom("priority")])),
+          );
+
+          await settleAll();
+
+          const message = exitMessage(process.pid, a);
+
+          assert.deepStrictEqual(
+            target.mailbox.toArray(),
+            isAhead ? [message, c] : [c, message],
+          );
+        });
+      }
+
+      it("exit/2 to an alias ends its process, and to one that is gone nothing", async () => {
+        const process = startOn(0);
+        const target = startOn(1);
+
+        const [ref, goneRef] = runIn(target, () => {
+          const refs = [1, 2].map(() => Erlang["alias/1"](Type.list()));
+          Erlang["unalias/1"](refs[1]);
+          return refs;
+        });
+
+        exitFrom(process, goneRef, a);
+        await settleAll();
+        assert.isNull(target.exitReason);
+
+        exitFrom(process, ref, a);
+        await settleAll();
+        assert.deepStrictEqual(target.exitReason, a);
+      });
+
+      describe("by the page's root process in a handler for the adopted slot", () => {
+        const originalWorkerPool = ERTS.workerPool;
+        let root;
+
+        beforeEach(() => {
+          root = Scheduler.rootProcess();
+          root.trapExit = true;
+        });
+
+        afterEach(() => {
+          ERTS.workerPool = originalWorkerPool;
+        });
+
+        // Lets fun run as the code of the root process while an envelope for the adopted slot is handled.
+        // Returns what fun returns, or throws what it throws.
+        const runAsRoot = async (fun) => {
+          let outcome = null;
+
+          Threads.handlers.runAsRoot = (_body, _peerSlot, slot) => {
+            assert.strictEqual(Scheduler.current(), root);
+            assert.strictEqual(slot, 1);
+
+            try {
+              outcome = {result: fun()};
+            } catch (error) {
+              outcome = {error};
+            }
+          };
+
+          Threads.post(1, {type: "runAsRoot"}, 0);
+          await waitUntil(() => outcome !== null);
+
+          if ("error" in outcome) {
+            throw outcome.error;
+          }
+
+          return outcome.result;
+        };
+
+        const exitEntry = (reason) => applyEntry("exit", reason);
+        const link = {isPriority: false};
+
+        for (const slot of [null, 0, 1]) {
+          const text = slot === null ? "no slot picked" : `slot ${slot} picked`;
+
+          it(`a spawn with a link has the link before the process runs, with ${text}`, async () => {
+            const pid = await runAsRoot(() =>
+              spawnOn(slot, exitEntry(a), {link}),
+            );
+
+            Scheduler.run();
+            await settleAll();
+
+            assert.deepStrictEqual(root.mailbox.toArray(), [
+              exitMessage(pid, a),
+            ]);
+
+            assert.strictEqual(root.links.size, 0);
+          });
+
+          it(`unlink/1 right after a spawn with a link takes it away, with ${text}`, async () => {
+            await runAsRoot(() => {
+              const pid = spawnOn(slot, exitEntry(a), {link});
+              Erlang["unlink/1"](pid);
+            });
+
+            Scheduler.run();
+            await settleAll();
+
+            assert.deepStrictEqual(root.mailbox.toArray(), []);
+            assert.strictEqual(root.links.size, 0);
+          });
+        }
+
+        it("link/1 and then exit/2 give it the real reason", async () => {
+          const process = startOn(1);
+
+          await runAsRoot(() => {
+            Erlang["link/1"](process.pid);
+            Erlang["exit/2"](process.pid, a);
+          });
+
+          await settleAll();
+
+          assert.deepStrictEqual(process.exitReason, a);
+
+          assert.deepStrictEqual(root.mailbox.toArray(), [
+            exitMessage(process.pid, a),
+          ]);
+
+          assert.strictEqual(root.links.size, 0);
+        });
+
+        it("link/1 to a process on an unstarted slot starts the slot first", async () => {
+          let received;
+
+          ERTS.workerPool = {
+            startSlot: sinon.spy((slot) => {
+              received = connectWorker(slot);
+            }),
+          };
+
+          const pid = remotePid(2);
+
+          // What a third thread has told of the process.
+          const canHaveProcess = sinon
+            .stub(Threads, "canHaveProcess")
+            .returns(true);
+
+          await runAsRoot(() => Erlang["link/1"](pid));
+          canHaveProcess.restore();
+
+          sinon.assert.calledOnceWithExactly(ERTS.workerPool.startSlot, 2);
+
+          assert.deepStrictEqual(await bodiesSoFar(received, 2), [
+            {
+              type: "link",
+              number: ProcessNumber.encode(2, 2, 3),
+              from: root.id,
+            },
+          ]);
+        });
+      });
+    });
+
+    describe("from a worker, with the page's own processes", () => {
+      let receivedByPage;
+
+      beforeEach(() => {
+        becomeWorker(1);
+        receivedByPage = connectWorker(0, 1);
+      });
+
+      it("link/1 to PIDs 0 to 2 reaches the page, and so does the end", async () => {
+        const process = startOn(1);
+
+        runIn(process, () => {
+          for (const number of [0, 1, 2]) {
+            Erlang["link/1"](Scheduler.pidFor(number));
+          }
+        });
+
+        kill(process);
+
+        const all = (await receive(receivedByPage, 6)).map(({body}) => body);
+
+        assert.deepStrictEqual(
+          all.map(({number, type}) => [type, number]),
+          [
+            ["link", 0],
+            ["link", 1],
+            ["link", 2],
+            ["linkExit", 0],
+            ["linkExit", 1],
+            ["linkExit", 2],
+          ],
+        );
+      });
+
+      it("exit/2 to PID 0 reaches the page, and not the worker's root process", async () => {
+        const process = startOn(1);
+        exitFrom(process, ERTS.INIT_PID, a);
+
+        const [{body}] = await receive(receivedByPage, 1);
+        assert.strictEqual(body.type, "exit");
+        assert.strictEqual(body.number, 0);
+      });
+
+      it("a link to the worker's root process leaves the one to the page's alone", async () => {
+        const root = Scheduler.current();
+        const process = startOn(1);
+
+        // As the root, which runs the code outside any process.
+        Erlang["link/1"](process.pid);
+        linkFrom(process, ERTS.INIT_PID);
+
+        assert.deepStrictEqual(linksOf(process), [root.pid, ERTS.INIT_PID]);
+
+        const consoleError = sinon.stub(console, "error");
+        end(process, a);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(receivedByPage, 0, 1)).map(({number, type}) => [
+            type,
+            number,
+          ]),
+          [
+            ["link", 0],
+            ["linkExit", 0],
+          ],
+        );
+
+        assert.strictEqual(root.links.size, 0);
+        sinon.assert.calledOnce(consoleError);
+      });
+
+      it("an unlink of the page's root process leaves the link to the worker's alone", async () => {
+        const root = Scheduler.current();
+        const process = startOn(1);
+
+        linkFrom(process, ERTS.INIT_PID);
+        Erlang["link/1"](process.pid);
+        unlinkFrom(process, ERTS.INIT_PID);
+
+        assert.deepStrictEqual(linksOf(process), [root.pid]);
+        assert.deepStrictEqual(linksOf(root), [process.pid]);
+
+        unlinkFrom(process, root.pid);
+
+        assert.deepStrictEqual(linksOf(process), []);
+        assert.strictEqual(root.links.size, 0);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(receivedByPage, 0, 1)).map(({number, type}) => [
+            type,
+            number,
+          ]),
+          [
+            ["link", 0],
+            ["unlink", 0],
+          ],
+        );
+      });
+
+      it("the worker's root process logs and ignores an exit signal from the page", async () => {
+        const root = Scheduler.current();
+        const consoleError = sinon.stub(console, "error");
+        const from = ProcessNumber.encode(0, 0, 3);
+
+        postFrom(0, {type: "link", number: root.id, from: from});
+
+        postFrom(0, {
+          type: "linkExit",
+          number: root.id,
+          from: from,
+          reason: Serializer.serialize(a, "client"),
+        });
+
+        await settleFrom(0);
+
+        sinon.assert.calledOnce(consoleError);
+        assert.isNull(root.exitReason);
+        assert.strictEqual(root.links.size, 0);
+      });
+    });
+
+    it("a process on the page can be linked to its own root process and a worker's", async () => {
+      const received = connectWorker(1);
+      const pageRoot = Scheduler.current();
+      const process = startOn(0);
+
+      linkFrom(process, pageRoot.pid);
+      linkFrom(process, rootPidOf(1));
+
+      assert.deepStrictEqual(linksOf(process), [pageRoot.pid, rootPidOf(1)]);
+
+      unlinkFrom(process, pageRoot.pid);
+
+      assert.deepStrictEqual(linksOf(process), [rootPidOf(1)]);
+      assert.strictEqual(pageRoot.links.size, 0);
+
+      kill(process);
+
+      assert.deepStrictEqual(
+        (await bodiesSoFar(received)).map(({number, type}) => [type, number]),
+        [
+          ["link", ProcessNumber.ofRoot(1)],
+          ["linkExit", ProcessNumber.ofRoot(1)],
+        ],
+      );
+    });
+
+    it("the page's devices can be linked from a worker, and stay when it ends", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+
+      postFrom(1, {type: "link", number: 1, from: from});
+      await settleFrom(1);
+
+      const device = Scheduler.lookup(StandardDevices.userPid);
+      assert.strictEqual(device.links.size, 1);
+
+      postFrom(1, {
+        type: "linkExit",
+        number: 1,
+        from: from,
+        reason: Serializer.serialize(killAtom, "client"),
+      });
+
+      await settleFrom(1);
+
+      assert.strictEqual(device.links.size, 0);
+      assert.isNull(device.exitReason);
+      assert.lengthOf(await bodiesSoFar(received), 0);
+    });
   });
 
   describe("the page's own processes, from a worker", () => {

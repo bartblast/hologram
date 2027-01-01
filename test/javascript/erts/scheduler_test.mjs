@@ -1695,7 +1695,7 @@ describe("Scheduler", () => {
           [
             [
               Type.encodeMapKey(process2.pid),
-              {pid: process2.pid, priority: false},
+              {pid: process2.pid, priority: false, unlinkId: null},
             ],
           ],
         );
@@ -1705,7 +1705,7 @@ describe("Scheduler", () => {
           [
             [
               Type.encodeMapKey(process1.pid),
-              {pid: process1.pid, priority: false},
+              {pid: process1.pid, priority: false, unlinkId: null},
             ],
           ],
         );
@@ -1722,11 +1722,13 @@ describe("Scheduler", () => {
           assert.deepStrictEqual(link1, {
             pid: process2.pid,
             priority: priority1,
+            unlinkId: null,
           });
 
           assert.deepStrictEqual(link2, {
             pid: process1.pid,
             priority: priority2,
+            unlinkId: null,
           });
         };
 
@@ -11985,12 +11987,12 @@ describe("Scheduler", () => {
 
         assert.deepStrictEqual(
           [...parent.links.values()],
-          [{pid: pid, priority: isPriority}],
+          [{pid: pid, priority: isPriority, unlinkId: null}],
         );
 
         assert.deepStrictEqual(
           [...Scheduler.lookup(pid).links.values()],
-          [{pid: parent.pid, priority: false}],
+          [{pid: parent.pid, priority: false, unlinkId: null}],
         );
       });
     }

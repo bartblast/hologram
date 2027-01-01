@@ -28,6 +28,7 @@ const serialize = (term) => Serializer.serialize(term, "client");
 //   the defaults that the spawner's thread changed. The process's own thread adds none.
 // - groupLeader: the PID of its group leader, serialized.
 // - origin: the page and the user it works for (see Process), or null for none.
+// - parentNumber and isLinked: the number of the spawner, and whether the two are linked from the start.
 //
 // The other bodies name a process by its number, a timer by its key on the slot that set it, and have
 // terms serialized:
@@ -40,15 +41,45 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
 // - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
 //   "paused" when it was suspended, or "resumed".
+//
+// These are about links and exit signals (see the header of Scheduler). number is the process they're for, and
+// from the number of the one that they come from:
+//
+// - "link": the process from has linked itself to the other. When that has ended, its slot answers with a
+//   "linkExit" with the reason noproc.
+// - "unlink": the process from has taken the link away, and waits for the "unlinkAnswer" with the same id.
+// - "unlinkAnswer": the slot of the process from has taken its side of the link away, or had none.
+// - "linkExit": the process from has ended for the reason, and was linked to the other.
+// - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
+// - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
 export default class RemoteProcesses {
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
   // its process, since a handler acts for its thread's own slot, and Scheduler.send() would post a message
   // for a process of an adopted slot back to that slot.
   static handlers = {
+    aliasExit: ({from, isPriority, reason, ref}) => {
+      const [refTerm] = $.#read(ref);
+
+      ERTS.scheduler.handleAliasExit(
+        refTerm,
+        from,
+        $.#readReason(reason),
+        isPriority,
+      );
+    },
+
     aliasMessage: ({isPriority, message, ref}) => {
       const [refTerm, messageTerm] = $.#read(ref, message);
       ERTS.scheduler.deliverToAlias(refTerm, messageTerm, isPriority);
     },
+
+    exit: ({from, kind, number, reason}) =>
+      ERTS.scheduler.handleExit(number, from, $.#readReason(reason), kind),
+
+    link: ({from, number}) => ERTS.scheduler.handleLink(number, from),
+
+    linkExit: ({from, number, reason}) =>
+      ERTS.scheduler.handleLinkExit(number, from, $.#readReason(reason)),
 
     message: ({isPriority, message, number}) => {
       const [term] = $.#read(message);
@@ -59,14 +90,34 @@ export default class RemoteProcesses {
 
     timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
 
+    unlink: ({from, id, number}) =>
+      ERTS.scheduler.handleUnlink(number, from, id),
+
+    unlinkAnswer: ({from, id, number}) =>
+      ERTS.scheduler.handleUnlinkAnswer(number, from, id),
+
     unwatchTimer: ({key, number}) => ERTS.scheduler.unwatchTimer(number, key),
 
     watchTimer: ({key, number}, peerSlot) =>
       ERTS.scheduler.watchTimer(number, key, peerSlot),
   };
 
+  // Answers the unlink with the id, which the process with the number made, for the process from.
+  static answerUnlink(number, from, id) {
+    $.#postLinkBody({type: "unlinkAnswer", number: number, from: from, id: id});
+  }
+
   // Handles a "spawn" body.
-  static handleSpawn({entry, entryType, flags, groupLeader, number, origin}) {
+  static handleSpawn({
+    entry,
+    entryType,
+    flags,
+    groupLeader,
+    isLinked,
+    number,
+    origin,
+    parentNumber,
+  }) {
     // The spawning thread tells the others of the atoms.
     Type.ignoringNewAtoms(() => {
       const terms = $.#readTerms(entryType, entry, groupLeader);
@@ -84,7 +135,17 @@ export default class RemoteProcesses {
         groupLeader: terms.groupLeader,
         origin: origin,
       });
+
+      // Before the process runs.
+      if (isLinked) {
+        ERTS.scheduler.handleLink(number, parentNumber);
+      }
     });
+  }
+
+  // Links the process with the number to the process from, which lives on another slot.
+  static link(number, from) {
+    $.#postLinkBody({type: "link", number: number, from: from});
   }
 
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops
@@ -117,6 +178,48 @@ export default class RemoteProcesses {
     );
   }
 
+  // Sends an exit signal from the process with the number from, on fromSlot, to the process with the number,
+  // or of the alias ref, on the given slot. Never raises because of the reason (see #serializeAnyway()).
+  static sendExit({
+    from,
+    fromSlot,
+    isPriority,
+    number,
+    reason,
+    ref,
+    signalKind,
+    slot,
+  }) {
+    const fields = {
+      from: from,
+      reason: $.#serializeReason(reason),
+    };
+
+    $.#post(
+      slot,
+      ref === undefined
+        ? {type: "exit", number: number, kind: signalKind, ...fields}
+        : {
+            type: "aliasExit",
+            ref: serialize(ref),
+            isPriority: isPriority,
+            ...fields,
+          },
+      fromSlot,
+    );
+  }
+
+  // Sends the exit signal of the process with the number from, which has ended, through its link to the process
+  // with the number. Never raises because of the reason.
+  static sendLinkExit({from, number, reason}) {
+    $.#postLinkBody({
+      type: "linkExit",
+      number: number,
+      from: from,
+      reason: $.#serializeReason(reason),
+    });
+  }
+
   // Sends the message from the given slot to the alias ref, which the other given slot made. Drops and
   // raises like send().
   static sendToAlias(homeSlot, ref, message, isPriority, slot) {
@@ -139,18 +242,21 @@ export default class RemoteProcesses {
   // Starts a process on the given slot, which isn't the acting one, and returns its PID. Returns null, with
   // nothing started, when the entry can't be written for another thread. The options are the ones of
   // Scheduler.spawnDescribed(), with all the flags of the process, and its group leader and origin.
-  static spawn(homeSlot, entry, {flags, groupLeader, link, monitor, origin}) {
+  //
+  // parentNumber is the number of the spawner. With isLinked, the home links the process to it, and the
+  // spawner's side of the link is up to the caller.
+  static spawn(
+    homeSlot,
+    entry,
+    {flags, groupLeader, isLinked, monitor, origin, parentNumber},
+  ) {
     const serializedEntry = $.#serializeEntry(entry);
 
     if (serializedEntry === null) {
       return null;
     }
 
-    // TODO: in #3173, replace these with the links and monitors across threads.
-    if (link !== null) {
-      $.#raiseNotYetPorted("the link option with a process on another thread");
-    }
-
+    // TODO: in #3173, replace this with the monitors across threads.
     if (monitor !== null) {
       $.#raiseNotYetPorted(
         "the monitor option with a process on another thread",
@@ -176,6 +282,8 @@ export default class RemoteProcesses {
           Array.from(flags, ([name, value]) => [name, serialize(value)]),
         groupLeader: serialize(groupLeader),
         origin: origin,
+        parentNumber: parentNumber,
+        isLinked: isLinked,
       },
       spawnerSlot,
     );
@@ -191,6 +299,11 @@ export default class RemoteProcesses {
       {type: "timerEvent", keys: keys, event: event},
       homeSlot,
     );
+  }
+
+  // Takes the link of the process with the number to the process from away. The answer has the same id.
+  static unlink(number, from, id) {
+    $.#postLinkBody({type: "unlink", number: number, from: from, id: id});
   }
 
   // Ends what watchTimer() started.
@@ -248,6 +361,16 @@ export default class RemoteProcesses {
     ERTS.threads.post(peerSlot, body, slot);
   }
 
+  // Posts the body, which is about a link, from the slot of the process from to the one of the process with the
+  // number.
+  static #postLinkBody(body) {
+    $.#post(
+      ProcessNumber.homeSlot(body.number),
+      body,
+      ProcessNumber.homeSlot(body.from),
+    );
+  }
+
   static #postMessage(homeSlot, number, serializedMessage, isPriority, slot) {
     $.#post(
       homeSlot,
@@ -270,6 +393,16 @@ export default class RemoteProcesses {
     return Type.ignoringNewAtoms(() =>
       serializedTerms.map((term) => Deserializer.deserialize(term)),
     );
+  }
+
+  // Reads the reason of an exit signal. One that can be written but not read gives the text of the error, as in
+  // #readTerms(), since the process that it's for must still hear of the end.
+  static #readReason(reason) {
+    try {
+      return $.#read(reason)[0];
+    } catch (error) {
+      return Type.bitstring(error.message);
+    }
   }
 
   // Returns the described entry and the group leader. Some terms can be written but not read, like a PID
@@ -315,6 +448,11 @@ export default class RemoteProcesses {
     } catch {
       return serialize(wrap(Type.bitstring($.#inspectedText(term))));
     }
+  }
+
+  // Never raises, see #serializeAnyway().
+  static #serializeReason(reason) {
+    return $.#serializeAnyway(reason, (term) => term);
   }
 
   // Returns null when the entry can't be written, for example because a plain JS function is in it.

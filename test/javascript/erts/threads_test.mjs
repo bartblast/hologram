@@ -1252,6 +1252,15 @@ describe("Threads", () => {
       sinon.assert.calledOnceWithExactly(ERTS.workerPool.startSlot, 2);
     });
 
+    it("asks the page's own slot for it on an adopted slot", async () => {
+      const page = connectPeer(0, 3);
+      runOnSlot(3, () => Threads.requestStart(2));
+      const [envelope] = await page.receive(1);
+
+      assert.deepStrictEqual(envelope.body, {type: "start", slot: 2});
+      sinon.assert.notCalled(ERTS.workerPool.startSlot);
+    });
+
     it("asks the page for it in a worker", async () => {
       Threads.ownSlot = 1;
       const page = connectPeer(0, 1);

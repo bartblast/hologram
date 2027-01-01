@@ -41674,12 +41674,12 @@ describe("Erlang", () => {
       assert.strictEqual(process.status, "runnable");
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: false}],
+        [{pid, priority: false, unlinkId: null}],
       );
 
       assert.deepStrictEqual(
         [...process.links.values()],
-        [{pid: parent.pid, priority: false}],
+        [{pid: parent.pid, priority: false, unlinkId: null}],
       );
     });
 
@@ -41830,12 +41830,12 @@ describe("Erlang", () => {
       assert.strictEqual(process.status, "runnable");
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: false}],
+        [{pid, priority: false, unlinkId: null}],
       );
 
       assert.deepStrictEqual(
         [...process.links.values()],
-        [{pid: parent.pid, priority: false}],
+        [{pid: parent.pid, priority: false, unlinkId: null}],
       );
     });
 
@@ -41856,11 +41856,14 @@ describe("Erlang", () => {
         const pid = spawnOpt(erlang, isAtom, args, Type.list(options));
         const process = Scheduler.lookup(pid);
 
-        assert.deepStrictEqual([...parent.links.values()], [{pid, priority}]);
+        assert.deepStrictEqual(
+          [...parent.links.values()],
+          [{pid, priority, unlinkId: null}],
+        );
 
         assert.deepStrictEqual(
           [...process.links.values()],
-          [{pid: parent.pid, priority: false}],
+          [{pid: parent.pid, priority: false, unlinkId: null}],
         );
 
         Scheduler.unlink(parent, process);

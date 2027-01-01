@@ -120,9 +120,10 @@ import WaitingCall from "./waiting_call.mjs";
 // the error.
 //
 // closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
-// gives its ETS tables to their heirs, and collects what the end sends in a list of signals: the ETS-TRANSFER
-// messages to the heirs, then the exit signals of the links, then the DOWN messages of the monitors.
-// deliverExitSignals() sends them in that order.
+// gives its ETS tables to their heirs, and collects what the end sends in a list of signals: what tells the
+// timers on other slots, the ETS-TRANSFER messages to the heirs, the exit signals of the links, then the DOWN
+// messages of the monitors. deliverExitSignals() sends them in that order. Only the timers on other slots of a
+// process that it had suspended hear at once that they go on, like the local ones.
 //
 // link() links two processes, and a process that ends sends each process it's linked to an exit
 // signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
@@ -138,6 +139,22 @@ import WaitingCall from "./waiting_call.mjs";
 // slot and is inspected instead. A signal that code sends joins the list that is being delivered, so it
 // takes effect only after the ones before it, and the code goes on until then. When it takes away a link
 // or a monitor whose signal is still in the list, the signal isn't delivered.
+//
+// A link between processes on two slots goes over the channel of the slots (see erts/remote_processes.mjs),
+// and each side has its own entry. linkPid() puts the caller's in place at once, so an end of the caller
+// right after it still sends its exit signal. unlinkPid() only marks the caller's, with an id, until the
+// other side has answered that it has taken its own away. Meanwhile no exit signal gets through the link,
+// also one that was on its way, and a link that the other side makes is ignored, since the unlink that is on
+// its way takes it away there. A new linkPid() in that time makes the entry a normal one again, and the late
+// answer, known by the id, does nothing to it. So both sides come to the same state, whatever crosses on the
+// way. A link to a process that has ended gives an exit signal with the reason noproc, also when the caller
+// doesn't trap exits.
+//
+// The exit signals for other slots go through the same list as the others, and leave from the slot of the
+// process that sends them, so they arrive after what it has sent before. Only an exit signal that code sends
+// while a delivery runs it can arrive after a message that the code sends later, since it waits for its turn
+// in the list. A reason that can't be written for another slot is inspected, and its text takes its place. No
+// process runs when a signal arrives, so one for the root process is logged and dropped, as inside the loop.
 //
 // monitor() makes a monitor: its owner watches another process. When that process ends, the owner
 // gets the message {'DOWN', Ref, process, Pid, Reason}, with the exit reason, after the EXIT messages
@@ -155,7 +172,7 @@ import WaitingCall from "./waiting_call.mjs";
 // "reply_demonitor", which is like "demonitor", and one message sent through it takes both the
 // alias and the monitor away. unalias() leaves the monitor. The end of the process takes its
 // aliases away. A message sent to an alias that is gone is dropped. An exit signal can be sent to
-// the process of an alias too, with exitSignal(), which leaves the alias as it is.
+// the process of an alias too, with exitAlias(), which leaves the alias as it is.
 //
 // An alias can be made with the priority option. A message sent to it with that option too goes ahead
 // of the ordinary messages in the mailbox, behind the priority ones that are there already. So does
@@ -458,6 +475,9 @@ let running = false;
 // The list that deliverExitSignals() is going through, or null when it isn't running.
 let activeSignals = null;
 
+// The id of the last unlink of a process on another slot (see the header).
+let lastUnlinkId = 0;
+
 // A callEntry() is in progress.
 let calling = false;
 
@@ -612,11 +632,18 @@ function addTransfers(pid, signals) {
   }
 }
 
-// Ends a process that isn't switched in, with the reason term it ended for, drops everything that
-// holds the process, and adds to the given list the messages to the heirs of its ETS tables, then the exit
-// signals to the processes it was linked to, then the DOWN signals of the monitors on it. Runs no code of
-// the app and delivers none of these itself, so nothing sees the process half closed. Each later place that
-// holds a process drops it here too.
+// Throws when the process has ended, since nothing would ever take a link of it away.
+function assertCanLink(process) {
+  if (process.exitReason !== null) {
+    throw new HologramInterpreterError("can't link a process that has ended");
+  }
+}
+
+// Ends a process that isn't switched in, with the reason term it ended for, drops everything that holds the
+// process, and adds to the given list what tells the timers on other slots, then the messages to the heirs of
+// its ETS tables, then the exit signals to the processes it was linked to, then the DOWN signals of the
+// monitors on it. Runs no code of the app and delivers none of these itself, so nothing sees the process half
+// closed. Each later place that holds a process drops it here too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
   process.exitReason = reason;
@@ -626,8 +653,17 @@ function closeProcess(process, status, reason, signals) {
   process.awaiting = null;
 
   dropTimers(process);
-  tellRemoteTimers(process, "ended");
-  process.remoteTimers = null;
+
+  if (process.remoteTimers !== null) {
+    signals.push({
+      kind: "timers",
+      timers: process.remoteTimers,
+      fromSlot: slotOfProcess(process),
+    });
+
+    process.remoteTimers = null;
+  }
+
   dropName(process);
   process.timeoutNext = null;
 
@@ -662,8 +698,23 @@ function closeProcess(process, status, reason, signals) {
 
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
+    const homeSlot = slotOfProcess(process);
 
-    for (const {pid} of process.links.values()) {
+    for (const {pid, unlinkId} of process.links.values()) {
+      if (slotOfPid(pid, homeSlot) !== homeSlot) {
+        // The unlink is on its way, and takes the link away on the other side too.
+        if (unlinkId === null) {
+          signals.push({
+            from: process.id,
+            reason,
+            kind: "remoteLink",
+            number: processNumber(pid),
+          });
+        }
+
+        continue;
+      }
+
       const linked = findProcess(processNumber(pid));
 
       // The receiving side of the link says whether the signal has priority.
@@ -721,11 +772,18 @@ function closeProcess(process, status, reason, signals) {
 // the list on the way. A signal is {from, process, reason, kind, isPriority}, like the params of
 // exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry as entry instead
 // of isPriority. The message to the heir of an ETS table is of kind "transfer" and has the term and wrap of
-// Scheduler.sendAnywayFor() instead of reason and isPriority. Returns the reason the running process has to
-// end with, or null when it goes on. It's the caller that has to end it, since its code is still running.
-// Called by code that a delivery runs, it only adds the signals to the list of that delivery and returns
-// null, and the outer call returns the reason.
-function deliverExitSignals(signals) {
+// Scheduler.sendAnywayFor() instead of reason and isPriority. The ones for another slot have no process:
+// "remoteLink" and "remoteExit" have the params of the RemoteProcesses function that sends them, and "timers"
+// has the remoteTimers of a process that ended, and its slot as fromSlot. Returns the reason the running
+// process has to end with, or null when it goes on. It's the caller that has to end it, since its code is
+// still running. Called by code that a delivery runs, it only adds the signals to the list of that delivery
+// and returns null, and the outer call returns the reason. runningProcess is null when no process's code
+// runs, like when the signals come from another slot. The root process only logs its own then.
+function deliverExitSignals(
+  signals,
+  // Null too when the loop is between two processes.
+  runningProcess = running ? state.process : getRootProcess(),
+) {
   if (activeSignals !== null) {
     for (const signal of signals) {
       activeSignals.push(signal);
@@ -733,9 +791,6 @@ function deliverExitSignals(signals) {
 
     return null;
   }
-
-  // Null when the loop is between two processes.
-  const runningProcess = running ? state.process : getRootProcess();
 
   let runningProcessReason = null;
 
@@ -779,6 +834,20 @@ function deliverAndStop(signals) {
 // Delivers one signal for deliverExitSignals(), and adds the signals of a process it ends to the list.
 // Returns the reason the running process has to end with because of it, or else null.
 function deliverSignal(signal, runningProcess, signals) {
+  switch (signal.kind) {
+    case "remoteExit":
+      ERTS.threads.remoteProcesses.sendExit(signal);
+      return null;
+
+    case "remoteLink":
+      ERTS.threads.remoteProcesses.sendLinkExit(signal);
+      return null;
+
+    case "timers":
+      tellRemoteTimers(signal.timers, signal.fromSlot, "ended");
+      return null;
+  }
+
   const {process, from} = signal;
 
   // An earlier signal has ended it, or it's a native process, which can't end.
@@ -934,6 +1003,25 @@ function findProcess(number) {
   const root = getRootProcess();
 
   return number === root.id ? root : null;
+}
+
+// Whether the exit signal that the end of the process with the PID sends through its link to the given
+// process is still to be delivered.
+function hasWaitingLinkExit(process, pid) {
+  return (
+    activeSignals?.some(
+      (signal) => signal !== null && isLinkExit(signal, process, pid),
+    ) ?? false
+  );
+}
+
+// Whether the signal is an exit signal to the process through its link with the one with the PID.
+function isLinkExit(signal, process, pid) {
+  return (
+    signal.kind === "link" &&
+    signal.process === process &&
+    Interpreter.isStrictlyEqual(signal.from, pid)
+  );
 }
 
 function getRootProcess() {
@@ -1506,7 +1594,7 @@ function pauseTimers(process) {
     }
   }
 
-  tellRemoteTimers(process, "paused");
+  tellRemoteTimers(process.remoteTimers, slotOfProcess(process), "paused");
   process.receiveTimer?.pause(now);
 }
 
@@ -1676,7 +1764,7 @@ function resumeTimers(process) {
     }
   }
 
-  tellRemoteTimers(process, "resumed");
+  tellRemoteTimers(process.remoteTimers, slotOfProcess(process), "resumed");
   process.receiveTimer?.resume(now);
 }
 
@@ -1691,6 +1779,14 @@ function scheduleDrain() {
 
   if (!turnEndPosted || performance.now() < turnDeadline) {
     queueMicrotask(drain);
+  }
+}
+
+// Sends the exit signal, one of kind "remoteExit" (see RemoteProcesses.sendExit()), from the acting slot. It
+// goes through the list, since the text of a reason that can't be written comes from code of the app.
+function sendRemoteExit(signal) {
+  if (ERTS.threads.canHaveProcess(signal.slot)) {
+    deliverAndStop([{...signal, kind: "remoteExit", fromSlot: ownSlot()}]);
   }
 }
 
@@ -1813,6 +1909,18 @@ function slotOfProcess(process) {
   return ProcessNumber.homeSlot(process.id);
 }
 
+// Puts an entry for the link to the process with the PID in the process's links, in place of the one that is
+// there.
+function setLink(process, pid, isPriority) {
+  process.links ??= new Map();
+
+  process.links.set(Type.encodeMapKey(pid), {
+    pid: pid,
+    priority: isPriority,
+    unlinkId: null,
+  });
+}
+
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
 // what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
 // such server or the page doesn't have its code. The key has to be the module's own, since a module
@@ -1856,14 +1964,13 @@ function startTurn() {
   turnChannel.port2.postMessage(null);
 }
 
-// Tells the timers on other slots that send to the process what has happened to it: "ended", "paused" or
-// "resumed".
-function tellRemoteTimers(process, event) {
-  if (process.remoteTimers !== null) {
-    const homeSlot = slotOfProcess(process);
+// Tells the timers on other slots, given as the remoteTimers of the process on homeSlot that they send to, what
+// has happened to it: "ended", "paused" or "resumed".
+function tellRemoteTimers(remoteTimers, homeSlot, event) {
+  if (remoteTimers !== null) {
     const keysBySlot = new Map();
 
-    for (const [key, slot] of process.remoteTimers) {
+    for (const [key, slot] of remoteTimers) {
       if (!keysBySlot.has(slot)) {
         keysBySlot.set(slot, []);
       }
@@ -2298,6 +2405,63 @@ export default class Scheduler {
     deliverAndStop([{from, process, reason, kind, isPriority}]);
   }
 
+  // Sends an exit signal from the current process to the process of the alias ref, and leaves the alias as it
+  // is. isPriority is whether it's sent with the priority option, which counts only when the alias was made
+  // with that option too. The signal goes nowhere when the reference is of no alias, or of one that is gone.
+  // Like in sendToAlias(), the process's own slot looks the alias up. Throws like exitSignal().
+  static exitAlias(ref, reason, isPriority) {
+    const {id, pid} = Scheduler.current();
+    const slot = ownSlot();
+
+    if (ERTS.threads !== null && NodeTable.isLocal(ref.node, ref.creation)) {
+      const homeSlot = ERTS.referenceSlot(ref);
+
+      if (homeSlot !== slot) {
+        sendRemoteExit({from: id, ref, reason, isPriority, slot: homeSlot});
+        return;
+      }
+    }
+
+    const alias = Scheduler.lookupAlias(ref);
+
+    if (alias !== null) {
+      Scheduler.exitSignal(
+        pid,
+        alias.process,
+        reason,
+        "signal",
+        isPriority && alias.priority,
+      );
+    }
+  }
+
+  // Sends an exit signal of the given kind (see exitSignal()) from the current process to the one with the PID,
+  // on whichever slot it lives. It goes nowhere when no live process of this client has the PID. Throws like
+  // exitSignal().
+  static exitPid(pid, reason, kind) {
+    const current = Scheduler.current();
+    const slot = ownSlot();
+    const homeSlot = slotOfPid(pid, slot);
+
+    if (homeSlot !== slot) {
+      sendRemoteExit({
+        from: current.id,
+        number: processNumber(pid),
+        reason,
+        signalKind: kind,
+        slot: homeSlot,
+      });
+
+      return;
+    }
+
+    const process = Scheduler.lookup(pid);
+
+    if (process !== null) {
+      Scheduler.exitSignal(current.pid, process, reason, kind);
+    }
+  }
+
   // The entry block of file:format_error/1: calls the format_error/1 of the module in a reason with a
   // line as a block, so it can wait for a message. For any other reason, and in code that can't pause,
   // it calls the port. So it does for a reason of the module file itself, whose text needs no other
@@ -2327,6 +2491,112 @@ export default class Scheduler {
     return Interpreter.canCallFun(fun, args)
       ? callableFunEntry(fun, args)
       : null;
+  }
+
+  // The handle functions of links and exit signals do what a process on another slot asks for, over the
+  // channel. number is the one of the process that they act on, and from is the number of the other one.
+
+  // Delivers an exit signal of kind "exit" or "signal" (see exitSignal()) to the process with the number.
+  static handleExit(number, from, reason, kind) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+
+    if (process !== null) {
+      const fromPid = Scheduler.pidFor(from);
+      deliverExitSignals([{from: fromPid, process, reason, kind}], null);
+    }
+  }
+
+  // Delivers an exit signal to the process of the alias ref. isPriority is as in exitAlias().
+  static handleAliasExit(ref, from, reason, isPriority) {
+    const alias = Scheduler.lookupAlias(ref);
+
+    if (alias !== null) {
+      deliverExitSignals(
+        [
+          {
+            from: Scheduler.pidFor(from),
+            process: alias.process,
+            reason,
+            kind: "signal",
+            isPriority: isPriority && alias.priority,
+          },
+        ],
+        null,
+      );
+    }
+  }
+
+  // Makes this side of a link. Answers with an exit signal when the process has ended.
+  static handleLink(number, from) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+
+    if (process === null) {
+      ERTS.threads.remoteProcesses.sendLinkExit({
+        from: number,
+        reason: Type.atom("noproc"),
+        number: from,
+      });
+
+      return;
+    }
+
+    const fromPid = Scheduler.pidFor(from);
+
+    // An entry that waits for the answer to an unlink stays too, see the header.
+    if (!process.links?.has(Type.encodeMapKey(fromPid))) {
+      setLink(process, fromPid, false);
+    }
+  }
+
+  // Delivers the exit signal that a link's other side sends when it ends, and takes the link away. Drops it
+  // when the link is gone, or is being unlinked.
+  static handleLinkExit(number, from, reason) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    const fromPid = Scheduler.pidFor(from);
+    const key = Type.encodeMapKey(fromPid);
+    const link = process?.links?.get(key);
+
+    if (link === undefined || link.unlinkId !== null) {
+      return;
+    }
+
+    process.links.delete(key);
+
+    deliverExitSignals(
+      [
+        {
+          from: fromPid,
+          process,
+          reason,
+          kind: "link",
+          isPriority: link.priority,
+        },
+      ],
+      null,
+    );
+  }
+
+  // Takes this side of a link away, and answers with the id of the unlink, also when there is no link or no
+  // process anymore. A side that is being unlinked itself stays until its own answer comes.
+  static handleUnlink(number, from, id) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    const key = Type.encodeMapKey(Scheduler.pidFor(from));
+
+    if (process?.links?.get(key)?.unlinkId === null) {
+      process.links.delete(key);
+    }
+
+    ERTS.threads.remoteProcesses.answerUnlink(from, number, id);
+  }
+
+  // Ends the unlink with the id, which the process with the number made, once the other side has answered.
+  static handleUnlinkAnswer(number, from, id) {
+    const links = Scheduler.lookup(Scheduler.pidFor(number))?.links;
+    const key = Type.encodeMapKey(Scheduler.pidFor(from));
+
+    if (links?.get(key)?.unlinkId === id) {
+      links.delete(key);
+    }
   }
 
   // Does to the timers with the given keys what happened to the process on another slot that they send to:
@@ -2418,31 +2688,61 @@ export default class Scheduler {
     return process.suspending !== null && process.suspending.has(target);
   }
 
-  // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
-  // option of process1's side of the link (see the header), which is all that changes when they are
-  // linked already. Does nothing for a process and itself, as on the BEAM. Throws when one has ended,
-  // since nothing would ever take that link away.
+  // Links process1, the one that makes the link, to process2, both live and on one slot. isPriority is the
+  // priority option of process1's side of the link (see the header), which is all that changes when they are
+  // linked already. Does nothing for a process and itself, as on the BEAM. Throws when one has ended, since
+  // nothing would ever take that link away.
   static link(process1, process2, isPriority = false) {
-    if (process1.exitReason !== null || process2.exitReason !== null) {
-      throw new HologramInterpreterError("can't link a process that has ended");
-    }
+    assertCanLink(process1);
+    assertCanLink(process2);
 
     if (process1 === process2) {
       return;
     }
 
-    process1.links ??= new Map();
-    process1.links.set(Type.encodeMapKey(process2.pid), {
-      pid: process2.pid,
-      priority: isPriority,
-    });
+    setLink(process1, process2.pid, isPriority);
 
-    process2.links ??= new Map();
-    const key = Type.encodeMapKey(process1.pid);
-
-    if (!process2.links.has(key)) {
-      process2.links.set(key, {pid: process1.pid, priority: false});
+    if (!process2.links?.has(Type.encodeMapKey(process1.pid))) {
+      setLink(process2, process1.pid, false);
     }
+  }
+
+  // Links the live process, which makes the link, to the one with the PID, on whichever slot that lives.
+  // isPriority is as in link(). Returns false when there is no such process. For one on another slot that isn't
+  // known here, and returns true: an exit signal with the reason noproc comes when it has ended. While an exit
+  // signal of the two's last link waits in the list, they still count as linked, and nothing changes.
+  static linkPid(process, pid, isPriority = false) {
+    const slot = slotOfProcess(process);
+    const homeSlot = slotOfPid(pid, slot);
+
+    if (homeSlot === slot) {
+      const other = Scheduler.lookup(pid);
+
+      if (other === null) {
+        return hasWaitingLinkExit(process, pid);
+      }
+
+      Scheduler.link(process, other, isPriority);
+
+      return true;
+    }
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return false;
+    }
+
+    assertCanLink(process);
+
+    const isLinked =
+      process.links?.get(Type.encodeMapKey(pid))?.unlinkId === null;
+
+    setLink(process, pid, isPriority);
+
+    if (!isLinked) {
+      ERTS.threads.remoteProcesses.link(processNumber(pid), process.id);
+    }
+
+    return true;
   }
 
   // Whether the process, one of this thread, is alive. Its exitReason doesn't tell, since a process whose
@@ -2697,6 +2997,14 @@ export default class Scheduler {
       // Their channels can be closed by the time the process ends.
       process.remoteTimers = null;
 
+      const homeSlot = slotOfProcess(process);
+
+      process.links?.forEach(({pid}, key, links) => {
+        if (slotOfPid(pid, homeSlot) !== homeSlot) {
+          links.delete(key);
+        }
+      });
+
       // Neither may be left without the other. So the end of a process whose block called this doesn't
       // queue one from before, and an exit signal can still end a suspended one.
       process.suspending = null;
@@ -2935,16 +3243,25 @@ export default class Scheduler {
     if (threads !== null) {
       const slot = threads.takeSpawnSlot();
 
+      if (link !== null) {
+        assertCanLink(parent);
+      }
+
       const remotePid =
-        slot === threads.actingSlot
+        slot === slotOfProcess(parent)
           ? null
           : threads.remoteProcesses.spawn(slot, entry, {
               ...fields,
-              link: link,
+              isLinked: link !== null,
               monitor: monitor,
+              parentNumber: parent.id,
             });
 
       if (remotePid !== null) {
+        if (link !== null) {
+          setLink(parent, remotePid, link.isPriority);
+        }
+
         return remotePid;
       }
     }
@@ -3162,21 +3479,41 @@ export default class Scheduler {
     return true;
   }
 
-  // Takes the link between two processes away. Does nothing when they aren't linked.
+  // Takes the link between two processes of one slot away. Does nothing when they aren't linked.
   static unlink(process1, process2) {
     process1.links?.delete(Type.encodeMapKey(process2.pid));
     process2.links?.delete(Type.encodeMapKey(process1.pid));
   }
 
-  // Like unlink(), for the PID of a process that isn't there, or not any more. An exit signal of its link to the
-  // process that isn't delivered yet is dropped.
-  static unlinkEnded(process, pid) {
-    dropSignals(
-      (signal) =>
-        signal.kind === "link" &&
-        signal.process === process &&
-        Interpreter.isStrictlyEqual(signal.from, pid),
-    );
+  // Takes the link of the process to the one with the PID away, on whichever slot that lives. An exit signal
+  // of the link that isn't delivered yet is dropped.
+  static unlinkPid(process, pid) {
+    dropSignals((signal) => isLinkExit(signal, process, pid));
+
+    const slot = slotOfProcess(process);
+    const homeSlot = slotOfPid(pid, slot);
+
+    if (homeSlot !== slot) {
+      const link = process.links?.get(Type.encodeMapKey(pid));
+
+      if (link?.unlinkId === null) {
+        link.unlinkId = ++lastUnlinkId;
+
+        ERTS.threads.remoteProcesses.unlink(
+          processNumber(pid),
+          process.id,
+          link.unlinkId,
+        );
+      }
+
+      return;
+    }
+
+    const other = Scheduler.lookup(pid);
+
+    if (other !== null) {
+      Scheduler.unlink(process, other);
+    }
   }
 
   // Frees the name (an atom). Returns whether a process had it.

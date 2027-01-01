@@ -32,9 +32,10 @@ import Mailbox from "./mailbox.mjs";
 //   never had any, and once it has ended. A flag that isn't there has the BEAM's own default. The
 //   monitor_nodes flag has a counter for each set of options, under a name of its own (see
 //   :erlang.process_flag/2).
-// - links: the processes it's linked to, as a map of {pid, priority} entries by the PID's map key,
-//   with priority whether this process's side of the link has the priority option. The other process
-//   has this one in its links too. Null until the first link, and once it has ended.
+// - links: the processes it's linked to, as a map of {pid, priority, unlinkId} entries by the PID's map key,
+//   with priority whether this process's side of the link has the priority option. unlinkId is null, or the
+//   id of the unlink that waits for the answer of a process on another slot: then they aren't linked anymore.
+//   The other process has this one in its links too. Null until the first link, and once it has ended.
 // - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
 //   their reference. Null until the first one, and once it has ended.
 // - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its

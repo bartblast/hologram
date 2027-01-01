@@ -878,38 +878,17 @@ const Erlang = {
       raise("badopt");
     }
 
-    let process = null;
-    let isPrioritySignal = false;
-
     if (Type.isPid(dest)) {
-      process = scheduler.lookup(dest);
+      const kind = functionName === "exit" ? "exit" : "signal";
+      scheduler.exitPid(dest, reason, kind);
     } else if (Type.isReference(dest)) {
-      const alias = scheduler.lookupAlias(dest);
+      // Every option is priority.
+      const isPrioritySignal =
+        options !== null && Type.listToArray(options).length > 0;
 
-      if (alias !== null) {
-        process = alias.process;
-
-        // Every option is priority.
-        isPrioritySignal =
-          alias.priority &&
-          options !== null &&
-          Type.listToArray(options).length > 0;
-      }
+      scheduler.exitAlias(dest, reason, isPrioritySignal);
     } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
       raise();
-    }
-
-    if (process !== null) {
-      const kind =
-        functionName === "exit" && Type.isPid(dest) ? "exit" : "signal";
-
-      scheduler.exitSignal(
-        scheduler.current().pid,
-        process,
-        reason,
-        kind,
-        isPrioritySignal,
-      );
     }
 
     return Type.boolean(true);
@@ -1187,7 +1166,7 @@ const Erlang = {
 
     const current = scheduler.current();
 
-    // A PID of the client's node from another creation goes on to lookup(), which finds no process
+    // A PID of the client's node from another creation goes on to linkPid(), which finds no process
     // for it, so it gets noproc, as on the BEAM.
     if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
       scheduler.exitSignal(
@@ -1201,11 +1180,11 @@ const Erlang = {
       return Type.boolean(true);
     }
 
-    const process = isPid ? scheduler.lookup(pidOrPort) : null;
+    if (isPid && scheduler.linkPid(current, pidOrPort, isPriorityLink)) {
+      return Type.boolean(true);
+    }
 
-    if (process !== null) {
-      scheduler.link(current, process, isPriorityLink);
-    } else if (current.trapExit) {
+    if (current.trapExit) {
       scheduler.exitSignal(
         pidOrPort,
         current,
@@ -9382,7 +9361,11 @@ const Erlang = {
       initial_call: (_process) =>
         Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
       links: (process) =>
-        Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+        Type.list(
+          [...(process.links?.values() ?? [])]
+            .filter(({unlinkId}) => unlinkId === null)
+            .map(({pid}) => pid),
+        ),
       message_queue_len: (process) => Type.integer(process.mailbox.length),
       messages: (process) => Type.list(process.mailbox.toArray()),
       reductions: (_process) => Type.integer(0),
@@ -10996,13 +10979,7 @@ const Erlang = {
     const scheduler = Interpreter.scheduler();
 
     if (Type.isPid(pidOrPort)) {
-      const process = scheduler.lookup(pidOrPort);
-
-      if (process !== null) {
-        scheduler.unlink(scheduler.current(), process);
-      } else {
-        scheduler.unlinkEnded(scheduler.current(), pidOrPort);
-      }
+      scheduler.unlinkPid(scheduler.current(), pidOrPort);
     } else if (
       !Type.isPort(pidOrPort) ||
       pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE
