@@ -124,6 +124,23 @@ defmodule Hologram.Query.Window do
     |> Enum.reduce(own_types, &collect_entity_types/2)
   end
 
+  @doc """
+  Returns the given query term without the values of derived fields the server states to the client
+  (see `Hologram.Entity.Derived.stated_field?/2`), neither the ones it includes itself nor the ones
+  `embed/2` embedded, at any level. The rows they are computed from stay embedded.
+  """
+  @spec without_stated_values(Query.t()) :: Query.t()
+  def without_stated_values(term) do
+    include =
+      term.include
+      |> Enum.reject(fn {name, sub_term} ->
+        sub_term == nil and Derived.stated_field?(term.entity, name)
+      end)
+      |> Map.new(fn {name, sub_term} -> {name, sub_term && without_stated_values(sub_term)} end)
+
+    %{term | include: include}
+  end
+
   # A narrowing's clause lists as alternatives - the ones of the disjunction it already is, or itself.
   defp alternatives([{:or, alternatives}]), do: alternatives
 

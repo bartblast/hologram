@@ -195,6 +195,8 @@ defmodule Hologram.Auth.RoleGrantTest do
                     Policy.Module69,
                     Policy.Module7,
                     Policy.Module70,
+                    Policy.Module71,
+                    Policy.Module72,
                     Policy.Module8,
                     Policy.Module9,
                     Policy.Readers.Module1,

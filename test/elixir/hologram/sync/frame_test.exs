@@ -773,12 +773,25 @@ defmodule Hologram.Sync.FrameTest do
     end
 
     test "says a query is ready" do
-      assert query_payload({:ready, "my_key", ["id_2", "id_1"], 7}) == %{
+      assert query_payload({:ready, "my_key", ["id_2", "id_1"], %{}, 7}) == %{
                "applied_seq" => 7,
                "ids" => ["id_2", "id_1"],
                "key" => "my_key",
                "protocol_version" => 1,
                "scope" => "ready"
+             }
+    end
+
+    test "says a query is ready with the values of its rows' derived fields" do
+      values = %{"MyApp.Box" => %{"id_1" => %{item_count: 3}}}
+
+      assert query_payload({:ready, "my_key", ["id_1"], values, 7}) == %{
+               "applied_seq" => 7,
+               "ids" => ["id_1"],
+               "key" => "my_key",
+               "protocol_version" => 1,
+               "scope" => "ready",
+               "values" => %{"MyApp.Box" => %{"id_1" => %{"item_count" => 3}}}
              }
     end
 
@@ -873,7 +886,7 @@ defmodule Hologram.Sync.FrameTest do
     end
 
     test "ends the event" do
-      envelope = encode_query_envelope(42, {:ready, "my_key", [], nil}, nil)
+      envelope = encode_query_envelope(42, {:ready, "my_key", [], %{}, nil}, nil)
 
       assert String.ends_with?(envelope, "\n\n")
     end

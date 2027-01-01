@@ -1475,4 +1475,75 @@ defmodule Hologram.Query.WindowTest do
       assert entity_types(term) == [Module32, Module33]
     end
   end
+
+  describe "without_stated_values/1" do
+    alias Hologram.Query.WindowTest.WindowMarker
+    alias Hologram.Query.WindowTest.WindowPost
+    alias Hologram.Query.WindowTest.WindowRoom
+
+    setup do
+      put_derived_definitions([Module32, WindowMarker, WindowPost, WindowRoom])
+    end
+
+    test "takes out a value embedded for a filter, and keeps the rows it is computed from" do
+      term =
+        WindowRoom
+        |> filter(post_count > 1)
+        |> Stage.normalize()
+
+      stripped =
+        term
+        |> embed(false)
+        |> without_stated_values()
+
+      assert stripped == %{term | include: %{posts: %Query{entity: WindowPost}}}
+    end
+
+    test "takes out a value the query includes" do
+      term =
+        WindowRoom
+        |> include(post_count)
+        |> Stage.normalize()
+
+      assert without_stated_values(term).include == %{}
+    end
+
+    test "takes out the values under an include" do
+      term =
+        WindowRoom
+        |> include(posts.reply_count)
+        |> Stage.normalize()
+
+      stripped =
+        term
+        |> embed(false)
+        |> without_stated_values()
+
+      assert stripped.include.posts.include == %{replies: %Query{entity: WindowPost}}
+    end
+
+    test "takes out the values under an included derived field's rows" do
+      term =
+        WindowRoom
+        |> include(recent_posts.reply_count)
+        |> Stage.normalize()
+
+      stripped =
+        term
+        |> embed(false)
+        |> without_stated_values()
+
+      assert stripped.include.posts.include == %{replies: %Query{entity: WindowPost}}
+      assert stripped.include.recent_posts.include == %{}
+    end
+
+    test "keeps a value computed from eager types" do
+      term =
+        Module32
+        |> include(message_count)
+        |> Stage.normalize()
+
+      assert without_stated_values(term) == term
+    end
+  end
 end

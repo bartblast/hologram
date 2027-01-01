@@ -16,6 +16,7 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Server
+  alias Hologram.Sync.Carry
   alias Hologram.Sync.Inverses
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
@@ -37,7 +38,7 @@ defmodule Hologram.Sync.Frame do
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
           | {:held, %{String.t() => [String.t()]}, [map]}
-          | {:ready, String.t(), [String.t()], non_neg_integer | nil}
+          | {:ready, String.t(), [String.t()], Carry.stated_values(), non_neg_integer | nil}
           | {:refused, String.t(), :limit | :raised | :stale}
 
   @doc """
@@ -317,13 +318,17 @@ defmodule Hologram.Sync.Frame do
   stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`), or which of the rows of lazy
   types it presented it holds from here on.
 
-  `{:ready, key, ids, applied_seq}` says the client holds every row answering the query when it was
-  read, with the client's own batches up to the number in that answer - nil when none of them is or
-  the client has no replica. The rows it lacked are in the deltas frames just before. The ids are the
-  answer's rows, in its order: other rows the client holds can match the query too, and it doesn't
-  hold the ones a window skips, so it can't work the answer out from the rows it holds. The number
-  covers the ids, but not a row the client already held: a batch up to it may not have reached that
-  row yet.
+  `{:ready, key, ids, values, applied_seq}` says the client holds every row answering the query when
+  it was read, with the client's own batches up to the number in that answer - nil when none of them
+  is or the client has no replica. The rows it lacked are in the deltas frames just before. The ids
+  are the answer's rows, in its order: other rows the client holds can match the query too, and it
+  doesn't hold the ones a window skips, so it can't work the answer out from the rows it holds. The
+  number covers the ids and the values, but not a row the client already held: a batch up to it may
+  not have reached that row yet.
+
+  The values are those of the derived fields the server states to the client, for the answer's rows
+  and the ones embedded under them (see `Hologram.Sync.Carry.stated_values/1`), all of them each time.
+  A frame with no values leaves the field out.
 
   `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
   number in it.
@@ -698,8 +703,10 @@ defmodule Hologram.Sync.Frame do
     )
   end
 
-  defp query_payload({:ready, key, ids, applied_seq}, _log_seq, _inverses) do
-    %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
+  defp query_payload({:ready, key, ids, values, applied_seq}, _log_seq, _inverses) do
+    payload = %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
+
+    if values == %{}, do: payload, else: Map.put(payload, :values, values)
   end
 
   defp query_payload({:refused, key, reason}, _log_seq, _inverses) do
