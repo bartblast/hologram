@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.FilesTest do
   alias HologramFeatureTests.Files.Page2
   alias HologramFeatureTests.Files.TemplatePage
   alias HologramFeatureTests.Files.WildcardPage
+  alias HologramFeatureTests.Files.WritePage
   alias Wallaby.Browser
   alias Wallaby.HTTPClient
 
@@ -19,6 +20,12 @@ defmodule HologramFeatureTests.FilesTest do
     session
     |> fill_in(css("#path"), with: path)
     |> click(button(label))
+  end
+
+  defp click_with_path_and_content(session, label, path, content) do
+    session
+    |> fill_in(css("#content"), with: content)
+    |> click_with_path(label, path)
   end
 
   # Drops real files and folders on the drop zone, given by their paths on the disk. A DataTransfer
@@ -220,6 +227,107 @@ defmodule HologramFeatureTests.FilesTest do
       |> assert_page(Page2)
       |> click_with_path("Read file", "notes.txt")
       |> assert_result({:ok, "kept"})
+    end
+  end
+
+  describe "changing files in the app's folder" do
+    feature "a written file is there after a reload", %{session: session} do
+      session
+      |> visit(WritePage)
+      |> click_with_path_and_content("Write file", "notes.txt", "zażółć")
+      |> assert_result({:write_file, "notes.txt", :ok})
+      |> click_with_path("Read file", "notes.txt")
+      |> assert_result({:read_file, "notes.txt", {:ok, "zażółć"}})
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(WritePage)
+      |> click_with_path("Read file", "/$hologram/files/notes.txt")
+      |> assert_result({:read_file, "/$hologram/files/notes.txt", {:ok, "zażółć"}})
+      |> click_with_path("Delete file", "notes.txt")
+      |> assert_result({:delete_file, "notes.txt", :ok})
+      |> click_with_path("Read file", "notes.txt")
+      |> assert_result({:read_file, "notes.txt", {:error, :enoent}})
+    end
+
+    feature "tabs share the files", %{session: session} do
+      session =
+        session
+        |> visit(WritePage)
+        |> click_with_path_and_content("Write file", "notes.txt", "from the first tab")
+        |> assert_result({:write_file, "notes.txt", :ok})
+
+      first_tab = tab_handle(session)
+
+      session
+      |> open_tab(WritePage)
+      |> click_with_path("Read file", "notes.txt")
+      |> assert_result({:read_file, "notes.txt", {:ok, "from the first tab"}})
+      |> click_with_path_and_content("Write file", "notes.txt", "from the second tab")
+      |> assert_result({:write_file, "notes.txt", :ok})
+      |> focus_tab(first_tab)
+      |> click_with_path("Read file", "notes.txt")
+      |> assert_result({:read_file, "notes.txt", {:ok, "from the second tab"}})
+    end
+
+    feature "making, listing and deleting folders", %{session: session} do
+      session
+      |> visit(WritePage)
+      |> click_with_path("Make folders", "docs/drafts/old")
+      |> assert_result({:make_folders, "docs/drafts/old", :ok})
+      |> click_with_path_and_content("Write file", "docs/a.txt", "aaa")
+      |> assert_result({:write_file, "docs/a.txt", :ok})
+      |> click_with_path_and_content("Write file", "docs/drafts/b.txt", "bbb")
+      |> assert_result({:write_file, "docs/drafts/b.txt", :ok})
+      |> click_with_path("List folder", "docs")
+      |> assert_result({:list_folder, "docs", {:ok, ["a.txt", "drafts"]}})
+      |> click_with_path("List folder", "docs/drafts")
+      |> assert_result({:list_folder, "docs/drafts", {:ok, ["b.txt", "old"]}})
+      |> click_with_path("Delete folder", "docs/drafts")
+      |> assert_result({:delete_folder, "docs/drafts", {:error, :eexist}})
+      |> click_with_path("Delete tree", "docs")
+      |> assert_result(
+        {:delete_tree, "docs",
+         {:ok, ["docs", "docs/a.txt", "docs/drafts", "docs/drafts/b.txt", "docs/drafts/old"]}}
+      )
+      |> click_with_path("List folder", ".")
+      |> assert_result({:list_folder, ".", {:ok, []}})
+    end
+
+    feature "changing what is read-only", %{session: session} do
+      session
+      |> visit(WritePage)
+      |> click_with_path_and_content("Write file", "/$hologram/drops/a.txt", "aaa")
+      |> assert_result({:write_file, "/$hologram/drops/a.txt", {:error, :erofs}})
+      |> click_with_path("Make folders", "/$hologram/drops/docs")
+      |> assert_result({:make_folders, "/$hologram/drops/docs", {:error, :erofs}})
+      |> click_with_path("Delete folder", "/$hologram/files")
+      |> assert_result({:delete_folder, "/$hologram/files", {:error, :erofs}})
+      |> click_with_path_and_content("Write file", "/$hologram/files", "aaa")
+      |> assert_result({:write_file, "/$hologram/files", {:error, :eisdir}})
+    end
+
+    feature "two tabs that append to one file at once lose nothing", %{session: session} do
+      first = visit(session, WritePage)
+      first_tab = tab_handle(first)
+
+      lines = for name <- ["first", "second"], index <- 1..20, do: "#{name} #{index}"
+
+      second =
+        first
+        |> open_tab(WritePage)
+        |> click_with_path("Append as second", "log.txt")
+
+      second_tab = tab_handle(second)
+
+      second
+      |> focus_tab(first_tab)
+      |> click_with_path("Append as first", "log.txt")
+      |> assert_result({:append_lines, "log.txt", :ok})
+      |> focus_tab(second_tab)
+      |> assert_result({:append_lines, "log.txt", :ok})
+      |> click_with_path("Read lines", "log.txt")
+      |> assert_result({:read_lines, "log.txt", Enum.sort(lines)})
     end
   end
 
