@@ -2984,10 +2984,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "alias/1" do
-    # The client-only tests have no counterparts here:
-    # "keeps whether priority was given"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Sends two messages to an alias made with the options, and returns how many of them came.
     defp count_delivered(opts) do
       ref = :erlang.alias(opts)
@@ -7643,6 +7639,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.byte_size(bitstring) == 2
     end
 
+    test "part of a binary starting off a byte boundary" do
+      <<_skipped::4, part::bitstring-size(16), _rest::bitstring>> = wrap_term("abc")
+
+      assert :erlang.byte_size(part) == 2
+    end
+
     test "not bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a bitstring"),
@@ -7666,9 +7668,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "cancel_timer/1" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     test "returns the milliseconds left and stops the timer" do
       ref_1 = :erlang.send_after(60_000, self(), @message)
@@ -7769,9 +7768,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "cancel_timer/2" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     setup do
       [ref: :erlang.send_after(60_000, self(), @message)]
@@ -8011,14 +8007,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       ArgumentError -> false
     end
 
-    test "call_on_load_function/1 returns what the function gives" do
+    test "call_on_load_function/1, returns what the function gives" do
       load_pending(:erlang_test_pending_1)
 
       assert :erlang.call_on_load_function(:erlang_test_pending_1) == :b
       refute :erlang.module_loaded(:erlang_test_pending_1)
     end
 
-    test "call_on_load_function/1 raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom" do
+    test "call_on_load_function/1, raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom" do
       load_module(:erlang_test_pending_2)
 
       for term <- [:erlang_test_pending_2, :erlang_test_not_loaded, 1] do
@@ -8028,14 +8024,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "finish_after_on_load/2 makes the module current when it's kept" do
+    test "finish_after_on_load/2, makes the module current when it's kept" do
       load_pending(:erlang_test_pending_3)
 
       assert :erts_code_purger.finish_after_on_load(:erlang_test_pending_3, true) == :ok
       assert :erlang.module_loaded(:erlang_test_pending_3)
     end
 
-    test "finish_after_on_load/2 raises ArgumentError if an argument is invalid" do
+    test "finish_after_on_load/2, leaves the module as it is when it isn't kept" do
+      load_pending(:erlang_test_pending_7)
+
+      assert :erts_code_purger.finish_after_on_load(:erlang_test_pending_7, false) == :ok
+      refute :erlang.module_loaded(:erlang_test_pending_7)
+    end
+
+    test "finish_after_on_load/2, raises ArgumentError if an argument is invalid" do
       for args <- [[:erlang_test_not_loaded, true], [1, true]] do
         assert_error ArgumentError,
                      "argument error",
@@ -8043,7 +8046,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "finish_loading/1 loads each module" do
+    test "finish_loading/1, loads each module" do
       names = [:erlang_test_prepared_1, :erlang_test_prepared_2]
 
       assert finish_all(names) == :ok
@@ -8075,7 +8078,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute :erlang.module_loaded(:erlang_test_pending_4)
     end
 
-    test "finish_loading/1 raises ArgumentError if the argument is not a proper list of prepared code" do
+    test "finish_loading/1, raises ArgumentError if the argument is not a proper list of prepared code" do
       loaded = prepare(:erlang_test_prepared_7)
       :erlang.finish_loading([loaded])
 
@@ -8084,7 +8087,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "finish_loading/1 raises SystemLimitError if one of several modules has an on_load function" do
+    test "finish_loading/1, raises SystemLimitError if one of several modules has an on_load function" do
       codes = [prepare(:erlang_test_prepared_8), prepare(:erlang_test_pending_5, true)]
 
       assert_error SystemLimitError,
@@ -8094,7 +8097,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute :erlang.module_loaded(:erlang_test_prepared_8)
     end
 
-    test "has_prepared_code_on_load/1 tells whether the module has an on_load function" do
+    test "has_prepared_code_on_load/1, tells whether the module has an on_load function" do
       code = prepare(:erlang_test_prepared_9)
       refute :erlang.has_prepared_code_on_load(code)
 
@@ -8102,7 +8105,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.has_prepared_code_on_load(code_with_on_load)
     end
 
-    test "has_prepared_code_on_load/1 raises ArgumentError if the argument is not prepared code" do
+    test "has_prepared_code_on_load/1, raises ArgumentError if the argument is not prepared code" do
       for term <- [:a, make_ref()] do
         assert_error ArgumentError,
                      "argument error",
@@ -8569,8 +8572,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # The client-only test has no counterpart here:
-    # "gives an error for a line over packet_size when line_length is not over packet_size"
     test "limits a line with line_length and packet_size" do
       rows = [
         # line_length cuts the line
@@ -8601,8 +8602,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # The checks of otp_9389_line in OTP's decode_packet_SUITE. The last one is client-only, see the
-    # comment above.
+    # The checks of otp_9389_line in OTP's decode_packet_SUITE. The last one has a test of its own, which
+    # is client-only.
     test "reads the lines of OTP's test of packet_size and line_length" do
       line_1 = "0123456789012345678\n"
       line_2 = "0123456789\n"
@@ -9296,9 +9297,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :delete_module, [:erlang_test_delete_module_2]}
     end
 
-    # The client-only test has no counterpart here:
-    # "returns true for a module that came with the page and leaves it"
-
     test "raises ArgumentError if the argument is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -9320,9 +9318,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "demonitor/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes away a monitor that hasn't fired, so it never fires" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
       ref = :erlang.monitor(:process, pid)
@@ -9357,6 +9352,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       spawn(fn ->
         ref = :erlang.monitor(:process, target)
+
+        # Waits until the target has the monitor. Without it, the exit signal of the test process can
+        # get there first.
+        {:monitored_by, [_pid]} = :erlang.process_info(target, :monitored_by)
+
         send(test_pid, {:monitored, ref})
         receive do: (message -> send(test_pid, {:forwarded, message}))
       end)
@@ -9391,9 +9391,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "demonitor/2" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
     defp fired_monitor do
       pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -10522,11 +10519,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "exit/2" do
-    # The client-only tests have no counterpart here:
-    # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
     # message it gets.
     defp spawn_waiting(trap_exit) do
@@ -11000,10 +10992,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "exit/3" do
     @valid_options [[], [:priority], [:priority, :priority]]
 
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends each reason to the caller and to another process, by PID and alias, with each option" do
       for options <- @valid_options do
         assert_exit_signals(:exit, [options], true)
@@ -11064,10 +11052,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "exit_signal/2" do
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends each reason to the caller and to another process, by PID and alias" do
       assert_exit_signals(:exit_signal, [], false)
     end
@@ -11097,10 +11081,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   if String.to_integer(System.otp_release()) >= 29 do
     describe "exit_signal/3" do
       @valid_options [[], [:priority], [:priority, :priority]]
-
-      # The client-only tests have no counterpart here:
-      # "is in the trace once, above its caller"
-      # "throws when the build doesn't ship the scheduler"
 
       test "sends each reason to the caller and to another process, by PID and alias, with each option" do
         for options <- @valid_options do
@@ -12920,9 +12900,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "get_module_info/1" do
-    # The client-only test has no counterpart here:
-    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
-
     test "returns the items in the order of the BEAM" do
       Code.ensure_loaded!(Module2)
 
@@ -12962,11 +12939,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "get_module_info/2" do
-    # The client-only tests have no counterpart here:
-    # "answers the items that are the same for every module if the module's info isn't in a loaded bundle"
-    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
-    # "raises ArgumentError for an unknown item if the module's info isn't in a loaded bundle"
-
     setup do
       Code.ensure_loaded!(Module2)
       :ok
@@ -13058,11 +13030,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "group_leader/0" do
-    # The client-only tests have no counterpart here:
-    # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set, with and without the scheduler"
-    # "returns the group leader of the spawned process that calls it"
-
     test "returns the PID of the group leader" do
       assert is_pid(:erlang.group_leader())
     end
@@ -13222,10 +13189,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "hibernate/3" do
-    # The client-only tests have no counterpart here:
-    # "takes 256 arguments"
-    # "throws for valid arguments, also when a message is waiting"
-
     test "raises ArgumentError if the first argument is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -13576,6 +13539,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       iodata = wrap_term([0, 255])
 
       assert :erlang.iolist_size(iodata) == 2
+    end
+
+    test "deeply nested list" do
+      iolist = nest_deeply([1], &[&1], 100_000)
+
+      assert :erlang.iolist_size(iolist) == 1
     end
 
     test "raises ArgumentError for an integer improper tail" do
@@ -14095,10 +14064,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only tests have no counterpart here:
-    # - "only the root process is alive when the build doesn't ship the scheduler"
-    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
-
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
     end
@@ -14401,11 +14366,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "link/1" do
-    # The client-only tests have no counterpart here:
-    # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "links the caller and the process with the PID" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       Process.unlink(pid)
@@ -14538,10 +14498,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "link/2" do
     @valid_options [[], [:priority], [:priority, :priority]]
-
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
 
     test "links the caller and the process with the PID, with each option" do
       for options <- @valid_options do
@@ -15476,12 +15432,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_pid(~c"<0.0.0>") == pid("0.0.0")
     end
 
-    # Not testable in a practical way
-    # test "textual representation of a server node PID"
-
-    # Not testable in a practical way
-    # test "reads back what pid_to_list/1 writes for a server node PID"
-
     test "largest numbers" do
       pid = :erlang.list_to_pid(~c"<0.268435455.4294967295>")
 
@@ -15496,12 +15446,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "local incarnation ID that wraps around at 64 bits" do
       assert :erlang.list_to_pid(~c"<18446744073709551616.11.222>") == pid("0.11.222")
     end
-
-    # Not testable in a practical way
-    # test "largest numbers of a server node PID"
-
-    # Not testable in a practical way
-    # test "numbers of a server node PID that wrap around at 32 bits"
 
     test "64 characters" do
       zeros = String.duplicate("0", 54)
@@ -15594,12 +15538,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_port(~c"#Port<0.11>") == port
     end
 
-    # Client-only: the BEAM knows the node only while it's connected to it
-    # test "textual representation of a server node port"
-
-    # Client-only: the BEAM knows the node only while it's connected to it
-    # test "reads back what port_to_list/1 writes for a server node port"
-
     test "ID over 2^53" do
       port = :erlang.list_to_port(~c"#Port<0.9007199254740993>")
 
@@ -15639,9 +15577,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "not a textual representation of a port"),
                    {:erlang, :list_to_port, [~c"#Port<0.1152921504606846976>"]}
     end
-
-    # Client-only: the BEAM knows the node only while it's connected to it
-    # test "ID over 60 bits of a server node port"
 
     test "non-existent local incarnation ID" do
       assert_error ArgumentError,
@@ -15716,9 +15651,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "valid textual representation of reference for local node" do
       assert :erlang.list_to_ref(~c"#Ref<0.2.1.3>") == ref("0.2.1.3")
     end
-
-    # Not testable in a practical way
-    # test "valid textual representation of reference for remote node"
 
     test "largest numbers" do
       ref = :erlang.list_to_ref(~c"#Ref<0.4294967295.4294901761.262143>")
@@ -15809,9 +15741,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_ref, [~c"#Ref<0.2.1.#{zeros}3>"]}
     end
 
-    # Not testable in a practical way
-    # test "reads back what ref_to_list/1 writes for each number of ID words of another node"
-
     test "own reference with 5 ID words keeps the first 3 of them" do
       assert :erlang.list_to_ref(~c"#Ref<0.11.10.9.0.7>") == ref("0.9.0.7")
     end
@@ -15823,9 +15752,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :list_to_ref, [text]}
       end
     end
-
-    # Not testable in a practical way
-    # test "reference of a server node with 5 ID words"
 
     test "too many numbers" do
       assert_error ArgumentError,
@@ -16375,6 +16301,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_bad_map_error_msg(:abc),
                    {:erlang, :map_size, [:abc]}
     end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.map_size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_size, [:abc], @erts_info}
+    end
   end
 
   describe "match_spec_test/3" do
@@ -16716,6 +16655,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.match_spec_test(term, spec, :table) == {:ok, 2, [], []}
     end
 
+    test "raises ArgumentError if the third argument is not a valid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid type for match spec"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
+    end
+
+    test "raises ArgumentError if the type is trace and the term is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
+    end
+  end
+
+  describe "match_spec_test/3, terms in guards and bodies" do
     test "builds the terms of a body" do
       # A map with the keys from 1 to 40, each its own value but for the key 7
       identity_map = Map.new(1..40, &{&1, &1})
@@ -17063,6 +17016,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "builds nested tuples and lists" do
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
+        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [body]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+  end
+
+  describe "match_spec_test/3, terms in guards and bodies, native records" do
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do
       test "prints native records in errors" do
@@ -17153,7 +17121,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                  {:ok, {:"$1", :"$25"}, [], []}
       end
     end
+  end
 
+  describe "match_spec_test/3, terms in guards and bodies, function calls" do
     test "calls functions in a body" do
       rows = [
         {{:is_atom, :a}, true},
@@ -17321,7 +17291,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
       end
     end
+  end
 
+  describe "match_spec_test/3, terms in guards and bodies, special forms" do
     test "gives the values of and, or and self in a body" do
       and_false = {:and, true, false}
       or_true = {:or, false, true}
@@ -17613,20 +17585,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert :erlang.match_spec_test(term, spec, :table) == {:ok, expected, [], []}
       end
     end
+  end
 
-    test "builds nested tuples and lists" do
-      rows = [
-        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
-        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
-      ]
-
-      for {body, expected} <- rows do
-        spec = [{{:"$1", :"$2"}, [], [body]}]
-
-        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
-      end
-    end
-
+  describe "match_spec_test/3, terms in guards and bodies, excessive nesting" do
     test "returns the errors for a guard or a body nested too deep, and for what follows it" do
       flat_error = nesting_error("[" <> String.duplicate("a,", 99))
       list_error = nesting_error(String.duplicate("[", 99))
@@ -17721,18 +17682,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, constant, [], []}
       end
-    end
-
-    test "raises ArgumentError if the third argument is not a valid type" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(3, "invalid type for match spec"),
-                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
-    end
-
-    test "raises ArgumentError if the type is trace and the term is not a list" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a list"),
-                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
     end
   end
 
@@ -18220,9 +18169,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "monitor/2" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "monitors a live process, which sends DOWN with its exit reason when it ends" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -18354,6 +18300,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       spawn(fn ->
         ref = :erlang.monitor(:process, target)
+
+        # Waits until the target has the monitor. Without it, the exit signal of the test process can
+        # get there first.
+        {:monitored_by, [_pid]} = :erlang.process_info(target, :monitored_by)
+
         send(test_pid, {:monitored, ref})
 
         receive do
@@ -18440,10 +18391,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "monitor/3" do
-    # The client-only tests have no counterparts here:
-    # "keeps whether priority was given, on the monitor and not on its alias"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     @monitor_alias_modes [:explicit_unalias, :demonitor, :reply_demonitor]
 
     # Sends the messages to the reference, and returns the ones that came through.
@@ -20073,8 +20020,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.pid_to_list(pid) == ~c"<0.11.222>"
     end
 
-    # Not testable in a practical way
-    # test "server node PID"
+    test "server node PID" do
+      # The node number is the server's own.
+      assert to_string(:erlang.pid_to_list(remote_pid())) =~ ~r/^<[1-9]\d*\.1\.0>$/
+    end
 
     test "not a pid" do
       assert_error ArgumentError,
@@ -20711,9 +20660,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # Client-only: the BEAM has open ports of its own
-  # describe "ports/0"
-
   describe "posixtime_to_universaltime/1" do
     test "epoch" do
       assert :erlang.posixtime_to_universaltime(0) == {{1970, 1, 1}, {0, 0, 0}}
@@ -20799,15 +20745,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # The client-only tests of pre_loaded/0 have no counterpart here:
-  # "lists the server's preloaded modules that the client has"
-
   describe "process_flag/2" do
-    # The client-only tests have no counterpart here:
-    # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
-    # "raises ArgumentError if the flag is the name of a monitor_nodes counter"
-    # "throws when the build doesn't ship the scheduler, also for an invalid flag"
-
     test "sets trap_exit and gives its old value" do
       assert :erlang.process_flag(:trap_exit, true) === false
       assert {:trap_exit, true} == Process.info(self(), :trap_exit)
@@ -21135,20 +21073,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "process_info/2" do
-    # The client-only tests have no counterpart here:
-    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
-    #   another process runs"
-    # "current_stacktrace: a process that hasn't run yet"
-    # "current_stacktrace: a standard output device"
-    # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
-    # "current_stacktrace: leaves out the frame of process_info/2 itself"
-    # "current_stacktrace: the root process while another process runs"
-    # "dictionary and {dictionary, Key}: the root process while another process runs"
-    # "status: the root process while it's suspended"
-    # "status: the root process while another process runs"
-    # "throws the error of a function that isn't ported for the other valid items"
-    # "when the build doesn't ship the scheduler", with all its tests
-
     @invalid_item_msg build_argument_error_msg(2, "invalid item or item list")
 
     defp assert_info(pid, item, expected) do
@@ -21202,260 +21126,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert is_integer(size)
         assert size >= 0
       end
-    end
-
-    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
-      test_pid = self()
-
-      # The test process is spawned with a module and function, which give another initial call.
-      spawn_link(fn ->
-        assert_placeholder_shapes(self())
-        send(test_pid, :done)
-      end)
-
-      assert_receive :done
-    end
-
-    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
-      assert_placeholder_shapes(spawn_waiting_process())
-    end
-
-    test "current_stacktrace: the process itself" do
-      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
-               :erlang.process_info(self(), :current_stacktrace)
-
-      assert [file: file, line: line] = location
-      assert List.to_string(file) =~ "erlang_test.exs"
-      assert is_integer(line)
-    end
-
-    test "current_stacktrace: a waiting process" do
-      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
-               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
-    end
-
-    test "current_stacktrace: gives one entry for the equal frames in a row of a recursive call" do
-      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
-               recursive_stacktrace(3)
-
-      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
-      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
-    end
-
-    test "dictionary and {dictionary, Key}: the process itself" do
-      # The test process can have entries of its own.
-      assert_info(self(), {:dictionary, :a}, :undefined)
-
-      Process.put(:a, 1)
-
-      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
-      assert {:a, 1} in dictionary
-
-      assert_info(self(), {:dictionary, :a}, 1)
-      assert_info(self(), {:dictionary, :b}, :undefined)
-    end
-
-    test "dictionary and {dictionary, Key}: a waiting process" do
-      empty_pid = spawn_waiting_process()
-      assert_info(empty_pid, :dictionary, [])
-      assert_info(empty_pid, {:dictionary, :a}, :undefined)
-
-      filled_pid =
-        spawn_link(fn ->
-          Process.put(:a, 1)
-          Process.sleep(:infinity)
-        end)
-
-      wait_for_status(filled_pid, :waiting)
-
-      assert_info(filled_pid, :dictionary, a: 1)
-      assert_info(filled_pid, {:dictionary, :a}, 1)
-      assert_info(filled_pid, {:dictionary, :b}, :undefined)
-    end
-
-    test "dictionary and {dictionary, Key}: compares the key exactly" do
-      Process.put(1, :a)
-
-      assert_info(self(), {:dictionary, 1}, :a)
-      assert_info(self(), {:dictionary, 1.0}, :undefined)
-    end
-
-    test "links: the process itself" do
-      # The test process can have links of its own.
-      {:links, links} = :erlang.process_info(self(), :links)
-      pid = spawn_waiting_process()
-
-      {:links, new_links} = :erlang.process_info(self(), :links)
-      assert Enum.sort(new_links) == Enum.sort([pid | links])
-
-      Process.unlink(pid)
-      {:links, last_links} = :erlang.process_info(self(), :links)
-      assert Enum.sort(last_links) == Enum.sort(links)
-
-      Process.exit(pid, :kill)
-    end
-
-    # The order of the links differs, so they're sorted here.
-    test "links: a waiting process with many links" do
-      test_pid = self()
-
-      pid =
-        spawn_link(fn ->
-          pid_2 = spawn_link(fn -> Process.sleep(:infinity) end)
-          send(test_pid, {:linked, pid_2})
-          Process.sleep(:infinity)
-        end)
-
-      assert_receive {:linked, pid_2}
-
-      assert {:links, links} = :erlang.process_info(pid, :links)
-      assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
-    end
-
-    test "messages and message_queue_len: the process itself" do
-      assert_info(self(), :messages, [])
-      assert_info(self(), :message_queue_len, 0)
-
-      send(self(), :a)
-      send(self(), :b)
-
-      assert_info(self(), :messages, [:a, :b])
-      assert_info(self(), :message_queue_len, 2)
-    end
-
-    test "messages and message_queue_len: a waiting process" do
-      pid = spawn_waiting_process()
-      send(pid, :a)
-      send(pid, :b)
-
-      assert_info(pid, :messages, [:a, :b])
-      assert_info(pid, :message_queue_len, 2)
-    end
-
-    test "messages and message_queue_len: leave out a received message" do
-      for message <- [:a, :b, :c], do: send(self(), message)
-
-      assert_received :a
-
-      assert_info(self(), :messages, [:b, :c])
-      assert_info(self(), :message_queue_len, 2)
-    end
-
-    test "messages and message_queue_len: include a message that a receive has skipped" do
-      send(self(), :a)
-
-      receive do
-        :b -> :ok
-      after
-        0 -> :ok
-      end
-
-      assert_info(self(), :messages, [:a])
-      assert_info(self(), :message_queue_len, 1)
-    end
-
-    test "registered_name: the process itself" do
-      Process.register(self(), :my_process_info_name_1)
-
-      assert_info(self(), :registered_name, :my_process_info_name_1)
-    end
-
-    test "registered_name: a waiting process" do
-      pid = spawn_waiting_process()
-      Process.register(pid, :my_process_info_name_2)
-
-      assert_info(pid, :registered_name, :my_process_info_name_2)
-
-      end_process(pid)
-    end
-
-    test "registered_name: gives an empty list alone, and a tuple in a list, for a process with no name" do
-      for pid <- [self(), spawn_waiting_process()] do
-        assert :erlang.process_info(pid, :registered_name) == []
-        assert :erlang.process_info(pid, [:registered_name]) == [registered_name: []]
-      end
-    end
-
-    # The name goes through :erlang.register/2, since Process.register/2 refuses nil.
-    test "registered_name: takes nil as a name" do
-      pid = spawn_waiting_process()
-      :erlang.register(nil, pid)
-
-      assert_info(pid, :registered_name, nil)
-
-      end_process(pid)
-    end
-
-    test "status: the process itself" do
-      assert_info(self(), :status, :running)
-    end
-
-    test "status: a waiting process" do
-      assert_info(spawn_waiting_process(), :status, :waiting)
-    end
-
-    # A suspended process would say suspended, so this one is kept busy. It's running or, while it
-    # waits for its turn, runnable.
-    test "status: a process that is ready to run" do
-      pid =
-        spawn_link(fn ->
-          [1]
-          |> Stream.cycle()
-          |> Stream.run()
-        end)
-
-      assert {:status, status} = :erlang.process_info(pid, :status)
-      assert status in [:garbage_collecting, :runnable, :running]
-
-      Process.unlink(pid)
-      Process.exit(pid, :kill)
-    end
-
-    test "status: a suspended process, waiting or ready to run" do
-      waiting = spawn_waiting_process()
-
-      busy =
-        spawn_link(fn ->
-          [1]
-          |> Stream.cycle()
-          |> Stream.run()
-        end)
-
-      for pid <- [waiting, busy] do
-        :erlang.suspend_process(pid)
-        assert_info(pid, :status, :suspended)
-
-        :erlang.resume_process(pid)
-        assert {:status, status} = :erlang.process_info(pid, :status)
-        assert status != :suspended
-
-        end_process(pid)
-      end
-    end
-
-    test "trap_exit: the process itself" do
-      assert_info(self(), :trap_exit, false)
-
-      Process.flag(:trap_exit, true)
-      assert_info(self(), :trap_exit, true)
-    end
-
-    test "trap_exit: a waiting process" do
-      assert_info(spawn_waiting_process(), :trap_exit, false)
-
-      test_pid = self()
-
-      pid =
-        spawn(fn ->
-          Process.flag(:trap_exit, true)
-          send(test_pid, :trapping)
-          Process.sleep(:infinity)
-        end)
-
-      assert_receive :trapping
-      assert_info(pid, :trap_exit, true)
-
-      Process.exit(pid, :kill)
     end
 
     test "gives the items of a list in its order, repeated ones too" do
@@ -21554,6 +21224,276 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "process_info/2, current_function, heap_size, initial_call, reductions and stack_size" do
+    test "the process itself" do
+      test_pid = self()
+
+      # The test process is spawned with a module and function, which give another initial call.
+      spawn_link(fn ->
+        assert_placeholder_shapes(self())
+        send(test_pid, :done)
+      end)
+
+      assert_receive :done
+    end
+
+    test "a waiting process" do
+      assert_placeholder_shapes(spawn_waiting_process())
+    end
+  end
+
+  describe "process_info/2, current_stacktrace" do
+    test "the process itself" do
+      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
+               :erlang.process_info(self(), :current_stacktrace)
+
+      assert [file: file, line: line] = location
+      assert List.to_string(file) =~ "erlang_test.exs"
+      assert is_integer(line)
+    end
+
+    test "a waiting process" do
+      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
+               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
+    end
+
+    test "gives one entry for the equal frames in a row of a recursive call" do
+      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
+               recursive_stacktrace(3)
+
+      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
+      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
+    end
+  end
+
+  describe "process_info/2, dictionary and {dictionary, Key}" do
+    test "the process itself" do
+      # The test process can have entries of its own.
+      assert_info(self(), {:dictionary, :a}, :undefined)
+
+      Process.put(:a, 1)
+
+      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
+      assert {:a, 1} in dictionary
+
+      assert_info(self(), {:dictionary, :a}, 1)
+      assert_info(self(), {:dictionary, :b}, :undefined)
+    end
+
+    test "a waiting process" do
+      empty_pid = spawn_waiting_process()
+      assert_info(empty_pid, :dictionary, [])
+      assert_info(empty_pid, {:dictionary, :a}, :undefined)
+
+      filled_pid =
+        spawn_link(fn ->
+          Process.put(:a, 1)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(filled_pid, :waiting)
+
+      assert_info(filled_pid, :dictionary, a: 1)
+      assert_info(filled_pid, {:dictionary, :a}, 1)
+      assert_info(filled_pid, {:dictionary, :b}, :undefined)
+    end
+
+    test "compares the key exactly" do
+      Process.put(1, :a)
+
+      assert_info(self(), {:dictionary, 1}, :a)
+      assert_info(self(), {:dictionary, 1.0}, :undefined)
+    end
+  end
+
+  describe "process_info/2, links" do
+    test "the process itself" do
+      # The test process can have links of its own.
+      {:links, links} = :erlang.process_info(self(), :links)
+      pid = spawn_waiting_process()
+
+      {:links, new_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(new_links) == Enum.sort([pid | links])
+
+      Process.unlink(pid)
+      {:links, last_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(last_links) == Enum.sort(links)
+
+      Process.exit(pid, :kill)
+    end
+
+    # The order of the links differs, so they're sorted here.
+    test "a waiting process with many links" do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          pid_2 = spawn_link(fn -> Process.sleep(:infinity) end)
+          send(test_pid, {:linked, pid_2})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:linked, pid_2}
+
+      assert {:links, links} = :erlang.process_info(pid, :links)
+      assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
+    end
+  end
+
+  describe "process_info/2, messages and message_queue_len" do
+    test "the process itself" do
+      assert_info(self(), :messages, [])
+      assert_info(self(), :message_queue_len, 0)
+
+      send(self(), :a)
+      send(self(), :b)
+
+      assert_info(self(), :messages, [:a, :b])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "a waiting process" do
+      pid = spawn_waiting_process()
+      send(pid, :a)
+      send(pid, :b)
+
+      assert_info(pid, :messages, [:a, :b])
+      assert_info(pid, :message_queue_len, 2)
+    end
+
+    test "leave out a received message" do
+      for message <- [:a, :b, :c], do: send(self(), message)
+
+      assert_received :a
+
+      assert_info(self(), :messages, [:b, :c])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "include a message that a receive has skipped" do
+      send(self(), :a)
+
+      receive do
+        :b -> :ok
+      after
+        0 -> :ok
+      end
+
+      assert_info(self(), :messages, [:a])
+      assert_info(self(), :message_queue_len, 1)
+    end
+  end
+
+  describe "process_info/2, registered_name" do
+    test "the process itself" do
+      Process.register(self(), :my_process_info_name_1)
+
+      assert_info(self(), :registered_name, :my_process_info_name_1)
+    end
+
+    test "a waiting process" do
+      pid = spawn_waiting_process()
+      Process.register(pid, :my_process_info_name_2)
+
+      assert_info(pid, :registered_name, :my_process_info_name_2)
+
+      end_process(pid)
+    end
+
+    test "gives an empty list alone, and a tuple in a list, for a process with no name" do
+      for pid <- [self(), spawn_waiting_process()] do
+        assert :erlang.process_info(pid, :registered_name) == []
+        assert :erlang.process_info(pid, [:registered_name]) == [registered_name: []]
+      end
+    end
+
+    # The name goes through :erlang.register/2, since Process.register/2 refuses nil.
+    test "takes nil as a name" do
+      pid = spawn_waiting_process()
+      :erlang.register(nil, pid)
+
+      assert_info(pid, :registered_name, nil)
+
+      end_process(pid)
+    end
+  end
+
+  describe "process_info/2, status" do
+    test "the process itself" do
+      assert_info(self(), :status, :running)
+    end
+
+    test "a waiting process" do
+      assert_info(spawn_waiting_process(), :status, :waiting)
+    end
+
+    # A suspended process would say suspended, so this one is kept busy. It's running or, while it
+    # waits for its turn, runnable.
+    test "a process that is ready to run" do
+      pid =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      assert {:status, status} = :erlang.process_info(pid, :status)
+      assert status in [:garbage_collecting, :runnable, :running]
+
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+
+    test "a suspended process, waiting or ready to run" do
+      waiting = spawn_waiting_process()
+
+      busy =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      for pid <- [waiting, busy] do
+        :erlang.suspend_process(pid)
+        assert_info(pid, :status, :suspended)
+
+        :erlang.resume_process(pid)
+        assert {:status, status} = :erlang.process_info(pid, :status)
+        assert status != :suspended
+
+        end_process(pid)
+      end
+    end
+  end
+
+  describe "process_info/2, trap_exit" do
+    test "the process itself" do
+      assert_info(self(), :trap_exit, false)
+
+      Process.flag(:trap_exit, true)
+      assert_info(self(), :trap_exit, true)
+    end
+
+    test "a waiting process" do
+      assert_info(spawn_waiting_process(), :trap_exit, false)
+
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.flag(:trap_exit, true)
+          send(test_pid, :trapping)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :trapping
+      assert_info(pid, :trap_exit, true)
+
+      Process.exit(pid, :kill)
+    end
+  end
+
   describe "put/2" do
     test "returns :undefined for a missing key" do
       result =
@@ -21642,10 +21582,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "raise/3" do
-    # The client-only tests have no counterpart here (ExUnit raises the limit):
-    # "cuts the given stacktrace to 8 entries, keeping equal ones"
-    # "completes and cuts to 8 entries a stacktrace of entries with no location"
-
     test "raises with the given kind and reason" do
       reason = :my_reason
 
@@ -21679,6 +21615,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert result == stacktrace
+    end
+
+    test "derives an error's struct against the given stacktrace" do
+      map = %{a: 1}
+      stacktrace = [{:maps, :get, [:b, map], []}]
+
+      result =
+        try do
+          :erlang.raise(:error, {:badkey, :b}, stacktrace)
+        rescue
+          error -> error
+        end
+
+      assert %KeyError{term: ^map} = result
     end
 
     test "preserves a stacktrace entry with args in place of arity" do
@@ -21898,9 +21848,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "read_timer/1" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "returns the milliseconds left and keeps the timer running" do
       ref = :erlang.send_after(100, self(), @message)
 
@@ -21932,9 +21879,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "read_timer/2" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
 
     setup do
       [ref: :erlang.send_after(60_000, self(), @message)]
@@ -22022,10 +21966,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only tests have no counterpart here:
-    # "registers a process under a standard output device's name once it's unregistered"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
 
     defp ended_pid do
@@ -22241,11 +22181,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "registered/0" do
-    # The client-only tests have no counterpart here:
-    # "leaves out the unregistered name of a standard output device"
-    # "returns only the standard output devices when no process has a name"
-    # "returns only the standard output devices when the build doesn't ship the scheduler"
-
     test "includes the standard output devices" do
       result = :erlang.registered()
 
@@ -22375,9 +22310,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "resume_process/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, after checking the argument"
-
     @not_suspended_msg "process is not suspended or is not alive"
 
     defp spawn_idle_process, do: spawn_link(fn -> Process.sleep(:infinity) end)
@@ -22578,10 +22510,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "self/0" do
-    # The client-only tests have no counterpart here:
-    # "returns the root process's PID outside a spawned process"
-    # "throws when the build doesn't ship the scheduler"
-
     test "returns the process's own PID inside a spawned process" do
       parent = self()
       pid = spawn(fn -> send(parent, {:self_result, :erlang.self()}) end)
@@ -22592,10 +22520,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "send/2" do
     @message {:my_message, 1}
-
-    # The client-only tests have no counterpart here:
-    # "an error has no frame of the private port"
-    # "throws when the build doesn't ship the scheduler, also for an invalid destination"
 
     test "sends to the process itself" do
       assert :erlang.send(self(), @message) === @message
@@ -22681,8 +22605,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute_received @message
     end
 
-    # Not testable in a practical way
-    # test "drops a message to a PID of another node"
+    test "drops a message to a PID of another node" do
+      pid = remote_pid()
+
+      assert :erlang.send(pid, @message) === @message
+      refute_received @message
+    end
 
     test "drops a message to a reference" do
       assert :erlang.send(make_ref(), @message) === @message
@@ -22803,10 +22731,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       [:priority],
       [:noconnect, :nosuspend, :priority, :noconnect]
     ]
-
-    # The client-only tests have no counterpart here:
-    # "an error has no frame of the private port"
-    # "throws when the build doesn't ship the scheduler"
 
     test "sends to each kind of local destination, with each option" do
       :erlang.register(:my_name_to_send_3_to_1, self())
@@ -22959,9 +22883,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "send_after/3" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "sends the message itself at the given time, not before" do
       start_time = System.monotonic_time()
       ref = :erlang.send_after(100, self(), @message)
@@ -23113,9 +23034,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "send_after/4" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     # Sets a timer with the given time and options, and returns the milliseconds it has left.
     defp send_after_time_left(time, options) do
@@ -23431,13 +23349,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn/1" do
-    # The client-only tests have no counterpart here:
-    # "runs the fun after the caller, on a microtask"
-    # "runs the fun after the current process when called from inside a process"
-    # "ends the process with the fun's result"
-    # "fails only the spawned process if the fun waits"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "returns a new PID each time" do
       pid_1 = :erlang.spawn(fn -> :ok end)
       pid_2 = :erlang.spawn(fn -> :ok end)
@@ -23517,11 +23428,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn/3" do
-    # The client-only tests have no counterpart here:
-    # "runs the function after the caller, on a microtask, and ends with its result"
-    # "fails only the spawned process if the function waits"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "calls the function with the args in a new process" do
       pid = :erlang.spawn(:erlang, :send, [self(), :my_message])
 
@@ -23597,9 +23503,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn_link/3" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "links the new process to the caller before it runs" do
       # It sleeps, so the link is still there when it's read.
       pid = :erlang.spawn_link(:timer, :sleep, [:infinity])
@@ -23696,11 +23599,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {^ref, value}
       value
     end
-
-    # The client-only tests have no counterpart here:
-    # "raises ArgumentError for a min size past the largest heap size"
-    # "raises ArgumentError for a scheduler other than 0 and 1"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     test "with no options spawns the process without a link or a monitor" do
       pid = :erlang.spawn_opt(:erlang, :is_atom, [:a], [])
@@ -23802,101 +23700,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Process.info(self(), :monitors) == {:monitors, []}
     end
 
-    test "the new process's flags are the options" do
-      cases = [
-        {:async_dist, true, true},
-        {:fullsweep_after, 10, 10},
-        {:fullsweep_after, 70_000, 4_464},
-        {:max_heap_size, 5_000, max_heap_size(5_000)},
-        {:max_heap_size, %{size: 233, kill: false, other: 1},
-         %{max_heap_size(233) | kill: false}},
-        {:message_queue_data, :off_heap, :off_heap},
-        {:min_heap_size, 1_000, 1_598},
-        {:priority, :max, :max},
-        {:scheduler, 1, 1}
-      ]
-
-      for {name, value, expected} <- cases do
-        assert child_flag(name, [{name, value}]) == expected
-      end
-    end
-
-    test "the new process's flags keep min_bin_vheap_size only next to some of the other options" do
-      min_bin_vheap_size = {:min_bin_vheap_size, 46_423}
-
-      for others <- [[], [:link], [async_dist: true], [message_queue_data: :off_heap]] do
-        assert child_flag(:min_bin_vheap_size, [min_bin_vheap_size | others]) == 46_422
-      end
-
-      for other <- [
-            fullsweep_after: 65_535,
-            max_heap_size: 0,
-            min_heap_size: 0,
-            priority: :normal,
-            scheduler: 0
-          ],
-          options <- [[min_bin_vheap_size, other], [other, min_bin_vheap_size]] do
-        assert child_flag(:min_bin_vheap_size, options) == 75_113
-      end
-    end
-
-    test "the new process's flags are the last values of repeated options" do
-      options = [
-        max_heap_size: %{size: 5_000, kill: false},
-        priority: :low,
-        max_heap_size: 6_000,
-        priority: :high
-      ]
-
-      assert child_flag(:max_heap_size, options) == max_heap_size(6_000)
-      assert child_flag(:priority, options) == :high
-    end
-
-    @tag timeout: 120_000
-    test "the new process's flags are at least the sizes of the system flags, which also fill the missing max_heap_size options" do
-      no_limit = %{max_heap_size(0) | error_logger: false, kill: false}
-
-      cases = [
-        {:fullsweep_after, [], 7},
-        {:fullsweep_after, [priority: :low], 7},
-        {:fullsweep_after, [fullsweep_after: 3], 3},
-        {:max_heap_size, [], no_limit},
-        {:max_heap_size, [max_heap_size: 5_000_000], %{no_limit | size: 5_000_000}},
-        {:min_heap_size, [], 1_598},
-        {:min_heap_size, [min_heap_size: 300], 1_598},
-        {:min_heap_size, [min_heap_size: 2_000], 2_586},
-        {:min_bin_vheap_size, [min_bin_vheap_size: 90_000], 75_113},
-        {:min_bin_vheap_size, [priority: :low, min_bin_vheap_size: 100], 75_113}
-      ]
-
-      result =
-        eval_on_peer(
-          quote do
-            :erlang.system_flag(:fullsweep_after, 7)
-            :erlang.system_flag(:min_heap_size, 1_000)
-            :erlang.system_flag(:min_bin_vheap_size, 50_000)
-            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
-
-            parent = self()
-
-            for {flag, options, _expected} <- unquote(Macro.escape(cases)) do
-              read = fn -> send(parent, {:value, :erlang.process_flag(flag, 0)}) end
-              :erlang.spawn_opt(:erlang, :apply, [read, []], options)
-
-              receive do
-                {:value, value} -> value
-              end
-            end
-          end
-        )
-
-      assert result == for({_flag, _options, expected} <- cases, do: expected)
-    end
-
-    test "the new process's flags have the defaults without options, whatever the parent's flags are" do
-      assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
-    end
-
     @tag timeout: 120_000
     test "compares the system flags' sizes too" do
       result =
@@ -23954,40 +23757,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert_error ArgumentError,
                      build_argument_error_msg(4, "invalid spawn option"),
                      {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], options]}
-      end
-    end
-
-    test "{monitor, Opts} with options puts the tag in the DOWN message" do
-      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [tag: :my_tag])
-
-      assert_receive {:my_tag, ^ref, :process, ^pid, :normal}
-      refute :erlang.unalias(ref)
-    end
-
-    test "{monitor, Opts} with options makes an alias of the caller with the monitor's reference" do
-      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
-        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [alias: mode])
-
-        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-        assert :erlang.unalias(ref) == kept?
-      end
-    end
-
-    test "{monitor, Opts} with options is replaced whole by a later monitor option" do
-      tag = {:tag, :my_tag}
-      alias_option = {:alias, :explicit_unalias}
-
-      for {options, expected_tag, alias?} <- [
-            {[{:monitor, [tag, alias_option]}, :monitor], :DOWN, false},
-            {[monitor: [tag, alias_option], monitor: []], :DOWN, false},
-            {[monitor: [alias_option], monitor: [tag]], :my_tag, false},
-            {[monitor: [tag], monitor: [alias_option]], :DOWN, true},
-            {[:monitor, {:monitor, [tag, alias_option]}], :my_tag, true}
-          ] do
-        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
-
-        assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
-        assert :erlang.unalias(ref) == alias?
       end
     end
 
@@ -24136,6 +23905,139 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "spawn_opt/4, the new process's flags" do
+    test "are the options" do
+      cases = [
+        {:async_dist, true, true},
+        {:fullsweep_after, 10, 10},
+        {:fullsweep_after, 70_000, 4_464},
+        {:max_heap_size, 5_000, max_heap_size(5_000)},
+        {:max_heap_size, %{size: 233, kill: false, other: 1},
+         %{max_heap_size(233) | kill: false}},
+        {:message_queue_data, :off_heap, :off_heap},
+        {:min_heap_size, 1_000, 1_598},
+        {:priority, :max, :max},
+        {:scheduler, 1, 1}
+      ]
+
+      for {name, value, expected} <- cases do
+        assert child_flag(name, [{name, value}]) == expected
+      end
+    end
+
+    test "keep min_bin_vheap_size only next to some of the other options" do
+      min_bin_vheap_size = {:min_bin_vheap_size, 46_423}
+
+      for others <- [[], [:link], [async_dist: true], [message_queue_data: :off_heap]] do
+        assert child_flag(:min_bin_vheap_size, [min_bin_vheap_size | others]) == 46_422
+      end
+
+      for other <- [
+            fullsweep_after: 65_535,
+            max_heap_size: 0,
+            min_heap_size: 0,
+            priority: :normal,
+            scheduler: 0
+          ],
+          options <- [[min_bin_vheap_size, other], [other, min_bin_vheap_size]] do
+        assert child_flag(:min_bin_vheap_size, options) == 75_113
+      end
+    end
+
+    test "are the last values of repeated options" do
+      options = [
+        max_heap_size: %{size: 5_000, kill: false},
+        priority: :low,
+        max_heap_size: 6_000,
+        priority: :high
+      ]
+
+      assert child_flag(:max_heap_size, options) == max_heap_size(6_000)
+      assert child_flag(:priority, options) == :high
+    end
+
+    @tag timeout: 120_000
+    test "are at least the sizes of the system flags, which also fill the missing max_heap_size options" do
+      no_limit = %{max_heap_size(0) | error_logger: false, kill: false}
+
+      cases = [
+        {:fullsweep_after, [], 7},
+        {:fullsweep_after, [priority: :low], 7},
+        {:fullsweep_after, [fullsweep_after: 3], 3},
+        {:max_heap_size, [], no_limit},
+        {:max_heap_size, [max_heap_size: 5_000_000], %{no_limit | size: 5_000_000}},
+        {:min_heap_size, [], 1_598},
+        {:min_heap_size, [min_heap_size: 300], 1_598},
+        {:min_heap_size, [min_heap_size: 2_000], 2_586},
+        {:min_bin_vheap_size, [min_bin_vheap_size: 90_000], 75_113},
+        {:min_bin_vheap_size, [priority: :low, min_bin_vheap_size: 100], 75_113}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:fullsweep_after, 7)
+            :erlang.system_flag(:min_heap_size, 1_000)
+            :erlang.system_flag(:min_bin_vheap_size, 50_000)
+            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
+
+            parent = self()
+
+            for {flag, options, _expected} <- unquote(Macro.escape(cases)) do
+              read = fn -> send(parent, {:value, :erlang.process_flag(flag, 0)}) end
+              :erlang.spawn_opt(:erlang, :apply, [read, []], options)
+
+              receive do
+                {:value, value} -> value
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, _options, expected} <- cases, do: expected)
+    end
+
+    test "have the defaults without options, whatever the parent's flags are" do
+      assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
+    end
+  end
+
+  describe "spawn_opt/4, {monitor, Opts} with options" do
+    test "puts the tag in the DOWN message" do
+      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [tag: :my_tag])
+
+      assert_receive {:my_tag, ^ref, :process, ^pid, :normal}
+      refute :erlang.unalias(ref)
+    end
+
+    test "makes an alias of the caller with the monitor's reference" do
+      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [alias: mode])
+
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == kept?
+      end
+    end
+
+    test "is replaced whole by a later monitor option" do
+      tag = {:tag, :my_tag}
+      alias_option = {:alias, :explicit_unalias}
+
+      for {options, expected_tag, alias?} <- [
+            {[{:monitor, [tag, alias_option]}, :monitor], :DOWN, false},
+            {[monitor: [tag, alias_option], monitor: []], :DOWN, false},
+            {[monitor: [alias_option], monitor: [tag]], :my_tag, false},
+            {[monitor: [tag], monitor: [alias_option]], :DOWN, true},
+            {[:monitor, {:monitor, [tag, alias_option]}], :my_tag, true}
+          ] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
+
+        assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == alias?
+      end
+    end
+  end
+
   describe "spawn_request_abandon/1" do
     test "returns false for a spawn request, which is answered already" do
       ref = :erts_internal.spawn_request(:erlang, :node, [], [])
@@ -24254,9 +24156,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "start_timer/3" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends a {timeout, ref, message} tuple at the given time, not before" do
       start_time = System.monotonic_time()
       ref = :erlang.start_timer(100, self(), @message)
@@ -24304,9 +24203,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "start_timer/4" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends a {timeout, ref, message} tuple after a relative time if there are no options" do
       ref = :erlang.start_timer(100, self(), @message, [])
 
@@ -24352,9 +24248,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_flag/2" do
-    # The client-only tests have no counterpart here, like "raises ArgumentError on a heap size that
-    # doesn't fit in a signed 32-bit integer", since the BEAM keeps a wrapped number there.
-
     # The tests that change a flag boot a node, which on a busy machine can take most of the default 60
     # seconds a test has.
     @tag timeout: 120_000
@@ -24377,7 +24270,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert set_backtrace_depths_on_peer([0, 8]) == [8, 0]
     end
 
-    # Note: JS test is named "returns 1 for a schedulers_online of 1"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the previous schedulers_online" do
       count = :erlang.system_info(:schedulers_online)
@@ -24532,7 +24424,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == for({_flag, default, value} <- cases, do: [default, value])
     end
 
-    # Note: JS test is named "returns 1 for a dirty_cpu_schedulers_online of 1"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the previous dirty_cpu_schedulers_online" do
       count = :erlang.system_info(:dirty_cpu_schedulers_online)
@@ -24617,107 +24508,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
           ] do
         assert :erlang.system_flag(:erts_alloc, {allocator, :abc, value}) == :notsup
       end
-    end
-
-    # The first old value isn't checked, since the BEAM detects the topology on some platforms.
-    @tag timeout: 120_000
-    test "returns the previous internal_cpu_topology and sets the given one" do
-      topology_1 = [{:cpu, -1, 0, -1, 0, 0, 0}]
-      topology_2 = [{:cpu, -1, 0, -1, 0, 0, 65_535}]
-
-      assert [_detected, ^topology_1, ^topology_2] =
-               set_flags_on_peer([
-                 {:internal_cpu_topology, topology_1},
-                 {:internal_cpu_topology, topology_2},
-                 {:internal_cpu_topology, :undefined}
-               ])
-    end
-
-    @tag timeout: 120_000
-    test "keeps an internal_cpu_topology sorted" do
-      cases = [
-        # By processor, core and thread
-        {[
-           {:cpu, -1, 1, -1, 0, 0, 0},
-           {:cpu, -1, 0, -1, 1, 0, 1},
-           {:cpu, -1, 0, -1, 0, 1, 2},
-           {:cpu, -1, 0, -1, 0, 0, 3}
-         ], [3, 2, 1, 0]},
-        # By processor before node
-        {[{:cpu, 0, 1, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}], [1, 0]},
-        # By the node in the processor
-        {[{:cpu, -1, 0, 1, 0, 0, 0}, {:cpu, -1, 0, 0, 0, 0, 1}], [1, 0]},
-        # A processor in a node, and one with a node in it
-        {[{:cpu, -1, 1, 1, 0, 0, 0}, {:cpu, 0, 0, -1, 0, 0, 1}], [1, 0]},
-        {[{:cpu, 1, 0, 1, 0, 0, 0}], [0]},
-        {[{:cpu, -1, 0, -1, 0, 0, -1}], [-1]}
-      ]
-
-      result =
-        eval_on_peer(
-          quote do
-            for {topology, _expected} <- unquote(Macro.escape(cases)) do
-              :erlang.system_flag(:internal_cpu_topology, topology)
-
-              :internal_cpu_topology
-              |> :erlang.system_flag(:undefined)
-              |> Enum.map(&elem(&1, 6))
-            end
-          end
-        )
-
-      assert result == Enum.map(cases, &elem(&1, 1))
-    end
-
-    @tag timeout: 120_000
-    test "raises ArgumentError on an invalid internal_cpu_topology" do
-      cpu = {:cpu, -1, 0, -1, 0, 0, 0}
-      kept = [{:cpu, -1, 0, -1, 0, 0, 9}]
-
-      values = [
-        :a,
-        [],
-        [1],
-        [{:cpu, 1}],
-        [{:a, -1, 0, -1, 0, 0, 0}],
-        [cpu | :a],
-        [{:cpu, -2, 0, -1, 0, 0, 0}],
-        [{:cpu, -1, 0, -1, 0, 0, 65_536}],
-        # The same logical id
-        [cpu, {:cpu, -1, 0, -1, 1, 0, 0}],
-        # The same place
-        [cpu, {:cpu, -1, 0, -1, 0, 0, 1}],
-        # A node only for some processors
-        [cpu, {:cpu, 0, 1, -1, 0, 0, 1}],
-        [cpu, {:cpu, -1, 1, 0, 0, 0, 1}],
-        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, -1, 0, 0, 1}],
-        # A processor in two nodes
-        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}],
-        # A processor in a node, with a node in it
-        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, 1, 0, 0, 1}]
-      ]
-
-      result =
-        eval_on_peer(
-          quote do
-            :erlang.system_flag(:internal_cpu_topology, unquote(Macro.escape(kept)))
-
-            messages =
-              for value <- unquote(Macro.escape(values)) do
-                try do
-                  :erlang.system_flag(:internal_cpu_topology, value)
-                rescue
-                  error in ArgumentError -> error.message
-                end
-              end
-
-            {messages, :erlang.system_flag(:internal_cpu_topology, :undefined)}
-          end
-        )
-
-      message = build_argument_error_msg(2, "invalid value for this system flag")
-
-      assert result == {List.duplicate(message, length(values)), kept}
     end
 
     test "raises ArgumentError on an invalid plain value" do
@@ -24836,6 +24626,126 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :system_flag, [:time_offset, :abc]}
     end
 
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.system_flag(arg, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :system_flag, [:abc, 1],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "system_flag/2, CPU topology" do
+    # The first old value isn't checked, since the BEAM detects the topology on some platforms.
+    @tag timeout: 120_000
+    test "returns the previous internal_cpu_topology and sets the given one" do
+      topology_1 = [{:cpu, -1, 0, -1, 0, 0, 0}]
+      topology_2 = [{:cpu, -1, 0, -1, 0, 0, 65_535}]
+
+      assert [_detected, ^topology_1, ^topology_2] =
+               set_flags_on_peer([
+                 {:internal_cpu_topology, topology_1},
+                 {:internal_cpu_topology, topology_2},
+                 {:internal_cpu_topology, :undefined}
+               ])
+    end
+
+    @tag timeout: 120_000
+    test "keeps an internal_cpu_topology sorted" do
+      cases = [
+        # By processor, core and thread
+        {[
+           {:cpu, -1, 1, -1, 0, 0, 0},
+           {:cpu, -1, 0, -1, 1, 0, 1},
+           {:cpu, -1, 0, -1, 0, 1, 2},
+           {:cpu, -1, 0, -1, 0, 0, 3}
+         ], [3, 2, 1, 0]},
+        # By processor before node
+        {[{:cpu, 0, 1, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}], [1, 0]},
+        # By the node in the processor
+        {[{:cpu, -1, 0, 1, 0, 0, 0}, {:cpu, -1, 0, 0, 0, 0, 1}], [1, 0]},
+        # A processor in a node, and one with a node in it
+        {[{:cpu, -1, 1, 1, 0, 0, 0}, {:cpu, 0, 0, -1, 0, 0, 1}], [1, 0]},
+        {[{:cpu, 1, 0, 1, 0, 0, 0}], [0]},
+        {[{:cpu, -1, 0, -1, 0, 0, -1}], [-1]}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {topology, _expected} <- unquote(Macro.escape(cases)) do
+              :erlang.system_flag(:internal_cpu_topology, topology)
+
+              :internal_cpu_topology
+              |> :erlang.system_flag(:undefined)
+              |> Enum.map(&elem(&1, 6))
+            end
+          end
+        )
+
+      assert result == Enum.map(cases, &elem(&1, 1))
+    end
+
+    @tag timeout: 120_000
+    test "raises ArgumentError on an invalid internal_cpu_topology" do
+      cpu = {:cpu, -1, 0, -1, 0, 0, 0}
+      kept = [{:cpu, -1, 0, -1, 0, 0, 9}]
+
+      values = [
+        :a,
+        [],
+        [1],
+        [{:cpu, 1}],
+        [{:a, -1, 0, -1, 0, 0, 0}],
+        [cpu | :a],
+        [{:cpu, -2, 0, -1, 0, 0, 0}],
+        [{:cpu, -1, 0, -1, 0, 0, 65_536}],
+        # The same logical id
+        [cpu, {:cpu, -1, 0, -1, 1, 0, 0}],
+        # The same place
+        [cpu, {:cpu, -1, 0, -1, 0, 0, 1}],
+        # A node only for some processors
+        [cpu, {:cpu, 0, 1, -1, 0, 0, 1}],
+        [cpu, {:cpu, -1, 1, 0, 0, 0, 1}],
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, -1, 0, 0, 1}],
+        # A processor in two nodes
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}],
+        # A processor in a node, with a node in it
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, 1, 0, 0, 1}]
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:internal_cpu_topology, unquote(Macro.escape(kept)))
+
+            messages =
+              for value <- unquote(Macro.escape(values)) do
+                try do
+                  :erlang.system_flag(:internal_cpu_topology, value)
+                rescue
+                  error in ArgumentError -> error.message
+                end
+              end
+
+            {messages, :erlang.system_flag(:internal_cpu_topology, :undefined)}
+          end
+        )
+
+      message = build_argument_error_msg(2, "invalid value for this system flag")
+
+      assert result == {List.duplicate(message, length(values)), kept}
+    end
+  end
+
+  describe "system_flag/2, flags tied to processes" do
     @tag timeout: 120_000
     test "counts the multi_scheduling blocks of a process" do
       cases = [
@@ -25047,8 +24957,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == {:logger, true}
     end
 
-    # Note: JS test is named "raises ArgumentError on an invalid value", in the group of these flags
-    test "raises ArgumentError on an invalid value of a flag tied to processes" do
+    test "raises ArgumentError on an invalid value" do
       ended_pid = spawn(fn -> :ok end)
       ref = Process.monitor(ended_pid)
       assert_receive {:DOWN, ^ref, :process, ^ended_pid, _reason}
@@ -25082,21 +24991,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :system_flag, [flag, value]}
       end
     end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:abc)
-
-      top_frame =
-        try do
-          :erlang.system_flag(arg, 1)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :system_flag, [:abc, 1],
-                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
-    end
   end
 
   describe "system_info/1" do
@@ -25112,7 +25006,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:context_reductions) == 4000
     end
 
-    # Note: JS test is named "returns no CPU topology when none was set"
     # The BEAM detects the topology on some platforms, while the client can't.
     test "returns the CPU topology" do
       for item <- [:cpu_topology, {:cpu_topology, :detected}, {:cpu_topology, :used}] do
@@ -25124,7 +25017,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info({:cpu_topology, :defined}) == :undefined
     end
 
-    # Note: JS test is named "returns the creation of the client's own identifiers"
     # The BEAM gives 0 while it has no distribution, and the client a creation of its page load.
     test "returns the creation" do
       result = :erlang.system_info(:creation)
@@ -25133,7 +25025,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 0
     end
 
-    # Note: JS test is named "returns one online dirty CPU scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of online dirty CPU schedulers" do
       result = :erlang.system_info(:dirty_cpu_schedulers_online)
@@ -25154,7 +25045,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:ets_always_compress) == false
     end
 
-    # Note: JS test is named "returns no details of a thread library"
     # The BEAM describes its thread library, which the client doesn't have.
     test "returns the details of the thread library" do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
@@ -25233,7 +25123,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:min_heap_size) == {:min_heap_size, 233}
     end
 
-    # Note: JS test is named "returns the emulated OTP release"
     # The client port hardcodes the newest emulated OTP release, so this test
     # fails when the server runtime gets ahead of it - bump the release in the
     # :erlang.system_info/1 port together with this assertion.
@@ -25249,7 +25138,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:multi_scheduling) == :enabled
     end
 
-    # Note: JS test is named "returns no multi-scheduling blockers, also while blocked"
     # A BEAM with more schedulers lists the processes that block, while one with one scheduler, like the
     # client, never does.
     test "returns the multi-scheduling blockers" do
@@ -25274,7 +25162,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert bindings == Tuple.duplicate(:unbound, tuple_size(bindings))
     end
 
-    # Note: JS test is named "returns one scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of schedulers" do
       result = :erlang.system_info(:schedulers)
@@ -25283,7 +25170,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 1
     end
 
-    # Note: JS test is named "returns one online scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of online schedulers" do
       result = :erlang.system_info(:schedulers_online)
@@ -25300,7 +25186,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:smp_support) == true
     end
 
-    # Note: JS test is named "returns the default system logger"
     # The kernel application sets it to a process at the start of the node, which the client doesn't have.
     test "returns the system logger" do
       result = :erlang.system_info(:system_logger)
@@ -25935,6 +25820,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.tl([1, 2 | 3]) == [2 | 3]
     end
 
+    test "raises ArgumentError if the argument is an empty list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a nonempty list"),
+                   {:erlang, :tl, [[]]}
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a nonempty list"),
+                   {:erlang, :tl, [123]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -26062,9 +25959,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unalias/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes the alias away, so messages to it are dropped" do
       ref = :erlang.alias([])
       send(ref, 1)
@@ -26419,9 +26313,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unlink/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes the link away from both ends" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       on_exit(fn -> Process.exit(pid, :kill) end)
@@ -26482,9 +26373,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unregister/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "returns true and frees the name" do
       :erlang.register(:my_name_to_unregister_1, self())
 
@@ -26570,10 +26458,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "whereis/1" do
-    # The client-only tests have no counterpart here:
-    # "finds only the standard output devices when the build doesn't ship the scheduler"
-    # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
-
     test "returns the PID of the process itself" do
       :erlang.register(:my_name_to_find_1, self())
 

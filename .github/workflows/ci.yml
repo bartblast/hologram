@@ -1079,6 +1079,11 @@ jobs:
           mix holo.check.test_file_names test/conformance
           mix holo.check.test_file_names test/elixir
 
+      # Step: Check that each lib consistency test has a twin on the other side or a mark that says why
+      # it can't have one.
+      - name: Check lib consistency tests are paired
+        run: mix holo.check.consistency_tests
+
       # Step: Run lib JavaScript static code analysis with ESLint.
       - name: Run lib JavaScript static code analysis with ESLint
         run: mix eslint
