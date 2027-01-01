@@ -644,7 +644,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
-    test "runs each case of an OTP suite and its callbacks in processes of their own", %{
+    test "runs each case of an OTP suite in a process shared with its callbacks", %{
       tmp_dir: tmp_dir
     } do
       statuses =
@@ -654,12 +654,16 @@ defmodule Hologram.Test.StdlibRunnerTest do
         |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, own_process: true)
 
       assert statuses == [
-               has_own_process: :passed,
-               has_own_process_without_wait: :passed,
+               shares_process: :passed,
+               shares_process_without_wait: :passed,
                waits_for_message: :passed,
                waits_with_timeout: :passed,
                raises: {:failed, "** (ArgumentError) argument error"},
+               throws: {:failed, "** (throw) :my_reason"},
+               exits: {:failed, "** (exit) :my_reason"},
                gets_exit_signal: {:failed, "** (exit) :my_reason"},
+               hibernates: {:failed, "** (exit) normal"},
+               ran_end_callbacks: :passed,
                waits_forever: {:failed, {:timeout, 1_000}},
                passes_after_wait: :passed,
                not_exported: {:failed, ":own_process_SUITE.not_exported/1 isn't on the client"},
@@ -682,7 +686,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
         @fixtures_dir
         |> Path.join("stdlib/context_cases.exs")
         |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
-        |> run_built_suite(tmp_dir, [])
+        |> run_built_suite(tmp_dir, own_process: true)
 
       failed = for %{status: {:failed, _failure}} = result <- results, do: result.name
 
@@ -695,12 +699,28 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "runs an ExUnit file whose tests and callbacks wait for messages", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/waiting_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, own_process: true)
+
+      assert statuses == [
+               "test waits for a message": :passed,
+               "test shares the process of its setup": :passed,
+               "test gets an exit signal": {:failed, "** (exit) :my_reason"},
+               "test gets an exit signal in its setup":
+                 {:failed, "setup failed: ** (exit) :my_setup_reason"}
+             ]
+    end
+
     test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
       results =
         @fixtures_dir
         |> Path.join("stdlib/protocol_cases.exs")
         |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
-        |> run_built_suite(tmp_dir, [])
+        |> run_built_suite(tmp_dir, own_process: true)
 
       assert Enum.map(results, & &1.status) == List.duplicate(:passed, 6)
     end

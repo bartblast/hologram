@@ -11,6 +11,15 @@ defmodule Hologram.Test.StdlibPageTest do
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.StdlibSuite
 
+  # JS that runs before the calls, and whether the page is told to run the steps in processes. The last
+  # two are the page with pausable execution off, which has no processes.
+  @page_modes [
+    {"", false},
+    {"", true},
+    {"ERTS.scheduler = null;", false},
+    {"ERTS.scheduler = null;", true}
+  ]
+
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
@@ -100,7 +109,9 @@ defmodule Hologram.Test.StdlibPageTest do
              ]
     end
 
-    test "tells the page whether each case has a process of its own", %{tmp_dir: tmp_dir} do
+    test "tells the page whether the callbacks and the cases run in processes of their own", %{
+      tmp_dir: tmp_dir
+    } do
       suite = compile_case!("ok", tmp_dir)
 
       for {opts, expected} <- [{[], false}, {[own_process: true], true}] do
@@ -306,14 +317,14 @@ defmodule Hologram.Test.StdlibPageTest do
 
       calls = [["openScope", "my_group"], ["runCase", "my_case"], ["closeScope", "my_group"]]
 
-      # The second one is the page with pausable execution off.
-      for scheduler_js <- ["", "ERTS.scheduler = null;"] do
+      for {scheduler_js, own_process?} <- @page_modes do
         assert run_calls(
                  tmp_dir,
                  calls,
                  [init_per_group: 2, end_per_group: 2],
                  functions_js,
-                 scheduler_js <> helpers_js
+                 scheduler_js <> helpers_js,
+                 own_process?
                ) == [
                  %{},
                  %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
@@ -476,14 +487,14 @@ defmodule Hologram.Test.StdlibPageTest do
         "end" => {:ok, {:fail, {1, 2, 1}}}
       }
 
-      # The second one is the page with pausable execution off.
-      for scheduler_js <- ["", "ERTS.scheduler = null;"] do
+      for {scheduler_js, own_process?} <- @page_modes do
         assert run_cases(
                  tmp_dir,
                  [:my_case, :my_case],
                  callbacks,
                  functions_js,
-                 scheduler_js <> helpers_js
+                 scheduler_js <> helpers_js,
+                 own_process?
                ) == [answer, answer]
       end
     end
@@ -550,7 +561,14 @@ defmodule Hologram.Test.StdlibPageTest do
   # Calls the page's functions one after another, each given as [function, name], with the config
   # [my_arg: 1] to start with, and returns the decoded steps of their answers. The suite's functions
   # are the entries of a JS object.
-  defp run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js \\ "") do
+  defp run_calls(
+         tmp_dir,
+         calls,
+         callbacks,
+         functions_js,
+         helpers_js \\ "",
+         own_process? \\ false
+       ) do
     source = """
     -module(stdlib_page_test_identity).
     -export([id/1]).
@@ -570,7 +588,7 @@ defmodule Hologram.Test.StdlibPageTest do
     }
 
     const arg = Type.list([Type.tuple([Type.atom("my_arg"), Type.integer(1)])]);
-    const run = {callbacks: #{callbacks_js}, configs: [arg], kind: "otp"};
+    const run = {callbacks: #{callbacks_js}, configs: [arg], kind: "otp", ownProcess: #{own_process?}};
     const answers = [];
 
     for (const [functionName, name] of #{Jason.encode!(calls)}) {
@@ -592,8 +610,15 @@ defmodule Hologram.Test.StdlibPageTest do
     end
   end
 
-  defp run_cases(tmp_dir, names, callbacks, functions_js, helpers_js \\ "") do
+  defp run_cases(
+         tmp_dir,
+         names,
+         callbacks,
+         functions_js,
+         helpers_js \\ "",
+         own_process? \\ false
+       ) do
     calls = Enum.map(names, &["runCase", &1])
-    run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js)
+    run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js, own_process?)
   end
 end
