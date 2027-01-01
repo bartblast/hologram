@@ -88,7 +88,7 @@ export default class RemoteProcesses {
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops
   // it when no process can have the number, and raises when it can't be written.
   static send(number, message, isPriority, slot) {
-    const homeSlot = $.#homeSlot(number);
+    const homeSlot = ProcessNumber.homeSlot(number);
 
     if (!ERTS.threads.canHaveProcess(homeSlot)) {
       return;
@@ -100,7 +100,7 @@ export default class RemoteProcesses {
   // Sends like send() the message that wrap() makes of the term, for code that can't raise, like the end of a
   // process. When the message can't be written, a text goes in place of the term (see #serializeAnyway()).
   static sendAnyway(number, term, wrap, slot) {
-    const homeSlot = $.#homeSlot(number);
+    const homeSlot = ProcessNumber.homeSlot(number);
 
     if (!ERTS.threads.canHaveProcess(homeSlot)) {
       return;
@@ -194,7 +194,7 @@ export default class RemoteProcesses {
   // Ends what watchTimer() started.
   static unwatchTimer(number, key, slot) {
     $.#post(
-      $.#homeSlot(number),
+      ProcessNumber.homeSlot(number),
       {type: "unwatchTimer", key: key, number: number},
       slot,
     );
@@ -204,7 +204,7 @@ export default class RemoteProcesses {
   // process ends, is suspended or goes on. Returns the function that sends the timer's message to the
   // process, or null when no process can have the number. Raises when the message can't be written.
   static watchTimer(number, key, message, slot) {
-    const homeSlot = $.#homeSlot(number);
+    const homeSlot = ProcessNumber.homeSlot(number);
 
     if (!ERTS.threads.canHaveProcess(homeSlot)) {
       return null;
@@ -216,13 +216,6 @@ export default class RemoteProcesses {
 
     return () =>
       $.#postMessage(homeSlot, number, serializedMessage, false, slot);
-  }
-
-  // The root process and the output devices that others can send to are the page's.
-  static #homeSlot(number) {
-    return number < ProcessNumber.FIRST_SPAWNED
-      ? 0
-      : ProcessNumber.homeSlot(number);
   }
 
   // Returns the inspected text of the term. For a struct, it comes from the app's own code. When that fails,

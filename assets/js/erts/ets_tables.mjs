@@ -158,12 +158,14 @@ function isAccessible(table, operation) {
   );
 }
 
-// Makes elixir_config with the settings elixir_config:new/1 gives it. The root process owns it,
+// Makes elixir_config with the settings elixir_config:new/1 gives it. This thread's root process owns it,
 // whichever process asked for it, since a table goes away with its owner.
 function makeElixirConfig() {
   hasElixirConfig = true;
 
-  const table = addTable(ERTS.INIT_PID, {
+  const rootPid = ERTS.scheduler?.rootProcess().pid ?? ERTS.INIT_PID;
+
+  const table = addTable(rootPid, {
     hasDecentralizedCounters: false,
     hasReadConcurrency: true,
     heir: null,
@@ -192,14 +194,9 @@ function removeFromIndex(index, pid, table) {
 
 // Returns the heir setting to store for the given one, which can be null. An heir that isn't alive is
 // stored as none, the way the BEAM does it. The PID of a stored heir can be a copy, not its process's
-// own PID object. Its process is looked up now, since in a web worker PID 0 is the worker's own root
-// process only to that process's code.
+// own PID object.
 function storedHeir(heir) {
-  if (heir === null || $.livePid(heir.pid) === null) {
-    return null;
-  }
-
-  return {...heir, process: ERTS.scheduler?.lookup(heir.pid) ?? null};
+  return heir !== null && $.livePid(heir.pid) !== null ? heir : null;
 }
 
 // The message that tells a table's new owner about it.
@@ -338,7 +335,7 @@ export default class EtsTables {
   }
 
   // Returns the own PID object of the live process with the given PID, which can be a copy, or null
-  // when the term isn't a PID or no process of this client that is alive has it. Owners are compared
+  // when the term isn't a PID or no process of this thread that is alive has it. Owners are compared
   // by identity, so only what this returns can be one.
   static livePid(term) {
     if (!Type.isPid(term)) {
@@ -374,20 +371,21 @@ export default class EtsTables {
 
     for (const table of owned.get(pid) ?? []) {
       const heir = table.heir;
+      const process = heir === null ? null : ERTS.scheduler.lookup(heir.pid);
 
-      if (heir === null || !ERTS.scheduler.isLive(heir.process)) {
+      if (process === null) {
         $.delete(table);
         continue;
       }
 
-      changeOwner(table, heir.process.pid);
+      changeOwner(table, process.pid);
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const data = heir.data;
 
       if (data !== null) {
         transfers.push({
-          process: heir.process,
+          process: process,
           term: data,
           wrap: (sentData) => transferMessage(table, pid, sentData),
         });

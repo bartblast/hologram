@@ -896,23 +896,55 @@ describe("Scheduler", () => {
       ERTS.threads = null;
     });
 
-    it("lookup() finds no devices, and the root process only for its own code", () => {
+    it("the root process has a PID of its own, made from the worker's slot", () => {
       const root = Scheduler.rootProcess();
+
+      assert.strictEqual(root.id, ProcessNumber.ofRoot(2));
+      assert.deepStrictEqual(root.pid, clientPid(0, 0x202));
+      assert.strictEqual(Scheduler.current(), root);
+    });
+
+    it("lookup() finds the worker's root process, but not the page's or the devices", () => {
+      const root = Scheduler.rootProcess();
+      const pids = [root.pid, clientPid(0), clientPid(1), clientPid(2)];
+      const findAll = () => pids.map((pid) => Scheduler.lookup(pid));
       let found;
 
       Scheduler.spawn(() => {
-        found = [0, 1, 2].map((id) => Scheduler.lookup(clientPid(id)));
+        found = findAll();
         return state.stack.pop();
       }, []);
 
       Scheduler.run();
 
-      assert.deepStrictEqual(found, [null, null, null]);
+      assert.deepStrictEqual(found, [root, null, null, null]);
+      assert.deepStrictEqual(findAll(), [root, null, null, null]);
+    });
 
-      assert.deepStrictEqual(
-        [0, 1, 2].map((id) => Scheduler.lookup(clientPid(id))),
-        [root, null, null],
+    it("an exit signal that the root process ignores is logged with its PID", () => {
+      const root = Scheduler.rootProcess();
+
+      Scheduler.spawn(() => {
+        Scheduler.exitSignal(
+          state.process.pid,
+          root,
+          Type.atom("my_reason"),
+          "exit",
+        );
+
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      sinon.assert.calledOnceWithExactly(
+        consoleErrorStub,
+        "Process #PID<0.0.514> can't end, so it ignored an exit signal from #PID<0.3.514>\n** (exit) :my_reason",
       );
+    });
+
+    it("lookup() doesn't find the root process of another worker", () => {
+      assert.isNull(Scheduler.lookup(clientPid(0, 0x303)));
     });
 
     it("whereis() gives the PIDs of the page's devices, and lookupName() doesn't", () => {
@@ -10029,7 +10061,7 @@ describe("Scheduler", () => {
       end(process);
 
       assert.strictEqual(table.owner, heirProcess.pid);
-      assert.deepStrictEqual(table.heir, {...heir, process: heirProcess});
+      assert.deepStrictEqual(table.heir, heir);
 
       assert.deepStrictEqual(
         [...EtsTables.owned],

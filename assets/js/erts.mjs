@@ -24,7 +24,8 @@ import Utils from "./utils.mjs";
 
 export default class ERTS {
   // The PID of the init process (#PID<0.0.0>), which is the first process started
-  // by the Erlang runtime.
+  // by the Erlang runtime. Here it's the PID of the page's root process, also in a web worker, whose own
+  // root process has another one (see Scheduler.rootProcess()).
   // Lazy getter to avoid circular dependency with Type. The PID is made again when the page load's
   // creation was assigned after it was made (see NodeTable.clientCreation).
   static #initPid = null;
@@ -455,7 +456,11 @@ export default class ERTS {
     const ref = $.uniqueReference();
     $.promiseRegistry.put(ref, promise);
 
-    return Type.taskStruct($.#TASK_MFA, $.INIT_PID, ref);
+    // The owner is this thread's root process, whichever process made the JS call. So only the root's code
+    // passes the owner checks of Elixir's Task functions. Awaiting the task in a process checks no owner.
+    const owner = $.scheduler?.rootProcess().pid ?? $.INIT_PID;
+
+    return Type.taskStruct($.#TASK_MFA, owner, ref);
   }
 
   // Takes in the field names of the struct types of one bundle, like registerModuleMetadata().

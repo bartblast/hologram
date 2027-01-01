@@ -653,6 +653,7 @@ const Erlang = {
       encodeInteger(Type.integer(oldIndex | 0));
       encodeInteger(Type.integer(oldUniq | 0));
 
+      // The page's root process in each thread, so that a fun is encoded the same in all of them.
       encodePid(ERTS.INIT_PID);
 
       return [...env, FUN_END];
@@ -6812,6 +6813,7 @@ const Erlang = {
     const name = fun.name === null ? Type.list() : Type.atom(fun.name);
 
     const info = {
+      // The page's root process in each thread, so that a fun has the same info in all of them.
       pid: ERTS.INIT_PID,
       module: identity.module,
       new_index: Type.integer(identity.index),

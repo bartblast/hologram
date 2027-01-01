@@ -187,7 +187,8 @@ import WaitingCall from "./waiting_call.mjs";
 // erts/process_number.mjs), and is the table's entry for that number. Numbers 1 and 2 are the standard
 // output devices (see below). An action runs in a process of its own, made by start(). Code that runs
 // outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process: PID
-// ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry.
+// ERTS.INIT_PID (#PID<0.0.0>, number 0) in the page, never queued and never ending, with a mailbox but no
+// entry. The root process of a web worker has a PID of its own, made from the worker's slot.
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
@@ -232,9 +233,8 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // Only the page has the devices and the servers below. A web worker has neither in its process table, and
 // finds no server by its name. The devices have the same PIDs in each thread, so a worker still knows the
-// PIDs behind their names, and what is sent to those goes to the page. Each thread has a root process with
-// the same PID. In a worker the PID means its own root only to the root's code, and the page's to any
-// other process.
+// PIDs behind their names, and what is sent to those goes to the page. ERTS.INIT_PID is the page's root
+// process in a worker too.
 //
 // A function that a request names runs in the process that sends it, not in the device as on the
 // BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
@@ -434,8 +434,8 @@ let hasDevices = false;
 // with the priority option of :erlang.alias/1, which is never so for the alias of a monitor.
 const processAliases = new Map();
 
-// Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
-// Null until then and after reset().
+// Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID), and a web
+// worker knows its slot, which its root's PID is made from. Null until then and after reset().
 let rootProcess = null;
 
 // The last process started for each name in ON_DEMAND_SERVERS, by the name's string. A name has none
@@ -925,12 +925,23 @@ function inspectPid(pid) {
 
 // The live process with the number in this thread, or null when there is none.
 function findProcess(number) {
-  return number === 0 ? getRootProcess() : (processTable.get(number) ?? null);
+  const process = processTable.get(number);
+
+  if (process !== undefined) {
+    return process;
+  }
+
+  const root = getRootProcess();
+
+  return number === root.id ? root : null;
 }
 
 function getRootProcess() {
   if (rootProcess === null) {
-    rootProcess = new Process(ERTS.INIT_PID, 0, null, []);
+    const number = ProcessNumber.ofRoot(ERTS.threads?.ownSlot ?? 0);
+    const pid = number === 0 ? ERTS.INIT_PID : Scheduler.pidFor(number);
+
+    rootProcess = new Process(pid, number, null, []);
     rootProcess.x = null;
     rootProcess.status = "running";
     rootProcess.frames = null;
@@ -1340,7 +1351,7 @@ function logCrash(process, error) {
 // page can replace console.error with JS that reaches Elixir code. An error raised there can go
 // straight to the browser, so it must have its report. logCrash() runs only with the flag off.
 function logIgnoredExit(from, reason) {
-  const title = `Process ${inspectPid(ERTS.INIT_PID)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
+  const title = `Process ${inspectPid(getRootProcess().pid)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
 
   try {
     const {message} = new ProcessExit(reason);
@@ -1798,23 +1809,12 @@ function spawnFields() {
 function slotOfPid(pid, slot) {
   const number = ERTS.threads === null ? null : processNumber(pid);
 
-  if (number === null) {
-    return slot;
-  }
-
-  if (number >= ProcessNumber.FIRST_SPAWNED) {
-    return ProcessNumber.homeSlot(number);
-  }
-
-  // The root process's own PID in its own code.
-  return number === 0 && state.process === null ? ERTS.threads.ownSlot : 0;
+  return number === null ? slot : ProcessNumber.homeSlot(number);
 }
 
 // The slot that the process, one of this thread, lives on.
 function slotOfProcess(process) {
-  return process.id < ProcessNumber.FIRST_SPAWNED
-    ? (ERTS.threads?.ownSlot ?? 0)
-    : ProcessNumber.homeSlot(process.id);
+  return ProcessNumber.homeSlot(process.id);
 }
 
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
@@ -2424,15 +2424,11 @@ export default class Scheduler {
   }
 
   // The live process of this thread with the given PID, or null when the PID is of a process that ended,
-  // never existed, lives in another thread, or belongs to another node or creation. In a web worker the
-  // root process's PID gives the worker's own one only to its own code (see the header).
+  // never existed, lives in another thread, or belongs to another node or creation.
   static lookup(pid) {
     const number = processNumber(pid);
 
-    if (
-      number === null ||
-      (number === 0 && isInWorker() && state.process !== null)
-    ) {
+    if (number === null) {
       return null;
     }
 
@@ -2559,7 +2555,7 @@ export default class Scheduler {
   }
 
   // Made public to make tests easier
-  // The PID of the spawned process with the given number.
+  // The PID of the process with the given number.
   static pidFor(number) {
     const id = number % ProcessNumber.ID_LIMIT;
     const serial = Math.floor(number / ProcessNumber.ID_LIMIT);

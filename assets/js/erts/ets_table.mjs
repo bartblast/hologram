@@ -29,8 +29,7 @@ const ORDERED_OBJECT_COST = 8;
 // - reference: the table's own reference, which a named table has too.
 // - isNamed: whether the table is a named one.
 // - owner: the PID term of the process that owns it.
-// - heir: null, or {pid, data, process}, where data is null when the heir gets no message, and process is
-//   the scheduler's process, which can have ended, or null in a build without the scheduler.
+// - heir: null, or {pid, data}, where data is null when the heir gets no message.
 // - isCompressed, hasReadConcurrency, writeConcurrency, hasDecentralizedCounters: the settings that
 //   tune the BEAM's speed and memory use, as the BEAM would report them. They change nothing here.
 //   writeConcurrency is false, true, "auto" or a number of locks, and the others are booleans.

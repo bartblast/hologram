@@ -57,6 +57,12 @@ describe("RemoteProcesses", () => {
     return [port1, port2];
   };
 
+  // Makes this thread the worker with the slot, with a root process that has that worker's PID.
+  const becomeWorker = (slot) => {
+    Scheduler.reset();
+    Threads.ownSlot = slot;
+  };
+
   // Connects a slot of this thread with a started worker, and returns the envelopes the worker gets.
   const connectWorker = (peerSlot, slot = 0) => {
     const [port1, port2] = openChannel();
@@ -118,6 +124,9 @@ describe("RemoteProcesses", () => {
   // The PID of a process that the slot has started itself. This thread knows nothing of it.
   const remotePid = (slot, index = 3) =>
     Scheduler.pidFor(ProcessNumber.encode(slot, slot, index));
+
+  // The PID of the root process of the worker with the slot.
+  const rootPidOf = (slot) => Scheduler.pidFor(ProcessNumber.ofRoot(slot));
 
   // A reference that the slot has made.
   const referenceOf = (slot) => {
@@ -243,6 +252,9 @@ describe("RemoteProcesses", () => {
     Threads.handlers = {...originalHandlers};
     ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
+
+    // Made here, since it gets its PID from the thread's own slot, which the helpers change for a while.
+    Scheduler.rootProcess();
   });
 
   afterEach(() => {
@@ -470,7 +482,7 @@ describe("RemoteProcesses", () => {
     });
 
     it("asks the page to start an unstarted slot from a worker", async () => {
-      Threads.ownSlot = 1;
+      becomeWorker(1);
       const receivedByPage = connectWorker(0, 1);
       const received = connectWorker(2, 1);
       Threads.slotStates.clear();
@@ -703,7 +715,7 @@ describe("RemoteProcesses", () => {
     });
 
     it("sends nothing for a made-up PID from a worker", async () => {
-      Threads.ownSlot = 1;
+      becomeWorker(1);
       const receivedByPage = connectWorker(0, 1);
       const received = connectWorker(9, 1);
       Threads.slotStates.clear();
@@ -1373,24 +1385,113 @@ describe("RemoteProcesses", () => {
     });
   });
 
-  it("a worker's root process inherits a table when another process kills the owner", async () => {
-    Threads.ownSlot = 1;
-    const receivedByPage = connectWorker(0, 1);
-    const root = Scheduler.current();
+  describe("a worker's root process", () => {
+    const messageBody = (number, term) => ({
+      type: "message",
+      number: number,
+      message: Serializer.serialize(term, "client"),
+      isPriority: false,
+    });
 
-    const table = createTable({pid: ERTS.INIT_PID, data: b});
-    const owner = startOn(1);
-    EtsTables.giveAway(table, owner, null);
-    startOn(1, () => kill(owner));
+    describe("in the worker", () => {
+      let receivedByPage, root;
 
-    assert.strictEqual(table.owner, ERTS.INIT_PID);
+      beforeEach(() => {
+        becomeWorker(1);
+        receivedByPage = connectWorker(0, 1);
+        root = Scheduler.current();
+      });
 
-    assert.deepStrictEqual(root.mailbox.toArray(), [
-      Type.tuple([Type.atom("ETS-TRANSFER"), table.id, owner.pid, b]),
-    ]);
+      it("has a PID of its own", () => {
+        const pid = Erlang["self/0"]();
 
-    await waitForEventLoop();
-    assert.lengthOf(receivedByPage, 0);
+        assert.strictEqual(pid, root.pid);
+        assert.deepStrictEqual(pid, rootPidOf(1));
+        assert.notDeepEqual(pid, ERTS.INIT_PID);
+      });
+
+      it("is alive, for its own code and for a process", () => {
+        const isAlive = () => Erlang["is_process_alive/1"](root.pid);
+        let inProcess;
+
+        startOn(1, () => {
+          inProcess = isAlive();
+        });
+
+        assert.deepStrictEqual(isAlive(), Type.boolean(true));
+        assert.deepStrictEqual(inProcess, Type.boolean(true));
+      });
+
+      it("gets what it and a process send to its PID", async () => {
+        Scheduler.send(root.pid, a);
+        startOn(1, () => Scheduler.send(root.pid, b));
+
+        assert.deepStrictEqual(root.mailbox.toArray(), [a, b]);
+
+        await waitForEventLoop();
+        assert.lengthOf(receivedByPage, 0);
+      });
+
+      it("gets what the page sends to its PID", async () => {
+        postFrom(0, messageBody(root.id, a));
+        await waitUntil(() => root.mailbox.toArray().length > 0);
+
+        assert.deepStrictEqual(root.mailbox.toArray(), [a]);
+      });
+
+      it("inherits a table when another process kills the owner", async () => {
+        const table = createTable({pid: root.pid, data: b});
+        const owner = startOn(1);
+        EtsTables.giveAway(table, owner, null);
+        startOn(1, () => kill(owner));
+
+        assert.strictEqual(table.owner, root.pid);
+
+        assert.deepStrictEqual(root.mailbox.toArray(), [
+          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, owner.pid, b]),
+        ]);
+
+        await waitForEventLoop();
+        assert.lengthOf(receivedByPage, 0);
+      });
+    });
+
+    it("gets the page's answer to a message that has its PID", async () => {
+      const received = connectWorker(1);
+      const pageRoot = Scheduler.current();
+
+      postFrom(1, messageBody(0, rootPidOf(1)));
+      await waitUntil(() => pageRoot.mailbox.toArray().length > 0);
+
+      const [pid] = pageRoot.mailbox.toArray();
+      assert.deepStrictEqual(pid, rootPidOf(1));
+
+      Scheduler.send(pid, a);
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(body, messageBody(ProcessNumber.ofRoot(1), a));
+    });
+
+    it("doesn't exist on an adopted slot", async () => {
+      adoptSlot(1);
+      const pageRoot = Scheduler.current();
+      let found, rootPid;
+
+      startOn(1, () => {
+        found = Scheduler.lookup(rootPidOf(1));
+        rootPid = Scheduler.rootProcess().pid;
+        Scheduler.send(rootPidOf(1), a);
+      });
+
+      Scheduler.send(rootPidOf(1), b);
+      await settle(0, 1);
+
+      assert.isNull(found);
+      assert.isNull(Scheduler.lookup(rootPidOf(1)));
+      assert.strictEqual(rootPid, ERTS.INIT_PID);
+      assert.strictEqual(pageRoot.pid, ERTS.INIT_PID);
+      assert.deepStrictEqual(pageRoot.mailbox.toArray(), []);
+    });
   });
 
   it("a device drops a reply that can't be written for the slot", async () => {
@@ -1424,7 +1525,7 @@ describe("RemoteProcesses", () => {
     let receivedByPage;
 
     beforeEach(() => {
-      Threads.ownSlot = 1;
+      becomeWorker(1);
       receivedByPage = connectWorker(0, 1);
     });
 
@@ -1449,13 +1550,13 @@ describe("RemoteProcesses", () => {
       assert.deepStrictEqual(await numbers(2), [1, 2]);
     });
 
-    it("don't get what the worker's root process sends to itself", async () => {
-      Scheduler.send(ERTS.INIT_PID, a);
+    it("get what the worker's root process sends to PIDs 0 to 2", async () => {
+      for (const number of [0, 1, 2]) {
+        Scheduler.send(Scheduler.pidFor(number), a);
+      }
 
-      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
-
-      await waitForEventLoop();
-      assert.lengthOf(receivedByPage, 0);
+      assert.deepStrictEqual(await numbers(3), [0, 1, 2]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
     });
 
     it("don't get what is sent to the worker's root process by its name", async () => {
@@ -1640,7 +1741,7 @@ describe("RemoteProcesses", () => {
     });
 
     it("for a name in a worker post the message for a device", async () => {
-      Threads.ownSlot = 1;
+      becomeWorker(1);
       const receivedByPage = connectWorker(0, 1);
 
       Scheduler.startTimer(ref, Type.atom("user"), a, 100);
@@ -1686,7 +1787,7 @@ describe("RemoteProcesses", () => {
     });
 
     it("for the page's root process, set in a worker, post to the page", async () => {
-      Threads.ownSlot = 1;
+      becomeWorker(1);
       const receivedByPage = connectWorker(0, 1);
 
       startOn(1, () => Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100));
@@ -1700,6 +1801,42 @@ describe("RemoteProcesses", () => {
           ["watchTimer", 0],
           ["unwatchTimer", 0],
           ["message", 0],
+        ],
+      );
+    });
+
+    it("for a worker's root process, set in that worker, stay there", async () => {
+      becomeWorker(1);
+      const receivedByPage = connectWorker(0, 1);
+      const root = Scheduler.current();
+
+      Scheduler.startTimer(ref, root.pid, a, 100);
+      clock.tick(101);
+
+      assert.deepStrictEqual(root.mailbox.toArray(), [a]);
+
+      // The first thing that the page gets.
+      Threads.post(0, {type: "last"}, 1);
+      assert.deepStrictEqual(bodyTypes(await receive(receivedByPage, 1)), [
+        "last",
+      ]);
+    });
+
+    it("for a worker's root process, set in the page, post to the worker", async () => {
+      const received = connectWorker(1);
+
+      Scheduler.startTimer(ref, rootPidOf(1), a, 100);
+      clock.tick(101);
+
+      const envelopes = await receive(received, 3);
+      const number = ProcessNumber.ofRoot(1);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body}) => [body.type, body.number]),
+        [
+          ["watchTimer", number],
+          ["unwatchTimer", number],
+          ["message", number],
         ],
       );
     });

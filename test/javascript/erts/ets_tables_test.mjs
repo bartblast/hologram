@@ -257,17 +257,31 @@ describe("EtsTables", () => {
       assert.strictEqual(create().owner, ERTS.INIT_PID);
     });
 
+    it("in a web worker, keeps its root process as the heir, and not the page's", () => {
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        Scheduler.reset();
+        const heir = {pid: Scheduler.rootProcess().pid, data: null};
+        const pageHeir = {pid: ERTS.INIT_PID, data: null};
+
+        assert.deepStrictEqual(create({heir}).heir, heir);
+        assert.isNull(create({heir: pageHeir}).heir);
+      } finally {
+        Scheduler.reset();
+        ERTS.threads = null;
+        Threads.reset();
+      }
+    });
+
     it("keeps an heir that is alive", () => {
       const {process} = runInProcess(() => null);
       const heir1 = {pid: process.pid, data: Type.integer(1)};
       const heir2 = {pid: ERTS.INIT_PID, data: null};
 
-      assert.deepStrictEqual(create({heir: heir1}).heir, {...heir1, process});
-
-      assert.deepStrictEqual(create({heir: heir2}).heir, {
-        ...heir2,
-        process: Scheduler.current(),
-      });
+      assert.deepStrictEqual(create({heir: heir1}).heir, heir1);
+      assert.deepStrictEqual(create({heir: heir2}).heir, heir2);
     });
 
     it("stores an heir that isn't alive as none", () => {
@@ -452,7 +466,10 @@ describe("EtsTables", () => {
           EtsTables.find(elixirConfig, "write"),
         );
 
-        assert.strictEqual(table.owner, ERTS.INIT_PID);
+        const rootPid = Scheduler.rootProcess().pid;
+
+        assert.strictEqual(table.owner, rootPid);
+        assert.notDeepEqual(rootPid, ERTS.INIT_PID);
       } finally {
         Scheduler.reset();
         ERTS.threads = null;
@@ -837,13 +854,10 @@ describe("EtsTables", () => {
       const table = create();
 
       EtsTables.setHeir(table, heir1);
-      assert.deepStrictEqual(table.heir, {...heir1, process});
+      assert.deepStrictEqual(table.heir, heir1);
 
       EtsTables.setHeir(table, heir2);
-      assert.deepStrictEqual(table.heir, {
-        ...heir2,
-        process: Scheduler.current(),
-      });
+      assert.deepStrictEqual(table.heir, heir2);
 
       EtsTables.setHeir(table, null);
       assert.isNull(table.heir);
@@ -927,10 +941,7 @@ describe("EtsTables", () => {
       const rootHeir = {pid: rootPidCopy, data: null};
       const otherHeir = {pid: Scheduler.pidFor(3), data: null};
 
-      assert.deepStrictEqual(create({heir: rootHeir}).heir, {
-        ...rootHeir,
-        process: null,
-      });
+      assert.deepStrictEqual(create({heir: rootHeir}).heir, rootHeir);
       assert.isNull(create({heir: otherHeir}).heir);
     });
   });

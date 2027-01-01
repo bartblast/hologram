@@ -14,6 +14,7 @@ import Erlang from "../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import ProcessNumber from "../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Threads from "../../assets/js/erts/threads.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -617,6 +618,30 @@ describe("ERTS", () => {
       const expected = Type.taskStruct(mfa, ERTS.INIT_PID, ref);
 
       assert.deepStrictEqual(task, expected);
+    });
+
+    it("has the worker's root process as the owner in a web worker", () => {
+      const originalScheduler = ERTS.scheduler;
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        const task = ERTS.registerPromise(Promise.resolve(42));
+        const owner = Type.mapGet(task, Type.atom("owner"));
+
+        assert.deepStrictEqual(
+          owner,
+          Scheduler.pidFor(ProcessNumber.ofRoot(2)),
+        );
+      } finally {
+        Scheduler.reset();
+        Threads.reset();
+        ERTS.scheduler = originalScheduler;
+        ERTS.threads = null;
+      }
     });
 
     it("returns unique Task structs for different promises", () => {

@@ -95,12 +95,11 @@ export default class Threads {
   // The slot that the running code acts for: the one its process lives on. Outside a spawned process, it's
   // the slot whose envelope is being handled, or else the thread's own one.
   static get actingSlot() {
-    const number = ERTS.scheduler.current().id;
+    const process = ERTS.scheduler.current();
 
-    // The numbers of the root process and the output devices are the same in each thread.
-    return number < ProcessNumber.FIRST_SPAWNED
+    return process === ERTS.scheduler.rootProcess()
       ? ($.#receivingSlot ?? $.ownSlot)
-      : ProcessNumber.homeSlot(number);
+      : ProcessNumber.homeSlot(process.id);
   }
 
   // Whether the slot can have a process, as far as this thread knows. A PID or a reference made from text can

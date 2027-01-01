@@ -100,6 +100,9 @@ describe("Threads", () => {
 
   // Calls the function in a process whose home is the given slot.
   const runOnSlot = (slot, fun) => {
+    // The root process gets its PID from the thread's own slot when it's first needed.
+    Scheduler.rootProcess();
+
     const ownSlot = Threads.ownSlot;
     Threads.ownSlot = slot;
 
@@ -150,6 +153,8 @@ describe("Threads", () => {
     it("is the thread's own slot outside a spawned process", () => {
       assert.strictEqual(Threads.actingSlot, 0);
 
+      // A worker makes its root process with its slot set.
+      Scheduler.reset();
       Threads.ownSlot = 3;
 
       assert.strictEqual(Threads.actingSlot, 3);

@@ -21915,6 +21915,43 @@ describe("Erlang", () => {
         type: Type.atom("external"),
       });
 
+    it("gives and encodes the page's root process as the PID of a local fun in a web worker too", () => {
+      const originalScheduler = ERTS.scheduler;
+
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        0,
+        0,
+        1,
+        [],
+        () => Type.atom("my_result"),
+      );
+
+      const encodedInPage = Erlang["term_to_binary/1"](fun);
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assert.notDeepEqual(Erlang["self/0"](), ERTS.INIT_PID);
+
+        assert.deepStrictEqual(
+          fun_info(fun, Type.atom("pid")),
+          Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
+        );
+
+        assertBoxedStrictEqual(Erlang["term_to_binary/1"](fun), encodedInPage);
+      } finally {
+        Scheduler.reset();
+        Threads.reset();
+        ERTS.scheduler = originalScheduler;
+        ERTS.threads = null;
+      }
+    });
+
     it("external function, arity 0", () => {
       const fun = Type.functionCapture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
