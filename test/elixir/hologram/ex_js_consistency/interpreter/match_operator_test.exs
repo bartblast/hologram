@@ -1,7 +1,7 @@
-defmodule Hologram.ExJsConsistency.MatchOperatorTest do
+defmodule Hologram.ExJsConsistency.Interpreter.MatchOperatorTest do
   @moduledoc """
   IMPORTANT!
-  Each Elixir consistency test has a related JavaScript test in test/javascript/interpreter_test.mjs (matchOperator() section)
+  Each Elixir consistency test has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   Always update both together.
   A failed match raises MatchError here, and returns false in the JavaScript test.
   """
@@ -1383,7 +1383,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   end
 
   # IMPORTANT!
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("utf8 type modifier" section).
   describe "utf8 type modifier" do
     test "one-byte code point" do
@@ -1483,7 +1483,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
   end
 
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("utf16 type modifier" section).
   describe "utf16 type modifier" do
     test "variable" do
@@ -1545,7 +1545,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
   end
 
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("utf32 type modifier" section).
   describe "utf32 type modifier" do
     test "variable" do
@@ -1587,7 +1587,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
   end
 
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("bitstring pattern, computed segment size" section).
   describe "bitstring pattern, computed segment size" do
     test "variable of the same pattern, binary segment" do

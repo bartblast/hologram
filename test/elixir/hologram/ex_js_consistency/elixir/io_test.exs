@@ -194,7 +194,7 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
     end
   end
 
-  # Also see interpreter "inspect" consistency tests
+  # Also see the consistency tests in test/elixir/hologram/ex_js_consistency/interpreter/inspect_test.exs
   describe "inspect/3" do
     # The client-only tests have no counterpart here:
     # "passes the name of a device that another process took over to :io.put_chars/2"

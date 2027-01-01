@@ -221,7 +221,7 @@ describe("Elixir_IO", () => {
     });
   });
 
-  // Also see Interpreter.inspect() consistency tests
+  // Also see the consistency tests in test/javascript/ex_js_consistency/interpreter/inspect_test.mjs
   describe("inspect/3", () => {
     const inspect = Elixir_IO["inspect/3"];
 

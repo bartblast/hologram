@@ -25,7 +25,7 @@ describe("Elixir_Kernel", () => {
     });
   });
 
-  // Also see Interpreter.inspect() consistency tests
+  // Also see the consistency tests in test/javascript/ex_js_consistency/interpreter/inspect_test.mjs
   describe("inspect/2", () => {
     const inspect = Elixir_Kernel["inspect/2"];
 
