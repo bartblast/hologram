@@ -45,7 +45,9 @@ defmodule HologramFeatureTests.Components.ComponentProcesses.Component1 do
   end
 
   def action(:find_server, _params, component) do
-    put_state(component, :result, find_server())
+    result = {Process.whereis(CounterServerFixture), :ets.whereis(@table)}
+
+    put_state(component, :result, result)
   end
 
   def action(:receive_message, _params, component) do
@@ -89,10 +91,5 @@ defmodule HologramFeatureTests.Components.ComponentProcesses.Component1 do
     :ets.insert(@table, {:my_key, count})
 
     put_state(component, :result, {count, :ets.lookup(@table, :my_key)})
-  end
-
-  # Public, so that the component that takes this one's cid can look for them, too.
-  def find_server do
-    {Process.whereis(CounterServerFixture), :ets.whereis(@table)}
   end
 end

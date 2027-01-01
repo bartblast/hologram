@@ -6,6 +6,21 @@ defmodule HologramFeatureTests.ComponentProcessesTest do
 
   @dismiss_overlay_button css("#hologram-uncaught-error-overlay button[aria-label='Dismiss']")
 
+  # Looks for what the first component's process started. Goes through the second component, since an
+  # action of the first one would end an outdated process of it before looking.
+  defp assert_server_alive(session) do
+    session
+    |> click(css("#second_find_server"))
+    |> assert_text(css("#second_result"), ~r/\A\{#PID<.+>, #Reference<.+>\}\z/)
+  end
+
+  # See assert_server_alive/1.
+  defp assert_server_gone(session) do
+    session
+    |> click(css("#second_find_server"))
+    |> assert_text(css("#second_result"), "{nil, :undefined}")
+  end
+
   # Keeps the warnings about dropped messages, for the test to read. They start with "Hologram: ", so
   # record_console/2 would leave them out.
   defp record_dropped_message_warnings(session) do
@@ -75,6 +90,7 @@ defmodule HologramFeatureTests.ComponentProcessesTest do
       |> visit(ComponentProcessesPage)
       |> start_server()
       |> save_pid("first")
+      |> assert_server_alive()
 
     pid = saved_pid(session, "first")
 
@@ -85,10 +101,9 @@ defmodule HologramFeatureTests.ComponentProcessesTest do
     session
     |> click(@dismiss_overlay_button)
     |> assert_text(css("#first_result"), pid)
+    |> assert_server_gone()
     |> click(css("#first_compare_pids"))
     |> assert_text(css("#first_result"), "{false, false}")
-    |> click(css("#first_find_server"))
-    |> assert_text(css("#first_result"), "{nil, :undefined}")
   end
 
   feature "a message no action waits for is dropped with a warning", %{session: session} do
@@ -124,17 +139,19 @@ defmodule HologramFeatureTests.ComponentProcessesTest do
     session
     |> visit(ComponentProcessesPage)
     |> start_server()
+    |> assert_server_alive()
     |> click(button("Replace first"))
     |> assert_text(css("#first_result"), ":replaced")
-    |> click(css("#first_find_server"))
-    |> assert_text(css("#first_result"), "{nil, :undefined}")
+    |> assert_server_gone()
   end
 
   feature "a login ends a component's process and keeps its state", %{session: session} do
     session =
       session
       |> visit(ComponentProcessesPage)
+      |> start_server()
       |> save_pid("first")
+      |> assert_server_alive()
       |> mark_this_page_load()
 
     pid = saved_pid(session, "first")
@@ -143,6 +160,7 @@ defmodule HologramFeatureTests.ComponentProcessesTest do
     |> click(button("Log in"))
     |> assert_text(css("#login_result"), "logged_in")
     |> assert_text(css("#first_result"), pid)
+    |> assert_server_gone()
     |> click(css("#first_compare_pids"))
     |> assert_text(css("#first_result"), "{false, false}")
     |> assert_same_page_load()
