@@ -199,9 +199,9 @@ function storedHeir(heir) {
   return heir !== null && $.livePid(heir.pid) !== null ? heir : null;
 }
 
-// The message that tells a table's new owner about it.
-function transferMessage(table, oldOwner, data) {
-  return Type.tuple([Type.atom("ETS-TRANSFER"), table.id, oldOwner, data]);
+// The message that tells the new owner of the table with the id about it.
+function transferMessage(id, oldOwner, data) {
+  return Type.tuple([Type.atom("ETS-TRANSFER"), id, oldOwner, data]);
 }
 
 export default class EtsTables {
@@ -327,7 +327,7 @@ export default class EtsTables {
     const send = ERTS.scheduler.prepareSendFor(
       oldOwner,
       process,
-      transferMessage(table, oldOwner, data),
+      transferMessage(table.id, oldOwner, data),
     );
 
     // No code of the app runs from here on.
@@ -401,10 +401,13 @@ export default class EtsTables {
       const data = heir.data;
 
       if (data !== null) {
+        // Code of the app can rename the table before the message is made.
+        const id = table.id;
+
         transfers.push({
           process: process,
           term: data,
-          wrap: (sentData) => transferMessage(table, pid, sentData),
+          wrap: (sentData) => transferMessage(id, pid, sentData),
         });
       }
     }

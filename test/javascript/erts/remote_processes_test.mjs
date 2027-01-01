@@ -1052,6 +1052,30 @@ describe("RemoteProcesses", () => {
       ]);
     });
 
+    it("has the name that the table had when its owner ended", async () => {
+      let id, table;
+
+      const owner = startOn(1, () => {
+        createTable({
+          pid: heir.pid,
+          data: termRunning(() => EtsTables.rename(table, b)),
+        });
+
+        table = createTable({pid: heir.pid, data: c}, true);
+        id = table.id;
+      });
+
+      kill(owner);
+      await settle(1, 0);
+
+      assert.strictEqual(table.id, b);
+
+      assert.deepStrictEqual(
+        heir.mailbox.toArray()[1],
+        transfer({id}, owner, c),
+      );
+    });
+
     it("leaves no table with an heir that ends while the data is inspected", () => {
       let table;
 
