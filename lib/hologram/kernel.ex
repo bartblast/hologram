@@ -23,9 +23,9 @@ defmodule :hologram_kernel do
   # Each server is its own parent, as OTP makes a process that is started without a link. A server of
   # OTP's ends when its parent sends it an exit signal, even a normal one, so no process of the page can
   # be the parent. Two things differ from the BEAM: $ancestors has the server itself instead of its
-  # supervisor, and a server that traps exits ends when it sends itself an exit signal, which it ignores
-  # there. The scheduler makes all of them but elixir_config trap exits before they first run, so an exit
-  # signal sent before that doesn't end them either.
+  # supervisor, and a server that traps exits ends when it sends itself an exit signal, which doesn't
+  # end it there. The scheduler makes all of them but elixir_config trap exits before they first run, so
+  # an exit signal sent before that doesn't end them either.
   #
   # Only the client runs them. The server has OTP's and Elixir's own.
 
