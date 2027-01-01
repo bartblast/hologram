@@ -505,11 +505,13 @@ defmodule Hologram.Compiler do
   name and sorted by it.
 
   A stacktrace frame names the application its module belongs to and that application's version,
-  the way the server renders one, and this is where the client reads the version from.
+  the way the server renders one, and this is where the client reads the version from. The version is
+  the term the application's spec holds: a charlist for an app that Mix or rebar3 built, but a spec can
+  hold any term. An application whose spec has no version has an empty list.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_app_versions_1/README.md
   """
-  @spec build_app_versions(CallGraph.t()) :: keyword(String.t())
+  @spec build_app_versions(CallGraph.t()) :: keyword(term)
   def build_app_versions(call_graph) do
     # Application.get_application/1 walks the module lists of every loaded application on each call.
     module_apps = Reflection.list_module_applications()
@@ -521,9 +523,13 @@ defmodule Hologram.Compiler do
     |> Enum.map(&module_apps[&1])
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
-    |> Enum.map(fn app -> {app, Application.spec(app, :vsn)} end)
-    |> Enum.reject(fn {_app, vsn} -> is_nil(vsn) end)
-    |> Enum.map(fn {app, vsn} -> {app, to_string(vsn)} end)
+    |> Enum.flat_map(fn app ->
+      # Application.spec/2 would return nil both for an unloaded app and for a version that is nil.
+      case :application.get_key(app, :vsn) do
+        {:ok, vsn} -> [{app, vsn}]
+        :undefined -> []
+      end
+    end)
     |> Enum.sort()
   end
 
@@ -1889,7 +1895,7 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           mfa_sets,
-          keyword(String.t()),
+          keyword(term),
           T.opts()
         ) :: String.t()
   def build_runtime_js(runtime_mfas, ir_plt, mfa_sets, app_versions, opts) do
@@ -1998,7 +2004,7 @@ defmodule Hologram.Compiler do
 
     #{hologram_global_js}globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
 
-    ERTS.appVersions = #{render_app_versions(app_versions)};
+    ERTS.appVersions = #{JsCode.encode_app_versions(app_versions)};
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
@@ -4315,8 +4321,8 @@ defmodule Hologram.Compiler do
   Whether the runtime bundle and the error bundle must be rebuilt because their inputs differ from the
   ones the kept runtime state was built from: the MFAs of each (the `:eager_mfas` and the `:error_mfas`
   of the given `CallGraph.runtime_analysis/1` result), the JS import modules the runtime registers (which
-  every page bundle leaves out) and the application versions it carries. True when there is no kept
-  state.
+  every page bundle leaves out) and the application versions it carries, which are compared strictly,
+  since 1 and 1.0 are different versions. True when there is no kept state.
   """
   @spec runtime_changed?(
           map | nil,
@@ -4326,7 +4332,7 @@ defmodule Hologram.Compiler do
             optional(atom) => any
           },
           MapSet.t(module),
-          keyword(String.t())
+          keyword(term)
         ) :: boolean
   def runtime_changed?(kept_runtime, runtime_analysis, js_binding_modules, app_versions)
 
@@ -4336,7 +4342,7 @@ defmodule Hologram.Compiler do
     kept_runtime.eager_mfas != runtime_analysis.eager_mfas or
       kept_runtime.error_mfas != runtime_analysis.error_mfas or
       kept_runtime.js_binding_modules != js_binding_modules or
-      kept_runtime.app_versions != app_versions
+      kept_runtime.app_versions !== app_versions
   end
 
   @doc """
@@ -7670,19 +7676,6 @@ defmodule Hologram.Compiler do
   defp ref_part?(%IR.FloatType{}), do: false
 
   defp ref_part?(_part), do: true
-
-  # Travels with the per-module metadata, which is emitted under the same
-  # setting - a bundle built without client stacktraces names no application
-  # and no version anywhere.
-  defp render_app_versions(app_versions) do
-    if Hologram.client_stacktraces?() do
-      app_versions
-      |> Enum.map_join(", ", fn {app, vsn} -> ~s/"#{app}": "#{vsn}"/ end)
-      |> then(&"{#{&1}}")
-    else
-      "{}"
-    end
-  end
 
   # The names are sorted and each is listed once, so the same names always render the same bundle.
   defp render_atom_list([]), do: ""

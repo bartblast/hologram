@@ -830,7 +830,7 @@ export async function runCase(run, module, name) {
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
 // one.
-export function start({appVersions, config, pausableExecution, pcre2Version}) {
+export function start({config, pausableExecution, pcre2Version}) {
   globalThis.Hologram.config = config;
 
   // Set before the functions are defined, since pausable ones read it then.
@@ -838,7 +838,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
     ERTS.scheduler = Scheduler;
   }
 
-  ERTS.appVersions = appVersions;
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;

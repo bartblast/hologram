@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 16
+  @dump_version 17
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -88,7 +88,7 @@ defmodule Hologram.Compiler.Cache do
         }
 
   @type compile_state :: %{
-          app_versions: keyword(String.t()) | nil,
+          app_versions: keyword(term) | nil,
           bundle_inputs: map | nil,
           chunks: chunks_state | nil,
           data_layer: data_layer_state | nil,
@@ -146,7 +146,7 @@ defmodule Hologram.Compiler.Cache do
   # Hologram.Compiler.list_runtime_body_atoms/3). They say whether the chunk with those names still
   # holds the right ones, and what it registers when it's rebuilt while the runtime is kept.
   @type runtime_state :: %{
-          app_versions: keyword(String.t()),
+          app_versions: keyword(term),
           body_atoms: [String.t()],
           bundle_info: map,
           client_config: String.t(),
@@ -163,7 +163,7 @@ defmodule Hologram.Compiler.Cache do
         }
 
   @type t :: %{
-          app_versions: keyword(String.t()) | nil,
+          app_versions: keyword(term) | nil,
           bundle_inputs: map | nil,
           call_graph: CallGraph.t(),
           chunks: chunks_state | nil,
@@ -510,7 +510,7 @@ defmodule Hologram.Compiler.Cache do
   computes them, so that a compile whose edit cannot have changed them does not compute them again (see
   `Hologram.Compiler.app_versions_changed?/2`).
   """
-  @spec put_app_versions(keyword(String.t())) :: :ok
+  @spec put_app_versions(keyword(term)) :: :ok
   def put_app_versions(app_versions) do
     GenServer.call(server(), {:put_app_versions, app_versions})
   end
