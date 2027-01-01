@@ -15,6 +15,10 @@ export default class Config {
   // (see inspectLimit()): the default of the :limit option in Elixir 1.20.
   static defaultInspectLimit = 200;
 
+  // The level the client logs at when the runtime bundle carries none (see logLevel()): the default of
+  // the :level option of Elixir's Logger.
+  static defaultLogLevel = "debug";
+
   static fetchPageTimeoutMs = 3000;
 
   // How many bytes the JSON of a batch's writes may take when the runtime bundle carries no limit of
@@ -57,5 +61,11 @@ export default class Config {
     return (
       globalThis.Hologram.config?.inspectLimit ?? Config.defaultInspectLimit
     );
+  }
+
+  // The name of the level the client logs at, as the app set it with config :logger, level:, which the
+  // runtime bundle carries.
+  static logLevel() {
+    return globalThis.Hologram.config?.logLevel ?? Config.defaultLogLevel;
   }
 }

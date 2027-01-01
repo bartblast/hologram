@@ -34,6 +34,7 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LeftPageStores from "../../assets/js/left_page_stores.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
+import LogLevel from "../../assets/js/erts/log_level.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
@@ -616,6 +617,18 @@ describe("Hologram", () => {
 
       assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
+    });
+
+    it("sets the log level once the state is shared with the workers", async () => {
+      const install = sandbox.stub(LogLevel, "install");
+      // From the same sandbox, since each one counts its calls on its own.
+      const shareState = sandbox.spy();
+      ERTS.workerPool = {addScript: sandbox.spy(), shareState: shareState};
+
+      await runDocument();
+
+      sinon.assert.calledOnce(install);
+      sinon.assert.callOrder(shareState, install);
     });
 
     it("tells the pool of workers about the document's own scripts and the later ones", async () => {

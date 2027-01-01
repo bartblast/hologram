@@ -41,6 +41,33 @@ describe("Config", () => {
     });
   });
 
+  describe("logLevel()", () => {
+    let config;
+
+    beforeEach(() => {
+      config = globalThis.Hologram.config;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config = config;
+    });
+
+    it("the level the runtime bundle carries", () => {
+      globalThis.Hologram.config = {logLevel: "warning"};
+      assert.equal(Config.logLevel(), "warning");
+    });
+
+    it("without a level in the client config", () => {
+      globalThis.Hologram.config = {};
+      assert.equal(Config.logLevel(), "debug");
+    });
+
+    it("without the client config", () => {
+      globalThis.Hologram.config = undefined;
+      assert.equal(Config.logLevel(), "debug");
+    });
+  });
+
   // IMPORTANT!
   // The same default is pinned by "max_write_batch_size/0" in test/elixir/hologram_test.exs.
   // Always update both together.
