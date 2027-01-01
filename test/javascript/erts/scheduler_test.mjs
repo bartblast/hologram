@@ -21,6 +21,7 @@ import ERTS from "../../../assets/js/erts.mjs";
 import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import Elixir_IO from "../../../assets/js/elixir/io.mjs";
 import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
+import Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/parallel_checker.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import GlobalNames from "../../../assets/js/erts/global_names.mjs";
@@ -5008,12 +5009,20 @@ describe("Scheduler", () => {
         [term, opts],
         "ErlangError.normalize/2",
       ],
+      [
+        "verifyModules",
+        "Module.ParallelChecker",
+        "verify",
+        [term],
+        "Module.ParallelChecker.verify/1",
+      ],
     ];
 
     const ports = {
       Elixir_ErlangError,
       Elixir_IO,
       Elixir_Macro,
+      Elixir_Module_ParallelChecker,
     };
 
     let originalModules;
@@ -5083,7 +5092,10 @@ describe("Scheduler", () => {
     ] of blocks) {
       const key = `${functionName}/${args.length}`;
       const stubPort = () =>
-        sinon.stub(globalThis[`Elixir_${moduleName}`], key);
+        sinon.stub(
+          globalThis[`Elixir_${moduleName.replaceAll(".", "_")}`],
+          key,
+        );
 
       it(`${blockName} is the entry block of ${moduleName}.${key}`, () => {
         assert.strictEqual(
@@ -5365,7 +5377,8 @@ describe("Scheduler", () => {
       return outcome;
     };
 
-    // Defines the callback as my_callback/2, with an outcome it gives after a wait or at once.
+    // Defines the callback as my_callback/0 and my_callback/2, with an outcome it gives after a wait or
+    // at once.
     const defineCallback = (waits, outcome) => {
       const plain = sinon.fake(() => settle(outcome));
 
@@ -5378,7 +5391,8 @@ describe("Scheduler", () => {
       }
 
       globalThis[moduleName] = {
-        __exports__: new Set(["my_callback/2"]),
+        __exports__: new Set(["my_callback/0", "my_callback/2"]),
+        "my_callback/0": plain,
         "my_callback/2": plain,
       };
     };
@@ -5437,6 +5451,16 @@ describe("Scheduler", () => {
         frames: ["normalize", "error_info"],
         mfa: ["ErlangError", "normalize"],
         result: erlangError(text(":\n\n  * 1st argument: one\n")),
+      },
+      {
+        args: () => [
+          Interpreter.buildFunctionCapture(module, Type.atom("my_callback"), 0),
+        ],
+        blockName: "verifyModules",
+        callbackResult: text("A"),
+        frames: ["verify"],
+        mfa: ["Module.ParallelChecker", "verify"],
+        result: text("A"),
       },
     ];
 
@@ -5563,6 +5587,12 @@ describe("Scheduler", () => {
       );
     });
 
+    it("verifyModules called from JS raises for a function that waits", () => {
+      assertCallbackCantWaitError(() =>
+        Scheduler.callEntry(Scheduler.verifyModules, [waitingFunFixture([])]),
+      );
+    });
+
     it("normalizeError called from JS leaves out the details of a callback that waits", () => {
       const waitingFun = waitingFunFixture(["reason", "stacktrace"]);
 
@@ -5593,6 +5623,16 @@ describe("Scheduler", () => {
         const {caught} = await start(cases[0]);
 
         assert.strictEqual(caught, error);
+      });
+
+      it(`verifyModules gives the caller an error the function raises ${when}`, async () => {
+        const error = boxedError("my_error");
+        defineCallback(waits, error);
+
+        const {caught} = await start(cases[2]);
+
+        assert.strictEqual(caught, error);
+        assert.deepStrictEqual(CallStack.frames(), []);
       });
 
       it(`normalizeError leaves the details out for an error the formatter raises ${when}`, async () => {
@@ -5637,6 +5677,22 @@ describe("Scheduler", () => {
 
       // The plain call raises the same.
       assertRaisedReason(() => Elixir_Macro["inspect_atom/3"](...args), reason);
+    });
+
+    it("verifyModules gives the caller the error of an argument that isn't a function", () => {
+      const args = [Type.integer(1)];
+      const reason = Type.tuple([Type.atom("badfun"), Type.integer(1)]);
+      const {caught} = start({args: () => args, blockName: "verifyModules"});
+
+      assertRaisedReason(() => {
+        throw caught;
+      }, reason);
+
+      // The plain call raises the same.
+      assertRaisedReason(
+        () => Elixir_Module_ParallelChecker["verify/1"](...args),
+        reason,
+      );
     });
 
     it("normalizeError leaves the details out for a formatter that isn't defined", () => {

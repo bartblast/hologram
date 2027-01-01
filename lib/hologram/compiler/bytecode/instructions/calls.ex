@@ -40,6 +40,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {IO, :warn, 2} => "warn2",
     {IO, :warn_once, 3} => "warnOnce",
     {Macro, :inspect_atom, 3} => "inspectAtom",
+    {Module.ParallelChecker, :verify, 1} => "verifyModules",
     {String, :replace, 3} => "replaceString",
     {Task, :await, 1} => "awaitTask",
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",

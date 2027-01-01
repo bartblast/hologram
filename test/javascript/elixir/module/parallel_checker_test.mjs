@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertCallbackCantWaitError,
   defineRuntimeGlobals,
+  sinon,
   syncFunFixture,
   waitingFunFixture,
 } from "../../support/helpers.mjs";
@@ -12,6 +13,7 @@ import {
 import Elixir_Module_ParallelChecker from "../../../../assets/js/elixir/module/parallel_checker.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
+import WaitingCall from "../../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -57,10 +59,28 @@ describe("Elixir_Module_ParallelChecker", () => {
     });
 
     // Client-only, so this one has no consistency twin.
-    it("raises when the function waits", () => {
+    it("raises when the function waits, when it can't wait for it", () => {
       const fun = waitingFunFixture([]);
 
       assertCallbackCantWaitError(() => verify(fun));
+    });
+
+    // Client-only: only the scheduler gives canWait.
+    it("returns the call of the function, and gives its result, with canWait", () => {
+      const fun = Type.atom("my_fun");
+      const result = verify(fun, true);
+
+      assert.instanceOf(result, WaitingCall);
+      assert.isNull(result.recover);
+
+      const callFun = sinon.stub().returns("my block");
+
+      assert.equal(result.enter({callFun}), "my block");
+      sinon.assert.calledOnceWithExactly(callFun, fun, []);
+
+      const value = Type.integer(1);
+
+      assert.equal(result.finish(value), value);
     });
   });
 });

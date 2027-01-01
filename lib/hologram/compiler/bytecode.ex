@@ -80,8 +80,9 @@ defmodule Hologram.Compiler.Bytecode do
   for the label or the message waits, and the last one also when its message function waits: it enters
   `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to
   `Macro.inspect_atom/3` or `ErlangError.normalize/2`, which waits when the given escape function or the
-  formatter named by an `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A call to any
-  other function is the same JS call as in a plain function.
+  formatter named by an `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A call to
+  `Module.ParallelChecker.verify/1`, which waits when the evaluated code it runs waits, enters
+  `$.verifyModules`. A call to any other function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,

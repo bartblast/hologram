@@ -1602,6 +1602,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {{IO, :warn, 2}, "warn2"},
             {{IO, :warn_once, 3}, "warnOnce"},
             {{Macro, :inspect_atom, 3}, "inspectAtom"},
+            {{Module.ParallelChecker, :verify, 1}, "verifyModules"},
             {{Task, :await, 1}, "awaitTask"}
           ] do
         {module, name, arity} = mfa
@@ -1639,6 +1640,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {{IO, :warn, 2}, "warn2"},
             {{IO, :warn_once, 3}, "warnOnce"},
             {{Macro, :inspect_atom, 3}, "inspectAtom"},
+            {{Module.ParallelChecker, :verify, 1}, "verifyModules"},
             {{String, :replace, 3}, "replaceString"},
             {{Task, :await, 1}, "awaitTask"}
           ],
@@ -1686,6 +1688,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 2, {:extfunc, IO, :warn, 2}},
             {:call_ext, 3, {:extfunc, Macro, :inspect_atom, 3}},
             {:call_ext_only, 3, {:extfunc, Macro, :inspect_atom, 3}},
+            {:call_ext, 1, {:extfunc, Module.ParallelChecker, :verify, 1}},
+            {:call_ext_only, 1, {:extfunc, Module.ParallelChecker, :verify, 1}},
             {:call_ext, 2, {:extfunc, ErlangError, :normalize, 2}},
             {:call_ext_only, 2, {:extfunc, ErlangError, :normalize, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},

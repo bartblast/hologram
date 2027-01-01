@@ -99,10 +99,12 @@ import WaitingCall from "./waiting_call.mjs";
 //    and IO.warn_once/3 can wait for an output device of the app's own and for the app's String.Chars
 //    code, which makes the text of a label or a message, and the last one for its message function
 //    too. Macro.inspect_atom/3 can wait for the escape function it's given, and ErlangError.normalize/2
-//    for the formatter that an error_info names. The entry blocks of these, Scheduler.inspect1,
-//    inspect2, inspect3, warn1, warn2, warnOnce, inspectAtom and normalizeError, run the port itself,
-//    with one more argument that tells it whether it can wait. The port then returns its result, or a
-//    WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block makes as a block.
+//    for the formatter that an error_info names. Module.ParallelChecker.verify/1 can wait for the
+//    function it's given, which runs evaluated code. The entry blocks of these, Scheduler.inspect1,
+//    inspect2, inspect3, warn1, warn2, warnOnce, inspectAtom, normalizeError and verifyModules, run the
+//    port itself, with one more argument that tells it whether it can wait. The port then returns its
+//    result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block makes
+//    as a block.
 //    All of these are used like the ones in 10, but on the BEAM they aren't implemented in C, so a tail
 //    call of one drops the caller's frame first, as in 8.
 //
@@ -354,6 +356,14 @@ const INSPECT_ATOM_FRAME = {
   ...INSPECT_FRAME,
   module: "Macro",
   function: "inspect_atom",
+};
+
+// The call stack frame of Scheduler.verifyModules while its function runs.
+const VERIFY_MODULES_FRAME = {
+  ...INSPECT_FRAME,
+  module: "Module.ParallelChecker",
+  function: "verify",
+  arityOrArgs: 1,
 };
 
 // The call stack frame of Scheduler.normalizeError while it waits. The formatter runs in a step of the
@@ -1160,6 +1170,9 @@ function schedulerEntry(moduleText, key) {
     case "Elixir.Macro":
       return key === "inspect_atom/3" ? Scheduler.inspectAtom : null;
 
+    case "Elixir.Module.ParallelChecker":
+      return key === "verify/1" ? Scheduler.verifyModules : null;
+
     case "Elixir.String":
       return key === "replace/3" ? Scheduler.replaceString : null;
 
@@ -1591,6 +1604,14 @@ export default class Scheduler {
   static processTable = processTable;
 
   static state = state;
+
+  // The entry block of Module.ParallelChecker.verify/1, which can wait for the function it's given. It
+  // runs the code that the functions of Code evaluate.
+  static verifyModules = waitingPortEntry(
+    () => Elixir_Module_ParallelChecker["verify/1"],
+    1,
+    VERIFY_MODULES_FRAME,
+  );
 
   // The entry blocks of IO.warn/1,2 and IO.warn_once/3, which can wait for an output device of the
   // app's own, and for the String.Chars code of the message. The last one can wait for its message
