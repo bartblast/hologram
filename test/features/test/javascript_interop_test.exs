@@ -3,6 +3,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
 
   alias Hologram.MisuseError
   alias HologramFeatureTests.Components.JavaScriptInterop.AsyncInitComponent
+  alias HologramFeatureTests.Components.JavaScriptInterop.SearchComponent
   alias HologramFeatureTests.JavaScriptInterop.AsyncPage
   alias HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
@@ -15,6 +16,9 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.JavaScriptInterop.PendingActionErrorPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsPage
   alias HologramFeatureTests.JavaScriptInterop.PendingActionsSourcePage
+  alias HologramFeatureTests.JavaScriptInterop.PendingActionWithoutParamsPage
+  alias HologramFeatureTests.JavaScriptInterop.PendingSwappedActionPage
+  alias HologramFeatureTests.JavaScriptInterop.SwappedActionPage
   alias HologramFeatureTests.JavaScriptInterop.SyncPage
 
   @dismiss_overlay_button css("#hologram-uncaught-error-overlay button[aria-label='Dismiss']")
@@ -602,6 +606,12 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "{99, true}")
     end
 
+    feature "pending action without params", %{session: session} do
+      session
+      |> visit(PendingActionWithoutParamsPage)
+      |> assert_text(css("#call_result"), "{:params, %{}}")
+    end
+
     feature "pending action with a params key too long for an atom", %{session: session} do
       assert_client_error session, SystemLimitError, "a system limit has been reached", fn ->
         visit(session, PendingActionErrorPage)
@@ -629,6 +639,47 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
         session
         |> visit(DispatchActionPage)
         |> execute_script("Hologram.dispatchAction('no_such_cid', 'whatever');")
+      end
+    end
+
+    feature "swapped arguments", %{session: session} do
+      expected_msg =
+        ~s/invalid action target, there is no component with CID: "dispatch_without_params". The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "dispatch_without_params", params)/
+
+      assert_client_error session, ArgumentError, expected_msg, fn ->
+        session
+        |> visit(DispatchActionPage)
+        |> execute_script("Hologram.dispatchAction('dispatch_without_params', 'page');")
+      end
+    end
+
+    # The call reaches the component, which has no action named after the page's cid.
+    feature "swapped arguments, with an action's name that is also a component's cid", %{
+      session: session
+    } do
+      raised_msg =
+        Regex.escape("no function clause matching in #{inspect(SearchComponent)}.action/3\n")
+
+      note =
+        Regex.escape(
+          ~s/The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "search", params)/
+        )
+
+      expected_msg = ~r/\A#{raised_msg}.+\n\n#{note}\n\z/s
+
+      assert_client_error session, FunctionClauseError, expected_msg, fn ->
+        session
+        |> visit(SwappedActionPage)
+        |> execute_script("Hologram.dispatchAction('search', 'page');")
+      end
+    end
+
+    feature "swapped arguments in a pending action", %{session: session} do
+      expected_msg =
+        ~s/invalid action target, there is no component with CID: "dispatch_pending". The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "dispatch_pending", params)/
+
+      assert_client_error session, ArgumentError, expected_msg, fn ->
+        visit(session, PendingSwappedActionPage)
       end
     end
   end
