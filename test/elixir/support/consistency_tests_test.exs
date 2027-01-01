@@ -20,6 +20,7 @@ defmodule Hologram.Test.ConsistencyTestsTest do
     %{
       describes: opts[:describes] || [5],
       marks: opts[:marks] || [],
+      parse_error: opts[:parse_error],
       path: opts[:path] || @js_file,
       tests: tests
     }
@@ -27,6 +28,28 @@ defmodule Hologram.Test.ConsistencyTestsTest do
 
   defp js_mark(line, statement, reason \\ "a private function of the port.") do
     %{line: line, reason: reason, statement: statement}
+  end
+
+  defp write_file(tmp_dir, path, content) do
+    full_path = Path.join(tmp_dir, path)
+
+    full_path
+    |> Path.dirname()
+    |> File.mkdir_p!()
+
+    File.write!(full_path, content)
+  end
+
+  defp read_elixir(tmp_dir, content) do
+    write_file(tmp_dir, @elixir_file, content)
+    read_elixir_tests([@elixir_file], tmp_dir)
+  end
+
+  defp read_js(tmp_dir, content) do
+    write_file(tmp_dir, @js_file, content)
+    [file] = read_js_files([@js_file], tmp_dir)
+
+    file
   end
 
   defp js_test(titles, lines \\ [20]) do
@@ -397,6 +420,21 @@ defmodule Hologram.Test.ConsistencyTestsTest do
              ]
     end
 
+    test "file that doesn't parse" do
+      elixir_tests = [elixir_test("close/1", "open stream")]
+      parse_error = %{line: 7, message: "Parsing error: Unexpected token"}
+      js_files = [js_file([], describes: [], parse_error: parse_error)]
+
+      assert problems(elixir_tests, js_files) == [
+               %{
+                 file: @js_file,
+                 line: 7,
+                 message: "the file doesn't parse: Parsing error: Unexpected token",
+                 name: nil
+               }
+             ]
+    end
+
     test "two top-level describes" do
       elixir_tests = [elixir_test(nil, "first"), elixir_test(nil, "second")]
 
@@ -440,6 +478,473 @@ defmodule Hologram.Test.ConsistencyTestsTest do
                  name: "second"
                }
              ]
+    end
+  end
+
+  describe "read_elixir_tests/2" do
+    @describetag :tmp_dir
+
+    test "names, describes and lines, in files of any order", %{tmp_dir: tmp_dir} do
+      other_file = "test/elixir/hologram/ex_js_consistency/type_test.exs"
+
+      write_file(tmp_dir, other_file, """
+      defmodule Hologram.Test.ConsistencyTestsTest.Names1 do
+        use ExUnit.Case
+
+        test "first", do: :ok
+      end
+      """)
+
+      write_file(tmp_dir, @elixir_file, """
+      defmodule Hologram.Test.ConsistencyTestsTest.Names2 do
+        use Hologram.Test.BasicCase, async: true
+
+        test "no describe" do
+          assert true
+        end
+
+        describe "close/1" do
+          test "open stream", %{stream: stream} do
+            assert stream
+          end
+        end
+      end
+      """)
+
+      tests = read_elixir_tests([@elixir_file, other_file], tmp_dir)
+
+      assert [
+               %{describe: nil, file: @elixir_file, line: 4, name: "no describe"},
+               %{describe: "close/1", file: @elixir_file, line: 9, name: "open stream"},
+               %{describe: nil, file: ^other_file, line: 4, name: "first"}
+             ] = Enum.sort_by(tests, &{&1.file, &1.line})
+    end
+
+    test "tests declared in a loop", %{tmp_dir: tmp_dir} do
+      tests =
+        read_elixir(tmp_dir, ~S"""
+        defmodule Hologram.Test.ConsistencyTestsTest.Loop do
+          use Hologram.Test.BasicCase, async: true
+
+          for name <- ["first", "second"] do
+            test "#{name} stream" do
+              assert unquote(name)
+            end
+          end
+        end
+        """)
+
+      assert [%{name: "first stream"}, %{name: "second stream"}] = Enum.sort_by(tests, & &1.name)
+    end
+
+    test "tags", %{tmp_dir: tmp_dir} do
+      tests =
+        read_elixir(tmp_dir, """
+        defmodule Hologram.Test.ConsistencyTestsTest.Tags do
+          use Hologram.Test.BasicCase, async: true
+
+          @moduletag server_only: "module"
+
+          test "module", do: :ok
+
+          @tag server_only: "test"
+          test "test", do: :ok
+
+          describe "close/1" do
+            @describetag server_only: "describe"
+
+            test "describe", do: :ok
+          end
+        end
+        """)
+
+      assert Map.new(tests, &{&1.name, &1.tags.server_only}) == %{
+               "describe" => "describe",
+               "module" => "module",
+               "test" => "test"
+             }
+    end
+
+    test "test without a tag", %{tmp_dir: tmp_dir} do
+      assert [%{tags: tags}] =
+               read_elixir(tmp_dir, """
+               defmodule Hologram.Test.ConsistencyTestsTest.NoTag do
+                 use Hologram.Test.BasicCase, async: true
+
+                 test "first", do: :ok
+               end
+               """)
+
+      refute Map.has_key?(tags, :server_only)
+    end
+
+    # Older versions refuse such a name.
+    if Version.match?(System.version(), ">= 1.20.0") do
+      test "name longer than ExUnit's limit", %{tmp_dir: tmp_dir} do
+        name = String.duplicate("a", 300)
+
+        assert [%{name: ^name}] =
+                 read_elixir(tmp_dir, """
+                 defmodule Hologram.Test.ConsistencyTestsTest.LongName do
+                   use Hologram.Test.BasicCase, async: true
+
+                   test "#{name}", do: :ok
+                 end
+                 """)
+      end
+    end
+
+    test "doesn't compile the bodies of tests and setups", %{tmp_dir: tmp_dir} do
+      assert [_first, _second] =
+               read_elixir(tmp_dir, """
+               defmodule Hologram.Test.ConsistencyTestsTest.Bodies do
+                 use Hologram.Test.BasicCase, async: true
+
+                 setup_all do
+                   missing_function()
+                 end
+
+                 setup %{tmp_dir: tmp_dir} do
+                   missing_function(tmp_dir)
+                 end
+
+                 setup :missing_function
+
+                 test "first" do
+                   missing_function()
+                 end
+
+                 test "second", %{tmp_dir: tmp_dir} do
+                   missing_function(tmp_dir)
+                 after
+                   missing_function()
+                 end
+               end
+               """)
+    end
+
+    test "leaves no module loaded", %{tmp_dir: tmp_dir} do
+      read_elixir(tmp_dir, """
+      defmodule Hologram.Test.ConsistencyTestsTest.Purged do
+        use Hologram.Test.BasicCase, async: true
+
+        test "first", do: :ok
+      end
+      """)
+
+      refute :code.is_loaded(Hologram.Test.ConsistencyTestsTest.Purged)
+    end
+
+    test "file that doesn't parse", %{tmp_dir: tmp_dir} do
+      assert_raise RuntimeError, ~r/zlib_test\.exs doesn't compile:.*zlib_test\.exs:2/s, fn ->
+        read_elixir(tmp_dir, """
+        defmodule Hologram.Test.ConsistencyTestsTest.Unparsed do
+          test "first", do: )
+        end
+        """)
+      end
+    end
+
+    test "file that throws", %{tmp_dir: tmp_dir} do
+      assert_raise RuntimeError, ~r/zlib_test\.exs doesn't compile:.*:stop/s, fn ->
+        read_elixir(tmp_dir, """
+        defmodule Hologram.Test.ConsistencyTestsTest.Thrown do
+          throw(:stop)
+        end
+        """)
+      end
+    end
+
+    test "file that doesn't compile", %{tmp_dir: tmp_dir} do
+      assert_raise RuntimeError, ~r/zlib_test\.exs doesn't compile:.*missing_variable/s, fn ->
+        read_elixir(tmp_dir, """
+        defmodule Hologram.Test.ConsistencyTestsTest.Uncompiled do
+          use Hologram.Test.BasicCase, async: true
+
+          test missing_variable, do: :ok
+        end
+        """)
+      end
+    end
+  end
+
+  describe "read_js_files/2" do
+    @describetag :tmp_dir
+
+    test "no files", %{tmp_dir: tmp_dir} do
+      assert read_js_files([], tmp_dir) == []
+    end
+
+    test "titles and lines", %{tmp_dir: tmp_dir} do
+      file =
+        read_js(tmp_dir, """
+        function itCloses(name) {
+          it(`closes ${name}`, () => {});
+        }
+
+        describe("Erlang_Zlib", () => {
+          it("first", () => {
+            throw new Error("must not run");
+          });
+
+          describe("close/1", () => {
+            for (const name of ["a", "b"]) {
+              it(name, () => {});
+            }
+
+            itCloses("stream");
+            it.skip("skipped", () => {});
+          });
+
+          describe.skip("open/1", () => {
+            it("in a skipped describe", () => {});
+          });
+        });
+        """)
+
+      assert file == %{
+               describes: [5],
+               marks: [],
+               parse_error: nil,
+               path: @js_file,
+               tests: [
+                 %{lines: [6, 5], titles: ["Erlang_Zlib", "first"]},
+                 %{lines: [12, 10, 5], titles: ["Erlang_Zlib", "close/1", "a"]},
+                 %{lines: [12, 10, 5], titles: ["Erlang_Zlib", "close/1", "b"]},
+                 %{lines: [2, 15, 10, 5], titles: ["Erlang_Zlib", "close/1", "closes stream"]},
+                 %{lines: [16, 10, 5], titles: ["Erlang_Zlib", "close/1", "skipped"]},
+                 %{lines: [20, 19, 5], titles: ["Erlang_Zlib", "open/1", "in a skipped describe"]}
+               ]
+             }
+    end
+
+    test "only the lines of the test's own file", %{tmp_dir: tmp_dir} do
+      write_file(tmp_dir, "test/javascript/erlang/helper.mjs", """
+      export function itCloses() {
+        it("closes", () => {});
+      }
+      """)
+
+      file =
+        read_js(tmp_dir, """
+        import {itCloses} from "./helper.mjs";
+
+        describe("Erlang_Zlib", () => {
+          itCloses();
+        });
+        """)
+
+      assert file.tests == [%{lines: [4, 3], titles: ["Erlang_Zlib", "closes"]}]
+    end
+
+    @tag :skip_on_windows
+    test "a folder reached through a symlink", %{tmp_dir: tmp_dir} do
+      real_dir = Path.join(tmp_dir, "real")
+      link_dir = Path.join(tmp_dir, "link")
+
+      File.mkdir_p!(real_dir)
+      File.ln_s!(real_dir, link_dir)
+
+      file = read_js(link_dir, ~s|describe("Erlang_Zlib", () => it("first", () => {}));|)
+
+      assert %{describes: [1], path: @js_file, tests: [%{lines: [1, 1]}]} = file
+    end
+
+    test "top-level describes and a test outside them", %{tmp_dir: tmp_dir} do
+      file =
+        read_js(tmp_dir, """
+        describe("first", () => {});
+
+        describe("second", () => {});
+
+        it("outside", () => {});
+        """)
+
+      assert %{describes: [1, 3], tests: [%{lines: [5], titles: ["outside"]}]} = file
+    end
+
+    test "marks of each kind of statement", %{tmp_dir: tmp_dir} do
+      file =
+        read_js(tmp_dir, """
+        // Client-only: a helper.
+        function itCloses() {
+          it("closes", () => {});
+        }
+
+        describe("Erlang_Zlib", () => {
+          // Client-only: a test.
+          it("first", () => {
+          });
+
+          // Client-only: a describe.
+          describe("close/1", () => {
+            it("second", () => {});
+          });
+
+          // Client-only: a loop.
+          for (const name of ["a", "b"]) {
+            it(name, () => {});
+          }
+
+          // Client-only: a call.
+          itCloses();
+        });
+        """)
+
+      assert file.marks == [
+               %{line: 1, reason: "a helper.", statement: 2..4},
+               %{line: 7, reason: "a test.", statement: 8..9},
+               %{line: 11, reason: "a describe.", statement: 12..14},
+               %{line: 16, reason: "a loop.", statement: 17..19},
+               %{line: 21, reason: "a call.", statement: 22..22}
+             ]
+
+      assert problems([], [file]) == []
+    end
+
+    test "reason and other lines of the mark's comment", %{tmp_dir: tmp_dir} do
+      file =
+        read_js(tmp_dir, """
+        describe("Erlang_Zlib", () => {
+          // Client-only: a private function
+          // of the port.
+          it("multi-line reason", () => {});
+
+          // A note.
+          // Client-only: a private function.
+          // eslint-disable-next-line no-undef
+          it("other lines", () => {});
+
+          // Client-only:
+          // eslint-disable-next-line no-undef
+          it("no reason", () => {});
+
+          // Client-only test
+          // of the port.
+          it("no colon", () => {});
+
+          // Client-only: first.
+          // Client-only: second.
+          it("two marks", () => {});
+        });
+        """)
+
+      assert file.marks == [
+               %{line: 2, reason: "a private function of the port.", statement: 4..4},
+               %{line: 7, reason: "a private function.", statement: 9..9},
+               %{line: 11, reason: "", statement: 13..13},
+               %{line: 15, reason: nil, statement: 17..17},
+               %{line: 19, reason: "first.", statement: 21..21},
+               %{line: 20, reason: "second.", statement: 21..21}
+             ]
+    end
+
+    test "marks that aren't directly above a statement", %{tmp_dir: tmp_dir} do
+      file =
+        read_js(tmp_dir, """
+        describe("Erlang_Zlib", () => {
+          // Client-only: a blank line.
+
+          it("first", () => {});
+
+          it("second", () => {}); // Client-only: the end of a line.
+          it("third", () => {});
+
+          const names = [
+            // Client-only: an array element.
+            "fourth",
+            // Client-only: an array element with a statement.
+            () => { it("fifth", () => {}); },
+          ];
+
+          it(names[0], () => {});
+          names[1]();
+
+          if (names.length === 0) {
+            it("sixth", () => {});
+            // Client-only: the end of a block before an else.
+          } else if (names.length === 2) {
+            it("seventh", () => {});
+          }
+
+          // Client-only: the end of a block.
+        });
+        """)
+
+      assert [
+               %{line: 2, statement: nil},
+               %{line: 6, statement: nil},
+               %{line: 10, statement: nil},
+               %{line: 12, statement: nil},
+               %{line: 21, statement: nil},
+               %{line: 26, statement: nil}
+             ] = file.marks
+    end
+
+    test "file that doesn't parse next to one that does", %{tmp_dir: tmp_dir} do
+      other_file = "test/javascript/erlang/file_test.mjs"
+
+      write_file(tmp_dir, @js_file, """
+      describe("Erlang_Zlib", () => {
+        it("first", () => {);
+      });
+      """)
+
+      write_file(tmp_dir, other_file, """
+      describe("Erlang_File", () => {
+        it("first", () => {});
+      });
+      """)
+
+      assert [
+               %{
+                 describes: [],
+                 marks: [],
+                 parse_error: %{line: 2, message: "Parsing error: " <> _message},
+                 path: @js_file,
+                 tests: []
+               },
+               %{parse_error: nil, path: ^other_file, tests: [_test]}
+             ] = read_js_files([@js_file, other_file], tmp_dir)
+    end
+
+    test "file that prints and leaves a timer behind", %{tmp_dir: tmp_dir} do
+      file =
+        read_js(tmp_dir, """
+        console.log("printed");
+        setInterval(() => {}, 1_000);
+
+        describe("Erlang_Zlib", () => {
+          it("first", () => {});
+        });
+        """)
+
+      assert file.tests == [%{lines: [5, 4], titles: ["Erlang_Zlib", "first"]}]
+    end
+
+    test "file that exits", %{tmp_dir: tmp_dir} do
+      assert_raise RuntimeError, ~r/mocha exited with status 0 .*printed/s, fn ->
+        read_js(tmp_dir, """
+        console.log("printed");
+        process.exit(0);
+        """)
+      end
+    end
+
+    test "tests declared while another file is imported", %{tmp_dir: tmp_dir} do
+      write_file(tmp_dir, "test/javascript/erlang/imported.mjs", """
+      describe("Erlang_Zlib", () => it("first", () => {}));
+      """)
+
+      assert_raise RuntimeError, ~r/"Erlang_Zlib" in .*zlib_test\.mjs is declared while/, fn ->
+        read_js(tmp_dir, ~s|import "./imported.mjs";|)
+      end
+    end
+
+    test "file that doesn't load", %{tmp_dir: tmp_dir} do
+      assert_raise RuntimeError, ~r/mocha exited with status 1 .*missing\.mjs/s, fn ->
+        read_js(tmp_dir, ~s|import "./missing.mjs";|)
+      end
     end
   end
 end

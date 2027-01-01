@@ -20,10 +20,12 @@ defmodule Hologram.Test.ConsistencyTests do
           tags: map
         }
 
-  # The describes are the lines of the top-level ones.
+  # The describes are the lines of the top-level ones. A file that doesn't parse has none of them, no
+  # marks and no tests.
   @type js_file :: %{
           describes: [pos_integer],
           marks: [js_mark],
+          parse_error: %{line: pos_integer, message: String.t()} | nil,
           path: String.t(),
           tests: [js_test]
         }
@@ -89,25 +91,149 @@ defmodule Hologram.Test.ConsistencyTests do
   @spec problems([elixir_test], [js_file]) :: [problem]
   def problems(elixir_tests, js_files) do
     {paired_files, refused_files} = Enum.split_with(js_files, &pair(&1.path))
+    {unparsed_files, parsed_files} = Enum.split_with(paired_files, & &1.parse_error)
 
     elixir_tests = Enum.map(elixir_tests, &normalize_elixir_test/1)
-    js_tests = Enum.flat_map(paired_files, &normalize_js_tests/1)
+    js_tests = Enum.flat_map(parsed_files, &normalize_js_tests/1)
+
+    # Whether the tests of a file that doesn't parse have twins isn't known.
+    unparsed_pairs = Enum.map(unparsed_files, &pair(&1.path))
+    comparable_elixir_tests = Enum.reject(elixir_tests, &(&1.pair in unparsed_pairs))
 
     problems =
       Enum.concat([
         Enum.map(refused_files, &refused_file_problem/1),
-        Enum.flat_map(paired_files, &describe_problems/1),
-        Enum.flat_map(paired_files, &js_mark_problems/1),
+        Enum.map(unparsed_files, &parse_problem/1),
+        Enum.flat_map(parsed_files, &describe_problems/1),
+        Enum.flat_map(parsed_files, &js_mark_problems/1),
         duplicate_problems(elixir_tests ++ js_tests),
         Enum.flat_map(elixir_tests, &elixir_mark_problems/1),
-        twin_problems(elixir_tests, js_tests, &js_path/1),
+        twin_problems(comparable_elixir_tests, js_tests, &js_path/1),
         twin_problems(js_tests, elixir_tests, &elixir_path/1)
       ])
 
     Enum.sort_by(problems, &{&1.file, &1.line})
   end
 
+  @doc """
+  Returns the tests of the given Elixir test files, whose paths are relative to the given root dir. The
+  bodies of the tests aren't compiled, and the test modules don't join the running suite.
+  """
+  @spec read_elixir_tests([String.t()], Path.t()) :: [elixir_test]
+  def read_elixir_tests(paths, root_dir) do
+    paths
+    |> Task.async_stream(&compile_elixir_file(&1, root_dir), timeout: :infinity)
+    |> Enum.zip(paths)
+    |> Enum.flat_map(fn
+      {{:ok, {:ok, tests}}, _path} -> tests
+      {{:ok, {:error, message}}, path} -> raise "#{path} doesn't compile:\n#{message}"
+    end)
+  end
+
+  @doc """
+  Returns the tests and marks of the given JavaScript test files, whose paths are relative to the given
+  root dir. The files are loaded, but their tests don't run.
+  """
+  @spec read_js_files([String.t()], Path.t()) :: [js_file]
+  def read_js_files(paths, root_dir)
+
+  # Without files mocha would look for some itself.
+  def read_js_files([], _root_dir), do: []
+
+  def read_js_files(paths, root_dir) do
+    unique_id = "#{System.pid()}_#{System.unique_integer([:positive])}"
+    report_path = Path.join(System.tmp_dir!(), "hologram_consistency_#{unique_id}.json")
+
+    args =
+      [
+        "node_modules/mocha/bin/mocha.js",
+        "--dry-run",
+        # A loaded file can leave a timer behind, which would keep node running.
+        "--exit",
+        "--require",
+        "jsdom-global/register",
+        "--require",
+        "../test/javascript/support/root_hooks.mjs",
+        "--reporter",
+        "../test/javascript/support/consistency_reporter.cjs"
+      ] ++ Enum.map(paths, &Path.expand(&1, root_dir))
+
+    try do
+      {output, status} =
+        System.cmd("node", args,
+          cd: "assets",
+          env: [{"HOLOGRAM_CONSISTENCY_REPORT", report_path}],
+          stderr_to_stdout: true
+        )
+
+      if status != 0 or not File.exists?(report_path) do
+        raise "mocha exited with status #{status} instead of loading the JavaScript tests:\n#{output}"
+      end
+
+      report_path
+      |> File.read!()
+      |> Jason.decode!(keys: :atoms!)
+      |> Enum.map(&build_js_file(&1, root_dir))
+    after
+      File.rm(report_path)
+    end
+  end
+
   defp blank?(reason), do: !is_binary(reason) or String.trim(reason) == ""
+
+  defp build_elixir_test(test, path) do
+    describe = test.tags.describe
+    prefix = if describe, do: "test #{describe} ", else: "test "
+
+    name =
+      test
+      |> full_test_name()
+      |> String.replace_prefix(prefix, "")
+
+    %{describe: describe, file: path, line: test.tags.line, name: name, tags: test.tags}
+  end
+
+  defp build_js_file(report, root_dir) do
+    marks =
+      Enum.map(report.marks, fn
+        %{statement: [first, last]} = mark -> %{mark | statement: first..last}
+        mark -> mark
+      end)
+
+    %{report | marks: marks, path: Path.relative_to(report.path, Path.expand(root_dir))}
+  end
+
+  # Returns the error instead of raising, since this runs in a task, whose crash the caller can't rescue.
+  defp compile_elixir_file(path, root_dir) do
+    absolute_path = Path.expand(path, root_dir)
+
+    {result, diagnostics} =
+      Code.with_diagnostics(fn ->
+        try do
+          modules =
+            absolute_path
+            |> File.read!()
+            |> Code.string_to_quoted!(file: absolute_path)
+            |> strip_elixir_file()
+            |> Code.compile_quoted(absolute_path)
+
+          {:ok, Enum.map(modules, &elem(&1, 0))}
+        catch
+          kind, reason -> {:error, Exception.format_banner(kind, reason, __STACKTRACE__)}
+        end
+      end)
+
+    case result do
+      {:ok, modules} ->
+        tests = Enum.flat_map(modules, &module_tests(&1, path))
+        Enum.each(modules, &purge/1)
+        {:ok, tests}
+
+      {:error, message} ->
+        errors = for %{message: error, severity: :error} <- diagnostics, do: error
+        {:error, Enum.join([message | errors], "\n")}
+    end
+  end
 
   defp covers?(%{statement: nil}, _test), do: false
 
@@ -153,6 +279,10 @@ defmodule Hologram.Test.ConsistencyTests do
 
   defp elixir_mark_problems(_test), do: []
 
+  # ExUnit cuts long names. The description is the whole one, but there's none before Elixir 1.20, which
+  # refuses long names instead.
+  defp full_test_name(test), do: Map.get(test, :description) || to_string(test.name)
+
   defp js_mark_problems(%{marks: marks, path: path, tests: tests}) do
     Enum.flat_map(marks, fn mark ->
       reason_problems =
@@ -190,6 +320,14 @@ defmodule Hologram.Test.ConsistencyTests do
 
   defp module_pair?(_pair), do: false
 
+  defp module_tests(module, path) do
+    if function_exported?(module, :__ex_unit__, 0) do
+      Enum.map(module.__ex_unit__().tests, &build_elixir_test(&1, path))
+    else
+      []
+    end
+  end
+
   defp normalize_elixir_test(test) do
     name = if test.describe, do: test.describe <> ", " <> test.name, else: test.name
 
@@ -218,8 +356,17 @@ defmodule Hologram.Test.ConsistencyTests do
     end)
   end
 
+  defp parse_problem(%{parse_error: error, path: path}) do
+    problem(path, error.line, nil, "the file doesn't parse: #{error.message}")
+  end
+
   defp problem(file, line, name, message) do
     %{file: file, line: line, message: message, name: name}
+  end
+
+  defp purge(module) do
+    :code.purge(module)
+    :code.delete(module)
   end
 
   defp refused_file_problem(%{path: path}) do
@@ -230,6 +377,20 @@ defmodule Hologram.Test.ConsistencyTests do
       "the tests of Erlang and Elixir modules go to test/javascript/erlang and test/javascript/elixir"
     )
   end
+
+  # Leaves only what declares the tests.
+  defp strip_elixir_file(ast) do
+    Macro.prewalk(ast, fn
+      {:test, meta, [_name, _body] = args} -> {:test, meta, strip_test_body(args)}
+      {:test, meta, [_name, _context, _body] = args} -> {:test, meta, strip_test_body(args)}
+      {name, _meta, [_arg]} when name in [:setup, :setup_all] -> :ok
+      {name, _meta, [_context, _body]} when name in [:setup, :setup_all] -> :ok
+      {:use, meta, [module | opts]} -> {:use, meta, [module | unregister_case(module, opts)]}
+      node -> node
+    end)
+  end
+
+  defp strip_test_body(args), do: List.replace_at(args, -1, do: :ok)
 
   defp twin_problems(tests, other_tests, other_path_fun) do
     other_keys = MapSet.new(other_tests, &{&1.pair, &1.name})
@@ -251,4 +412,21 @@ defmodule Hologram.Test.ConsistencyTests do
       end
     end)
   end
+
+  # A registered module would join the running suite, or raise when the suite already started.
+  defp unregister_case({:__aliases__, _meta, aliases}, opts) do
+    last_alias =
+      aliases
+      |> List.last()
+      |> Atom.to_string()
+
+    if String.ends_with?(last_alias, "Case") do
+      case_opts = List.first(opts, [])
+      [Keyword.put(case_opts, :register, false)]
+    else
+      opts
+    end
+  end
+
+  defp unregister_case(_module, opts), do: opts
 end
