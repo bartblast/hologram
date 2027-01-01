@@ -18,6 +18,8 @@ const assetManifest = {
   "static-path-3": "/asset-path-3",
 };
 
+// Client-only: it reads the browser's own asset registry. test/elixir/hologram/router/helpers_test.exs covers
+// the server's function.
 describe("Elixir_Hologram_Router_Helpers", () => {
   beforeEach(() => {
     AssetPathRegistry.populate(assetManifest);

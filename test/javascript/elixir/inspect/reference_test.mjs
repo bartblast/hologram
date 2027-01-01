@@ -15,6 +15,8 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// Client-only: it calls the hand port with a term of the client's own node. The text is compared with Elixir's
+// in test/elixir/hologram/ex_js_consistency/interpreter/inspect_test.exs.
 describe("Elixir_Inspect_Reference", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Reference["inspect/2"];

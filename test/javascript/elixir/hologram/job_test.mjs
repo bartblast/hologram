@@ -25,6 +25,9 @@ defineRuntimeGlobals();
 // job_cancel_test.exs, as far as this tier goes: there is no worker here, so what a job DOES is not
 // among them - only that enqueuing one is an ordinary create of its row, and that cancelling one is
 // a write asking the server to.
+//
+// Client-only: it runs against the client's own database and model. test/elixir/hologram/job_create_test.exs
+// and job_cancel_test.exs cover the server.
 describe("Elixir_Hologram_Job", () => {
   let originalSync;
 

@@ -157,7 +157,7 @@ describe("Elixir_String", () => {
         assert.deepStrictEqual(result, expected);
       });
 
-      // Client-only, Elixir can't build a string holding a lone surrogate
+      // Client-only: Elixir can't build a string holding a lone surrogate.
       describe("lone surrogates", () => {
         it("doesn't find half of a surrogate pair in the whole pair", () => {
           const result = contains(
@@ -854,7 +854,7 @@ describe("Elixir_String", () => {
       );
     });
 
-    // Client-only, Elixir can't build a string holding a lone surrogate
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     describe("lone surrogates", () => {
       it("doesn't replace half of a surrogate pair in the whole pair", () => {
         const result = replace(
@@ -877,7 +877,7 @@ describe("Elixir_String", () => {
       });
     });
 
-    // Client-only, on the server String.replace/3 always calls String.replace/4. The unit tests load
+    // Client-only: on the server String.replace/3 always calls String.replace/4. The unit tests load
     // no compiled code, so what the compiled String.replace/4 returns and raises is covered by the
     // differential test of String.
     describe("hand-over to the compiled String.replace/4", () => {
@@ -1032,7 +1032,7 @@ describe("Elixir_String", () => {
     });
   });
 
-  // Client-only, waiting code calls it in place of String.replace/3.
+  // Client-only: waiting code calls it in place of String.replace/3.
   describe("replace@async/3", () => {
     const replace = Elixir_String["replace@async/3"];
 

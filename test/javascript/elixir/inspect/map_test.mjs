@@ -18,9 +18,8 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
+// Client-only: it checks the document the hand port builds. The documents are compared with Elixir's in
 // test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
-
 describe("Elixir_Inspect_Map", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Map["inspect/2"];

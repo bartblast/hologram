@@ -16,9 +16,9 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The layout itself is tested in test/javascript/inspect_algebra_test.mjs, and against Elixir in
+// Client-only: it checks the wiring of the hand port. The layout itself is tested in
+// test/javascript/inspect_algebra_test.mjs, and against Elixir in
 // test/elixir/hologram/compiler/bytecode/differential/inspect_algebra_test.exs.
-
 describe("Elixir_Inspect_Algebra", () => {
   describe("color_doc/3", () => {
     const colorDoc = Elixir_Inspect_Algebra["color_doc/3"];

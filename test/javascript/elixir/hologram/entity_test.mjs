@@ -30,7 +30,9 @@ defineRuntimeGlobals();
 // The new/2 describe mirrors the corresponding describe of test/elixir/hologram/entity_test.exs,
 // case for case and with the same refusal messages. What differs is the entity type: these are
 // baked model entries standing for the Elixir fixtures rather than the fixtures themselves.
-
+//
+// Client-only: it runs against the client's own baked model. test/elixir/hologram/entity_test.exs covers the
+// server.
 describe("Elixir_Hologram_Entity", () => {
   let originalSync;
 

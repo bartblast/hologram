@@ -496,14 +496,26 @@ describe("Elixir_IO", () => {
       });
     });
 
-    // The compiled :io.put_chars/2, which unit tests don't load, raises for a wrong name.
-    it("passes a device that isn't the browser's own to :io.put_chars/2", () => {
+    // The compiled :io.put_chars/2 raises for a wrong name, and is a stand-in here.
+    it("raises ArgumentError for a name no device has", () => {
       const device = Type.atom("my_device");
-      const putChars = sinon.stub();
+      const message = buildArgumentErrorMsg(1, "the device does not exist");
+
+      const putChars = sinon
+        .stub()
+        .callsFake(() => Interpreter.raiseArgumentError(message));
 
       globalThis.Erlang_Io["put_chars/2"] = putChars;
-      inspect(device, Type.integer(1), Type.keywordList());
-      delete globalThis.Erlang_Io["put_chars/2"];
+
+      try {
+        assertBoxedError(
+          () => inspect(device, Type.integer(1), Type.keywordList()),
+          "ArgumentError",
+          message,
+        );
+      } finally {
+        delete globalThis.Erlang_Io["put_chars/2"];
+      }
 
       const line = Type.list([Type.list(), Type.bitstring("1")]);
       const chardata = Type.list([line, Type.integer(10)]);
@@ -511,7 +523,7 @@ describe("Elixir_IO", () => {
       sinon.assert.calledOnceWithExactly(putChars, device, chardata);
     });
 
-    // Client-only, with no Elixir consistency twin - the server always has :io.put_chars/2.
+    // Client-only: the server always has :io.put_chars/2.
     it("raises UndefinedFunctionError when the bundle doesn't have :io.put_chars/2", () => {
       const device = Type.atom("my_device");
 
@@ -545,7 +557,7 @@ describe("Elixir_IO", () => {
       }
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("returns a WaitingCall for a device that isn't the browser's own when it can wait", () => {
       const device = Type.atom("my_device");
       const term = Type.integer(1);
@@ -570,7 +582,7 @@ describe("Elixir_IO", () => {
       assert.strictEqual(waitingCall.finish(Type.atom("ok")), term);
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("returns a WaitingCall for a label that isn't chardata when it can wait", () => {
       const term = Type.integer(1);
       const label = Type.map([
@@ -586,7 +598,7 @@ describe("Elixir_IO", () => {
       sinon.assert.calledOnceWithExactly(consoleLogStub, "my label: 1");
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("returns the term for a label that is chardata when it can wait", () => {
       const term = Type.integer(1);
 
@@ -603,7 +615,7 @@ describe("Elixir_IO", () => {
       sinon.assert.alwaysCalledWithExactly(consoleLogStub, "my label: 1");
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("returns the term for one of the browser's own devices when it can wait", () => {
       const term = Type.integer(1);
 
@@ -829,6 +841,7 @@ describe("Elixir_IO", () => {
         assertWarning([frameEntry("inner", 7), frameEntry("outer", 3)]);
       });
 
+      // Client-only: ExUnit raises the limit of the test VM.
       it("at most 6 entries", () => {
         for (let i = 1; i <= 8; ++i) {
           pushFrame(`fun_${i}`, i);
@@ -955,7 +968,7 @@ describe("Elixir_IO", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("returns a WaitingCall for a message that isn't chardata when it can wait", () => {
       const message = Type.map([
         [Type.atom("__struct__"), Type.alias("MyStruct")],
@@ -982,7 +995,7 @@ describe("Elixir_IO", () => {
       }
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("makes the text of the message before the stacktrace of the location when it can wait", () => {
       const invalidFunction = Type.atom("abc");
 
@@ -1003,7 +1016,7 @@ describe("Elixir_IO", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - only the scheduler's entry blocks give canWait.
+    // Client-only: only the scheduler's entry blocks give canWait.
     it("returns :ok for a message that is chardata when it can wait", () => {
       for (const message of [
         Type.bitstring("my warning"),
@@ -1343,9 +1356,14 @@ describe("Elixir_IO", () => {
         );
       });
 
-      // The compiled function raises UnicodeConversionError, and is a stand-in here.
-      it("gives a file with invalid UTF-8 to String.to_charlist/1", () => {
-        const toCharlist = sinon.stub().throws(new Error("invalid file"));
+      // The compiled String.to_charlist/1 raises, and is a stand-in here.
+      it("raises UnicodeConversionError for a file with invalid UTF-8", () => {
+        const toCharlist = sinon
+          .stub()
+          .callsFake(() =>
+            Interpreter.raiseError("UnicodeConversionError", "invalid file"),
+          );
+
         const originalString = globalThis.Elixir_String;
         globalThis.Elixir_String = {"to_charlist/1": toCharlist};
 
@@ -1357,8 +1375,9 @@ describe("Elixir_IO", () => {
 
           toCharlist.resetHistory();
 
-          assert.throws(
+          assertBoxedError(
             () => warn(list(), keyword({file: Bitstring.fromBytes(fileBytes)})),
+            "UnicodeConversionError",
             "invalid file",
           );
 
@@ -2015,7 +2034,7 @@ describe("Elixir_IO", () => {
       });
     });
 
-    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    // Client-only: nothing on the server waits.
     it("raises when the message function waits", () => {
       messageBody.callsFake(async () => message);
 

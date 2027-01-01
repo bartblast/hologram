@@ -165,9 +165,6 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "inspect/1" do
-    # The client-only test has no counterpart here:
-    # "goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader"
-
     test "delegates to inspect/2" do
       output =
         capture_io(fn ->
@@ -196,11 +193,6 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
   # Also see the consistency tests in test/elixir/hologram/ex_js_consistency/interpreter/inspect_test.exs
   describe "inspect/3" do
-    # The client-only tests have no counterpart here:
-    # "passes the name of a device that another process took over to :io.put_chars/2"
-    # "outputs to the group leader of the current process"
-    # "passes :standard_io to :io.put_chars/2 when the group leader isn't the browser's own device"
-
     test "outputs inspected term to the :stdio device" do
       output =
         capture_io(fn ->
@@ -238,14 +230,14 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
           {"atom", :abc, "abc: 1\n"},
           {"false", false, "1\n"}
         ] do
-      test "label: #{name}" do
+      test "label, #{name}" do
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
         output = capture_io(fn -> IO.inspect(:stdio, 1, label: unquote(label)) end)
         assert output == unquote(expected)
       end
     end
 
-    test "label: invalid chardata" do
+    test "label, invalid chardata" do
       # The capturing device of ExUnit answers with another error than the real one.
       assert_error ArgumentError, "argument error", fn ->
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
@@ -258,7 +250,7 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
           {"nil", nil},
           {"without a String.Chars implementation", Macro.escape({})}
         ] do
-      test "options that aren't a keyword list: label: #{name}" do
+      test "options that aren't a keyword list, label: #{name}" do
         pair = {:label, unquote(label)}
 
         for {opts, rest} <- [
@@ -282,7 +274,7 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
-    test "options that aren't a keyword list: label that isn't in a pair" do
+    test "options that aren't a keyword list, label that isn't in a pair" do
       for {tuple, text} <- [{{:label, 1, 2}, "{:label, 1, 2}"}, {{:label}, "{:label}"}] do
         assert_error CaseClauseError, "no case clause matching:\n\n    #{text}\n", fn ->
           # credo:disable-for-next-line Credo.Check.Warning.IoInspect
@@ -291,7 +283,7 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
-    test "options that aren't a keyword list: no label" do
+    test "options that aren't a keyword list, no label" do
       expected_msg = ~r'^no function clause matching in anonymous fn/2 in Kernel\.struct/2'
 
       assert_error FunctionClauseError, expected_msg, fn ->
@@ -304,7 +296,7 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert inspect_output(10..20, base: :hex) == "0xA..0x14\n"
     end
 
-    test "width: defaults to 80" do
+    test "width, defaults to 80" do
       text_36 = String.duplicate("a", 36)
       text_37 = String.duplicate("a", 37)
 
@@ -312,12 +304,12 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert inspect_output([text_37, text_36], []) == ~s'["#{text_37}",\n "#{text_36}"]\n'
     end
 
-    test "width: given" do
+    test "width, given" do
       assert inspect_output([1, 2, 3], width: 9) == "[1, 2, 3]\n"
       assert inspect_output([1, 2, 3], width: 8) == "[1, 2,\n 3]\n"
     end
 
-    test "width: :infinity" do
+    test "width, :infinity" do
       text_36 = String.duplicate("a", 36)
       text_37 = String.duplicate("a", 37)
 
@@ -325,19 +317,19 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
                ~s'["#{text_37}", "#{text_36}"]\n'
     end
 
-    test "width: is followed whatever pretty is" do
+    test "width, is followed whatever pretty is" do
       for pretty <- [true, false, :abc] do
         assert inspect_output([1, 2, 3], pretty: pretty, width: 8) == "[1, 2,\n 3]\n"
       end
     end
 
-    test "width: doesn't count the label" do
+    test "width, doesn't count the label" do
       assert inspect_output([1, 2, 3], label: "abc", width: 9) == "abc: [1, 2, 3]\n"
       assert inspect_output([1, 2, 3], label: "abc", width: 8) == "abc: [1, 2,\n 3]\n"
     end
 
     # The server's message goes on with the function's clause
-    test "width: raises FunctionClauseError if it's invalid" do
+    test "width, raises FunctionClauseError if it's invalid" do
       expected_msg =
         "Inspect.Algebra.format/2"
         |> build_function_clause_error_msg([{:doc_group, "1", :normal}, :abc])
@@ -357,6 +349,19 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         # credo:disable-for-next-line Credo.Check.Warning.IoInspect
         IO.inspect(:my_device, 1, [])
       end
+    end
+
+    # The device is a StringIO, since taking over the name of a real one would disturb other tests.
+    test "outputs to a device given by its name or PID" do
+      {:ok, device} = StringIO.open("")
+      Process.register(device, __MODULE__)
+
+      # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+      assert IO.inspect(__MODULE__, 1, []) == 1
+      # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+      assert IO.inspect(device, 2, []) == 2
+
+      assert StringIO.contents(device) == {"", "1\n2\n"}
     end
 
     # The attempted function clauses come from the clause heads the runtime script
@@ -396,14 +401,8 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/1" do
-    # These client-only tests have no counterpart here, but standard_devices_test.exs in
-    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
-    # "goes to :io.put_chars/2 once another process has the name standard_error"
-    # "current stacktrace, name standard_error held by another process"
-    #
-    # These have none either:
-    # "current stacktrace, at most 6 entries" (ExUnit raises the limit)
-    # "current stacktrace, client stacktraces off"
+    # What a process that took the name standard_error gets is checked in standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/.
 
     test "handles string message" do
       output =
@@ -462,9 +461,8 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/2" do
-    # The client-only tests of the name standard_error have no counterpart here, but
-    # standard_devices_test.exs in test/elixir/hologram/compiler/bytecode/ checks on the BEAM what a
-    # process that took the name gets, and what happens when nobody has it.
+    # What a process that took the name standard_error gets, and what happens when nobody has it, is
+    # checked in standard_devices_test.exs in test/elixir/hologram/compiler/bytecode/.
 
     test "handles string message" do
       output =
@@ -493,9 +491,6 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
       assert_error ArgumentError, expected_msg, fn -> IO.warn(<<255>>, []) end
     end
-
-    # The client-only test has no counterpart here:
-    # "name standard_error held by another process"
 
     test "with a location or a stacktrace, stacktrace" do
       stacktrace = [
@@ -674,8 +669,6 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       end
     end
 
-    # The JavaScript twin is "gives a file with invalid UTF-8 to String.to_charlist/1", since the compiled
-    # function is a stand-in there.
     test "with a location or a stacktrace, raises UnicodeConversionError for a file with invalid UTF-8" do
       for {path, encoded, expected_msg} <- [
             {<<255>>, ~c"", "invalid encoding starting at <<255>>"},
@@ -871,14 +864,8 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn_once/3" do
-    # This client-only test has no counterpart here, but standard_devices_test.exs in
-    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
-    # "goes to :io.put_chars/2 once another process has the name standard_error"
-    #
-    # These have none either:
-    # "raises ArgumentError when the app deleted elixir_config" (it's the test VM's own table)
-    # "prints once per key with client stacktraces off"
-    # "raises when the message function waits"
+    # What a process that took the name standard_error gets is checked in standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/.
 
     test "prints once per key" do
       key = warn_once_key()

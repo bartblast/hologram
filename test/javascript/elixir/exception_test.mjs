@@ -96,6 +96,7 @@ describe("Elixir_Exception", () => {
       );
     });
 
+    // Client-only: the server has such an application only when a test loads one, which async tests can't do.
     it("names an application carrying no version by its name alone", () => {
       ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
 
@@ -338,18 +339,27 @@ describe("Elixir_Exception", () => {
         );
       });
 
-      // The protocol raises on the server, and is a stand-in here.
-      it("surrogate in the file goes to String.Chars", () => {
+      // The compiled protocol raises, and is a stand-in here.
+      it("surrogate in the file", () => {
         const file = Type.list([Type.integer(0xd800)]);
+        const message = "invalid code point 55296";
+
         const toString = sinon
           .stub(globalThis.Elixir_String_Chars, "to_string/1")
-          .returns(Type.bitstring("abc"));
+          .callsFake(() =>
+            Interpreter.raiseError("UnicodeConversionError", message),
+          );
 
         try {
-          render(
-            frame(module, "my_fun", one, [
-              Type.tuple([Type.atom("file"), file]),
-            ]),
+          assertBoxedError(
+            () =>
+              render(
+                frame(module, "my_fun", one, [
+                  Type.tuple([Type.atom("file"), file]),
+                ]),
+              ),
+            "UnicodeConversionError",
+            message,
           );
 
           sinon.assert.calledOnceWithExactly(toString, file);

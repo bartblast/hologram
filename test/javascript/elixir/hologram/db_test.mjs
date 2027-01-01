@@ -41,6 +41,8 @@ defineRuntimeGlobals();
 
 // Mirrors what test/elixir/hologram/db_test.exs asks of read/1 and read/2, against the client's
 // own database rather than Postgres. The refusals are the server's, word for word.
+//
+// Client-only: it runs against the client's own database. test/elixir/hologram/db_test.exs covers the server.
 describe("Elixir_Hologram_DB", () => {
   let originalStructFromQueryTerm;
   let originalSync;
