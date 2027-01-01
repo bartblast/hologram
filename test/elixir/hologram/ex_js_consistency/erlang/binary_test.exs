@@ -100,9 +100,7 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
-  describe "compile_pattern/1" do
-    # With valid input
-
+  describe "compile_pattern/1, with valid input" do
     test "single binary pattern returns Boyer-Moore compiled pattern tuple" do
       result = :binary.compile_pattern("Hello")
 
@@ -126,9 +124,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert elem(result, 0) == :bm
       assert is_reference(elem(result, 1))
     end
+  end
 
-    # Errors with direct pattern
-
+  describe "compile_pattern/1, errors with direct pattern" do
     test "raises ArgumentError when pattern is not bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a valid pattern"),
@@ -158,9 +156,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(1, "not a valid pattern"),
                    fn -> :binary.compile_pattern(["Hello" | "World"]) end
     end
+  end
 
-    # Errors with list containing invalid item
-
+  describe "compile_pattern/1, errors with list containing invalid item" do
     test "raises ArgumentError when pattern is list containing non-bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a valid pattern"),
@@ -184,7 +182,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(1, "not a valid pattern"),
                    fn -> :binary.compile_pattern(["Hello", []]) end
     end
+  end
 
+  describe "compile_pattern/1" do
     test "error frame carries args and error_info" do
       pattern = wrap_term("")
 
@@ -311,6 +311,22 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert :binary.copy("", 2 ** 64 - 1) == ""
     end
 
+    test "error frame carries args and error_info" do
+      subject = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :binary.copy(subject, -1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:binary, :copy, [:abc, -1], [error_info: %{module: :erl_stdlib_errors}]}
+    end
+  end
+
+  describe "copy/2, invalid arguments" do
     test "raises ArgumentError if the first argument is not a bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -355,20 +371,6 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert_error SystemLimitError,
                    "a system limit has been reached",
                    {:binary, :copy, [<<255, 254>>, 2 ** 61]}
-    end
-
-    test "error frame carries args and error_info" do
-      subject = wrap_term(:abc)
-
-      top_frame =
-        try do
-          :binary.copy(subject, -1)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:binary, :copy, [:abc, -1], [error_info: %{module: :erl_stdlib_errors}]}
     end
   end
 
@@ -1211,9 +1213,7 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
-  describe "match/3" do
-    # Finding patterns
-
+  describe "match/3, finding patterns" do
     test "finds single pattern at start" do
       assert :binary.match("the rain in spain", "the", []) == {0, 3}
     end
@@ -1267,9 +1267,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     test "returns nomatch when pattern is longer than subject" do
       assert :binary.match("ab", "abcdef", []) == :nomatch
     end
+  end
 
-    # Scope option - valid cases
-
+  describe "match/3, scope option - valid cases" do
     test "returns nomatch when pattern exists but not within scope" do
       assert :binary.match("hello world", "world", scope: {0, 3}) == :nomatch
     end
@@ -1296,15 +1296,15 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
       assert :binary.match(subject, "world", opts) == {6, 5}
     end
+  end
 
-    # With empty options list
-
+  describe "match/3, with empty options list" do
     test "works with empty options list" do
       assert :binary.match("test", "es", []) == {1, 2}
     end
+  end
 
-    # Input validation
-
+  describe "match/3, input validation" do
     test "raises ArgumentError if subject is not a binary" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -1349,14 +1349,22 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    {:binary, :match, ["test", {:bm, invalid_ref}, []]}
     end
 
+    test "raises ArgumentError when the compiled pattern's type doesn't match its data" do
+      {:bm, ref} = :binary.compile_pattern("b")
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid pattern"),
+                   {:binary, :match, ["abc", {:ac, ref}, []]}
+    end
+
     test "raises ArgumentError when pattern is invalid and scope length is zero" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a valid pattern"),
                    {:binary, :match, ["test", "", [scope: {0, 0}]]}
     end
+  end
 
-    # Options validation
-
+  describe "match/3, options validation" do
     test "raises ArgumentError if options is not a list" do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "invalid options"),
@@ -1416,7 +1424,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(3, "invalid options"),
                    {:binary, :match, ["test", "es", [scope: {0, :bad}]]}
     end
+  end
 
+  describe "match/3" do
     test "error frame carries args and error_info" do
       pattern = wrap_term(:bad)
 
@@ -1467,9 +1477,7 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
-  describe "matches/3" do
-    # Finding patterns
-
+  describe "matches/3, finding patterns" do
     test "returns all non-overlapping matches" do
       assert :binary.matches("banana bandana", "ana", []) == [{1, 3}, {11, 3}]
     end
@@ -1509,9 +1517,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     test "returns empty list when pattern is longer than subject" do
       assert :binary.matches("ab", "abcdef", []) == []
     end
+  end
 
-    # Scope option
-
+  describe "matches/3, scope option" do
     test "finds matches only within scope" do
       assert :binary.matches("the rain in spain", "ai", scope: {4, 6}) == [{5, 2}]
     end
@@ -1526,9 +1534,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
       assert :binary.matches(subject, "wo", opts) == [{6, 2}]
     end
+  end
 
-    # Input validation
-
+  describe "matches/3, input validation" do
     test "raises ArgumentError if subject is not a binary" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -1566,9 +1574,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(2, "not a valid pattern"),
                    fn -> :binary.matches("abc", invalid_pattern, []) end
     end
+  end
 
-    # Options validation
-
+  describe "matches/3, options validation" do
     test "raises ArgumentError if options is not a list" do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "invalid options"),
@@ -1628,7 +1636,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(3, "invalid options"),
                    {:binary, :matches, ["abc", "a", [scope: {:bad, 1}]]}
     end
+  end
 
+  describe "matches/3" do
     test "error frame carries args and error_info" do
       pattern = wrap_term(:bad)
 
@@ -1991,6 +2001,10 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert :binary.split("hello world world", " ") == ["hello", "world world"]
     end
 
+    test "splits on a decoded byte order mark" do
+      assert :binary.split(<<97, 0xEF, 0xBB, 0xBF, 98>>, <<0xEF, 0xBB, 0xBF>>) == ["a", "b"]
+    end
+
     test "error frame carries args and error_info" do
       pattern = wrap_term(:bad)
 
@@ -2006,9 +2020,7 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     end
   end
 
-  describe "split/3" do
-    # With :global option
-
+  describe "split/3, with :global option" do
     test "splits on all occurrences with :global" do
       assert :binary.split("hello world world", " ", [:global]) == [
                "hello",
@@ -2043,9 +2055,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
       assert Enum.at(result, 1) == <<255>>
       assert Enum.at(result, 2) == <<66>>
     end
+  end
 
-    # Without :global option
-
+  describe "split/3, without :global option" do
     test "splits only on first occurrence without :global" do
       assert :binary.split("hello-world-test", "-", []) == ["hello", "world-test"]
     end
@@ -2072,9 +2084,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     test "handles empty subject" do
       assert :binary.split("", "x", []) == [""]
     end
+  end
 
-    # Compiled pattern behavior
-
+  describe "split/3, compiled pattern behavior" do
     test "splits using compiled Boyer-Moore pattern" do
       compiled_pattern = :binary.compile_pattern("world")
 
@@ -2102,9 +2114,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(2, "not a valid pattern"),
                    fn -> :binary.split("hello", invalid_pattern, []) end
     end
+  end
 
-    # Options: :trim and :trim_all
-
+  describe "split/3, options: :trim and :trim_all" do
     test "applies :trim to remove trailing empties only" do
       assert :binary.split("-a-", "-", [:global, :trim]) == ["", "a"]
     end
@@ -2116,9 +2128,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
     test "returns empty list when empty subject with :trim" do
       assert :binary.split("", " ", [:global, :trim]) == []
     end
+  end
 
-    # Options: scope
-
+  describe "split/3, options: scope" do
     test "respects scope option when a match exists in the range" do
       assert :binary.split("abc", "b", scope: {1, 1}) == ["a", "c"]
     end
@@ -2158,15 +2170,15 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
 
       assert :binary.split(subject, " ", opts) == ["hello", "world"]
     end
+  end
 
-    # Overlapping patterns
-
+  describe "split/3, overlapping patterns" do
     test "with overlapping patterns, matches first found" do
       assert :binary.split("abcabc", ["ab", "abc"], [:global]) == ["", "", ""]
     end
+  end
 
-    # Error cases
-
+  describe "split/3, error cases" do
     test "raises ArgumentError when subject is not bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -2256,7 +2268,9 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
                    build_argument_error_msg(3, "invalid options"),
                    fn -> :binary.split("abc", "b", scope: {1, 3}) end
     end
+  end
 
+  describe "split/3" do
     test "error frame carries args and error_info" do
       pattern = wrap_term(:bad)
 
