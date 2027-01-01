@@ -498,7 +498,7 @@ defmodule Hologram.Compiler.CallGraph do
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ],
     server_reports: [
-      {{:logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
+      {{:hologram_logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
 
@@ -1016,15 +1016,18 @@ defmodule Hologram.Compiler.CallGraph do
     {{:global, :register_name, 3}, {:logger, :log, 3}},
     {{:global, :set_lock_on_nodes, 2}, {:global, :_for_client_node, 4}},
     {{:global, :set_lock_on_nodes, 2}, {:lists, :member, 2}},
+    {{:hologram_logger, :_format_gen_server_terminate, 1},
+     {:hologram_logger, :_format_gen_server_reason, 1}},
+    {{:hologram_logger, :format_gen_server_terminate, 1},
+     {:hologram_logger, :_format_gen_server_terminate, 1}},
     {{:io, :_format_ansi_fragment, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
+    {{:logger, :_format_message, 2}, {:hologram_logger, :_format_gen_server_terminate, 1}},
     {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
-    {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
     {{:logger, :_format_message, 2}, {:unicode, :characters_to_binary, 2}},
     {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
     {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},

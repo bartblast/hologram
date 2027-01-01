@@ -71,22 +71,7 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
   # Runs the calls on the client, then returns their results and the lines printed to the browser
   # console, each as {console_method, text}.
   defp run_js_with_console(binary, calls, tmp_dir, opts \\ []) do
-    setup_js = """
-    const printed = [];
-
-    for (const method of ["debug", "error", "info", "warn"]) {
-      console[method] = (text) => printed.push([method, text]);
-    }
-
-    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
-      Type.list(
-        printed.map(([method, text]) =>
-          Type.tuple([Type.atom(method), Type.bitstring(text)]),
-        ),
-      ),
-    );
-    """
-
+    setup_js = console_js()
     opts = Keyword.update(opts, :setup_js, setup_js, &(&1 <> "\n" <> setup_js))
     all_calls = Enum.concat(calls, printed: [])
     results = run_js_with_otp(binary, all_calls, tmp_dir, opts)

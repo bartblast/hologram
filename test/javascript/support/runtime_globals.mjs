@@ -37,6 +37,7 @@ import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
 import Erlang_Global from "../../../assets/js/erlang/global.mjs";
+import Erlang_Hologram_Logger from "../../../assets/js/erlang/hologram_logger.mjs";
 import Erlang_Inet_Config from "../../../assets/js/erlang/inet_config.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
@@ -622,6 +623,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Ets", Erlang_Ets);
   defineGlobalModule("Erlang_File", Erlang_File);
   defineGlobalModule("Erlang_Global", Erlang_Global);
+  defineGlobalModule("Erlang_Hologram_Logger", Erlang_Hologram_Logger);
   defineGlobalModule("Erlang_Inet_Config", Erlang_Inet_Config);
   defineGlobalModule("Erlang_Init", Erlang_Init);
   defineGlobalModule("Erlang_Io", Erlang_Io);
