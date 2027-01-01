@@ -5157,6 +5157,81 @@ describe("Interpreter", () => {
           Type.atom("copy"),
         );
       });
+
+      describe("defined by a script that's defined again after another build's script", () => {
+        const defineCopy = (result) =>
+          Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_j", 0, () =>
+            Type.atom(result),
+          );
+
+        const definePlain = (result) =>
+          Interpreter.defineErlangFunction("aaa_bbb", "my_fun_j", 0, () =>
+            Type.atom(result),
+          );
+
+        const callPlain = () => globalThis.Erlang_Aaa_Bbb["my_fun_j/0"]();
+        const callWaiting = () =>
+          globalThis.Erlang_Aaa_Bbb["my_fun_j@async/0"]();
+
+        it("is protected again once its script is held", () => {
+          Interpreter.definingScriptDigest = "erlang_rerun_held_digest";
+          defineCopy("copy");
+
+          Interpreter.releaseScriptCopies("erlang_rerun_held_digest");
+          Interpreter.holdScriptCopies("erlang_rerun_held_digest");
+
+          Interpreter.definingScriptDigest = "erlang_rerun_other_digest";
+          definePlain("plain");
+
+          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
+        });
+
+        it("replaces the other build's copy, with its function", () => {
+          const defineOld = () => {
+            Interpreter.definingScriptDigest = "erlang_rerun_old_1_digest";
+            definePlain("old plain");
+            defineCopy("old copy");
+          };
+
+          defineOld();
+          Interpreter.releaseScriptCopies("erlang_rerun_old_1_digest");
+
+          Interpreter.definingScriptDigest = "erlang_rerun_new_1_digest";
+          definePlain("new plain");
+          defineCopy("new copy");
+
+          assert.deepStrictEqual(callPlain(), Type.atom("new plain"));
+          assert.deepStrictEqual(callWaiting(), Type.atom("new copy"));
+
+          Interpreter.releaseScriptCopies("erlang_rerun_new_1_digest");
+          Interpreter.holdScriptCopies("erlang_rerun_old_1_digest");
+          defineOld();
+
+          assert.deepStrictEqual(callPlain(), Type.atom("old plain"));
+          assert.deepStrictEqual(callWaiting(), Type.atom("old copy"));
+        });
+
+        it("is gone when only the other build's script defined one", () => {
+          const defineOld = () => {
+            Interpreter.definingScriptDigest = "erlang_rerun_old_2_digest";
+            definePlain("old plain");
+          };
+
+          defineOld();
+          Interpreter.releaseScriptCopies("erlang_rerun_old_2_digest");
+
+          Interpreter.definingScriptDigest = "erlang_rerun_new_2_digest";
+          definePlain("new plain");
+          defineCopy("new copy");
+
+          Interpreter.releaseScriptCopies("erlang_rerun_new_2_digest");
+          Interpreter.holdScriptCopies("erlang_rerun_old_2_digest");
+          defineOld();
+
+          assert.deepStrictEqual(callPlain(), Type.atom("old plain"));
+          assert.isFalse("my_fun_j@async/0" in globalThis.Erlang_Aaa_Bbb);
+        });
+      });
     });
 
     it("keeps an async twin no script defined", async () => {
@@ -5321,6 +5396,87 @@ describe("Interpreter", () => {
           definePlain();
 
           assert.deepStrictEqual(callWaiting(), Type.atom("plain"));
+        });
+      });
+
+      describe("defined by a script that's defined again after another build's script", () => {
+        const defineCopy = (result) =>
+          Interpreter.defineErlangFunctionCopy(
+            "Elixir.Aaa.Bbb",
+            "my_fun_c",
+            0,
+            () => Type.atom(result),
+          );
+
+        const definePlain = (result) =>
+          Interpreter.defineErlangFunction(
+            "Elixir.Aaa.Bbb",
+            "my_fun_c",
+            0,
+            () => Type.atom(result),
+          );
+
+        const callPlain = () => globalThis.Elixir_Aaa_Bbb["my_fun_c/0"]();
+        const callWaiting = () =>
+          globalThis.Elixir_Aaa_Bbb["my_fun_c@async/0"]();
+
+        it("is protected again once its script is held", () => {
+          Interpreter.definingScriptDigest = "compiled_rerun_held_digest";
+          defineCopy("copy");
+
+          Interpreter.releaseScriptCopies("compiled_rerun_held_digest");
+          Interpreter.holdScriptCopies("compiled_rerun_held_digest");
+
+          Interpreter.definingScriptDigest = "compiled_rerun_other_digest";
+          definePlain("plain");
+
+          assert.deepStrictEqual(callWaiting(), Type.atom("copy"));
+        });
+
+        it("replaces the other build's copy, with its function", () => {
+          const defineOld = () => {
+            Interpreter.definingScriptDigest = "compiled_rerun_old_1_digest";
+            definePlain("old plain");
+            defineCopy("old copy");
+          };
+
+          defineOld();
+          Interpreter.releaseScriptCopies("compiled_rerun_old_1_digest");
+
+          Interpreter.definingScriptDigest = "compiled_rerun_new_1_digest";
+          definePlain("new plain");
+          defineCopy("new copy");
+
+          assert.deepStrictEqual(callPlain(), Type.atom("new plain"));
+          assert.deepStrictEqual(callWaiting(), Type.atom("new copy"));
+
+          Interpreter.releaseScriptCopies("compiled_rerun_new_1_digest");
+          Interpreter.holdScriptCopies("compiled_rerun_old_1_digest");
+          defineOld();
+
+          assert.deepStrictEqual(callPlain(), Type.atom("old plain"));
+          assert.deepStrictEqual(callWaiting(), Type.atom("old copy"));
+        });
+
+        it("is gone when only the other build's script defined one", () => {
+          const defineOld = () => {
+            Interpreter.definingScriptDigest = "compiled_rerun_old_2_digest";
+            definePlain("old plain");
+          };
+
+          defineOld();
+          Interpreter.releaseScriptCopies("compiled_rerun_old_2_digest");
+
+          Interpreter.definingScriptDigest = "compiled_rerun_new_2_digest";
+          definePlain("new plain");
+          defineCopy("new copy");
+
+          Interpreter.releaseScriptCopies("compiled_rerun_new_2_digest");
+          Interpreter.holdScriptCopies("compiled_rerun_old_2_digest");
+          defineOld();
+
+          assert.deepStrictEqual(callPlain(), Type.atom("old plain"));
+          assert.deepStrictEqual(callWaiting(), Type.atom("old plain"));
         });
       });
     });

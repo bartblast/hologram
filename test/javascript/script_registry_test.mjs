@@ -586,6 +586,16 @@ describe("ScriptRegistry", () => {
     });
   });
 
+  it("isOutdated()", () => {
+    arrive("AAAAAAAA");
+    ScriptRegistry.outdateScripts();
+    arrive("BBBBBBBB");
+
+    assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
+    assert.isFalse(ScriptRegistry.isOutdated("BBBBBBBB"));
+    assert.isFalse(ScriptRegistry.isOutdated("CCCCCCCC"));
+  });
+
   it("isSharedPageCode()", () => {
     globalThis.Hologram.pendingScripts = [
       {define: () => null, digest: "AAAAAAAA", isSharedPageCode: true},

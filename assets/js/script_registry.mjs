@@ -177,6 +177,11 @@ export default class ScriptRegistry {
     return digests.every((digest) => $.statuses.get(digest) === "loaded");
   }
 
+  // Whether the script with the given digest is outdated (see outdateScripts).
+  static isOutdated(digest) {
+    return $.outdatedDigests.has(digest);
+  }
+
   // Whether the script with the given digest ran and said that it holds code that pages share,
   // rather than code of struct types or of a single page.
   static isSharedPageCode(digest) {
@@ -249,7 +254,7 @@ export default class ScriptRegistry {
     }
 
     for (const digest of $.statuses.keys()) {
-      if (!$.outdatedDigests.has(digest)) {
+      if (!$.isOutdated(digest)) {
         $.outdatedDigests.set(digest, $.#moveCount);
         outdated.push(digest);
       }
@@ -316,7 +321,7 @@ export default class ScriptRegistry {
         continue;
       }
 
-      if ($.outdatedDigests.has(digest)) {
+      if ($.isOutdated(digest)) {
         $.neededDigests.add(digest);
       }
 
@@ -380,7 +385,7 @@ export default class ScriptRegistry {
   // Whether the script with the given digest, which has just arrived, is left out because it's
   // outdated (see defineLoaded).
   static #isSetAside(digest) {
-    if (!$.outdatedDigests.has(digest)) {
+    if (!$.isOutdated(digest)) {
       return false;
     }
 
