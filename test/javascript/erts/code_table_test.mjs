@@ -18,6 +18,7 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
@@ -613,21 +614,23 @@ describe("CodeTable", () => {
     });
 
     it("works from a spawned process of a web worker", () => {
-      loadWaiting(NAME);
-      const process = spawnRunning(entryOf(NAME));
-      CodeTable.deleteModule(NAME);
-
+      // Before the first spawn, which makes the root process with the worker's slot.
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
       try {
+        loadWaiting(NAME);
+        const process = spawnRunning(entryOf(NAME));
+        CodeTable.deleteModule(NAME);
+
         let isKilled;
 
-        spawnRunning(() => {
+        const caller = spawnRunning(() => {
           isKilled = CodeTable.purge(NAME);
           return Scheduler.state.stack.pop();
         });
 
+        assert.equal(ProcessNumber.homeSlot(caller.id), 2);
         assert.isTrue(isKilled);
         assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
       } finally {
