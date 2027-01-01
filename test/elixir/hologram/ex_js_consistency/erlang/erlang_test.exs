@@ -6644,7 +6644,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_unsafe_term(<<131, 113, known::binary, unknown::binary, 97, 2>>)
     end
 
-    @tag server_only: "the client doesn't know which functions the server has, so it accepts it"
+    @tag server_only:
+           "the BEAM refuses a function that no loaded module exports, the client accepts it until #3306 is fixed"
     test "refuses an external fun of atoms that exist, whose function doesn't exist" do
       assert_unsafe_term(<<131, 113, 119, 5, "lists", 119, 3, "map", 97, 77>>)
     end
@@ -25362,6 +25363,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(result) == term
     end
 
+    # The node that runs the tests has no name, so its creation is 0 anyway. A named OTP 29.2 node,
+    # whose creation isn't 0, writes 0 here too.
     test "leaves out the node of its own PID" do
       own_pid = pid("0.5.6")
       binary = :erlang.term_to_binary(own_pid, [:local])

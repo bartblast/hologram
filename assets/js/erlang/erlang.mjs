@@ -521,14 +521,20 @@ const Erlang = {
       writeBytes(bytes);
     };
 
+    // The local form leaves out the name of the browser's own node, and has 0 as its creation.
+    const isNodeOmitted = (node, creation) =>
+      local && ERTS.nodeTable.isLocal(node, creation);
+
     const encodeNode = (node, creation) => {
-      // The local form leaves out the name of the browser's own node.
-      if (local && ERTS.nodeTable.isLocal(node, creation)) {
+      if (isNodeOmitted(node, creation)) {
         writeUint8(NIL_EXT);
       } else {
         encodeAtom(Type.atom(node));
       }
     };
+
+    const encodeCreation = (node, creation) =>
+      writeUint32(isNodeOmitted(node, creation) ? 0 : creation);
 
     const encodePid = (pid) => {
       const [id, serial, creation] = pid.segments;
@@ -537,7 +543,7 @@ const Erlang = {
       encodeNode(pid.node, creation);
       writeUint32(id);
       writeUint32(serial);
-      writeUint32(creation);
+      encodeCreation(pid.node, creation);
     };
 
     const encodePort = (port) => {
@@ -546,14 +552,14 @@ const Erlang = {
       writeUint8(V4_PORT_EXT);
       encodeNode(port.node, creation);
       writeUint64(id);
-      writeUint32(creation);
+      encodeCreation(port.node, creation);
     };
 
     const encodeReference = (reference) => {
       writeUint8(NEWER_REFERENCE_EXT);
       writeUint16(reference.idWords.length);
       encodeNode(reference.node, reference.creation);
-      writeUint32(reference.creation);
+      encodeCreation(reference.node, reference.creation);
       reference.idWords.forEach(writeUint32);
     };
 

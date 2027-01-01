@@ -1719,19 +1719,7 @@ describe("Erlang", () => {
           ERTS.nodeTable.clientCreation,
         ]);
 
-        assertEncodedLocal(term, [
-          88,
-          106,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          2,
-          ...clientCreationBytes,
-        ]);
+        assertEncodedLocal(term, [88, 106, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
       });
 
       it("own port", () => {
@@ -1740,19 +1728,10 @@ describe("Erlang", () => {
           ERTS.nodeTable.clientCreation,
         ]);
 
-        assertEncodedLocal(term, [
-          120,
-          106,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          5,
-          ...clientCreationBytes,
-        ]);
+        assertEncodedLocal(
+          term,
+          [120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0],
+        );
       });
 
       it("own reference", () => {
@@ -1762,21 +1741,10 @@ describe("Erlang", () => {
           [1, 2],
         );
 
-        assertEncodedLocal(term, [
-          90,
-          0,
-          2,
-          106,
-          ...clientCreationBytes,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          2,
-        ]);
+        assertEncodedLocal(
+          term,
+          [90, 0, 2, 106, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+        );
       });
 
       it("identifiers of another node", () => {
@@ -1851,12 +1819,7 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(
           creatorBytes,
-          Uint8Array.from([
-            88,
-            106,
-            ...new Array(8).fill(0),
-            ...clientCreationBytes,
-          ]),
+          Uint8Array.from([88, 106, ...new Array(12).fill(0)]),
         );
 
         // The size covers everything after the tag.
@@ -12655,8 +12618,8 @@ describe("Erlang", () => {
         assertRefused([131, 113, ...known, ...unknown, 97, 2]);
       });
 
-      // Client-only: the BEAM refuses it, as no such function exists, but the client doesn't know
-      // which functions the server has.
+      // Client-only: the BEAM refuses a function that no loaded module exports, the client accepts it
+      // until #3306 is fixed.
       it("accepts an external fun of atoms that exist, whose function doesn't exist", () => {
         Type.atom("lists");
         Type.atom("map");
@@ -44941,6 +44904,26 @@ describe("Erlang", () => {
 
         assert.equal(Bitstring.toBytes(result)[1], 121);
         assertBoxedStrictEqual(binary_to_term(result), term);
+      });
+
+      it("leaves out the node of its own PID", () => {
+        const ownPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          6,
+          ERTS.nodeTable.clientCreation,
+        ]);
+
+        const bytes = Bitstring.toBytes(
+          term_to_binary(ownPid, Type.list([local])),
+        );
+
+        assert.deepStrictEqual([...bytes.slice(0, 2)], [131, 121]);
+
+        // The 4 bytes in between are the hash.
+        assert.deepStrictEqual(
+          [...bytes.slice(6)],
+          [88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0],
+        );
       });
 
       it("together with compressed, decodes back", () => {
