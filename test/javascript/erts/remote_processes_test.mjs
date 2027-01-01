@@ -45,9 +45,18 @@ describe("RemoteProcesses", () => {
   const b = Type.atom("b");
   const c = Type.atom("c");
 
+  // Counts the tests that have ended, so nothing polls on for one that timed out.
+  let endedTests = 0;
+
   // Goes on with the faked timers of the timer tests too.
   const waitUntil = async (condition) => {
+    const endedBefore = endedTests;
+
     while (!condition()) {
+      if (endedTests !== endedBefore) {
+        throw new Error("the test has ended");
+      }
+
       await new Promise((resolve) => setImmediate(resolve));
     }
   };
@@ -312,6 +321,7 @@ describe("RemoteProcesses", () => {
   });
 
   afterEach(() => {
+    ++endedTests;
     sinon.restore();
 
     ports.forEach((port) => port.close());
