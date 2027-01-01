@@ -26,8 +26,8 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
     """
   end
 
-  # The spawned process leaves its result in the table, which the action owns, so the action waits
-  # until the process ends.
+  # The spawned process leaves its result in the table, so the action waits until the process ends
+  # before it reads the table.
   def action(:start, params, component) do
     :ets.new(:spawned_function_results, [:named_table, :public])
 
