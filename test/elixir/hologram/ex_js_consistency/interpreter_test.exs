@@ -256,23 +256,7 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
     end
   end
 
-  # IMPORTANT!
-  # Keep consistent with feature tests in test/features/test/guards_test.exs
-  # Failing guards of with, try and comprehensions are covered in with_test.exs, try_test.exs
-  # and comprehension_test.exs in test/features/test/control_flow.
   describe "guards" do
-    test "function moves on to the next clause when a guard raises" do
-      arg = wrap_term([])
-
-      assert Module2.raising_guard(arg) == :second
-    end
-
-    test "function moves on to the next guard of a clause when a guard raises" do
-      arg = wrap_term([])
-
-      assert Module2.raising_guard_with_next_guard(arg) == :first
-    end
-
     test "raises FunctionClauseError if a guard raises and no other clause matches" do
       expected_msg =
         build_function_clause_error_msg(
@@ -286,63 +270,6 @@ defmodule Hologram.ExJsConsistency.InterpreterTest do
       assert_error FunctionClauseError, expected_msg, fn ->
         Module2.raising_guard_without_next_clause(arg)
       end
-    end
-
-    test "function moves on to the next clause when the left side of or in a guard is not a boolean" do
-      arg = wrap_term(nil)
-
-      assert Module2.non_boolean_left_side_of_or(arg) == :second
-    end
-
-    test "function moves on to the next clause when the left side of and in a guard is not a boolean" do
-      arg = wrap_term(nil)
-
-      assert Module2.non_boolean_left_side_of_and(arg) == :second
-    end
-
-    test "a raise on the left side of or fails the whole guard" do
-      arg = wrap_term([])
-
-      assert Module2.raising_left_side_of_or(arg) == :second
-    end
-
-    test "function moves on to the next clause when a guard reads a field of nil" do
-      arg = wrap_term(nil)
-
-      assert Module2.field_in_guard(arg) == :second
-    end
-
-    test "function moves on to the next clause when a guard reads a field of a module that has such a function" do
-      arg = wrap_term(Module2)
-
-      assert Module2.field_in_guard(arg) == :second
-    end
-
-    test "function moves on to the next clause when a guard reads a field the map doesn't have" do
-      arg = wrap_term(%{})
-
-      assert Module2.field_in_guard(arg) == :second
-    end
-
-    test "anonymous function moves on to the next clause when a guard raises" do
-      fun = fn
-        x when hd(x) === 1 -> :first
-        _x -> :second
-      end
-
-      arg = wrap_term([])
-
-      assert fun.(arg) == :second
-    end
-
-    test "case moves on to the next clause when a guard raises" do
-      result =
-        case wrap_term([]) do
-          x when hd(x) === 1 -> :first
-          _x -> :second
-        end
-
-      assert result == :second
     end
   end
 

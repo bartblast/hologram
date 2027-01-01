@@ -2053,12 +2053,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
              BytecodeRunner.run_beam(binary, ascii_character_calls)
   end
 
-  # The functions of Elixir that replaced hand-written ports. An app env with a value is tested in
+  # The functions of Elixir that replaced hand-written ports. An app env that a call sets is tested in
   # "application env".
-  test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
+  test "Application.get_env/3, Code.ensure_loaded/1, Module.concat/1 and URI.encode/2",
+       %{tmp_dir: tmp_dir} do
     source = """
     -module(former_elixir_ports).
-    -export([encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+    -export([concat/1, encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+
+    concat(Parts) -> 'Elixir.Module':concat(Parts).
 
     encode(String, Predicate) -> 'Elixir.URI':encode(String, predicate(Predicate)).
 
@@ -2071,16 +2074,20 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     predicate(all) -> fun(_) -> true end;
     predicate(arity_2) -> fun(_, _) -> true end;
+    predicate(lowercase) -> fun(Char) -> Char >= $a andalso Char =< $z end;
     predicate(none) -> fun(_) -> false end;
     predicate(not_space) -> fun(Char) -> Char =/= $\\s end;
     predicate(truthy) -> fun($a) -> keep; ($b) -> false; (_) -> nil end;
     predicate(unreserved) -> fun 'Elixir.URI':'char_unreserved?'/1;
+    predicate(uppercase) -> fun(Char) -> Char >= $A andalso Char =< $Z end;
     predicate(Term) -> Term.
     """
 
     strings = [
       "",
       "abcXYZ019-._~",
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      "Hello123",
       ":/?#[]@!$&'()*+,;=",
       "hello%20world",
       "line1\nline2\ttab",
@@ -2091,28 +2098,45 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       :abc
     ]
 
+    predicates = [
+      :all,
+      :arity_2,
+      :lowercase,
+      :none,
+      :not_a_fun,
+      :not_space,
+      :truthy,
+      :unreserved,
+      :uppercase
+    ]
+
     encode_calls =
-      for string <- strings,
-          predicate <- [:all, :arity_2, :none, :not_a_fun, :not_space, :truthy, :unreserved] do
-        {:encode, [string, predicate]}
-      end
+      for string <- strings, predicate <- predicates, do: {:encode, [string, predicate]}
 
     calls =
       encode_calls ++
         [
+          # Elixir. takes 7 of the 255 characters a name can have.
+          concat: [[String.duplicate("A", 248)]],
+          concat: [[String.duplicate("A", 249)]],
           encode_long: [20_000],
+          ensure_loaded: [String.Chars],
           ensure_loaded: [URI],
           ensure_loaded: [MyModule],
           ensure_loaded: [1],
           get_env: [:my_app_not_set, :my_key, :default],
-          get_env: ["my_app", :my_key, :default]
+          get_env: ["my_app", :my_key, :default],
+          get_env: [:elixir, :time_zone_database, nil]
         ]
 
     other_modules =
-      Enum.map([:binary, Application, Code, URI], fn module ->
-        {^module, binary, _path} = :code.get_object_code(module)
-        binary
-      end)
+      Enum.map(
+        [:binary, :elixir_aliases, Application, Code, Module, String.Chars, URI],
+        fn module ->
+          {^module, binary, _path} = :code.get_object_code(module)
+          binary
+        end
+      )
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
   end

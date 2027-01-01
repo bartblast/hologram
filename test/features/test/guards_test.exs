@@ -67,8 +67,8 @@ defmodule HologramFeatureTests.GuardsTest do
     end
   end
 
-  # Each test has a related Elixir consistency test in the "guards" section
-  # of test/elixir/hologram/ex_js_consistency/interpreter_test.exs.
+  # The same guards are compared with the server in the "guard bifs with fail labels" and "andalso and
+  # orelse in guards" tests of test/elixir/hologram/compiler/bytecode/instructions/calls_test.exs.
   # Raising guards of with, try and comprehensions are covered in with_test.exs, try_test.exs
   # and comprehension_test.exs in test/features/test/control_flow.
   describe "guard that raises" do
