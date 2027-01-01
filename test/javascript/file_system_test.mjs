@@ -691,6 +691,13 @@ describe("FileSystem", () => {
           error("enoent"),
         );
 
+        for (const name of ["new.txt", ".", "./", ".."]) {
+          assert.deepStrictEqual(
+            await FileSystem.writeFile(`${path}/${name}`, new Uint8Array([1])),
+            error("enoent"),
+          );
+        }
+
         assert.equal(ERTS.workingDirectory, workingDirectory);
       });
 
@@ -729,6 +736,11 @@ describe("FileSystem", () => {
       assert.deepStrictEqual(
         await FileSystem.setWorkingDirectory(path),
         ok(Type.charlist(path)),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.writeFile(`${path}/new.txt`, new Uint8Array([1])),
+        error("erofs"),
       );
     });
   });
@@ -884,6 +896,325 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(result, error("enotdir"));
       assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+    });
+  });
+
+  describe("writeFile()", () => {
+    const bytes = (text) => new TextEncoder().encode(text);
+
+    const write = (path, text = "new") =>
+      FileSystem.writeFile(path, bytes(text));
+
+    const assertContent = async (path, text) =>
+      assert.deepStrictEqual(
+        await FileSystem.readFile(path),
+        ok(Bitstring.fromBytes(bytes(text))),
+      );
+
+    // Gives the names and the contents of the app's files, with an object for each directory.
+    const tree = async (entries = opfs.files.get("hologram_files")) => {
+      const contents = {};
+
+      for (const [name, entry] of entries) {
+        contents[name] =
+          entry instanceof Map
+            ? await tree(entry)
+            : new TextDecoder().decode(
+                await new File([entry], "").arrayBuffer(),
+              );
+      }
+
+      return contents;
+    };
+
+    const TREE = {"a.txt": "a", dir: {"b.txt": "bb", sub: {"c.txt": "ccc"}}};
+
+    for (const path of [
+      "new.txt",
+      `${FILES}/new.txt`,
+      "dir/new.txt",
+      "//$hologram/./files//dir/sub/../new.txt",
+      "zażółć 😀.txt",
+    ]) {
+      it(`makes ${path}`, async () => {
+        assert.deepStrictEqual(await write(path), ok(Type.nil()));
+        await assertContent(path, "new");
+      });
+    }
+
+    it("replaces the content of a file", async () => {
+      assert.deepStrictEqual(await write("dir/b.txt", "x"), ok(Type.nil()));
+
+      assert.deepStrictEqual(await tree(), {
+        ...TREE,
+        dir: {...TREE.dir, "b.txt": "x"},
+      });
+    });
+
+    it("writes bytes that aren't text", async () => {
+      await FileSystem.writeFile("new.bin", new Uint8Array([0, 255, 128, 10]));
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("new.bin"),
+        ok(Bitstring.fromBytes(new Uint8Array([0, 255, 128, 10]))),
+      );
+    });
+
+    it("writes no bytes", async () => {
+      assert.deepStrictEqual(await write("new.txt", ""), ok(Type.nil()));
+      assert.deepStrictEqual(await write("a.txt", ""), ok(Type.nil()));
+
+      await assertContent("new.txt", "");
+      await assertContent("a.txt", "");
+    });
+
+    it("makes the directory of the app's files", async () => {
+      opfs.files.delete("hologram_files");
+
+      assert.deepStrictEqual(await write("new.txt"), ok(Type.nil()));
+      assert.deepStrictEqual(await tree(), {"new.txt": "new"});
+    });
+
+    for (const path of ["nonexistent/new.txt", "/new.txt", "new/", "."]) {
+      it(`${path} doesn't make the directory of the app's files`, async () => {
+        opfs.files.delete("hologram_files");
+
+        await write(path);
+
+        assert.isFalse(opfs.files.has("hologram_files"));
+      });
+    }
+
+    describe("errors", () => {
+      beforeEach(() => {
+        DroppedFileRegistry.put(
+          "id_1",
+          droppedFile(new File(["note"], "notes.txt")),
+        );
+
+        DroppedFileRegistry.put("id_2", droppedFolder("photos", []));
+      });
+
+      const failing = [
+        // A path that leads to a directory but doesn't name it
+        ["/", "eisdir"],
+        ["//", "eisdir"],
+        ["/.", "eisdir"],
+        [".", "eisdir"],
+        ["..", "eisdir"],
+        ["./", "eisdir"],
+        ["dir/.", "eisdir"],
+        ["dir/..", "eisdir"],
+        ["a.txt/.", "enotdir"],
+        ["a.txt/..", "enotdir"],
+        ["nonexistent/.", "enoent"],
+        ["nonexistent/..", "enoent"],
+        // A slash at the end
+        ["a.txt/", "eisdir"],
+        ["dir/", "eisdir"],
+        ["new.txt/", "eisdir"],
+        ["new.txt//", "eisdir"],
+        // A directory
+        ["dir", "eisdir"],
+        ["dir/sub", "eisdir"],
+        // No directory to write in
+        ["a.txt/new.txt", "enotdir"],
+        ["a.txt/../new.txt", "enotdir"],
+        ["nonexistent/new.txt", "enoent"],
+        ["nonexistent/../new.txt", "enoent"],
+        ["nonexistent/new.txt/", "enoent"],
+        // Names that OPFS doesn't take, the first one with the byte 255, which isn't valid UTF-8
+        ["new\u{DCFF}", "einval"],
+        ["new\\txt", "einval"],
+        ["nonexistent/new\u{DCFF}", "enoent"],
+        ["new\u{DCFF}/new.txt", "enoent"],
+        // Read-only places
+        ["/new.txt", "eacces"],
+        ["/new.txt/", "eacces"],
+        ["/$hologram", "erofs"],
+        ["/$hologram/new.txt", "erofs"],
+        [FILES, "erofs"],
+        [`${FILES}/`, "erofs"],
+        [DROPS, "erofs"],
+        [`${DROPS}/new.txt`, "erofs"],
+        [`${DROPS}/id_1`, "erofs"],
+        [`${DROPS}/id_1/notes.txt`, "erofs"],
+        [`${DROPS}/id_1/new.txt`, "erofs"],
+        [`${DROPS}/id_2/photos/new.txt`, "erofs"],
+        ["/nonexistent/new.txt", "enoent"],
+        [`${DROPS}/nonexistent/new.txt`, "enoent"],
+        [`${DROPS}/id_1/notes.txt/new.txt`, "enotdir"],
+      ];
+
+      for (const [path, reason] of failing) {
+        it(`${JSON.stringify(path)} gives ${reason}`, async () => {
+          assert.deepStrictEqual(await write(path), error(reason));
+          assert.deepStrictEqual(await tree(), TREE);
+        });
+      }
+    });
+
+    describe("without", () => {
+      let originalLocks;
+
+      beforeEach(() => {
+        originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+      });
+
+      afterEach(() => {
+        if (originalLocks) {
+          Object.defineProperty(navigator, "locks", originalLocks);
+        } else {
+          delete navigator.locks;
+        }
+      });
+
+      const setLocks = (locks) =>
+        Object.defineProperty(navigator, "locks", {
+          configurable: true,
+          value: locks,
+        });
+
+      for (const [label, remove] of [
+        ["OPFS", () => setStorage({})],
+        ["storage", () => setStorage(undefined)],
+        ["locks", () => setLocks(undefined)],
+        [
+          // A page without a secure context has neither
+          "storage and locks",
+          () => {
+            setStorage(undefined);
+            setLocks(undefined);
+          },
+        ],
+      ]) {
+        it(label, async () => {
+          remove();
+
+          for (const [path, reason] of [
+            ["a.txt", "enotsup"],
+            ["new.txt", "enotsup"],
+            ["dir/new.txt", "enotsup"],
+            [".", "eisdir"],
+            ["/new.txt", "eacces"],
+            [FILES, "erofs"],
+            [`${DROPS}/new.txt`, "erofs"],
+          ]) {
+            assert.deepStrictEqual(await write(path), error(reason));
+          }
+
+          assert.deepStrictEqual(await tree(), TREE);
+        });
+      }
+    });
+
+    describe("order", () => {
+      it("runs the changes in the order of the calls", async () => {
+        // The first path takes longer to walk.
+        const results = await Promise.all([
+          write("dir/sub/../sub/../../new.txt", "first"),
+          write("new.txt", "second"),
+        ]);
+
+        assert.deepStrictEqual(results, [ok(Type.nil()), ok(Type.nil())]);
+        await assertContent("new.txt", "second");
+      });
+
+      it("starts a change only when the one before it is done", async () => {
+        opfs = installOpfs({holdCommits: true});
+
+        const first = write("new.txt", "first");
+        const second = write("other.txt", "second");
+
+        const settle = async (name) => {
+          while (opfs.heldCommits.length === 0) {
+            await new Promise((resolve) => setTimeout(resolve));
+          }
+
+          // Time for the other change to get here too, if it doesn't wait.
+          await new Promise((resolve) => setTimeout(resolve, 10));
+
+          assert.deepStrictEqual(
+            opfs.heldCommits.map((commit) => commit.name),
+            [name],
+          );
+
+          opfs.heldCommits.shift().succeed();
+        };
+
+        await settle("new.txt");
+        await settle("other.txt");
+
+        assert.deepStrictEqual(await Promise.all([first, second]), [
+          ok(Type.nil()),
+          ok(Type.nil()),
+        ]);
+      });
+
+      it("waits for a change of another tab", async () => {
+        const {promise, resolve: release} = Promise.withResolvers();
+
+        const otherTab = navigator.locks.request(
+          "hologram_files",
+          () => promise,
+        );
+
+        const result = write("new.txt");
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.deepStrictEqual(await tree(), TREE);
+
+        release();
+        await otherTab;
+
+        assert.deepStrictEqual(await result, ok(Type.nil()));
+        await assertContent("new.txt", "new");
+      });
+
+      it("runs a change after one that failed", async () => {
+        const results = await Promise.all([write("dir"), write("new.txt")]);
+
+        assert.deepStrictEqual(results, [error("eisdir"), ok(Type.nil())]);
+      });
+    });
+
+    it("starts a relative path at the working directory of the call's time", async () => {
+      ERTS.workingDirectory = `${FILES}/dir`;
+
+      const first = write("new.txt", "first");
+      // This one waits for the lock.
+      const second = write("../new.txt", "second");
+
+      ERTS.workingDirectory = "/";
+
+      assert.deepStrictEqual(await Promise.all([first, second]), [
+        ok(Type.nil()),
+        ok(Type.nil()),
+      ]);
+
+      await assertContent(`${FILES}/dir/new.txt`, "first");
+      await assertContent(`${FILES}/new.txt`, "second");
+    });
+
+    it("gives the error of the browser", async () => {
+      const root = await navigator.storage.getDirectory();
+
+      setStorage({
+        getDirectory: async () => ({
+          ...root,
+          getDirectoryHandle: async (...args) => ({
+            ...(await root.getDirectoryHandle(...args)),
+            getFileHandle: async () => ({
+              createWritable: async () => ({
+                write: () =>
+                  Promise.reject(new DOMException("", "QuotaExceededError")),
+              }),
+            }),
+          }),
+        }),
+      });
+
+      assert.deepStrictEqual(await write("a.txt"), error("enospc"));
     });
   });
 });

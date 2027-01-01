@@ -21,9 +21,12 @@ let Type = null;
 // A path is given as a JS string, not empty, without null characters. A byte of a binary path that
 // isn't valid UTF-8 is a lone surrogate in it (see Bitstring.toJoinableText()). A path that isn't
 // absolute starts at the working directory (see ERTS.workingDirectory). The functions that read
-// take the one from the time of the call, as they get it before the first await.
+// or change files take the one from the time of the call, as they get it before the first await.
 //
-// The functions that read give a promise of {ok, Value} or {error, Reason} terms, like the file module.
+// The functions give a promise of {ok, Value} or {error, Reason} terms, like the file module. Where that
+// one gives only ok, the value is nil, and the port leaves it out.
+//
+// The functions that change files run one at a time, in all the tabs of the origin (see #change()).
 export default class FileSystem {
   // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
   // AbortError for a file, and Chrome a NotFoundError.
@@ -34,6 +37,9 @@ export default class FileSystem {
 
   // The directory in /$hologram with the app's files.
   static #FILES_NAME = "files";
+
+  // The lock that a change of the app's files holds, the same one in all the tabs of the origin.
+  static #LOCK_NAME = "hologram_files";
 
   // The times the BEAM gives are never before 1902-01-01 00:00:00 or after 9999-12-31 23:59:59, in
   // seconds since the epoch.
@@ -162,10 +168,62 @@ export default class FileSystem {
     return change;
   }
 
+  // Replaces the content of a file with the bytes, or makes the file when it's missing.
+  static writeFile(path, bytes) {
+    return $.#change([path], async (absolutePath) => {
+      const entry = await $.#locateEntry(absolutePath);
+
+      if (entry.special) {
+        throw $.#error("eisdir");
+      }
+
+      $.#checkWritable(entry);
+
+      // As on Linux, where a path that ends with a slash can't be the one of a new file either.
+      if (entry.trailingSlash) {
+        throw $.#error("eisdir");
+      }
+
+      const directory = await $.#open(entry.directory, {create: true});
+
+      if ((await $.#entryKind(directory, entry.name)) === "directory") {
+        throw $.#error("eisdir");
+      }
+
+      await $.#writeEntry(directory, entry.name, (writable) =>
+        writable.write(bytes),
+      );
+
+      return Type.nil();
+    });
+  }
+
+  static #absolutePath(path) {
+    return path.startsWith("/") ? path : `${ERTS.workingDirectory}/${path}`;
+  }
+
   // Calls a method of the Entries API, which takes callbacks, and gives a promise.
   static #callEntry(target, method, ...args) {
     return new Promise((resolve, reject) =>
       target[method](...args, resolve, reject),
+    );
+  }
+
+  // Runs an operation that changes files, with the absolute paths. OPFS can't check what is there and
+  // change it in one step, so the operation holds a lock, and no other change, of this tab or another
+  // one, runs in the meantime. The changes of a tab run in the order of the calls. An operation must not
+  // ask for the lock again, as it would wait for itself.
+  //
+  // Without OPFS or locks nothing can be changed, but the operation still runs, as it finds the error to
+  // give (see #checkWritable() and #filesHandle()).
+  static #change(paths, operation) {
+    const absolutePaths = paths.map((path) => $.#absolutePath(path));
+    const run = () => operation(...absolutePaths);
+
+    return $.#attempt(() =>
+      navigator.storage?.getDirectory && navigator.locks
+        ? navigator.locks.request($.#LOCK_NAME, run)
+        : run(),
     );
   }
 
@@ -209,6 +267,24 @@ export default class FileSystem {
       if (!(error instanceof DOMException)) {
         throw error;
       }
+    }
+  }
+
+  // Throws unless an entry (see #locateEntry()) is one that the app can change, whether it exists or not.
+  // Only what is inside /$hologram/files is.
+  static #checkWritable({names}) {
+    // "/" and what is in it belong to another user, as on an OS.
+    if (names[0] !== $.#TOP_NAME) {
+      throw $.#error("eacces");
+    }
+
+    if (names[1] !== $.#FILES_NAME || names.length === 2) {
+      throw $.#error("erofs");
+    }
+
+    // A change without the lock could break the one of another tab.
+    if (!navigator.locks) {
+      throw $.#error("enotsup");
     }
   }
 
@@ -265,15 +341,34 @@ export default class FileSystem {
     });
   }
 
+  // Gives "file", "directory" or null, when the directory has no entry with the name.
+  static async #entryKind(directory, name) {
+    try {
+      await $.#handle(directory, "getFileHandle", name);
+
+      return "file";
+    } catch (error) {
+      if (error.name === "TypeMismatchError") {
+        return "directory";
+      }
+
+      if (error.name === "NotFoundError" || error.reason === "enoent") {
+        return null;
+      }
+
+      throw error;
+    }
+  }
+
   static #error(reason) {
     return Object.assign(new Error(reason), {reason});
   }
 
   // Gives the handle of /$hologram/files. OPFS is used only once the handle is opened (see #open()), as
-  // the directory is there without OPFS too.
+  // the directory is there without OPFS too. With create, opening it makes the directory in OPFS.
   static #filesHandle() {
     return {
-      open: async () => {
+      open: async ({create = false} = {}) => {
         // A page without a secure context has no navigator.storage.
         if (!navigator.storage?.getDirectory) {
           throw $.#error("enotsup");
@@ -282,7 +377,7 @@ export default class FileSystem {
         const storage = await navigator.storage.getDirectory();
 
         try {
-          return await storage.getDirectoryHandle($.#OPFS_NAME);
+          return await storage.getDirectoryHandle($.#OPFS_NAME, {create});
         } catch (error) {
           if (error.name === "NotFoundError") {
             return $.#memoryHandle(new Map());
@@ -340,10 +435,10 @@ export default class FileSystem {
     };
   }
 
-  // Calls the method of a directory that gives the handle of an entry.
-  static async #handle(directory, method, name) {
+  // Calls the method of a directory that gives the handle of an entry. The options are the ones of OPFS.
+  static async #handle(directory, method, name, options) {
     try {
-      return await directory[method](name);
+      return await directory[method](name, options);
     } catch (error) {
       // The browser doesn't accept the name.
       throw error instanceof TypeError ? $.#error("einval") : error;
@@ -355,11 +450,7 @@ export default class FileSystem {
   // one of OPFS. Any other is an object with the same methods for reading, but the one of
   // /$hologram/files itself has them only once it's opened (see #open()).
   static async #locate(path) {
-    const absolutePath = path.startsWith("/")
-      ? path
-      : `${ERTS.workingDirectory}/${path}`;
-
-    const components = absolutePath.split("/");
+    const components = $.#absolutePath(path).split("/");
     // The handles of the names, so "/" has none here.
     const handles = [];
     const names = [];
@@ -416,6 +507,42 @@ export default class FileSystem {
     return {file, handle: handles.at(-1) ?? $.#rootHandle(), names};
   }
 
+  // Walks an absolute path up to its last component, which doesn't have to exist, for an operation that
+  // changes it. Gives the handle of the directory it's in, still to be opened (see #open()), its name,
+  // the names from the root with its own, and whether the path ends with a slash.
+  //
+  // A path that ends with "." or "..", or is "/", leads to a directory but doesn't name it, and each
+  // operation has an error of its own for that. It's walked as a whole, and gives that last component as
+  // special, in place of the directory and the name.
+  static async #locateEntry(path) {
+    const components = path.split("/");
+    const index = components.findLastIndex((component) => component !== "");
+    const name = index === -1 ? "/" : components[index];
+    const trailingSlash = index < components.length - 1;
+
+    if (["/", ".", ".."].includes(name)) {
+      const {handle, names} = await $.#locate(path);
+
+      await handle.checkFolder?.();
+
+      return {names, special: name, trailingSlash};
+    }
+
+    // The slash at the end makes a file there an error.
+    const {handle, names} = await $.#locate(
+      `${components.slice(0, index).join("/")}/`,
+    );
+
+    await handle.checkFolder?.();
+
+    // OPFS would take an invalid byte as U+FFFD.
+    if (!name.isWellFormed()) {
+      throw $.#error("einval");
+    }
+
+    return {directory: handle, name, names: [...names, name], trailingSlash};
+  }
+
   // Gives the handle of a directory held in memory, from a map of the handles of its entries.
   static #memoryHandle(entries) {
     const getHandle = async (name, isFile) => {
@@ -440,9 +567,9 @@ export default class FileSystem {
   }
 
   // Gives the handle of a directory whose entries can be used. Only the one of /$hologram/files has to be
-  // looked up for that.
-  static async #open(handle) {
-    return handle.open ? handle.open() : handle;
+  // looked up for that, and the options are for it (see #filesHandle()).
+  static async #open(handle, options) {
+    return handle.open ? handle.open(options) : handle;
   }
 
   // Gives the content of a dropped file, or of a part of it.
@@ -477,6 +604,19 @@ export default class FileSystem {
     );
 
     return $.#memoryHandle(new Map([[$.#TOP_NAME, top]]));
+  }
+
+  // Writes a file of OPFS, which is made when it's missing. The function gets the writable and writes the
+  // content to it. The browser replaces the old content only when the writable closes.
+  static async #writeEntry(directory, name, fill) {
+    const handle = await $.#handle(directory, "getFileHandle", name, {
+      create: true,
+    });
+
+    const writable = await handle.createWritable();
+
+    await fill(writable);
+    await writable.close();
   }
 }
 
