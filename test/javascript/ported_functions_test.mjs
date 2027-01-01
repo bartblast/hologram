@@ -80,7 +80,9 @@ describe("PortedFunctions", () => {
     it("defines no port that is an async function, except the ones that wait", () => {
       const waitingPorts = [
         "Erlang_File._with_path/2",
+        "Erlang_File._with_path_status/2",
         "Erlang_File.altname/1",
+        "Erlang_File.make_link/2",
       ];
 
       const spy = sinon.spy(Interpreter, "defineManuallyPortedFunction");
