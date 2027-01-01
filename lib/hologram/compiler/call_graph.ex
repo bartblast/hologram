@@ -893,6 +893,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_chunks, 1}},
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_module_name, 1}},
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_has_valid_beam_tables, 1}},
+    {{:erts_internal, :processes_next, 1}, {:erlang, :processes, 0}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_spawn_options, 2}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_start_with_options, 5}},
     {{:erts_internal, :suspend_process, 2}, {:erlang, :self, 0}},

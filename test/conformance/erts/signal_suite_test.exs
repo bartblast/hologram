@@ -19,12 +19,6 @@ defmodule Hologram.Conformance.ERTS.SignalSuiteTest do
              :priority_messages_old_nodes,
              :xm_sig_order
            ]},
-          {"lists the processes, which the client can't do yet (#2312)",
-           [
-             :contended_signal_handling,
-             :dirty_signal_handling_race,
-             :dirty_signal_handling_race_dirty_access
-           ]},
           {"asks for details of a process that the client doesn't have yet (#2312)",
            [
              :priority_messages_alias_enable_disable,
@@ -46,6 +40,12 @@ defmodule Hologram.Conformance.ERTS.SignalSuiteTest do
            ]},
           {"tests the BEAM's dirty schedulers, which the client doesn't have",
            [:dirty_schedule, :dirty_signal_handling]},
+          {"looks for the BEAM's dirty signal handler processes, which the client doesn't have",
+           [
+             :contended_signal_handling,
+             :dirty_signal_handling_race,
+             :dirty_signal_handling_race_dirty_access
+           ]},
           {"measures how the BEAM shares terms in memory with erts_debug:size_shared/1, " <>
              "which the client doesn't have",
            [

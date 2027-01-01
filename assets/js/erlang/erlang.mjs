@@ -9678,6 +9678,20 @@ const Erlang = {
   // End process_info/2
   // Deps: []
 
+  // Start processes/0
+  "processes/0": () => {
+    // Without the scheduler there are only the root process and the standard output devices.
+    const pids = ERTS.scheduler?.processes().map(({pid}) => pid) ?? [
+      ERTS.INIT_PID,
+      ERTS.standardDevices.userPid,
+      ERTS.standardDevices.standardErrorPid,
+    ];
+
+    return Type.list(pids);
+  },
+  // End processes/0
+  // Deps: []
+
   // Start put/2
   "put/2": (key, value) => {
     return ERTS.processDictionary.put(key, value) ?? Type.atom("undefined");

@@ -21196,6 +21196,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "processes/0" do
+    # The client-only tests have no counterpart here:
+    # "has as many PIDs as the process count" (other tests start and end processes at the same time)
+    # "lists the root process and the standard output devices without a scheduler"
+
+    test "lists the process that asks and another one" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      result = :erlang.processes()
+
+      assert self() in result
+      assert pid in result
+    end
+
+    test "leaves out a process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> Process.sleep(:infinity) end)
+      assert pid in :erlang.processes()
+
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+
+      refute pid in :erlang.processes()
+    end
+  end
+
   describe "put/2" do
     test "returns :undefined for a missing key" do
       result =
