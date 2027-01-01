@@ -77,6 +77,7 @@ describe("WorkerPool", () => {
         "nextCallId",
         "releasedDigests",
         "scripts",
+        "startTimers",
         "workers",
       ],
     ],
@@ -217,6 +218,10 @@ describe("WorkerPool", () => {
     result: Serializer.serialize(term, "client"),
   });
 
+  // Leaves the channels and the other clocks real. waitForEventLoop() works again after the restore().
+  const useFakeTimers = () =>
+    sinon.useFakeTimers({toFake: ["clearTimeout", "setTimeout"]});
+
   // What the promise rejects with.
   const rejection = (promise) =>
     promise.then(
@@ -246,6 +251,9 @@ describe("WorkerPool", () => {
     "Hologram: lost a web worker, the app goes on without it: my_reason";
 
   const START_ERROR = `${RUNTIME_PATH} couldn't be fetched, was blocked by the Content Security Policy or threw an error`;
+
+  const LIMIT_WARNING =
+    "Hologram: lost a web worker, the app goes on without it: it wasn't ready after 10 seconds";
 
   const STAND_IN_REASON = "the page stands in for it, as it couldn't start";
 
@@ -289,6 +297,7 @@ describe("WorkerPool", () => {
     WorkerPool.nextCallId = 0;
     WorkerPool.releasedDigests = new Set();
     WorkerPool.scripts = [];
+    WorkerPool.startTimers = new Map();
     WorkerPool.workers = new Map();
 
     globalThis.Worker = FakeWorker;
@@ -298,6 +307,9 @@ describe("WorkerPool", () => {
   });
 
   afterEach(() => {
+    // Before the real clearTimeout() is back, for the tests with fake timers.
+    WorkerPool.startTimers.forEach((timer) => clearTimeout(timer));
+
     sinon.restore();
     SharedState.reset();
     OsEnv.clear();
@@ -1087,6 +1099,15 @@ describe("WorkerPool", () => {
           return [LOST_WARNING];
         },
 
+        "when the starting worker isn't ready in time": () => {
+          const clock = useFakeTimers();
+          WorkerPool.startSlot(2);
+          clock.tick(10_001);
+          clock.restore();
+
+          return [LIMIT_WARNING];
+        },
+
         "when the worker can't be created": () => {
           globalThis.Worker = sinon.stub().throws(new TypeError("my_message"));
           WorkerPool.startSlot(2);
@@ -1215,6 +1236,102 @@ describe("WorkerPool", () => {
 
       assert.deepStrictEqual(slotStates(), {1: "retired"});
       assert.lengthOf(WorkerPool.failures, 2);
+    });
+  });
+
+  describe("the time limit of a start", () => {
+    let clock;
+
+    beforeEach(() => {
+      clock = useFakeTimers();
+    });
+
+    it("counts from the start of each worker", () => {
+      const [worker1] = startWorkers(1);
+      clock.tick(6_000);
+      const [, worker2, worker3] = startWorkers(2);
+      worker3.getReady();
+
+      clock.tick(3_999);
+      assert.deepStrictEqual(slotStates(), {
+        1: "starting",
+        2: "starting",
+        3: "ready",
+      });
+
+      clock.tick(2);
+      assert.deepStrictEqual(slotStates(), {
+        1: "adopted",
+        2: "starting",
+        3: "ready",
+      });
+
+      worker2.getReady();
+      clock.tick(60_000);
+
+      assert.deepStrictEqual(slotStates(), {
+        1: "adopted",
+        2: "ready",
+        3: "ready",
+      });
+
+      assert.isTrue(worker1.isTerminated);
+      assert.isFalse(worker2.isTerminated);
+      assertWarned(LIMIT_WARNING);
+    });
+
+    it("lets no other worker start once it has passed, also after scripts are released", () => {
+      WorkerPool.addScript(scriptA);
+      startWorkers(1);
+      clock.tick(10_001);
+
+      WorkerPool.releaseScripts([scriptA.digest]);
+
+      assert.isFalse(WorkerPool.isAvailable());
+      assert.isNull(WorkerPool.startWorker());
+      assert.lengthOf(created, 1);
+    });
+
+    it("leaves a worker alone that says it's ready in time", () => {
+      const [worker] = startWorkers(1);
+      clock.tick(9_999);
+      worker.getReady();
+
+      assert.equal(clock.countTimers(), 0);
+      assert.deepStrictEqual(slotStates(), {1: "ready"});
+    });
+
+    it("has no effect after an error", () => {
+      startWorkers(1)[0].raiseError();
+
+      assert.equal(clock.countTimers(), 0);
+      assert.deepStrictEqual(slotStates(), {1: "adopted"});
+      assert.lengthOf(WorkerPool.failures, 1);
+    });
+
+    it("lets a message that was queued when it passed be handled first", () => {
+      const [worker] = startWorkers(1);
+      clock.tick(10_000);
+      assert.deepStrictEqual(slotStates(), {1: "starting"});
+
+      worker.getReady();
+
+      assert.equal(clock.countTimers(), 0);
+      assert.deepStrictEqual(slotStates(), {1: "ready"});
+      assert.isFalse(worker.isTerminated);
+      assertWarned();
+    });
+
+    it("leaves the slot adopted when the worker says it's ready too late", () => {
+      const [worker] = startWorkers(1);
+      clock.tick(10_001);
+      worker.getReady();
+
+      assert.deepStrictEqual(slotStates(), {1: "adopted"});
+      assert.isTrue(worker.isTerminated);
+
+      // No connect message.
+      assert.lengthOf(worker.posted, 1);
     });
   });
 
