@@ -7071,6 +7071,13 @@ const Erlang = {
       raiseBadarg();
     }
 
+    const arityValue = Type.integerToBigInt(arity);
+
+    // The BEAM takes only small integers (60-bit).
+    if (arityValue < -(2n ** 59n) || arityValue >= 2n ** 59n) {
+      raiseBadarg();
+    }
+
     const moduleProxy = Interpreter.moduleProxy(module);
 
     if (typeof moduleProxy === "undefined") {
@@ -7078,7 +7085,6 @@ const Erlang = {
     }
 
     const name = Type.atomToString(functionName);
-    const arityValue = Type.integerToBigInt(arity);
 
     // Every loaded BEAM module exports module_info/0 and module_info/1,
     // so they're reported for every module on the client too.

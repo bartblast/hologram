@@ -111,6 +111,31 @@ function formatIoError(functionName, args, cause) {
   );
 }
 
+function formatJsonError(reason, cause = null) {
+  const info = Type.map([
+    ...(cause === null ? [] : [[Type.atom("cause"), cause]]),
+    [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+  ]);
+
+  const location = Type.keywordList([[Type.atom("error_info"), info]]);
+  const frame = Type.tuple([
+    Type.atom("json"),
+    Type.atom("decode"),
+    Type.list([Type.bitstring("[1, 2")]),
+    location,
+  ]);
+
+  return Erlang_Erl_Stdlib_Errors["format_error/2"](reason, Type.list([frame]));
+}
+
+function invalidByte(byte) {
+  return Type.tuple([Type.atom("invalid_byte"), Type.integer(byte)]);
+}
+
+function jsonCause(position) {
+  return Type.map([[Type.atom("position"), Type.integer(position)]]);
+}
+
 // Unit tests load no compiled Erlang, so the tests that need io_lib:format/2 define it. What was there
 // before is put back.
 function withIoLibFormat(formatter, callback) {
@@ -4840,6 +4865,134 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           );
         }
       });
+    });
+
+    it("json decode: a printable byte", () => {
+      const result = formatJsonError(invalidByte(97), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#61 'a' at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: a byte that isn't printable", () => {
+      const result = formatJsonError(invalidByte(255), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#FF at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the last byte before the printable ones", () => {
+      const result = formatJsonError(invalidByte(31), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#1F at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the first printable byte", () => {
+      const result = formatJsonError(invalidByte(32), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#20 ' ' at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the last printable byte", () => {
+      const result = formatJsonError(invalidByte(126), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#7E '~' at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the first byte after the printable ones", () => {
+      const result = formatJsonError(invalidByte(127), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#7F at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: a byte with one hex digit", () => {
+      const result = formatJsonError(invalidByte(10), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#0A at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: another reason", () => {
+      const result = formatJsonError(
+        Type.tuple([
+          Type.atom("unexpected_sequence"),
+          Type.bitstring("\\ud800"),
+        ]),
+        jsonCause(5),
+      );
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("json decode: a reason that isn't a tuple", () => {
+      const result = formatJsonError(Type.atom("unexpected_end"), jsonCause(5));
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("json decode: no cause", () => {
+      const result = formatJsonError(invalidByte(97));
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("json decode: a cause with no position", () => {
+      const result = formatJsonError(invalidByte(97), Type.map());
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("lists keyfind: bad position", () => {
