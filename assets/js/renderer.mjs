@@ -5,6 +5,7 @@
 import ActionScheduler from "./action_scheduler.mjs";
 import Bitstring from "./bitstring.mjs";
 import ClickHold from "./click_hold.mjs";
+import ComponentProcesses from "./component_processes.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
 import Dispatch from "./dispatch.mjs";
@@ -20,6 +21,7 @@ import Interpreter from "./interpreter.mjs";
 import KeyboardEvent from "./events/keyboard_event.mjs";
 import Nesting from "./nesting.mjs";
 import Once from "./once.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -3714,7 +3716,7 @@ export default class Renderer {
   // A stateful component's identity is {module, cid}. When the module rendered under a cid changes
   // between renders, the registered entry describes a different component, so it is discarded and
   // the new module initializes fresh - state, emitted context, and action/command targeting all
-  // follow the new module.
+  // follow the new module, and the process the old one's actions ran in ends.
   //
   // The given unready set holds the props that aren't ready, and the derived fields computed here
   // that aren't ready are added to it.
@@ -3821,6 +3823,12 @@ export default class Renderer {
           [Type.atom("struct"), componentStruct],
         ]),
       );
+
+      // The served state's render puts its entries in a registry that is thrown away, so the mounted
+      // component stays (see isServedStateRender).
+      if (!$.isServedStateRender) {
+        ComponentProcesses.retire(PageEpochs.componentsEpoch, cid);
+      }
 
       componentState = Erlang_Maps["get/2"](
         Type.atom("state"),

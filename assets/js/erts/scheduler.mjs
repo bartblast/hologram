@@ -182,9 +182,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
 // erts/process_number.mjs), and is the table's entry for that number. Numbers 1 and 2 are the standard
-// output devices (see below). An action runs in a process of its own, made by start(). Code that runs
-// outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process: PID
-// ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry.
+// output devices (see below). An action runs in its component's process, a resident one (see below). Code
+// that runs outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process:
+// PID ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry.
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
@@ -202,11 +202,12 @@ import WaitingCall from "./waiting_call.mjs";
 // is the user device unless it was set, and doesn't look there again. The devices have user.
 //
 // Each process has an origin, the page and the user it works for (see erts/process.mjs), or null when it
-// works for none. start() is given it, and a spawned process takes the one its parent has at that time.
-// The root process has none of its own, since it runs code of whatever page is there: what it spawns
-// takes the one ERTS.pageOrigin gives at that time, or none without it, like in a worker. The exception
-// is a callback JavaScript calls: withOrigin() gives the current process the origin of the code that
-// made the callback while it runs. A server started on demand has none, since it serves every page.
+// works for none. start() and runIn() are given it, and a spawned process takes the one its parent has
+// at that time. The root process has none of its own, since it runs code of whatever page is there:
+// what it spawns takes the one ERTS.pageOrigin gives at that time, or none without it, like in a
+// worker. The exception is a callback JavaScript calls: withOrigin() gives the current process the
+// origin of the code that made the callback while it runs. A server started on demand has none, since
+// it serves every page.
 //
 // The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
 // user and standard_error, from the first time something could look for them (see installDevices()).

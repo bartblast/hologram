@@ -78,8 +78,8 @@ export default class PageUser {
   // that page's transition (see #mountedChange) - however many times the count moved on the way,
   // since all the page's scripts dispatched then was for the page's user. An action that needs the
   // exact count counts only when no user change happened since: a pushed one, sent for the user the tab
-  // followed when it arrived, not for the page, and one from a process, which works for the user of its
-  // start (see originOf). An action with a null count is for whoever is logged in (see
+  // followed when it arrived, not for the page, and one from a process, which works for the user in
+  // its origin (see originOf). An action with a null count is for whoever is logged in (see
   // ActionScheduler.schedulePushed).
   static isCurrent(epoch, actorKeyChanges, needsExactCount = false) {
     const current = $.actorKeyChanges();

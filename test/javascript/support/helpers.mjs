@@ -10,6 +10,7 @@ import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
+import ComponentProcesses from "../../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
@@ -1305,6 +1306,7 @@ export function runInProcess(callable) {
   const previousScheduler = ERTS.scheduler;
   let outcome = null;
 
+  ComponentProcesses.reset();
   Scheduler.reset();
   ERTS.scheduler = Scheduler;
 
@@ -1321,6 +1323,7 @@ export function runInProcess(callable) {
 
     Scheduler.run();
   } finally {
+    ComponentProcesses.reset();
     Scheduler.reset();
     ERTS.scheduler = previousScheduler;
   }
