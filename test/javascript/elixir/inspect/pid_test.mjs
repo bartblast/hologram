@@ -9,7 +9,7 @@ import {
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_PID from "../../../../assets/js/elixir/inspect/pid.mjs";
+import * as Elixir_Inspect_PID from "../../../../assets/js/elixir/inspect/pid.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Type from "../../../../assets/js/type.mjs";
 

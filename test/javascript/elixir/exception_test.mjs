@@ -15,7 +15,7 @@ import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
+import * as Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();

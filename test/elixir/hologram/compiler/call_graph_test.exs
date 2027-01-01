@@ -104,6 +104,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Component.Module36, as: ComponentModule36
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12, as: InspectedEntity
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
+  alias Hologram.Test.NodeRunner
 
   alias String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12, as: StringCharsModule12
 
@@ -156,15 +157,6 @@ defmodule Hologram.Compiler.CallGraphTest do
   @handler_vertex {:my_handler, :"$handle_undefined_function", 2}
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
-
-  # The client runtime files that define the manually ported functions: the runtime's own, the error
-  # bundle's, which defines the ones that only error reporting needs, and the data layer's, which
-  # defines the functions of Hologram.Auth, DB, Entity, Job and Query.
-  @runtime_js_paths [
-    Path.join([Reflection.root_dir(), "assets", "js", "data_layer.mjs"]),
-    Path.join([Reflection.root_dir(), "assets", "js", "elixir", "error_ports.mjs"]),
-    Path.join([Reflection.root_dir(), "assets", "js", "ported_functions.mjs"])
-  ]
 
   @tmp_dir Reflection.tmp_dir()
 
@@ -404,8 +396,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     {String.to_atom(module), String.to_atom(fun), String.to_integer(arity)}
   end
 
-  # The client's JavaScript sources except the Erlang ports, each with its path under assets/js.
-  defp read_client_js_outside_ports do
+  # The client's JavaScript sources, each with its path under assets/js.
+  defp read_client_js do
     js_dir = Path.dirname(@erlang_js_dir)
 
     file_paths =
@@ -413,10 +405,56 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> Path.join()
       |> Path.wildcard()
 
-    for file_path <- file_paths,
-        not String.starts_with?(file_path, @erlang_js_dir <> "/") do
+    for file_path <- file_paths do
       {Path.relative_to(file_path, js_dir), File.read!(file_path)}
     end
+  end
+
+  # The client's JavaScript sources except the Erlang ports, each with its path under assets/js.
+  defp read_client_js_outside_ports do
+    Enum.reject(read_client_js(), fn {path, _js} -> String.starts_with?(path, "erlang/") end)
+  end
+
+  # The path of the function's port file under assets/js/elixir, and the name the file exports the
+  # function under, with the given suffix after the function's name.
+  defp port_export({module, function, arity}) do
+    {Macro.underscore(module) <> ".mjs", "#{function}/#{arity}"}
+  end
+
+  # The names each port file under assets/js/elixir exports, by its path there. error_deps.mjs and
+  # error_ports.mjs hold no ports.
+  defp port_file_exports(tmp_dir) do
+    elixir_js_dir =
+      @erlang_js_dir
+      |> Path.dirname()
+      |> Path.join("elixir")
+
+    paths =
+      [elixir_js_dir, "**", "*.mjs"]
+      |> Path.join()
+      |> Path.wildcard()
+      |> Enum.map(&Path.relative_to(&1, elixir_js_dir))
+      |> Kernel.--(["error_deps.mjs", "error_ports.mjs"])
+
+    url = BytecodeRunner.import_url("assets/js/elixir")
+    script_path = Path.join(tmp_dir, "exports.mjs")
+
+    File.write!(script_path, """
+    const exports = {};
+
+    for (const path of #{Jason.encode!(paths)}) {
+      exports[path] = Object.keys(await import(`#{url}/${path}`));
+    }
+
+    console.log(JSON.stringify(exports));
+    """)
+
+    {output, status} =
+      NodeRunner.run([script_path], tmp_dir, "reading the exports of the port files", 30_000)
+
+    assert status == 0, output
+
+    Jason.decode!(output)
   end
 
   # The vertices each function of the module has an edge to, by the function's name, without the
@@ -700,6 +738,25 @@ defmodule Hologram.Compiler.CallGraphTest do
     call_graph
     |> prune(chunk_reach)
     |> Enum.sort()
+  end
+
+  # What list_reached_ported_mfas/2 lists for the given modules, all of them built.
+  defp reached_ported_mfas(modules) do
+    modules
+    |> reach_full()
+    |> reached_ported_mfas(modules)
+  end
+
+  # Walks the call graph for the pages and for the chunks, the way the compile task does, and lists the
+  # reached ported functions.
+  defp reached_ported_mfas(call_graph, modules) do
+    build_modules = &reach_build(call_graph, modules, &1)
+    components = for {module, {%{component?: true}, _functions}} <- modules, do: module
+
+    build_reach(call_graph, build_modules)
+    chunk_reach = build_chunk_reach(call_graph, [ReachTest.Page], components, build_modules)
+
+    list_reached_ported_mfas(call_graph, chunk_reach)
   end
 
   # The chunk MFAs of reach_modules/0 with the given modules, where the runtime holds a shared function
@@ -9408,6 +9465,128 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_reached_ported_mfas/2" do
+    test "lists a ported function that reached client code calls" do
+      modules = reach_modules_with_server_calls([], [{Code, :ensure_compiled, 1}])
+
+      assert {Code, :ensure_compiled, 1} in reached_ported_mfas(modules)
+    end
+
+    test "leaves out a ported function that only unreached code calls" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Unreached2,
+          {%{}, [{:fun, 0, [{Code, :ensure_compiled, 1}]}]}
+        )
+
+      call_graph = reach_full(modules)
+
+      assert has_edge?(call_graph, {ReachTest.Unreached2, :fun, 0}, {Code, :ensure_compiled, 1})
+      refute {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "leaves out a ported function that only server code calls" do
+      modules = reach_modules_with_server_calls([{Code, :ensure_compiled, 1}])
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert {ReachTest.Server, :load, 0} in reach_state(call_graph).server_vertices
+      refute {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "leaves out a ported function that only a server-only function client code reaches calls" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{Hologram.DB, :sql, 3}])
+        |> Map.put(Hologram.DB, {%{}, [{:sql, 3, [{Code, :ensure_compiled, 1}]}]})
+
+      call_graph = reach_full(modules)
+      result = reached_ported_mfas(call_graph, modules)
+
+      assert {Hologram.DB, :sql, 3} in reach_state(call_graph).reached_vertices
+      refute {Code, :ensure_compiled, 1} in result
+    end
+
+    test "leaves out a ported function that only another ported function calls" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{Code, :ensure_compiled, 1}])
+        |> Map.put(Code, {%{}, [{:ensure_compiled, 1, [{Task, :await, 1}]}]})
+
+      call_graph = reach_full(modules)
+      result = reached_ported_mfas(call_graph, modules)
+
+      assert has_edge?(call_graph, {Code, :ensure_compiled, 1}, {Task, :await, 1})
+      assert {Code, :ensure_compiled, 1} in result
+      refute {Task, :await, 1} in result
+    end
+
+    # In code that can wait, the port of warn_once/3 calls warn/2 by name.
+    test "lists a ported function that the port of a listed one calls by name" do
+      modules = reach_modules_with_server_calls([], [{IO, :warn_once, 3}])
+      result = reached_ported_mfas(modules)
+
+      assert {IO, :warn_once, 3} in result
+      assert {IO, :warn, 2} in result
+    end
+
+    test "leaves out a ported function called by name when its caller isn't listed" do
+      refute {IO, :warn, 2} in reached_ported_mfas(reach_modules())
+    end
+
+    test "lists a ported function that reached client code calls through a gated call" do
+      caller = {ReachTest.Page, :template, 0}
+      gated_call = gated_call_vertex(:pretty_print, caller, {Code, :ensure_compiled, 1})
+
+      modules = reach_modules()
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      add_edges(call_graph, [{caller, gated_call}, {gated_call, {Code, :ensure_compiled, 1}}])
+
+      assert {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "lists a ported function that only the code of a chunk calls" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [{Code, :ensure_compiled, 1}])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute {ReachTest.Proto.TypeB, :fun, 1} in reach_state(call_graph).reached_vertices
+      assert {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "lists the ported functions among the runtime's entries, which need no caller" do
+      modules = reach_modules()
+      call_graph = reach_full(modules)
+      result = reached_ported_mfas(call_graph, modules)
+
+      assert list_callers(call_graph, [{Macro, :inspect_atom, 3}]) == MapSet.new()
+      assert {Macro, :inspect_atom, 3} in result
+
+      # The entries that aren't ported are left out.
+      assert result -- manually_ported_elixir_mfas() == []
+    end
+
+    test "sorts the functions and lists each once" do
+      result =
+        []
+        |> reach_modules_with_server_calls([{Task, :await, 1}, {Code, :ensure_compiled, 1}])
+        |> Map.put(
+          ReachTest.Layout,
+          {%{component?: true}, [{:template, 0, [{Code, :ensure_compiled, 1}]}]}
+        )
+        |> reached_ported_mfas()
+
+      assert {Task, :await, 1} in result
+      assert result == Enum.sort(result)
+      assert result == Enum.uniq(result)
+    end
+  end
+
   describe "list_runtime_entry_mfas/0" do
     test "returns the MFAs used by the client runtime, pages and components" do
       result = list_runtime_entry_mfas()
@@ -9416,6 +9595,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String.Chars, :to_string, 1} in result
 
       assert {Hologram.Router.Helpers, :page_path, 1} in result
+
+      # Called through a global by the interpreter and by the port of :logger.
+      assert {Exception, :format_stacktrace, 1} in result
 
       # What the model and the entity port reach through a module proxy, which no client-reachable
       # code names for the compiler to follow.
@@ -9476,6 +9658,117 @@ defmodule Hologram.Compiler.CallGraphTest do
                call in exempt or MapSet.member?(entry_mfas, mfa)
              end) == []
     end
+
+    # The compiler finds the ports an app reaches by the edges of the graph (see
+    # list_reached_ported_mfas/2), and it can't see the reads the hand-written client code makes through
+    # the globals.
+    test "includes every ported Elixir function the hand-written client code reads through a global" do
+      ported_names =
+        Map.new(manually_ported_elixir_mfas(), fn {module, function, arity} ->
+          js_name = "Elixir_" <> String.replace(Reflection.module_name(module), ".", "_")
+
+          {{js_name, "#{function}/#{arity}"}, {module, function, arity}}
+        end)
+
+      reads =
+        for {path, js} <- read_client_js(),
+            [_read, js_name, key] <-
+              Regex.scan(~r/\b(Elixir_[A-Z]\w*)(?:\?\.)?\[\s*([^\]]+?)\s*\]/, js) do
+          {path, js_name, key}
+        end
+
+      # A read with the key in a variable names no function, so this test couldn't check it.
+      assert Enum.reject(reads, fn {_path, _js_name, key} -> key =~ ~r/^"[^"]+"$/ end) == []
+
+      port_reads =
+        for {path, js_name, key} <- reads,
+            name = String.replace(key, "\"", ""),
+            mfa = ported_names[{js_name, name}] do
+          {path, mfa}
+        end
+
+      assert {"interpreter.mjs", {Macro, :inspect_atom, 3}} in port_reads
+      assert {"elixir/protocol/undefined_error.mjs", {Kernel, :inspect, 2}} in port_reads
+
+      # The scheduler reads these only for a compiled block that calls them, which is an edge of the
+      # graph, or for a call by name of one that's defined. The port of IO.warn_once/3 makes such a call
+      # of IO.warn/2, which ships with it.
+      read_for_blocks = [
+        {"erts/scheduler.mjs", {ErlangError, :normalize, 2}},
+        {"erts/scheduler.mjs", {IO, :inspect, 1}},
+        {"erts/scheduler.mjs", {IO, :inspect, 2}},
+        {"erts/scheduler.mjs", {IO, :inspect, 3}},
+        {"erts/scheduler.mjs", {IO, :warn, 2}},
+        {"erts/scheduler.mjs", {IO, :warn_once, 3}},
+        {"erts/scheduler.mjs", {Module.ParallelChecker, :verify, 1}},
+        {"erts/scheduler.mjs", {String, :replace, 3}},
+        {"erts/scheduler.mjs", {Task, :await, 1}}
+      ]
+
+      assert read_for_blocks -- port_reads == []
+
+      entry_mfas = list_runtime_entry_mfas()
+
+      assert Enum.reject(port_reads, fn {_path, mfa} = read ->
+               read in read_for_blocks or mfa in entry_mfas
+             end) == []
+    end
+
+    # No edge of the graph shows these either. A name in a variable isn't checked: the code that gives it
+    # comes from the app or is a port the calls' own tests cover. The args of a named call aren't
+    # counted, so a call spelling a port's name needs every port of that name.
+    test "includes every ported Elixir function the hand-written client code names in a capture or a call" do
+      name_pattern = ~S/Type\.alias\(\s*"([^"]+)"\s*\),\s*Type\.atom\(\s*"([^"]+)"\s*\)/
+
+      captures =
+        for {path, js} <- read_client_js(),
+            [_capture, module, function, arity] <-
+              Regex.scan(~r/\bbuildFunctionCapture\(\s*#{name_pattern},\s*(\d+)/, js) do
+          {path, module, function, String.to_integer(arity)}
+        end
+
+      calls =
+        for {path, js} <- read_client_js(),
+            [_call, module, function] <-
+              Regex.scan(
+                ~r/\b(?:callNamedFunction|apply|applySync)\(\s*#{name_pattern}/,
+                js
+              ) do
+          {path, module, function, :any}
+        end
+
+      assert {"elixir/erlang_error.mjs", "Kernel", "inspect", 1} in captures
+
+      # Only the port of IO.warn_once/3 calls it, which the exemption below counts on.
+      assert Enum.count(calls, &(&1 == {"elixir/io.mjs", "IO", "warn", :any})) == 1
+
+      port_uses =
+        for {path, module, function, arity} <- captures ++ calls,
+            {port_module, port_function, port_arity} = mfa <- manually_ported_elixir_mfas(),
+            Reflection.module_name(port_module) == module,
+            to_string(port_function) == function,
+            arity in [port_arity, :any] do
+          {path, mfa}
+        end
+
+      assert {"elixir/erlang_error.mjs", {Kernel, :inspect, 1}} in port_uses
+
+      exempt = [
+        # Only an argument shown by a function clause error, which nothing calls.
+        {"inspector.mjs", {Inspect.Algebra, :to_doc_with_opts, 2}},
+        # The call gives two args, which is warn/2. It ships with its caller (see
+        # @manually_ported_elixir_mfas_called_by_name in Hologram.Compiler.CallGraph).
+        {"elixir/io.mjs", {IO, :warn, 2}}
+      ]
+
+      assert exempt -- port_uses == []
+
+      entry_mfas = list_runtime_entry_mfas()
+
+      assert Enum.reject(port_uses, fn {_path, mfa} = port_use ->
+               port_use in exempt or mfa in entry_mfas
+             end) == []
+    end
   end
 
   # esbuild puts an imported module whole into the bundle, with all it imports, so one import of a
@@ -9526,8 +9819,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       bundle_runtime_mfas: result
     } do
       ported_mfas = [
+        {Exception, :format_stacktrace, 1},
         {FunctionClauseError, :message, 1},
         {IO, :warn, 1},
+        {Kernel, :inspect, 1},
         {Kernel, :inspect, 2},
         {Macro, :inspect_atom, 3}
       ]
@@ -10340,53 +10635,44 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Registering an MFA here takes the transpiled original OUT of every bundle, and the client
-  # runtime is where the replacement is put in - by hand, in ported_functions.mjs, in
-  # elixir/error_ports.mjs for the ones only error reporting needs or, for the data layer's modules,
-  # in data_layer.mjs. Miss that half and the function is simply gone: the browser answers a call to
-  # it with UndefinedFunctionError, which no Elixir test and no JavaScript test of the port itself can
-  # see, because both call the port directly rather than through the interpreter's registry.
-  #
-  # Matched over ANY whitespace between the two arguments rather than over the newline and indent
-  # the formatter happens to write: a Windows checkout reads that file with CRLF, and a run there
-  # found every one of them missing.
-  test "every manually ported Elixir MFA is defined in the client runtime" do
-    runtime_js = Enum.map_join(@runtime_js_paths, "\n", &File.read!/1)
+  # A port is read by the name its file exports, so a function that is listed but not exported would be
+  # undefined on the client, and esbuild only warns about it. The exports are read with node, since a
+  # file can write them in more than one way.
+  @tag :tmp_dir
+  test "the port files export exactly the manually ported Elixir functions", %{tmp_dir: tmp_dir} do
+    exports = port_file_exports(tmp_dir)
 
-    unregistered =
-      Enum.reject(manually_ported_elixir_mfas(), fn {module, function, arity} ->
-        module_name = Regex.escape(Reflection.module_name(module))
-        function_name = Regex.escape("#{function}/#{arity}")
+    exported =
+      for {path, names} <- exports, name <- names, String.contains?(name, "/"), do: {path, name}
 
-        registration = ~r/"#{module_name}",\s*"#{function_name}",/
+    listed = Enum.map(manually_ported_elixir_mfas(), &port_export/1)
 
-        Regex.match?(registration, runtime_js)
-      end)
+    assert Enum.sort(exported) == Enum.sort(listed)
 
-    assert unregistered == []
+    exporting_paths = MapSet.new(exports, &elem(&1, 0))
+    listed_paths = MapSet.new(listed, &elem(&1, 0))
+
+    assert exporting_paths == listed_paths
   end
 
-  test "every module the data layer defines ports for is a ported module of its subsystem, and the reverse" do
-    subsystem = Keyword.fetch!(Compiler.optional_runtime_subsystems(), :data_layer)
+  test "every ported module of an optional runtime subsystem has a manually ported function" do
+    subsystem_modules =
+      Enum.flat_map(Compiler.optional_runtime_subsystems(), fn {_key, subsystem} ->
+        subsystem.ported_modules
+      end)
 
-    data_layer_js =
-      [Reflection.root_dir(), "assets", "js", subsystem.file]
-      |> Path.join()
-      |> File.read!()
+    modules_with_ports =
+      Enum.map(manually_ported_elixir_mfas(), fn {module, _function, _arity} -> module end)
 
-    defined_module_names =
-      ~r/defineManuallyPortedFunction\(\s*"([^"]+)"/
-      |> Regex.scan(data_layer_js, capture: :all_but_first)
-      |> List.flatten()
-      |> Enum.uniq()
-      |> Enum.sort()
+    assert subsystem_modules != []
+    assert subsystem_modules -- modules_with_ports == []
+  end
 
-    ported_module_names =
-      subsystem.ported_modules
-      |> Enum.map(&Reflection.module_name/1)
-      |> Enum.sort()
+  test "error_manually_ported_elixir_mfas/0" do
+    result = error_manually_ported_elixir_mfas()
 
-    assert defined_module_names == ported_module_names
+    assert {FunctionClauseError, :message, 1} in result
+    assert result -- manually_ported_elixir_mfas() == []
   end
 
   test "manually_ported_elixir_mfas/0" do
@@ -11453,6 +11739,13 @@ defmodule Hologram.Compiler.CallGraphTest do
              {:error_handler, :undefined_lambda, 3},
              {:file, :format_error, 1}
            ]
+  end
+
+  test "private_manually_ported_elixir_mfas/0" do
+    result = private_manually_ported_elixir_mfas()
+
+    assert {String.Unicode, :case_context, 1} in result
+    assert result -- manually_ported_elixir_mfas() == []
   end
 
   describe "protocol_dispatch_dependency_vertices/4" do

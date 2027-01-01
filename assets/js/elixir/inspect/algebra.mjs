@@ -6,48 +6,48 @@ import Interpreter from "../../interpreter.mjs";
 import Type from "../../type.mjs";
 
 // Hand-ported, not compiled: the runtime has the code anyway, as Kernel.inspect/2 prints with it.
-const Elixir_Inspect_Algebra = {
-  // Only options with a color need the dep, so it's in a bundle only when its code can pass
-  // syntax_colors (see Hologram.Compiler.FixedOptions).
-  // Deps: [:io._format_ansi_fragment/1]
-  "color_doc/3": (doc, colorKey, opts) => {
-    const optionName = Type.atom("syntax_colors");
 
-    if (
-      !InspectAlgebra.isDoc(doc) ||
-      !Type.isStruct(opts, "Inspect.Opts") ||
-      !Type.mapHas(opts, optionName)
-    ) {
-      Interpreter.raiseFunctionClauseError("Inspect.Algebra", "color_doc", 3, [
-        Inspector.boxedTerm(doc),
-        colorKey,
-        Inspector.boxedTerm(opts),
-      ]);
-    }
+// Only options with a color need the dep, so it's in a bundle only when its code can pass
+// syntax_colors (see Hologram.Compiler.FixedOptions).
+// Deps: [:io._format_ansi_fragment/1]
+const colorDoc = (doc, colorKey, opts) => {
+  const optionName = Type.atom("syntax_colors");
 
-    return InspectAlgebra.colorDoc(
-      doc,
+  if (
+    !InspectAlgebra.isDoc(doc) ||
+    !Type.isStruct(opts, "Inspect.Opts") ||
+    !Type.mapHas(opts, optionName)
+  ) {
+    Interpreter.raiseFunctionClauseError("Inspect.Algebra", "color_doc", 3, [
+      Inspector.boxedTerm(doc),
       colorKey,
-      Type.mapGet(opts, optionName),
-    );
-  },
+      Inspector.boxedTerm(opts),
+    ]);
+  }
 
-  // Deps: []
-  "format/2": (doc, width) => {
-    return InspectAlgebra.formatToIodata(doc, width);
-  },
-
-  // Deps: []
-  "to_doc/2": (term, opts) => {
-    return Inspector.toDocWithOpts(term, opts).doc;
-  },
-
-  // Deps: []
-  "to_doc_with_opts/2": (term, opts) => {
-    const result = Inspector.toDocWithOpts(term, opts);
-
-    return Type.tuple([result.doc, result.opts]);
-  },
+  return InspectAlgebra.colorDoc(doc, colorKey, Type.mapGet(opts, optionName));
 };
 
-export default Elixir_Inspect_Algebra;
+// Deps: []
+const format = (doc, width) => {
+  return InspectAlgebra.formatToIodata(doc, width);
+};
+
+// Deps: []
+const toDoc = (term, opts) => {
+  return Inspector.toDocWithOpts(term, opts).doc;
+};
+
+// Deps: []
+const toDocWithOpts = (term, opts) => {
+  const result = Inspector.toDocWithOpts(term, opts);
+
+  return Type.tuple([result.doc, result.opts]);
+};
+
+export {
+  colorDoc as "color_doc/3",
+  format as "format/2",
+  toDoc as "to_doc/2",
+  toDocWithOpts as "to_doc_with_opts/2",
+};

@@ -159,107 +159,104 @@ function trimStart(text) {
   return text.slice(start);
 }
 
-const Elixir_String = {
-  // Hand-ported, not compiled: Elixir's version was 37 to 63 times slower when measured.
-  // Deps: [:binary.match/2]
-  "contains?/2": (subject, patternOrPatterns) => {
-    if (!Type.isBinary(subject)) {
-      Interpreter.raiseFunctionClauseError("String", "contains?", 2, [
-        subject,
-        patternOrPatterns,
-      ]);
-    }
+// Hand-ported, not compiled: Elixir's version was 37 to 63 times slower when measured.
+// Deps: [:binary.match/2]
+const contains = (subject, patternOrPatterns) => {
+  if (!Type.isBinary(subject)) {
+    Interpreter.raiseFunctionClauseError("String", "contains?", 2, [
+      subject,
+      patternOrPatterns,
+    ]);
+  }
 
-    if (Type.isBinary(patternOrPatterns)) {
-      return Type.boolean(includes(subject, patternOrPatterns));
-    }
+  if (Type.isBinary(patternOrPatterns)) {
+    return Type.boolean(includes(subject, patternOrPatterns));
+  }
 
-    if (Type.isList(patternOrPatterns)) {
-      return Type.boolean(listContains(subject, patternOrPatterns));
-    }
+  if (Type.isList(patternOrPatterns)) {
+    return Type.boolean(listContains(subject, patternOrPatterns));
+  }
 
-    if (Type.isCompiledPattern(patternOrPatterns)) {
-      return Type.boolean(
-        Type.isTuple(Erlang_Binary["match/2"](subject, patternOrPatterns)),
-      );
-    }
+  if (Type.isCompiledPattern(patternOrPatterns)) {
+    return Type.boolean(
+      Type.isTuple(Erlang_Binary["match/2"](subject, patternOrPatterns)),
+    );
+  }
 
-    // The server searches with binary:match/2, so an invalid pattern
-    // reports that identity.
-    raiseInvalidPatternError(subject, patternOrPatterns, {
-      function: "contains?",
-      arityOrArgs: 2,
-    });
-  },
-
-  // A port can't pause, so a replacement function can't wait here. Pausable code enters
-  // Scheduler.replaceString instead, which lets it wait.
-  // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
-  // Deps: [String.replace/4]
-  "replace/3": function (subject, pattern, replacement) {
-    if (!Type.isBinary(subject)) {
-      Interpreter.raiseFunctionClauseError("String", "replace", 4, [
-        subject,
-        pattern,
-        replacement,
-        Type.list(),
-      ]);
-    }
-
-    // The compiled function takes the other patterns and replacements, and raises for the wrong ones.
-    // It's on the global, which this module's constant hides.
-    if (needsCompiledReplace(pattern, replacement)) {
-      Interpreter.markTailCall();
-
-      return globalThis.Elixir_String["replace/4"](
-        subject,
-        pattern,
-        replacement,
-        Type.list(),
-      );
-    }
-
-    if (
-      Bitstring.isText(subject) &&
-      Bitstring.isText(pattern) &&
-      Bitstring.isText(replacement)
-    ) {
-      // A function replacement keeps $&, $$ and the like literal, as on the server.
-      return Type.bitstring(
-        Bitstring.toText(subject).replaceAll(Bitstring.toText(pattern), () =>
-          Bitstring.toText(replacement),
-        ),
-      );
-    }
-
-    return replaceBytes(subject, pattern, replacement);
-  },
-
-  // Hand-ported, not compiled: Elixir's version was 3 to 44 times slower when measured, except on
-  // 10,000 non-ASCII characters, where it was faster.
-  "trim/1": function (string) {
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String", "trim", 1, [string]);
-    }
-
-    if (Bitstring.isText(string)) {
-      return Type.bitstring(trimEnd(trimStart(Bitstring.toText(string))));
-    }
-
-    // A binary that isn't valid UTF-8 always has a byte run, which stops trimming at its end.
-    const runs = Bitstring.toUtf8Runs(string);
-    const lastIndex = runs.length - 1;
-
-    if (typeof runs[0] === "string") {
-      runs[0] = trimStart(runs[0]);
-    }
-
-    if (typeof runs[lastIndex] === "string") {
-      runs[lastIndex] = trimEnd(runs[lastIndex]);
-    }
-
-    return Bitstring.fromUtf8Runs(runs);
-  },
+  // The server searches with binary:match/2, so an invalid pattern
+  // reports that identity.
+  raiseInvalidPatternError(subject, patternOrPatterns, {
+    function: "contains?",
+    arityOrArgs: 2,
+  });
 };
 
-export default Elixir_String;
+// A port can't pause, so a replacement function can't wait here. Pausable code enters
+// Scheduler.replaceString instead, which lets it wait.
+// Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
+// Deps: [String.replace/4]
+const replace = (subject, pattern, replacement) => {
+  if (!Type.isBinary(subject)) {
+    Interpreter.raiseFunctionClauseError("String", "replace", 4, [
+      subject,
+      pattern,
+      replacement,
+      Type.list(),
+    ]);
+  }
+
+  // The compiled function takes the other patterns and replacements, and raises for the wrong ones.
+  if (needsCompiledReplace(pattern, replacement)) {
+    Interpreter.markTailCall();
+
+    return Elixir_String["replace/4"](
+      subject,
+      pattern,
+      replacement,
+      Type.list(),
+    );
+  }
+
+  if (
+    Bitstring.isText(subject) &&
+    Bitstring.isText(pattern) &&
+    Bitstring.isText(replacement)
+  ) {
+    // A function replacement keeps $&, $$ and the like literal, as on the server.
+    return Type.bitstring(
+      Bitstring.toText(subject).replaceAll(Bitstring.toText(pattern), () =>
+        Bitstring.toText(replacement),
+      ),
+    );
+  }
+
+  return replaceBytes(subject, pattern, replacement);
+};
+
+// Hand-ported, not compiled: Elixir's version was 3 to 44 times slower when measured, except on
+// 10,000 non-ASCII characters, where it was faster.
+const trim = (string) => {
+  if (!Type.isBinary(string)) {
+    Interpreter.raiseFunctionClauseError("String", "trim", 1, [string]);
+  }
+
+  if (Bitstring.isText(string)) {
+    return Type.bitstring(trimEnd(trimStart(Bitstring.toText(string))));
+  }
+
+  // A binary that isn't valid UTF-8 always has a byte run, which stops trimming at its end.
+  const runs = Bitstring.toUtf8Runs(string);
+  const lastIndex = runs.length - 1;
+
+  if (typeof runs[0] === "string") {
+    runs[0] = trimStart(runs[0]);
+  }
+
+  if (typeof runs[lastIndex] === "string") {
+    runs[lastIndex] = trimEnd(runs[lastIndex]);
+  }
+
+  return Bitstring.fromUtf8Runs(runs);
+};
+
+export {contains as "contains?/2", replace as "replace/3", trim as "trim/1"};

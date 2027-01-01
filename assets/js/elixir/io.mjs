@@ -13,129 +13,129 @@ import WaitingCall from "../erts/waiting_call.mjs";
 // they return a WaitingCall (erts/waiting_call.mjs) in place of the result for what they may have to
 // wait for: an output device of the app's own, the String.Chars code that turns the label or the
 // message into text, and the message function of warn_once/3. Without it they make a plain call.
-const Elixir_IO = {
-  // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
-  "inspect/1": (term, canWait) => {
-    return inspect(Type.atom("stdio"), term, Type.keywordList(), canWait);
-  },
 
-  // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
-  "inspect/2": (term, opts, canWait) => {
-    return inspect(Type.atom("stdio"), term, opts, canWait);
-  },
+// Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
+const inspect1 = (term, canWait) => {
+  return inspect(Type.atom("stdio"), term, Type.keywordList(), canWait);
+};
 
-  // The only one of the three that can be given a device of the app's own, so the callers of this one
-  // ship :io.put_chars/2 (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph). The
-  // other two need it only once the group leader isn't one of the browser's own devices, so
-  // :erts_internal.group_leader/2 ships it for them.
-  // Deps: [String.Chars.to_string/1, :io.put_chars/2, :unicode.characters_to_binary/2]
-  "inspect/3": (device, term, opts, canWait) => {
-    return inspect(device, term, opts, canWait);
-  },
+// Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
+const inspect2 = (term, opts, canWait) => {
+  return inspect(Type.atom("stdio"), term, opts, canWait);
+};
 
-  // Deps: [IO.warn/2]
-  "warn/1": (message, canWait) => {
-    // The first two entries are the ones of Process.info/2 and of this function.
-    const stacktrace = Type.listToArray(currentStacktrace()).slice(2);
+// The only one of the three that can be given a device of the app's own, so the callers of this one
+// ship :io.put_chars/2 (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph). The
+// other two need it only once the group leader isn't one of the browser's own devices, so
+// :erts_internal.group_leader/2 ships it for them.
+// Deps: [String.Chars.to_string/1, :io.put_chars/2, :unicode.characters_to_binary/2]
+const inspect3 = (device, term, opts, canWait) => {
+  return inspect(device, term, opts, canWait);
+};
 
-    return Elixir_IO["warn/2"](message, Type.list(stacktrace), canWait);
-  },
+// Deps: [IO.warn/2]
+const warn1 = (message, canWait) => {
+  // The first two entries are the ones of Process.info/2 and of this function.
+  const stacktrace = Type.listToArray(currentStacktrace()).slice(2);
 
-  // Prints the message and where it's from as a warning of the console, or collects them inside
-  // Code.with_diagnostics/2. Once the name standard_error isn't the browser's own device's, the text
-  // goes to that name instead, as on the BEAM.
-  // The browser can't read the source files, so the text is always the one the server prints when it
-  // can't read them either, without the line of the source.
-  // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
-  // that function.
-  // Only a file needs String.to_charlist/1, and warn/1 and warn_once/3 never give one, so just the
-  // callers of this one ship it (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph).
-  // Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, String.to_charlist/1, :unicode.characters_to_binary/2]
-  "warn/2": (message, stacktraceInfo, canWait) => {
-    if (isEnv(stacktraceInfo)) {
-      const envValue = (key) =>
-        Erlang_Maps["get/2"](Type.atom(key), stacktraceInfo);
+  return warn2(message, Type.list(stacktrace), canWait);
+};
 
-      const line = envValue("line");
+// Prints the message and where it's from as a warning of the console, or collects them inside
+// Code.with_diagnostics/2. Once the name standard_error isn't the browser's own device's, the text
+// goes to that name instead, as on the BEAM.
+// The browser can't read the source files, so the text is always the one the server prints when it
+// can't read them either, without the line of the source.
+// It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
+// that function.
+// Only a file needs String.to_charlist/1, and warn/1 and warn_once/3 never give one, so just the
+// callers of this one ship it (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph).
+// Deps: [Macro.inspect_atom/3, String.Chars.to_string/1, String.to_charlist/1, :unicode.characters_to_binary/2]
+const warn2 = (message, stacktraceInfo, canWait) => {
+  if (isEnv(stacktraceInfo)) {
+    const envValue = (key) =>
+      Erlang_Maps["get/2"](Type.atom(key), stacktraceInfo);
 
-      return warnAtLocation(message, line, line, envValue, canWait);
+    const line = envValue("line");
+
+    return warnAtLocation(message, line, line, envValue, canWait);
+  }
+
+  const isListStartingWithTuple = (size) =>
+    Type.isNonemptyList(stacktraceInfo) &&
+    Type.isTupleOfSize(Type.listHead(stacktraceInfo), size);
+
+  if (isListStartingWithTuple(2)) {
+    const keywordValue = (key) => Stacktrace.locationValue(stacktraceInfo, key);
+
+    if (Type.isFalsy(keywordValue("file"))) {
+      return warn2(message, Type.list(), canWait);
     }
 
-    const isListStartingWithTuple = (size) =>
-      Type.isNonemptyList(stacktraceInfo) &&
-      Type.isTupleOfSize(Type.listHead(stacktraceInfo), size);
+    const line = keywordValue("line");
+    const column = keywordValue("column");
 
-    if (isListStartingWithTuple(2)) {
-      const keywordValue = (key) =>
-        Stacktrace.locationValue(stacktraceInfo, key);
+    const position =
+      Type.isFalsy(line) || Type.isFalsy(column)
+        ? line
+        : Type.tuple([line, column]);
 
-      if (Type.isFalsy(keywordValue("file"))) {
-        return Elixir_IO["warn/2"](message, Type.list(), canWait);
-      }
+    return warnAtLocation(message, position, line, keywordValue, canWait);
+  }
 
-      const line = keywordValue("line");
-      const column = keywordValue("column");
-
-      const position =
-        Type.isFalsy(line) || Type.isFalsy(column)
-          ? line
-          : Type.tuple([line, column]);
-
-      return warnAtLocation(message, position, line, keywordValue, canWait);
-    }
-
-    if (Type.isEmptyList(stacktraceInfo) || isListStartingWithTuple(4)) {
-      return withChardata(message, canWait, (chardata) =>
-        emitWarning(
-          Type.integer(0),
-          Type.nil(),
-          chardata,
-          stacktraceInfo,
-          canWait,
-        ),
-      );
-    }
-
-    Interpreter.raiseFunctionClauseError("IO", "warn", 2, [
-      message,
-      stacktraceInfo,
-    ]);
-  },
-
-  // Deps: [IO.warn/2]
-  "warn_once/3": (key, messageFun, stacktraceDropLevels, canWait) => {
-    const stacktrace = dropStacktraceLevels(
-      currentStacktrace(),
-      stacktraceDropLevels,
+  if (Type.isEmptyList(stacktraceInfo) || isListStartingWithTuple(4)) {
+    return withChardata(message, canWait, (chardata) =>
+      emitWarning(
+        Type.integer(0),
+        Type.nil(),
+        chardata,
+        stacktraceInfo,
+        canWait,
+      ),
     );
+  }
 
-    if (!isFirstWarning(key, stacktrace)) {
-      return Type.atom("ok");
-    }
+  Interpreter.raiseFunctionClauseError("IO", "warn", 2, [
+    message,
+    stacktraceInfo,
+  ]);
+};
 
-    if (canWait) {
-      // The call of warn/2 is a tail call, as on the BEAM, so its errors have no frame of this function.
-      return new WaitingCall(
-        (scheduler) => scheduler.callFun(messageFun, []),
-        (message) =>
-          new WaitingCall((scheduler) =>
-            scheduler.apply(
-              Type.alias("IO"),
-              Type.atom("warn"),
-              Type.list([message, stacktrace]),
-            ),
+// Deps: [IO.warn/2]
+const warnOnce = (key, messageFun, stacktraceDropLevels, canWait) => {
+  const stacktrace = dropStacktraceLevels(
+    currentStacktrace(),
+    stacktraceDropLevels,
+  );
+
+  if (!isFirstWarning(key, stacktrace)) {
+    return Type.atom("ok");
+  }
+
+  if (canWait) {
+    // The call of warn/2 is a tail call, as on the BEAM, so its errors have no frame of this function.
+    // It finds warn/2 by name, which ships with this function for that (see
+    // @manually_ported_elixir_mfas_called_by_name in Hologram.Compiler.CallGraph).
+    return new WaitingCall(
+      (scheduler) => scheduler.callFun(messageFun, []),
+      (message) =>
+        new WaitingCall((scheduler) =>
+          scheduler.apply(
+            Type.alias("IO"),
+            Type.atom("warn"),
+            Type.list([message, stacktrace]),
           ),
-      );
-    }
-
-    const message = Interpreter.callAnonymousFunctionSync(
-      messageFun,
-      [],
-      "IO.warn_once/3",
+        ),
     );
+  }
 
-    return Elixir_IO["warn/2"](message, stacktrace);
-  },
+  const message = Interpreter.callAnonymousFunctionSync(
+    messageFun,
+    [],
+    "IO.warn_once/3",
+  );
+
+  return warn2(message, stacktrace);
 };
 
 // The PID of the browser's own device that the device stands for, or null when it's another one.
@@ -652,4 +652,11 @@ function withChardata(term, canWait, finish) {
     : finish(Elixir_String_Chars["to_string/1"](term));
 }
 
-export default Elixir_IO;
+export {
+  inspect1 as "inspect/1",
+  inspect2 as "inspect/2",
+  inspect3 as "inspect/3",
+  warn1 as "warn/1",
+  warn2 as "warn/2",
+  warnOnce as "warn_once/3",
+};
