@@ -128,8 +128,20 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
+  # On the BEAM the tree of a directory is read with prim_file, which the file server of the VM calls for
+  # the functions of file. There's only one file server, the tests that run at the same time keep it busy,
+  # and some tests here have hundreds of cases. The calls of the cases themselves still go through it.
   setup_all do
-    [binary: compile_erlang(@source), opts: otp_module_opts(@otp_modules)]
+    beam_source =
+      @source
+      |> String.replace("file:list_dir(", "prim_file:list_dir(")
+      |> String.replace("file:read_file(", "prim_file:read_file(")
+
+    [
+      beam_binary: compile_erlang(beam_source),
+      binary: compile_erlang(@source),
+      opts: otp_module_opts(@otp_modules)
+    ]
   end
 
   # Compares what the calls of each case give and change on the BEAM and on the client, and returns it:
@@ -141,7 +153,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
   # The client follows Linux, and the tests run on macOS too, so a case can't be one where the two differ,
   # like writing to a path with a trailing slash, or to a name that isn't valid UTF-8.
   defp assert_changes_like_beam(cases, context) do
-    %{binary: binary, opts: opts, tmp_dir: tmp_dir} = context
+    %{beam_binary: beam_binary, binary: binary, opts: opts, tmp_dir: tmp_dir} = context
 
     root =
       tmp_dir
@@ -161,7 +173,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
     unpack_files!(archive, root)
 
     expected =
-      binary
+      beam_binary
       |> run_beam(calls)
       |> Enum.map(&unzip/1)
 
@@ -222,6 +234,27 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
         entries -> {name, unzip_entries(entries)}
       end
     end
+  end
+
+  # Each of the modes alone, and each pair of them.
+  defp mode_lists do
+    singles = Enum.map(@modes, &[&1])
+
+    # The BEAM crashes on a list mode given twice.
+    pairs =
+      for first <- @modes,
+          second <- @modes,
+          {first, second} != {:list, :list},
+          do: [first, second]
+
+    singles ++ pairs
+  end
+
+  # The different reasons of the {error, Reason} results, sorted.
+  defp error_reasons(results) do
+    reasons = for {[{:ok, {:error, reason}}], _tree} <- results, uniq: true, do: reason
+
+    Enum.sort(reasons)
   end
 
   # Gives the content of a file in the directory of a case, or nil when there's none.
@@ -356,26 +389,27 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
 
   # The BEAM logs the crash of the process that compresses.
   @tag :capture_log
-  test "the modes of file:write_file/3, alone and in pairs", context do
-    singles = Enum.map(@modes, &[&1])
+  test "the modes of file:write_file/3, alone and in pairs, for a file that exists", context do
+    results =
+      mode_lists()
+      |> Enum.map(&write("a.txt", "xé", &1))
+      |> assert_changes_like_beam(context)
 
-    # The BEAM crashes on a list mode given twice.
-    pairs =
-      for first <- @modes,
-          second <- @modes,
-          {first, second} != {:list, :list},
-          do: [first, second]
+    assert error_reasons(results) == [:badarg, :eexist, :einval, :function_clause, :my_reason]
+    assert Enum.any?(results, &match?({[{:error, :error, :badarg}], _tree}, &1))
+    assert Enum.any?(results, &(content(&1, ~c"a.txt") == <<"abc", 0, 255, "xé">>))
+  end
 
-    cases =
-      for modes <- singles ++ pairs, name <- ["a.txt", "new.txt"], do: write(name, "xé", modes)
+  @tag :capture_log
+  test "the modes of file:write_file/3, alone and in pairs, for a new file", context do
+    results =
+      mode_lists()
+      |> Enum.map(&write("new.txt", "xé", &1))
+      |> assert_changes_like_beam(context)
 
-    results = assert_changes_like_beam(cases, context)
-    reasons = for {[{:ok, {:error, reason}}], _tree} <- results, uniq: true, do: reason
-
-    assert Enum.sort(reasons) == [:badarg, :eexist, :einval, :function_clause, :my_reason]
+    assert error_reasons(results) == [:badarg, :einval, :function_clause, :my_reason]
     assert Enum.any?(results, &match?({[{:error, :error, :badarg}], _tree}, &1))
     assert Enum.any?(results, &(content(&1, ~c"new.txt") == {:gzip, "xé"}))
-    assert Enum.any?(results, &(content(&1, ~c"a.txt") == <<"abc", 0, 255, "xé">>))
   end
 
   test "modes of file:write_file/3 that aren't a proper list", context do
