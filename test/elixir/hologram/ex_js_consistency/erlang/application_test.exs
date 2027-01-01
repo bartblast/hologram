@@ -178,10 +178,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
       assert :application.get_key(:constructor, :vsn) == :undefined
     end
 
-    # The client carries each application's version and nothing else of its
-    # specification, so it answers :undefined here, whereas the server answers
-    # with the value the application defines.
-    test "key other than vsn" do
+    @tag server_only: "the client has only the version of an application's specification"
+    test "key other than vsn, its value in the specification" do
       assert {:ok, description} = :application.get_key(:hologram, :description)
       assert is_list(description)
     end

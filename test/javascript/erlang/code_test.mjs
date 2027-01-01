@@ -308,8 +308,8 @@ describe("Erlang_Code", () => {
     const which = Erlang_Code["which/1"];
 
     const testAnswers = () => {
-      // The client has no files, so it gives the empty one, while the server gives the path.
-      it("loaded module", () => {
+      // Client-only: the server gives the path of the module's file.
+      it("loaded module, an empty path", () => {
         assert.deepStrictEqual(which(Type.alias("String.Chars")), Type.list());
       });
 

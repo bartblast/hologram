@@ -2756,7 +2756,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    // Client-only: object identity isn't observable on the server.
     it("shares a proper right list as the tail of the result", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
       const right = Type.list([Type.integer(3), Type.integer(4)]);
@@ -2766,7 +2765,6 @@ describe("Erlang", () => {
       assert.strictEqual(Type.listDrop(result, 2), right);
     });
 
-    // Client-only: object identity isn't observable on the server.
     it("shares an improper right list as the tail of the result", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
       const right = Type.improperList([Type.integer(3), Type.integer(4)]);
@@ -2776,7 +2774,6 @@ describe("Erlang", () => {
       assert.strictEqual(Type.listDrop(result, 2), right);
     });
 
-    // Client-only: object identity isn't observable on the server.
     it("returns the left list itself when the right list is empty", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
 
@@ -3051,7 +3048,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(left, right), left);
     });
 
-    // Client-only: object identity isn't observable on the server.
+    // Client-only: the BEAM copies the rest of a left list with up to 16 items.
     it("shares the rest of the left list after the last removal", () => {
       const left = Type.list([
         Type.integer(1),
@@ -3073,10 +3070,9 @@ describe("Erlang", () => {
       assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
     });
 
-    // Client-only: object identity isn't observable on the server.
     it("shares the rest of the left list after the last removal when only the right list is short", () => {
       const left = Type.list(
-        Array.from({length: 12}, (_, idx) => Type.integer(idx + 1)),
+        Array.from({length: 20}, (_, idx) => Type.integer(idx + 1)),
       );
 
       const right = Type.list([Type.integer(3), Type.integer(1)]);
@@ -3087,14 +3083,13 @@ describe("Erlang", () => {
         result,
         Type.list([
           Type.integer(2),
-          ...Array.from({length: 9}, (_, idx) => Type.integer(idx + 4)),
+          ...Array.from({length: 17}, (_, idx) => Type.integer(idx + 4)),
         ]),
       );
 
       assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
     });
 
-    // Client-only: object identity isn't observable on the server.
     it("shares the rest of the left list after the last removal when both lists are long", () => {
       const left = Type.list(
         Array.from({length: 20}, (_, idx) => Type.integer(idx + 1)),
@@ -10445,7 +10440,7 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only: the objects that hold references are internal to the client.
+      // Client-only: the BEAM makes a new reference from the binary.
       it("gives the original object for the reference of an ETS table", () => {
         const ref = ERTS.etsTables.create({
           heir: null,
@@ -17721,7 +17716,8 @@ describe("Erlang", () => {
       assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
     });
 
-    // Client-only: the two messages are equal, and only their identity tells which one is left.
+    // Client-only: on the BEAM a reference gets its marker when it's made, so no message that holds it
+    // is older than the marker.
     it("with flush, skips the messages older than the marker of the reference", () => {
       const ref = ERTS.uniqueReference();
       const older = madeUpMessage(ref);
@@ -28048,7 +28044,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only: object identity isn't observable on the server.
+    // Client-only: the BEAM makes a new reference from the text.
     it("gives the original object for the reference of an ETS table", () => {
       const ref = ERTS.etsTables.create({
         heir: null,
@@ -44033,7 +44029,8 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.boolean(false));
     });
 
-    it("returns the details of the thread library", () => {
+    // Client-only: the server describes its thread library.
+    it("returns no details of a thread library", () => {
       const result = system_info(Type.atom("ethread_info"));
 
       assert.deepStrictEqual(result, Type.list());

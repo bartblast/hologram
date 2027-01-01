@@ -1127,8 +1127,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    # The client gives an empty map here.
-    test "ets select and select_reverse with 3 args: the match spec, one past the system limit" do
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "ets select and select_reverse with 3 args: the match spec, one past the system limit raises" do
       deep = Enum.reduce(1..50_000, [], fn _index, list -> [list] end)
 
       for fun <- [:select, :select_reverse] do
@@ -1534,29 +1534,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
-    # The client gives the bare "argument error" instead.
-    test "io format: a control character above the last character" do
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "io format: a control character above the last character, raises" do
       assert_raise FunctionClauseError, fn ->
         format_io_error(:format, [[126, 0x110000], []], {:device, :format})
       end
     end
 
-    # The client gives the bare "argument error" instead.
-    test "io format: a negative control character after a width" do
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "io format: a negative control character after a width, raises" do
       assert_raise ArgumentError, fn ->
         format_io_error(:format, [[126, ?1, -1], []], {:device, :format})
       end
     end
 
-    # The client gives the bare "argument error" instead.
-    test "io format: an integer that is no character after a tilde with a combining character" do
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "io format: an integer that is no character after a tilde with a combining character, raises" do
       assert_raise FunctionClauseError, fn ->
         format_io_error(:format, [[126, 769, 0x110000], []], {:device, :format})
       end
     end
 
-    # The client gives the bare "argument error" instead.
-    test "io format: a negative integer after a tilde with a combining character" do
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "io format: a negative integer after a tilde with a combining character, raises" do
       assert_raise FunctionClauseError, fn ->
         format_io_error(:format, [[126, 769, -1], []], {:device, :format})
       end
@@ -1743,8 +1743,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
-    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-    test "io put_chars: bad characters for the user device" do
+    # Elixir turns the error into the bare "argument error", as it does no fragments.
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "io put_chars: bad characters for the user device, raises" do
       assert_raise ArgumentError, fn ->
         format_io_error(:put_chars, [:my_device, [:x]], {:device, {:put_chars, :unicode, [:x]}})
       end
@@ -1877,8 +1878,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-    test "io: reasons of a device process, a reason that isn't an atom" do
+    # Elixir turns the error into the bare "argument error", as it does no fragments.
+    @tag server_only: "the client gives no fragments instead of raising"
+    test "io: reasons of a device process, a reason that isn't an atom, raises" do
       for {name, args} <- @io_calls_with_device ++ @io_calls_without_device do
         assert_raise ArgumentError, fn ->
           format_io_error(name, args, {:device, {:foo, 1}})

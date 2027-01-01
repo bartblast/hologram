@@ -95,8 +95,8 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeServerTest do
       assert call({:get_object_code_for_loading, @missing_module}) == {:error, :nofile}
     end
 
-    # The client gives an empty path.
-    test "get_path" do
+    @tag server_only: "the client has no code path, so it gives an empty one"
+    test "get_path with the dirs of the code path" do
       assert [_dir | _rest] = call(:get_path)
     end
 

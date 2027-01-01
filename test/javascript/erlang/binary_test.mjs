@@ -4267,8 +4267,7 @@ describe("Erlang_Binary", () => {
       });
     });
 
-    // Client-only: the tests check that the result holds the subject's own JavaScript object.
-    describe("client-only behaviour", () => {
+    describe("returns the subject itself", () => {
       const pattern = Bitstring.fromText("x");
 
       const assertReturnsSubject = (subject, options) => {
@@ -4278,22 +4277,22 @@ describe("Erlang_Binary", () => {
         assert.strictEqual(parts[0], subject);
       };
 
-      it("returns the subject itself when there is no match", () => {
+      it("when there is no match", () => {
         assertReturnsSubject(Bitstring.fromText("abc"), Type.list());
       });
 
-      it("returns the subject itself when there is no match with :global", () => {
+      it("when there is no match with :global", () => {
         assertReturnsSubject(
           Bitstring.fromText("abc"),
           Type.list([Type.atom("global")]),
         );
       });
 
-      it("returns the subject itself when it's empty", () => {
+      it("when it's empty", () => {
         assertReturnsSubject(Bitstring.fromText(""), Type.list());
       });
 
-      it("returns the subject itself when the scope leaves no range to search", () => {
+      it("when the scope leaves no range to search", () => {
         for (const start of [1, 3]) {
           const scope = Type.tuple([
             Type.atom("scope"),
@@ -4309,7 +4308,7 @@ describe("Erlang_Binary", () => {
         }
       });
 
-      it("returns the subject itself when it isn't valid UTF-8", () => {
+      it("when it isn't valid UTF-8", () => {
         assertReturnsSubject(Bitstring.fromBytes([97, 255, 98]), Type.list());
       });
     });

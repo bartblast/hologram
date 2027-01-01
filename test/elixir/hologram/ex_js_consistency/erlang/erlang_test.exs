@@ -672,6 +672,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.++([1, 2], []) == [1, 2]
     end
 
+    test "shares a proper right list as the tail of the result" do
+      right = wrap_term([3, 4])
+      left = wrap_term([1, 2])
+      [1, 2 | tail] = :erlang.++(left, right)
+
+      assert :erts_debug.same(tail, right)
+    end
+
+    test "shares an improper right list as the tail of the result" do
+      right = wrap_term([3 | 4])
+      left = wrap_term([1, 2])
+      [1, 2 | tail] = :erlang.++(left, right)
+
+      assert :erts_debug.same(tail, right)
+    end
+
+    test "returns the left list itself when the right list is empty" do
+      left = wrap_term([1, 2])
+      result = :erlang.++(left, wrap_term([]))
+
+      assert :erts_debug.same(result, left)
+    end
+
     test "raises ArgumentError if the first argument is not a list" do
       assert_error ArgumentError, "argument error", {:erlang, :++, [:abc, []]}
     end
@@ -862,6 +885,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "first list is empty" do
       assert :erlang.--([], [1, 2]) == []
+    end
+
+    test "shares the rest of the left list after the last removal when only the right list is short" do
+      left = Enum.to_list(1..20)
+      result = :erlang.--(left, wrap_term([3, 1]))
+
+      assert result == [2 | Enum.to_list(4..20)]
+
+      [2 | result_rest] = result
+      left_rest = Enum.drop(left, 3)
+
+      assert :erts_debug.same(result_rest, left_rest)
+    end
+
+    test "shares the rest of the left list after the last removal when both lists are long" do
+      left = Enum.to_list(1..20)
+      result = :erlang.--(left, wrap_term([3, 1, 5, 6, 7, 8, 9, 10, 11]))
+
+      assert result == [2, 4 | Enum.to_list(12..20)]
+
+      [2, 4 | result_rest] = result
+      left_rest = Enum.drop(left, 11)
+
+      assert :erts_debug.same(result_rest, left_rest)
     end
 
     test "long left list, short right list" do
@@ -5477,7 +5524,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = <<131, 101, 119, 13, "nonode@nohost", 0, 0, 0, 42, 1>>
       result = :erlang.binary_to_term(binary)
 
+      # Another creation means another node, whose text has no creation.
       assert is_reference(result)
+
+      assert :erlang.term_to_binary(result) ==
+               <<131, 90, 1::16, 119, 13, "nonode@nohost", 1::32, 42::32>>
     end
 
     test "decodes REFERENCE_EXT with SMALL_ATOM_EXT" do
@@ -5492,16 +5543,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = <<131, 101, 115, 13, "nonode@nohost", 0, 0, 1, 200, 3>>
       result = :erlang.binary_to_term(binary)
 
+      # Another creation means another node, whose text has no creation.
       assert is_reference(result)
+
+      assert :erlang.term_to_binary(result) ==
+               <<131, 90, 1::16, 119, 13, "nonode@nohost", 3::32, 456::32>>
     end
 
     test "decodes NEW_REFERENCE_EXT" do
-      # Create a reference and encode/decode it
-      ref = make_ref()
-      binary = :erlang.term_to_binary(ref)
+      # NEW_REFERENCE_EXT of nonode@nohost, Len=3, Creation=0, ID words 1, 2 and 3
+      binary = <<131, 114, 3::16, 119, 13, "nonode@nohost", 0, 1::32, 2::32, 3::32>>
       result = :erlang.binary_to_term(binary)
 
       assert is_reference(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.ref_to_list(result) == ~c"#Ref<0.3.2.1>"
     end
 
     test "decodes NEW_REFERENCE_EXT with ATOM_EXT" do
@@ -5510,7 +5566,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       result = :erlang.binary_to_term(binary)
 
+      # Another creation means another node, whose text has no creation.
       assert is_reference(result)
+
+      assert :erlang.term_to_binary(result) ==
+               <<131, 90, 3::16, 119, 13, "nonode@nohost", 1::32, 1::32, 2::32, 3::32>>
     end
 
     test "decodes NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT" do
@@ -5522,6 +5582,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_reference(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.ref_to_list(result) == ~c"#Ref<0.3.2.1>"
     end
 
     test "decodes NEWER_REFERENCE_EXT with ATOM_EXT" do
@@ -5533,6 +5595,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_reference(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.ref_to_list(result) == ~c"#Ref<0.3.2.1>"
     end
 
     test "raises ArgumentError for malformed NEW_REFERENCE_EXT with len exceeding data" do
@@ -5703,15 +5767,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.pid_to_list(result) == ~c"<0.100.50>"
     end
 
     test "decodes NEW_PID_EXT" do
-      # Create a PID and encode/decode it
-      pid = self()
-      binary = :erlang.term_to_binary(pid)
+      # NEW_PID_EXT of nonode@nohost, ID=100, Serial=50, Creation=0
+      binary = <<131, 88, 119, 13, "nonode@nohost", 100::32, 50::32, 0::32>>
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.pid_to_list(result) == ~c"<0.100.50>"
     end
 
     test "decodes the same NEW_PID_EXT twice into equal PIDs" do
@@ -5807,6 +5874,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.port_to_list(result) == ~c"#Port<0.5>"
     end
 
     test "decodes NEW_PORT_EXT" do
@@ -5816,15 +5885,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.port_to_list(result) == ~c"#Port<0.5>"
     end
 
     test "decodes V4_PORT_EXT" do
-      # Create a port and encode/decode it (modern Erlang uses V4_PORT_EXT)
-      port = hd(Port.list())
-      binary = :erlang.term_to_binary(port)
+      # V4_PORT_EXT of nonode@nohost, ID=5, Creation=0
+      binary = <<131, 120, 119, 13, "nonode@nohost", 5::64, 0::32>>
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.port_to_list(result) == ~c"#Port<0.5>"
     end
 
     test "decodes a V4_PORT_EXT id over 2^53 exactly" do
@@ -5896,12 +5968,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "binary_to_term/1, exports (function captures)" do
     test "decodes EXPORT_EXT (function capture)" do
-      # Create a function capture and encode/decode it
-      fun = &Enum.map/2
-      binary = :erlang.term_to_binary(fun)
+      # EXPORT_EXT of &Enum.map/2
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 97, 2>>
       result = :erlang.binary_to_term(binary)
 
       assert is_function(result, 2)
+      assert Function.info(result, :module) == {:module, Enum}
+      assert Function.info(result, :name) == {:name, :map}
     end
 
     test "decodes a capture of an Elixir function that can be called" do
@@ -25045,7 +25118,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:ets_always_compress) == false
     end
 
-    # The BEAM describes its thread library, which the client doesn't have.
+    @tag server_only: "the client has no thread library"
     test "returns the details of the thread library" do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
     end

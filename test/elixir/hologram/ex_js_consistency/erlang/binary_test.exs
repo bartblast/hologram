@@ -2271,6 +2271,34 @@ defmodule Hologram.ExJsConsistency.Erlang.BinaryTest do
   end
 
   describe "split/3" do
+    defp assert_returns_subject(subject, opts) do
+      assert [part] = :binary.split(subject, "x", opts)
+      assert :erts_debug.same(part, subject)
+    end
+
+    test "returns the subject itself, when there is no match" do
+      assert_returns_subject(wrap_term("abc"), [])
+    end
+
+    test "returns the subject itself, when there is no match with :global" do
+      assert_returns_subject(wrap_term("abc"), [:global])
+    end
+
+    test "returns the subject itself, when it's empty" do
+      assert_returns_subject(wrap_term(""), [])
+    end
+
+    test "returns the subject itself, when the scope leaves no range to search" do
+      for start <- [1, 3] do
+        assert_returns_subject(wrap_term("axc"), scope: {start, 0})
+        assert_returns_subject(wrap_term("axc"), [{:scope, {start, 0}}, :global])
+      end
+    end
+
+    test "returns the subject itself, when it isn't valid UTF-8" do
+      assert_returns_subject(wrap_term(<<97, 255, 98>>), [])
+    end
+
     test "error frame carries args and error_info" do
       pattern = wrap_term(:bad)
 

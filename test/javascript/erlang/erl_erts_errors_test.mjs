@@ -3271,8 +3271,8 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
-    // On the server format_error/2 raises for it, and the error message has no details
-    it("erlang binary_part/2: start out of range", () => {
+    // Client-only: on the server format_error/2 raises for it, and the error message has no details.
+    it("erlang binary_part/2: start out of range, no details", () => {
       const stacktrace = erlangStacktrace(
         "binary_part",
         Type.list([

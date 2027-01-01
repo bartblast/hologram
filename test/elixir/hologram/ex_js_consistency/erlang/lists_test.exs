@@ -427,6 +427,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ListsTest do
       assert :lists.reverse([], 5) == 5
     end
 
+    test "shares a proper 2nd arg as the tail of the result" do
+      tail = wrap_term([3, 4])
+      list = wrap_term([1, 2])
+      [2, 1 | result_tail] = :lists.reverse(list, tail)
+
+      assert :erts_debug.same(result_tail, tail)
+    end
+
+    test "shares an improper 2nd arg as the tail of the result" do
+      tail = wrap_term([3 | 4])
+      list = wrap_term([1, 2])
+      [2, 1 | result_tail] = :lists.reverse(list, tail)
+
+      assert :erts_debug.same(result_tail, tail)
+    end
+
+    test "returns the 2nd arg itself when the 1st arg is empty" do
+      list = wrap_term([])
+      tail = wrap_term([3, 4])
+      result = :lists.reverse(list, tail)
+
+      assert :erts_debug.same(result, tail)
+    end
+
     test "1st arg is not a list" do
       assert_error ArgumentError, build_argument_error_msg(1, "not a list"), fn ->
         :lists.reverse(5, [3, 4])

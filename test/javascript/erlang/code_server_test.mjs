@@ -226,8 +226,8 @@ describe("Erlang_Code_Server", () => {
       );
     });
 
-    // The client gives an empty path.
-    it("get_path", () => {
+    // Client-only: the server has a code path.
+    it("get_path with no code path", () => {
       const path = call(Type.atom("get_path"));
 
       assert.deepStrictEqual(path, Type.list());

@@ -3883,6 +3883,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     iv = Base.decode16!("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")
     data = [iv, "0123456789", ["abcdef"]]
     hashes = [:sha224, :sha256, :sha384, :sha512, :bad]
+    hash_inputs = ["", [], data, [?a, ["b" | "c"]], :bad]
+
+    # A key for each size the aliases pick the cipher by, and keys that aren't iodata.
+    alias_keys = [key, key <> binary_part(iv, 0, 8), key <> iv, :abc, <<5::3>>]
 
     ciphers = [
       :aes_128_ctr,
@@ -3915,14 +3919,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         [:aes_128_ecb, key, "abc", [encrypt: true, padding: :none]],
         [:aes_128_ecb, "short", data, true],
         [:aes_128_ecb, key, :bad, true]
+        | for(alias_key <- alias_keys, do: [:aes_ecb, alias_key, data, true])
       ],
       {:crypto_one_time, 5} => [
         [:aes_128_ctr, key, iv, data, true],
         [:aes_256_ctr, [key, iv], iv, "abc", false],
         [:aes_128_ctr, key, "short", data, true],
         [:bad, key, iv, data, true]
+        | for(alias_key <- alias_keys, do: [:aes_ctr, alias_key, iv, data, true])
       ],
-      {:hash, 2} => for(type <- hashes, input <- ["", data, :bad], do: [type, input]),
+      {:hash, 2} => for(type <- hashes, input <- hash_inputs, do: [type, input]),
       {:hash_init, 1} => Enum.map(hashes, &[&1])
     }
   end

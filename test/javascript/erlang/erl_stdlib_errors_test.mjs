@@ -2700,8 +2700,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         ]);
       });
 
-      // The server raises SystemLimitError here.
-      it("one past the system limit", () => {
+      // Client-only: the server raises SystemLimitError here.
+      it("one past the system limit gives no fragments", () => {
         let deep = Type.list();
 
         for (let i = 0; i < 50_000; ++i) {
@@ -3843,8 +3843,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: a control character above the last character", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a control character above the last character, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -3857,8 +3857,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: a negative control character after a width", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a negative control character after a width, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -3871,8 +3871,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: an integer that is no character after a tilde with a combining character", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: an integer that is no character after a tilde with a combining character, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -3889,8 +3889,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: a negative integer after a tilde with a combining character", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a negative integer after a tilde with a combining character, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -4524,8 +4524,9 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-    it("io put_chars: bad characters for the user device", () => {
+    // Client-only: OTP's formatter raises, which Elixir turns into the bare "argument error", as it does
+    // no fragments.
+    it("io put_chars: bad characters for the user device, no fragments", () => {
       const chars = Type.list([Type.atom("x")]);
       const reason = Type.tuple([
         Type.atom("put_chars"),
@@ -4795,8 +4796,9 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         }
       });
 
-      // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-      it("a reason that isn't an atom", () => {
+      // Client-only: OTP's formatter raises, which Elixir turns into the bare "argument error", as it does
+      // no fragments.
+      it("a reason that isn't an atom, no fragments", () => {
         const reason = Type.tuple([Type.atom("foo"), Type.integer(1)]);
         const cause = Type.tuple([Type.atom("device"), reason]);
 

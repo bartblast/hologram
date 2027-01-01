@@ -8,6 +8,9 @@ defmodule Hologram.Test.ConsistencyTests do
 
   @js_dir "test/javascript/"
 
+  # The JavaScript files in the folders of the consistency tests, without the end of their names.
+  @js_glob "test/javascript/{elixir,erlang,ex_js_consistency}/**/*"
+
   # The JavaScript tests of everything but the Erlang and Elixir modules.
   @js_internals_dir "test/javascript/ex_js_consistency/"
 
@@ -49,7 +52,8 @@ defmodule Hologram.Test.ConsistencyTests do
 
   @doc """
   Returns the problems of the test files of the given pairs in the given root dir, or of all of them
-  when no pair is given. Returns an error when the tests can't be compared.
+  when no pair is given, the JavaScript files with a wrong name included. Returns an error when the tests
+  can't be compared.
   """
   @spec check([pair], Path.t()) :: {:ok, [problem]} | {:error, String.t()}
   def check(pairs, root_dir) do
@@ -61,7 +65,11 @@ defmodule Hologram.Test.ConsistencyTests do
     with :ok <- check_versions(tool_versions, System.version(), System.otp_release()),
          {:ok, {elixir_paths, js_paths}} <- find_files(pairs, root_dir),
          {:ok, {elixir_tests, js_files}} <- read_files(elixir_paths, js_paths, root_dir) do
-      {:ok, problems(elixir_tests, js_files)}
+      # A misnamed file belongs to no pair, so only the check of all of them finds it.
+      misnamed_files = if pairs == [], do: find_misnamed_js_files(root_dir), else: []
+      name_problems = Enum.map(misnamed_files, &file_name_problem/1)
+
+      {:ok, sort_problems(name_problems ++ problems(elixir_tests, js_files))}
     end
   end
 
@@ -101,7 +109,7 @@ defmodule Hologram.Test.ConsistencyTests do
           {:ok, {[String.t()], [String.t()]}} | {:error, String.t()}
   def find_files(pairs, root_dir) do
     elixir_paths = list_files(@elixir_dir <> "**/*_test.exs", root_dir)
-    js_paths = list_files(@js_dir <> "{elixir,erlang,ex_js_consistency}/**/*_test.mjs", root_dir)
+    js_paths = list_files(@js_glob <> "_test.mjs", root_dir)
 
     known_pairs = Enum.map(elixir_paths ++ js_paths, &pair/1)
     unknown_pairs = Enum.reject(pairs, &(&1 in known_pairs))
@@ -121,6 +129,18 @@ defmodule Hologram.Test.ConsistencyTests do
         {:error,
          "no consistency tests found for #{Enum.join(unknown_pairs, ", ")}, a pair is named like erlang/zlib or interpreter/inspect"}
     end
+  end
+
+  @doc """
+  Returns the paths of the JavaScript files in the folders of the consistency tests whose names don't end
+  in _test.mjs, relative to the given root dir. Neither the check nor the test script reads them, so
+  their tests would be missed.
+  """
+  @spec find_misnamed_js_files(Path.t()) :: [String.t()]
+  def find_misnamed_js_files(root_dir) do
+    (@js_glob <> ".mjs")
+    |> list_files(root_dir)
+    |> Enum.reject(&String.ends_with?(&1, "_test.mjs"))
   end
 
   @doc """
@@ -182,7 +202,7 @@ defmodule Hologram.Test.ConsistencyTests do
         twin_problems(js_tests, elixir_tests, &elixir_path/1)
       ])
 
-    Enum.sort_by(problems, &{&1.file, &1.line})
+    sort_problems(problems)
   end
 
   @doc """
@@ -351,6 +371,15 @@ defmodule Hologram.Test.ConsistencyTests do
 
   defp elixir_mark_problems(_test), do: []
 
+  defp file_name_problem(path) do
+    problem(
+      path,
+      1,
+      nil,
+      "the file's name doesn't end in _test.mjs, so its tests don't run, and a file without tests goes to test/javascript/support"
+    )
+  end
+
   # ExUnit cuts long names. The description is the whole one, but there's none before Elixir 1.20, which
   # refuses long names instead.
   defp full_test_name(test), do: Map.get(test, :description) || to_string(test.name)
@@ -479,6 +508,8 @@ defmodule Hologram.Test.ConsistencyTests do
   rescue
     error in RuntimeError -> {:error, error.message}
   end
+
+  defp sort_problems(problems), do: Enum.sort_by(problems, &{&1.file, &1.line})
 
   # Leaves only what declares the tests.
   defp strip_elixir_file(ast) do

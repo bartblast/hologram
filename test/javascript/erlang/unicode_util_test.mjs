@@ -441,9 +441,9 @@ describe("Erlang_Unicode_Util", () => {
       );
     });
 
-    // Known difference: the server flattens the rest here too, and gives [0, -1]. The data isn't valid, and both raise
-    // on the next call.
-    it("control character before a nested list that starts with an integer that isn't a character", () => {
+    // Client-only: the server flattens the rest here too, and gives [0, -1]. The data isn't valid, and
+    // both sides raise on the next call.
+    it("control character before a nested list that starts with an integer that isn't a character, leaves the rest as it is", () => {
       const chardata = Type.list([0, Type.list([Type.list([-1])])]);
       assertBoxedStrictEqual(gc(chardata), chardata);
     });

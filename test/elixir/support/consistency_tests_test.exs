@@ -85,6 +85,18 @@ defmodule Hologram.Test.ConsistencyTestsTest do
       assert {:ok, [%{file: ^other_file}]} = check([], tmp_dir)
     end
 
+    test "misnamed JavaScript file", %{tmp_dir: tmp_dir} do
+      misnamed_file = "test/javascript/erlang/file_tests.mjs"
+      write_file(tmp_dir, misnamed_file, "")
+
+      assert {:ok, [%{file: ^misnamed_file, line: 1, message: message, name: nil}]} =
+               check([], tmp_dir)
+
+      assert message =~ "the file's name doesn't end in _test.mjs"
+
+      assert check(["erlang/zlib"], tmp_dir) == {:ok, []}
+    end
+
     test "pair that doesn't exist", %{tmp_dir: tmp_dir} do
       assert {:error, "no consistency tests found for erlang/missing," <> _rest} =
                check(["erlang/missing"], tmp_dir)
@@ -230,6 +242,37 @@ defmodule Hologram.Test.ConsistencyTestsTest do
       assert find_files(["erlang/a", "erlang/zlib", "erlang/b"], tmp_dir) ==
                {:error,
                 "no consistency tests found for erlang/a, erlang/b, a pair is named like erlang/zlib or interpreter/inspect"}
+    end
+  end
+
+  describe "find_misnamed_js_files/1" do
+    @describetag :tmp_dir
+
+    test "no files", %{tmp_dir: tmp_dir} do
+      assert find_misnamed_js_files(tmp_dir) == []
+    end
+
+    test "files with and without the right end of the name", %{tmp_dir: tmp_dir} do
+      misnamed_files = [
+        "test/javascript/elixir/string/unicode.mjs",
+        "test/javascript/erlang/zlib_tests.mjs",
+        "test/javascript/erlang/zlibtest.mjs",
+        "test/javascript/ex_js_consistency/interpreter/calls-test.mjs"
+      ]
+
+      other_files = [
+        @elixir_file,
+        @js_file,
+        "test/javascript/erlang/data.json",
+        "test/javascript/interpreter.mjs",
+        "test/javascript/support/helpers.mjs"
+      ]
+
+      Enum.each(misnamed_files ++ other_files, &write_file(tmp_dir, &1, ""))
+
+      assert tmp_dir
+             |> find_misnamed_js_files()
+             |> Enum.sort() == misnamed_files
     end
   end
 

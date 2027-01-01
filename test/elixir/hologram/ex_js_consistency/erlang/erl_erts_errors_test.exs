@@ -1616,8 +1616,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
     end
 
-    # On the client format_error/2 returns no details instead of raising
-    test "erlang binary_part/2: start out of range" do
+    @tag server_only: "on the client format_error/2 returns no details instead of raising"
+    test "erlang binary_part/2: start out of range, raises" do
       stacktrace = [{:erlang, :binary_part, ["abc", {5, 1}], @error_info}]
 
       assert_raise CaseClauseError, fn ->

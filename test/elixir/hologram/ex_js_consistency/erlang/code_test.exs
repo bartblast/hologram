@@ -136,7 +136,8 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
   end
 
   describe "which/1" do
-    test "loaded module" do
+    @tag server_only: "the client has no files, so it gives an empty path"
+    test "loaded module, the path of its file" do
       assert [_char | _rest] = :code.which(String.Chars)
     end
 

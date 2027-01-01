@@ -8192,8 +8192,8 @@ describe("Erlang_Re", () => {
       assert.deepEqual(suffix, Bitstring.fromBytes([98, 99]));
     });
 
-    // Client-only: the server's process exits on some of these patterns, and the other tests are
-    // about JavaScript objects and parts of a pattern that the client's engine lacks.
+    // Client-only: the server's process exits on some of these patterns, copies a capture of the whole
+    // subject, and runs the patterns with the parts that the client's engine lacks.
     describe("client-only behaviour", () => {
       // The server's process exits here, which a consistency test can't catch
       it("raises when a match ends before its start", () => {
