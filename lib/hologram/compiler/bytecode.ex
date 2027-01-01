@@ -164,16 +164,17 @@ defmodule Hologram.Compiler.Bytecode do
        `erlang:setelement/3` just returned, as the BEAM does. A match context isn't a term:
        compiled code moves its position in place, as the BEAM does,
     7. record with `Context.put_call/2` each function the statements reach by its JS name or
-       through a module proxy and each native record definition they name by its module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
-       what a constant holds). `list_calls/2` adds the formatter each error_info option names, in
-       the function's constants or in a map its instructions build (see
+       through a module proxy and each native record definition they name by its module, since
+       `list_calls/2` returns only what is recorded (`Context.constant/2` records what a constant
+       holds). `list_calls/2` adds the formatter each error_info option names, in the function's
+       constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
        `erlang:error/3`, each function a call of one in `Hologram.Compiler.MFARunners` names and
        each one those run in turn (see `Hologram.Compiler.Bytecode.NamedTargets`), the
        `module_info/0,1` of a module whose info the function asks for in another way (see
        `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
-       `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the
-       function names that the client starts on demand, like `kernel_sup` (see
+       `Hologram.Compiler.Bytecode.OtpTargets`), the function that starts each server the function
+       names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
        can need (see `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads
        itself instead of through `Context.operand/2`, like a select_val value, goes through
