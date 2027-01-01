@@ -5484,10 +5484,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "decodes BIT_BINARY_EXT with full bytes (Bits=8)" do
-      bitstring = <<255, 0>>
-      binary = :erlang.term_to_binary(bitstring)
+      # The server encodes whole bytes as BINARY_EXT, so the bytes are written by hand.
+      # 131 - VERSION_NUMBER
+      # 77 - BIT_BINARY_EXT
+      # 0, 0, 0, 2 - length (2 bytes)
+      # 8 - bits used in the last byte
+      # 255, 0 - the data bytes
+      binary = <<131, 77, 0, 0, 0, 2, 8, 255, 0>>
 
-      assert :erlang.binary_to_term(binary) == bitstring
+      assert :erlang.binary_to_term(binary) == <<255, 0>>
     end
 
     test "raises ArgumentError for malformed BIT_BINARY_EXT with length exceeding data" do
