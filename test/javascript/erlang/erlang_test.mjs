@@ -37022,14 +37022,25 @@ describe("Erlang", () => {
     const process_info = Erlang["process_info/2"];
 
     const itemNames = [
+      "async_dist",
       "current_function",
       "current_stacktrace",
       "dictionary",
+      "error_handler",
+      "fullsweep_after",
+      "garbage_collection",
+      "group_leader",
       "heap_size",
       "initial_call",
+      "last_calls",
       "links",
+      "max_heap_size",
+      "message_queue_data",
       "message_queue_len",
       "messages",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "priority",
       "reductions",
       "registered_name",
       "stack_size",
@@ -37106,6 +37117,143 @@ describe("Erlang", () => {
         expectedMessage,
       );
     }
+
+    describe("the flag items and garbage_collection", () => {
+      const sizeLimit = (size) =>
+        Type.map([
+          [Type.atom("size"), Type.integer(size)],
+          [Type.atom("error_logger"), Type.boolean(true)],
+          [Type.atom("include_shared_binaries"), Type.boolean(false)],
+          [Type.atom("kill"), Type.boolean(true)],
+        ]);
+
+      // Each flag's default and another value
+      const flags = [
+        ["async_dist", Type.boolean(false), Type.boolean(true)],
+        ["error_handler", Type.atom("error_handler"), atomA],
+        ["fullsweep_after", Type.integer(65535), Type.integer(3)],
+        ["max_heap_size", sizeLimit(0), sizeLimit(9000000)],
+        ["message_queue_data", Type.atom("on_heap"), Type.atom("off_heap")],
+        ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+        ["min_heap_size", Type.integer(233), Type.integer(376)],
+        ["priority", Type.atom("normal"), Type.atom("high")],
+      ];
+
+      const garbageCollection = (values) =>
+        Type.keywordList([
+          ["max_heap_size", values.max_heap_size],
+          ["min_bin_vheap_size", values.min_bin_vheap_size],
+          ["min_heap_size", values.min_heap_size],
+          ["fullsweep_after", values.fullsweep_after],
+          ["minor_gcs", integer0],
+        ]);
+
+      function assertValues(pid, values) {
+        for (const [name, value] of Object.entries(values)) {
+          assertInfo(pid, name, value);
+        }
+
+        assertInfo(pid, "garbage_collection", garbageCollection(values));
+      }
+
+      const defaults = Object.fromEntries(
+        flags.map(([name, value]) => [name, value]),
+      );
+
+      const others = Object.fromEntries(
+        flags.map(([name, _default, value]) => [name, value]),
+      );
+
+      function setOthers() {
+        for (const [name, value] of Object.entries(others)) {
+          Erlang["process_flag/2"](Type.atom(name), value);
+        }
+      }
+
+      it("the process itself", () => {
+        assertValues(ERTS.INIT_PID, defaults);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertValues(pid, defaults);
+
+          setOthers();
+          assertValues(pid, others);
+        });
+
+        assertValues(ERTS.INIT_PID, defaults);
+      });
+
+      it("a waiting process", () => {
+        assertValues(spawnWaiting().pid, defaults);
+
+        const process = Scheduler.spawn(() => {
+          setOthers();
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertValues(process.pid, others);
+      });
+
+      // Client-only: the Elixir tests can't change the system flags of the node they run on.
+      it("give a default changed by a system flag only for a process spawned after the change", () => {
+        const before = spawnWaiting();
+
+        ERTS.systemFlags.setProcessDefault("min_heap_size", Type.integer(1598));
+
+        assertValues(before.pid, defaults);
+
+        assertValues(spawnWaiting().pid, {
+          ...defaults,
+          min_heap_size: Type.integer(1598),
+        });
+      });
+    });
+
+    describe("group_leader", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "group_leader", StandardDevices.userPid);
+
+        const leader = spawnWaiting().pid;
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertInfo(pid, "group_leader", StandardDevices.userPid);
+
+          ERTS.groupLeader = leader;
+          assertInfo(pid, "group_leader", leader);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        assertInfo(process.pid, "group_leader", StandardDevices.userPid);
+
+        const leader = spawnWaiting().pid;
+        process.groupLeader = leader;
+
+        assertInfo(process.pid, "group_leader", leader);
+        assertInfo(ERTS.INIT_PID, "group_leader", StandardDevices.userPid);
+      });
+    });
+
+    describe("last_calls", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "last_calls", Type.boolean(false));
+      });
+
+      it("a waiting process", () => {
+        assertInfo(spawnWaiting().pid, "last_calls", Type.boolean(false));
+      });
+
+      // Client-only: the BEAM gives the list of the saved calls.
+      it("is false also with the save_calls flag set", () => {
+        Erlang["process_flag/2"](Type.atom("save_calls"), Type.integer(10));
+
+        assertInfo(ERTS.INIT_PID, "last_calls", Type.boolean(false));
+      });
+    });
 
     describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
       function assertInfos(pid) {
@@ -37627,28 +37775,17 @@ describe("Erlang", () => {
     // Client-only
     it("throws the error of a function that isn't ported for the other valid items", () => {
       const items = [
-        "async_dist",
         "backtrace",
         "binary",
         "catchlevel",
         "current_location",
-        "error_handler",
-        "fullsweep_after",
-        "garbage_collection",
         "garbage_collection_info",
-        "group_leader",
         "label",
-        "last_calls",
         "magic_ref",
-        "max_heap_size",
         "memory",
-        "message_queue_data",
-        "min_bin_vheap_size",
-        "min_heap_size",
         "monitored_by",
         "monitors",
         "parent",
-        "priority",
         "priority_messages",
         "sequential_trace_token",
         "suspending",
@@ -37722,16 +37859,43 @@ describe("Erlang", () => {
       });
 
       it("gives the other items of the root process", () => {
+        const maxHeapSize = Type.map([
+          [Type.atom("size"), integer0],
+          [Type.atom("error_logger"), Type.boolean(true)],
+          [Type.atom("include_shared_binaries"), Type.boolean(false)],
+          [Type.atom("kill"), Type.boolean(true)],
+        ]);
+
         for (const [name, expected] of [
+          ["async_dist", Type.boolean(false)],
           ["current_function", Type.atom("undefined")],
+          ["error_handler", Type.atom("error_handler")],
+          ["fullsweep_after", Type.integer(65535)],
+          [
+            "garbage_collection",
+            Type.keywordList([
+              ["max_heap_size", maxHeapSize],
+              ["min_bin_vheap_size", Type.integer(46422)],
+              ["min_heap_size", Type.integer(233)],
+              ["fullsweep_after", Type.integer(65535)],
+              ["minor_gcs", integer0],
+            ]),
+          ],
+          ["group_leader", StandardDevices.userPid],
           ["heap_size", integer0],
           [
             "initial_call",
             Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
           ],
+          ["last_calls", Type.boolean(false)],
           ["links", Type.list()],
+          ["max_heap_size", maxHeapSize],
+          ["message_queue_data", Type.atom("on_heap")],
           ["message_queue_len", integer0],
           ["messages", Type.list()],
+          ["min_bin_vheap_size", Type.integer(46422)],
+          ["min_heap_size", Type.integer(233)],
+          ["priority", Type.atom("normal")],
           ["reductions", integer0],
           ["stack_size", integer0],
           ["status", Type.atom("running")],

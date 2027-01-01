@@ -9337,39 +9337,6 @@ const Erlang = {
         cause,
       );
 
-    const defaultValue = (name) => {
-      switch (name) {
-        case "async_dist":
-        case "sensitive":
-          return Type.boolean(false);
-
-        case "error_handler":
-          return Type.atom("error_handler");
-
-        // Not the system flag's value: a process gets that one when it's spawned.
-        case "fullsweep_after":
-        case "max_heap_size":
-        case "min_bin_vheap_size":
-        case "min_heap_size":
-          return ERTS.systemFlags.builtInProcessDefault(name);
-
-        case "message_queue_data":
-          return Type.atom("on_heap");
-
-        case "priority":
-          return Type.atom("normal");
-
-        case "save_calls":
-        case "scheduler":
-          return Type.integer(0);
-
-        default:
-          return null;
-      }
-    };
-
-    const flagValue = (name) => process.flags?.get(name) ?? defaultValue(name);
-
     // Returns the name that the counter for the given options of the monitor_nodes flag is kept under,
     // or null when the options are bad. An empty list is the same as the plain flag, and an empty map
     // isn't. An option that is false is the same as one that isn't there.
@@ -9461,12 +9428,12 @@ const Erlang = {
       return oldCount;
     }
 
-    // Checked before the flag is read, since an unknown name can be the name of a monitor_nodes counter.
-    if (defaultValue(name) === null) {
+    const oldValue = ERTS.systemFlags.processFlag(process, name);
+
+    if (oldValue === null) {
       raiseBadarg("badopt");
     }
 
-    const oldValue = flagValue(name);
     const newValue = Erlang["_process_flag_value/2"](name, value);
 
     if (newValue === null) {
@@ -9480,7 +9447,9 @@ const Erlang = {
         Type.mapGet(newValue, Type.atom("size")),
       );
 
-      const minSize = Type.integerToBigInt(flagValue("min_heap_size"));
+      const minSize = Type.integerToBigInt(
+        ERTS.systemFlags.processFlag(process, "min_heap_size"),
+      );
 
       if (size !== 0n && size < minSize) {
         raiseBadarg();
@@ -9499,6 +9468,7 @@ const Erlang = {
   // initial_call, reductions and stack_size, which are the same for every process here.
   // The links come in the order they were made, while the BEAM gives them in the order of its own
   // link table.
+  // last_calls is false also with the save_calls flag set, which the client only keeps.
   // Start process_info/2
   "process_info/2": (pid, itemOrItems) => {
     const scheduler = ERTS.scheduler;
@@ -9511,28 +9481,17 @@ const Erlang = {
 
     // Valid on the BEAM, but not ported.
     const otherItems = [
-      "async_dist",
       "backtrace",
       "binary",
       "catchlevel",
       "current_location",
-      "error_handler",
-      "fullsweep_after",
-      "garbage_collection",
       "garbage_collection_info",
-      "group_leader",
       "label",
-      "last_calls",
       "magic_ref",
-      "max_heap_size",
       "memory",
-      "message_queue_data",
-      "min_bin_vheap_size",
-      "min_heap_size",
       "monitored_by",
       "monitors",
       "parent",
-      "priority",
       "priority_messages",
       "sequential_trace_token",
       "suspending",
@@ -9553,6 +9512,8 @@ const Erlang = {
       // output devices have a PID but aren't in a process table then. Nothing can link to the root
       // process, register it, send it a message or set its flags.
       return {
+        flags: null,
+        groupLeader: ERTS.groupLeader,
         links: null,
         mailbox: {length: 0, toArray: () => []},
         registeredName: null,
@@ -9569,7 +9530,11 @@ const Erlang = {
         ? ERTS.processDictionary.current()
         : process.dictionary;
 
+    const flagGetter = (name) => (process) =>
+      ERTS.systemFlags.processFlag(process, name);
+
     const getters = {
+      async_dist: flagGetter("async_dist"),
       current_function: (_process) => Type.atom("undefined"),
       // Empty with client stacktraces off, since there are no frames then.
       current_stacktrace: (process) => {
@@ -9591,13 +9556,33 @@ const Erlang = {
             .entries(dictionaryOf(process))
             .map((entry) => Type.tuple(entry)),
         ),
+      error_handler: flagGetter("error_handler"),
+      fullsweep_after: flagGetter("fullsweep_after"),
+      garbage_collection: (process) =>
+        Type.keywordList([
+          ...[
+            "max_heap_size",
+            "min_bin_vheap_size",
+            "min_heap_size",
+            "fullsweep_after",
+          ].map((name) => [name, flagGetter(name)(process)]),
+          // The client can't see the garbage collections.
+          ["minor_gcs", Type.integer(0)],
+        ]),
+      group_leader: (process) => process.groupLeader,
       heap_size: (_process) => Type.integer(0),
       initial_call: (_process) =>
         Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      last_calls: (_process) => Type.boolean(false),
       links: (process) =>
         Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+      max_heap_size: flagGetter("max_heap_size"),
+      message_queue_data: flagGetter("message_queue_data"),
       message_queue_len: (process) => Type.integer(process.mailbox.length),
       messages: (process) => Type.list(process.mailbox.toArray()),
+      min_bin_vheap_size: flagGetter("min_bin_vheap_size"),
+      min_heap_size: flagGetter("min_heap_size"),
+      priority: flagGetter("priority"),
       reductions: (_process) => Type.integer(0),
       registered_name: (process) => process.registeredName ?? Type.list(),
       stack_size: (_process) => Type.integer(0),

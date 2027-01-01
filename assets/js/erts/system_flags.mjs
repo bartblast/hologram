@@ -40,10 +40,18 @@ export default class SystemFlags {
   // isn't there still has the BEAM's own default.
   static #processDefaults = new Map();
 
-  // The default the BEAM starts with for a process flag that has a system flag. It stays the default of
-  // the processes that ran before the system flag changed.
+  // The default the BEAM starts with for a process flag, or null for an unknown flag. For a flag that has
+  // a system flag, it stays the default of the processes that ran before the system flag changed.
+  // trap_exit and monitor_nodes aren't here, since :erlang.process_flag/2 handles them on its own.
   static builtInProcessDefault(name) {
     switch (name) {
+      case "async_dist":
+      case "sensitive":
+        return Type.boolean(false);
+
+      case "error_handler":
+        return Type.atom("error_handler");
+
       case "fullsweep_after":
         return Type.integer(65535);
 
@@ -55,11 +63,24 @@ export default class SystemFlags {
           [Type.atom("kill"), Type.boolean(true)],
         ]);
 
+      case "message_queue_data":
+        return Type.atom("on_heap");
+
       case "min_bin_vheap_size":
         return Type.integer(46422);
 
       case "min_heap_size":
         return Type.integer(233);
+
+      case "priority":
+        return Type.atom("normal");
+
+      case "save_calls":
+      case "scheduler":
+        return Type.integer(0);
+
+      default:
+        return null;
     }
   }
 
@@ -92,6 +113,16 @@ export default class SystemFlags {
 
   static processDefault(name) {
     return $.#processDefaults.get(name) ?? $.builtInProcessDefault(name);
+  }
+
+  // The value of a flag of the process, or null for an unknown flag. The name is checked first, since an
+  // unknown one can be the name of a monitor_nodes counter, which is kept with the flags.
+  static processFlag(process, name) {
+    const defaultValue = $.builtInProcessDefault(name);
+
+    return defaultValue === null
+      ? null
+      : (process.flags?.get(name) ?? defaultValue);
   }
 
   // Takes one hold of the kind off the process. Does nothing when it has none.

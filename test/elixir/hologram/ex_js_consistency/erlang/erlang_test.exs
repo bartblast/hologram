@@ -20764,8 +20764,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"
     # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "last_calls: is false also with the save_calls flag set"
     # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
+    # "the flag items and garbage_collection: give a default changed by a system flag only for a
+    #   process spawned after the change"
     # "throws the error of a function that isn't ported for the other valid items"
     # "when the build doesn't ship the scheduler", with all its tests
 
@@ -20822,6 +20825,117 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert is_integer(size)
         assert size >= 0
       end
+    end
+
+    # Each flag's default and another value
+    @flag_items [
+      {:async_dist, false, true},
+      {:error_handler, :error_handler, :a},
+      {:fullsweep_after, 65_535, 3},
+      {:max_heap_size, %{size: 0, kill: true, error_logger: true, include_shared_binaries: false},
+       %{size: 9_000_000, kill: true, error_logger: true, include_shared_binaries: false}},
+      {:message_queue_data, :on_heap, :off_heap},
+      {:min_bin_vheap_size, 46_422, 75_113},
+      {:min_heap_size, 233, 376},
+      {:priority, :normal, :high}
+    ]
+
+    @default_flag_values for {flag, default, _other} <- @flag_items, do: {flag, default}
+    @other_flag_values for {flag, _default, other} <- @flag_items, do: {flag, other}
+
+    # The number of minor garbage collections is only on the BEAM, so it isn't compared.
+    defp assert_flag_values(infos, values) do
+      {[garbage_collection: garbage_collection], flags} =
+        Keyword.split(infos, [:garbage_collection])
+
+      assert flags == values
+
+      assert [
+               max_heap_size: max_heap_size,
+               min_bin_vheap_size: min_bin_vheap_size,
+               min_heap_size: min_heap_size,
+               fullsweep_after: fullsweep_after,
+               minor_gcs: minor_gcs
+             ] = garbage_collection
+
+      assert max_heap_size == values[:max_heap_size]
+      assert min_bin_vheap_size == values[:min_bin_vheap_size]
+      assert min_heap_size == values[:min_heap_size]
+      assert fullsweep_after == values[:fullsweep_after]
+      assert is_integer(minor_gcs)
+    end
+
+    defp flag_item_names, do: [:garbage_collection | Keyword.keys(@default_flag_values)]
+
+    # Puts error_handler back at once, since the process may still have to load a module.
+    defp read_own_other_flag_values do
+      names = flag_item_names()
+      for {flag, value} <- @other_flag_values, do: :erlang.process_flag(flag, value)
+      infos = :erlang.process_info(self(), names)
+      :erlang.process_flag(:error_handler, :error_handler)
+
+      infos
+    end
+
+    test "the flag items and garbage_collection: the process itself" do
+      {defaults, others} =
+        run_in_new_process(fn ->
+          {:erlang.process_info(self(), flag_item_names()), read_own_other_flag_values()}
+        end)
+
+      assert_flag_values(defaults, @default_flag_values)
+      assert_flag_values(others, @other_flag_values)
+    end
+
+    test "the flag items and garbage_collection: a waiting process" do
+      default_pid = spawn_waiting_process()
+
+      default_pid
+      |> :erlang.process_info(flag_item_names())
+      |> assert_flag_values(@default_flag_values)
+
+      for {flag, value} <- @default_flag_values, do: assert_info(default_pid, flag, value)
+
+      pid =
+        spawn_link(fn ->
+          for {flag, value} <- @other_flag_values, do: :erlang.process_flag(flag, value)
+          :erlang.hibernate(:timer, :sleep, [:infinity])
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      pid
+      |> :erlang.process_info(flag_item_names())
+      |> assert_flag_values(@other_flag_values)
+    end
+
+    test "group_leader: the process itself" do
+      assert_info(self(), :group_leader, Process.group_leader())
+
+      leader = spawn_waiting_process()
+
+      run_in_new_process(fn ->
+        Process.group_leader(self(), leader)
+        assert_info(self(), :group_leader, leader)
+      end)
+    end
+
+    test "group_leader: a waiting process" do
+      pid = spawn_waiting_process()
+      assert_info(pid, :group_leader, Process.group_leader())
+
+      leader = spawn_waiting_process()
+      Process.group_leader(pid, leader)
+
+      assert_info(pid, :group_leader, leader)
+    end
+
+    test "last_calls: the process itself" do
+      assert_info(self(), :last_calls, false)
+    end
+
+    test "last_calls: a waiting process" do
+      assert_info(spawn_waiting_process(), :last_calls, false)
     end
 
     test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
@@ -21091,14 +21205,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       pid = ended_pid()
 
       items = [
+        :async_dist,
         :current_function,
         :current_stacktrace,
         :dictionary,
+        :error_handler,
+        :fullsweep_after,
+        :garbage_collection,
+        :group_leader,
         :heap_size,
         :initial_call,
+        :last_calls,
         :links,
+        :max_heap_size,
+        :message_queue_data,
         :message_queue_len,
         :messages,
+        :min_bin_vheap_size,
+        :min_heap_size,
+        :priority,
         :reductions,
         :registered_name,
         :stack_size,

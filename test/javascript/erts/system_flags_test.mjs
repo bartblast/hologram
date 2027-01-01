@@ -27,15 +27,28 @@ describe("SystemFlags", () => {
       SystemFlags.setProcessDefault("min_heap_size", Type.integer(376));
 
       for (const [name, expected] of [
+        ["async_dist", Type.boolean(false)],
+        ["error_handler", Type.atom("error_handler")],
         ["fullsweep_after", Type.integer(65535)],
         ["max_heap_size", maxHeapSize],
+        ["message_queue_data", Type.atom("on_heap")],
         ["min_bin_vheap_size", Type.integer(46422)],
         ["min_heap_size", Type.integer(233)],
+        ["priority", Type.atom("normal")],
+        ["save_calls", Type.integer(0)],
+        ["scheduler", Type.integer(0)],
+        ["sensitive", Type.boolean(false)],
       ]) {
         assert.deepStrictEqual(
           SystemFlags.builtInProcessDefault(name),
           expected,
         );
+      }
+    });
+
+    it("is null for an unknown flag", () => {
+      for (const name of ["my_flag", "trap_exit", null]) {
+        assert.isNull(SystemFlags.builtInProcessDefault(name));
       }
     });
   });
@@ -125,6 +138,36 @@ describe("SystemFlags", () => {
         SystemFlags.processDefault("fullsweep_after"),
         Type.integer(0),
       );
+    });
+  });
+
+  describe("processFlag()", () => {
+    it("gives the value the process has", () => {
+      const flags = new Map([["min_heap_size", Type.integer(376)]]);
+
+      assert.deepStrictEqual(
+        SystemFlags.processFlag({flags}, "min_heap_size"),
+        Type.integer(376),
+      );
+    });
+
+    it("gives the BEAM's own default for a flag the process doesn't have", () => {
+      SystemFlags.setProcessDefault("min_heap_size", Type.integer(376));
+
+      for (const flags of [null, new Map()]) {
+        assert.deepStrictEqual(
+          SystemFlags.processFlag({flags}, "min_heap_size"),
+          Type.integer(233),
+        );
+      }
+    });
+
+    it("is null for an unknown flag, also when it's the name of a counter", () => {
+      const flags = new Map([["monitor_nodes", Type.integer(1)]]);
+
+      for (const name of ["monitor_nodes", "my_flag", null]) {
+        assert.isNull(SystemFlags.processFlag({flags}, name));
+      }
     });
   });
 
