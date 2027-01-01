@@ -212,6 +212,9 @@ export default class HologramBoxedError extends Error {
       // The text of what stopped the derivation, which the raw form names.
       fault: null,
 
+      // The hint of an undef without a stacktrace (see hint).
+      hint: null,
+
       // Whether the parts that aren't worked out yet take their raw form.
       isRaw: $.#runningDerivation !== null,
 
@@ -346,6 +349,20 @@ export default class HologramBoxedError extends Error {
 
   get blamedStruct() {
     return this.#part("blamedStruct");
+  }
+
+  // A JS string that the message of an undef adds when the error's stacktrace is empty, or null. With a
+  // stacktrace, its top frame has the hint (see CallStack). The hint isn't part of the error's Erlang
+  // terms, so with client stacktraces off it's lost wherever only those are passed on, for example
+  // when :erlang.raise/3 raises the error again with its empty stacktrace, or in GenServer crash
+  // reports.
+  get hint() {
+    return this.#derivation().hint;
+  }
+
+  // The parts already worked out don't change, only rederive() works them out with the hint.
+  set hint(hint) {
+    this.#derivation().hint = hint;
   }
 
   // The most entries the error's boxed stacktrace has. The BEAM cuts the trace when the error is
@@ -552,10 +569,15 @@ export default class HologramBoxedError extends Error {
           $.#isNormalizedWithStacktrace(this.value)
             ? this.#boxedTrace()
             : Type.list(),
+          this.hint,
         );
 
       case "blamedStruct":
-        return Interpreter.blameError(this.value, this.#boxedTrace());
+        return Interpreter.blameError(
+          this.value,
+          this.#boxedTrace(),
+          this.hint,
+        );
 
       case "type":
         return Interpreter.getErrorType(this);

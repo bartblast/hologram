@@ -893,7 +893,7 @@ export default class Inspector {
               // An error raised while another one's message is worked out may have no struct
               error.struct ??
                 // eslint-disable-next-line hologram/no-term-field-access -- not a term
-                Interpreter.normalizeError(error.value, stacktrace),
+                Interpreter.normalizeError(error.value, stacktrace, error.hint),
             ],
             [
               Type.atom("stacktrace"),

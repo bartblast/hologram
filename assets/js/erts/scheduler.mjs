@@ -93,17 +93,19 @@ import WaitingCall from "./waiting_call.mjs";
 //    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
 //    and the entry blocks call them where blocks run but can't pause. In code that can pause,
 //    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
-// 11. String.replace/3, elixir_erl_pass:no_parens_remote/2 and file:format_error/1 are ported by hand
-//    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
-//    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
-//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3, IO.warn/1,2
-//    and IO.warn_once/3 can wait for an output device of the app's own and for the app's String.Chars
-//    code, which makes the text of a label or a message, and the last one for its message function
-//    too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2 and warnOnce, run
-//    the port itself, with one more argument that tells it whether it can wait. The port then returns
-//    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
-//    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
-//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+// 11. String.replace/3, elixir_erl_pass:no_parens_remote/2, file:format_error/1,
+//    error_handler:undefined_function/3 and error_handler:undefined_lambda/3 are ported by hand and call
+//    a function that can wait. Their entry blocks are Scheduler.replaceString, Scheduler.noParensRemote,
+//    Scheduler.formatFileError, Scheduler.undefinedFunction and Scheduler.undefinedLambda, which call it
+//    as a block. The one of Task.await/1, which is ported by hand too, is Scheduler.awaitTask.
+//    IO.inspect/1,2,3, IO.warn/1,2 and IO.warn_once/3 can wait for an output device of the app's own
+//    and for the app's String.Chars code, which makes the text of a label or a message, and the last
+//    one for its message function too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3,
+//    warn1, warn2 and warnOnce, run the port itself, with one more argument that tells it whether it
+//    can wait. The port then returns its result, or a WaitingCall (erts/waiting_call.mjs) with the call
+//    to wait for, which the block makes as a block. All of these are used like the ones in 10, but on
+//    the BEAM they aren't implemented in C, so a tail call of one drops the caller's frame first, as in
+//    8.
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
 //    block of a compiled function that can pause, and it gets a call stack frame as in 8.
@@ -930,6 +932,7 @@ function formatCrash(error) {
 
     reported.stacktrace = stacktrace;
     reported.maxTraceDepth = error.maxTraceDepth;
+    reported.hint = error.hint;
     reported.rederive();
 
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -1032,6 +1035,13 @@ function callPlainLambda(fun, args) {
 
 // The funEntry() of a fun that Interpreter.canCallFun() accepted with the args.
 function callableFunEntry(fun, args) {
+  // The page doesn't hold the fun's code, but the process's error handler can answer for it.
+  if (fun.lambda === Interpreter.PENDING_LAMBDA) {
+    const call = Interpreter.undefinedLambdaCall(fun, args);
+
+    return call === null ? null : loadEntry(...call);
+  }
+
   if (fun.lambda !== null) {
     return loadEntry(fun.lambda, args, fun.env);
   }
@@ -1234,6 +1244,18 @@ function schedulerEntry(moduleText, key) {
           return null;
       }
 
+    case "error_handler":
+      switch (key) {
+        case "undefined_function/3":
+          return Scheduler.undefinedFunction;
+
+        case "undefined_lambda/3":
+          return Scheduler.undefinedLambda;
+
+        default:
+          return null;
+      }
+
     case "file":
       return key === "format_error/1" ? Scheduler.formatFileError : null;
 
@@ -1244,7 +1266,9 @@ function schedulerEntry(moduleText, key) {
 
 // The entry block for a call of the module's function with the name (a JS string) and the args, with
 // the args loaded into x[0..], or null when the function can't pause or the module's proxy doesn't
-// have it. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
+// have it. When the process's error handler or the module's $handle_undefined_function/2 answers for
+// the function (see Interpreter.undefinedFunctionCall()), it's the entry block for the call of the
+// handler. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
 // asked first. erlang:apply/2,3 are plain functions that call their target, so the entry is the
 // target's. The ports the scheduler has an entry block for (see 10 and 11 in the header) have no entry
 // of their own, so the entry is the scheduler's.
@@ -1261,6 +1285,14 @@ function namedFunctionEntry(module, name, args) {
 
   const moduleProxy = Interpreter.moduleProxy(module);
   const key = `${name}/${args.length}`;
+
+  if (moduleProxy === undefined || Interpreter.isUnexported(moduleProxy, key)) {
+    const call = Interpreter.undefinedFunctionCall(module, name, args);
+
+    if (call !== null) {
+      return loadEntry(...call);
+    }
+  }
 
   if (moduleProxy === undefined || !(key in moduleProxy)) {
     return null;
@@ -1663,8 +1695,9 @@ export default class Scheduler {
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
   // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist,
-  // gets too many args or the terms are invalid. For a port the scheduler has an entry block for (see
-  // 10 and 11 in the header), that's the entry. Never raises.
+  // gets too many args or the terms are invalid. For a function that doesn't exist but that a handler
+  // answers for, it's the handler's entry (see namedFunctionEntry()). For a port the scheduler has an
+  // entry block for (see 10 and 11 in the header), that's the entry. Never raises.
   static applyEntry(module, name, argsList) {
     if (
       !Type.isAtom(module) ||
@@ -1942,6 +1975,32 @@ export default class Scheduler {
       stack.pop();
       CallStack.pop();
     }
+  }
+
+  // For blocks: ends the block with a call of the JS function with the args (a JS array of terms).
+  // Returns the function's entry block, with the args loaded into x[0..], or makes the plain call when
+  // it can't pause, and returns the continuation on the stack. A function that awaits a task returns a
+  // promise, which raises instead. nameFor gives the text that names the called function in that error.
+  static enterFunction(fun, args, nameFor) {
+    const entry = loadEntry(fun, args);
+
+    if (entry !== null) {
+      return entry;
+    }
+
+    const mark = ActionLock.mark();
+    const result = fun(...args);
+
+    if (result instanceof Promise) {
+      Interpreter.raiseCantWaitError(
+        result,
+        nameFor(),
+        "it was called from code that can't wait for it",
+        mark,
+      );
+    }
+
+    return finishPlainCall(result);
   }
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
@@ -2627,6 +2686,69 @@ export default class Scheduler {
     dropAlias(process, Type.encodeMapKey(ref));
 
     return true;
+  }
+
+  // The entry block of error_handler:undefined_function/3: enters the function when the page has it and
+  // it's exported, or else the module's $handle_undefined_function/2, as a block, so it can wait. When
+  // neither is there or can pause, it calls the port. Like the port, it never asks the process's own
+  // error handler, which can be what called it, and leaves no frame of its own.
+  static undefinedFunction() {
+    const [module, name, argsList] = state.x;
+    let entry = null;
+
+    if (
+      Type.isAtom(module) &&
+      Type.isAtom(name) &&
+      Type.isProperList(argsList)
+    ) {
+      const moduleProxy = Interpreter.moduleProxy(module);
+      const nameText = Type.atomToString(name);
+      const args = Type.listToArray(argsList);
+
+      if (
+        moduleProxy !== undefined &&
+        !Interpreter.isUnexported(moduleProxy, `${nameText}/${args.length}`)
+      ) {
+        entry = Scheduler.applyEntry(module, name, argsList);
+      } else {
+        const call = Interpreter.defaultUndefinedFunctionCall(
+          module,
+          nameText,
+          args,
+        );
+
+        entry = call === null ? null : loadEntry(...call);
+      }
+    }
+
+    return (
+      entry ??
+      finishPlainCall(
+        Erlang_Error_Handler["undefined_function/3"](module, name, argsList),
+      )
+    );
+  }
+
+  // The entry block of error_handler:undefined_lambda/3: enters the fun as a block, so it can wait. When
+  // the page doesn't hold the fun's code, or the fun can't pause or be called, it calls the port. Like
+  // the port, it never asks the process's own error handler about the fun, only about the function that a
+  // capture names when that one is missing, and it leaves no frame of its own.
+  static undefinedLambda() {
+    const [module, fun, argsList] = state.x;
+
+    const entry =
+      Type.isAtom(module) &&
+      Interpreter.moduleProxy(module) !== undefined &&
+      !Interpreter.isMissingLambda(fun, argsList)
+        ? Scheduler.applyFunEntry(fun, argsList)
+        : null;
+
+    return (
+      entry ??
+      finishPlainCall(
+        Erlang_Error_Handler["undefined_lambda/3"](module, fun, argsList),
+      )
+    );
   }
 
   // Takes the link between two processes away. Does nothing when they aren't linked.

@@ -990,7 +990,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     call_graph = kept_call_graph()
 
     info = CompiledErlang.info(@erlang_module, call_graph.erlang_js_dir)
-    assert info.digest == :missing
+    assert info.digest == {:missing, []}
 
     CallGraph.add_edge(call_graph, caller, {@erlang_module, :run, 1})
     PLT.put(call_graph.erlang_info_plt, @erlang_module, info)
@@ -6500,7 +6500,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # A file another test has just written has no stamp yet, or an old one.
       num_not_kept =
         Enum.count(infos, fn {_module, info} ->
-          info.digest != :missing and info.beam_stamp != file_stamp(info.beam_path)
+          not match?({:missing, _hand_ported}, info.digest) and
+            info.beam_stamp != file_stamp(info.beam_path)
         end)
 
       Code.ensure_loaded!(CompiledErlang)
@@ -6900,6 +6901,54 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run_rebuilding(opts, [Module3])
       assert page_bundle_js(Module3) == added_js
+    end
+
+    # While the module is missing, its info says so, and the page's call of its function can pause for an
+    # error handler that waits for a message.
+    test "a module a page calls, created and deleted again, leaves the page as cold compiles build it",
+         %{opts: opts} do
+      Code.ensure_loaded!(Module4)
+      beam_path = :code.which(Module4)
+      bytecode = File.read!(beam_path)
+
+      # With no dumps left, since a dumped info of the module would become one of a missing module.
+      opts = Keyword.put(opts, :build_dir, setup_empty_build_dir())
+
+      build_cold = fn ->
+        setup_empty_build_dir()
+        start_cold(opts)
+        run(opts)
+        page_bundle_js(Module3)
+      end
+
+      calls_as = fn js, define ->
+        defined_in_minified?(js, define, Module3, "-template/0-fun-0-", 1)
+      end
+
+      missing? = fn ->
+        cache_state().call_graph.erlang_info_plt
+        |> PLT.get_all()
+        |> Enum.any?(fn {module, info} -> module == Module4 and CompiledErlang.missing?(info) end)
+      end
+
+      remove_beam(Module4)
+      missing_js = build_cold.()
+      assert missing?.()
+      assert calls_as.(missing_js, "definePausableFunction")
+
+      File.write!(beam_path, bytecode)
+      report_compiled(Module4)
+      run(opts)
+      created_js = page_bundle_js(Module3)
+      refute missing?.()
+      assert calls_as.(created_js, "defineErlangFunction")
+
+      File.rm!(beam_path)
+      run(opts)
+      assert page_bundle_js(Module3) == missing_js
+
+      File.write!(beam_path, bytecode)
+      assert build_cold.() == created_js
     end
 
     test "an implementation for a built-in type, removed and restored, is in the bundle of a page calling its protocol again",
@@ -11356,6 +11405,37 @@ defmodule Mix.Tasks.Compile.HologramTest do
       Cache.reset()
 
       :ok
+    end
+
+    # The page calls the module, which has a BEAM file but no entry among the module infos.
+    @tag :skip_on_windows
+    test "a new VM finds nothing changed when a page calls an ignored module", %{opts: opts} do
+      opts = Keyword.update!(opts, :ignored_modules, &MapSet.put(&1, Module4))
+
+      fake_recompile()
+      assert run(opts) == :ok
+
+      assert cache_state().call_graph.erlang_info_plt
+             |> PLT.get!(Module4)
+             |> CompiledErlang.unlisted?()
+
+      # Another test may have just written the file, and the stamp of one that new isn't kept.
+      %{ctime: ctime} =
+        Module4
+        |> :code.which()
+        |> File.stat!(time: :posix)
+
+      file_age = System.os_time(:second) - ctime
+      Process.sleep(max(3 - file_age, 0) * 1_000)
+
+      # The compile that reads the info from the dump and checks it against the BEAM file.
+      Cache.reset()
+      fake_recompile()
+      assert run(opts) == :ok
+      assert PLT.get!(cache_state().call_graph.erlang_info_plt, Module4).beam_stamp != nil
+
+      Cache.reset()
+      assert run(opts) == :noop
     end
 
     test "a new VM after a recompile compiles", %{opts: opts} do

@@ -11,6 +11,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.JsCode
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
 
   # The state the instruction families get while one function of a module is compiled. functions,
@@ -85,7 +86,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           md5: binary | nil,
           mode: mode,
           module: module,
-          pausable_mfas: MapSet.t(mfa),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           previous_call: {BeamFile.location() | nil, non_neg_integer} | nil,
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
@@ -101,8 +102,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
   # run time, the native record definitions of a module, an Elixir module its code names by its
   # alias atom, a module whose callbacks OTP calls because the code starts a server with it, makes a
-  # running one switch to it or hands sys a system message with it, or the code that only some option
-  # values of the functions it calls need (see Hologram.Compiler.FixedOptions).
+  # running one switch to it or hands sys a system message with it, a module the code sets as the
+  # error handler of its process, or the code that only some option values of the functions it calls
+  # need (see Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
           | mfa
@@ -110,6 +112,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           | {:records, module}
           | {:module, module}
           | {:otp, module}
+          | {:error_handler, module}
           | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
@@ -288,6 +291,15 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec pausable?(t, mfa) :: boolean
   def pausable?(%Context{pausable_mfas: pausable_mfas}, mfa),
     do: MapSet.member?(pausable_mfas, mfa)
+
+  @doc """
+  Returns whether a call of the function by its module's name can pause: the function can, or it's a
+  private one, so an error handler answers for the call (see
+  `Hologram.Compiler.PausableFunctions`).
+  """
+  @spec pausable_external_call?(t, mfa) :: boolean
+  def pausable_external_call?(%Context{pausable_mfas: pausable_mfas} = context, mfa),
+    do: pausable?(context, mfa) or MapSet.member?(pausable_mfas, {:call_ext, mfa})
 
   @doc """
   Returns whether only the server can run the function, so no bundle has it.

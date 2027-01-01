@@ -9122,9 +9122,9 @@ const Erlang = {
   // End pre_loaded/0
   // Deps: []
 
-  // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one
-  // scheduler, never connects to other nodes, and runs processes in the order they became runnable,
-  // whatever their priority.
+  // The flags other than trap_exit and error_handler (see Interpreter.undefinedFunctionCall()) are only
+  // stored: the client has no heaps, no tracing and one scheduler, never connects to other nodes, and
+  // runs processes in the order they became runnable, whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
     const process = Interpreter.scheduler().current();

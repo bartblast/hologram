@@ -1463,6 +1463,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  ~s/X[0] = x0; X[1] = x1; S.push(p, 3); return #{@aaa}["bbb\/2"].entry;\ncase 3:\n/
     end
 
+    test "a private function whose calls by its module's name can pause" do
+      private_call = {:call_ext, {:aaa, :bbb, 1}}
+
+      assert compile_pausable([{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, :return], [private_call]) =~
+               ~s/["bbb\/1"].entry;/
+
+      assert compile_pausable([{:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}}], [private_call]) =~
+               ~s/["bbb\/1"].entry;/
+
+      # A local call runs the function itself.
+      refute compile_pausable([{:call_only, 1, {:m, :g, 1}}], [{:call_ext, {:m, :g, 1}}]) =~
+               ".entry"
+    end
+
     test "a call to a hand port that waits for a promise enters it through the module proxy" do
       for {instruction, entry} <- [
             {{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, ~s/#{@aaa}["bbb\/1"].entry/},
@@ -1920,6 +1934,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{:error_handler, :undefined_function, 3}, "undefinedFunction"},
+            {{:error_handler, :undefined_lambda, 3}, "undefinedLambda"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
@@ -1954,6 +1970,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a tail call to a hand port with a scheduler's block drops the frame" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{:error_handler, :undefined_function, 3}, "undefinedFunction"},
+            {{:error_handler, :undefined_lambda, 3}, "undefinedLambda"},
             {{:file, :format_error, 1}, "formatFileError"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
@@ -2015,6 +2033,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 2, {:extfunc, IO, :warn, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
+            {:call_ext, 3, {:extfunc, :error_handler, :undefined_function, 3}},
+            {:call_ext_only, 3, {:extfunc, :error_handler, :undefined_function, 3}},
+            {:call_ext, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
+            {:call_ext_only, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
             {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}},
             {:apply, 1},
