@@ -299,6 +299,13 @@ import WaitingCall from "./waiting_call.mjs";
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
 // loop isn't a running loop, so the microtask runs the process after the call.
 //
+// In a build with the worker pool, run() takes a break once it has run for RUN_LIMIT milliseconds and
+// more processes are queued. So a worker reads the messages of the other threads, and the page handles
+// events and paints, also while processes keep each other busy. The loop goes on from a message to
+// itself, since a microtask would come before all of that. What is spawned or resumed during the break
+// is queued behind the others. start() and callEntry() work as at any other time outside the loop. A
+// process that computes without pausing isn't interrupted.
+//
 // start() is for JS code outside the loop that needs the result of a function that may wait. It makes
 // a process for the function and runs it at once, until it ends or first pauses, and no other process
 // runs in that call. When the process ended, start() returns its result or throws its error.
@@ -373,6 +380,9 @@ const NO_PARENS_REMOTE_FRAME = {
   site: 0,
 };
 
+// For how many milliseconds run() goes on before it takes a break (see the header).
+const RUN_LIMIT = 5;
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes and the standard output devices by their number. The root process isn't
@@ -413,11 +423,17 @@ let running = false;
 // A callEntry() is in progress.
 let calling = false;
 
-// A run() is scheduled on a microtask and hasn't started yet.
+// A run() is scheduled, on a microtask or at the end of a break, and hasn't started yet.
 let drainScheduled = false;
 
+// The channel whose message ends a break of run(). Null before the first break and after reset().
+let breakChannel = null;
+
+// The message that ends a break is on its way.
+let breakEndPosted = false;
+
 function drain() {
-  // reset() or a direct run() since the microtask was queued leaves nothing for it to do.
+  // reset() or a direct run() since this was scheduled leaves nothing for it to do.
   if (drainScheduled) {
     Scheduler.run();
   }
@@ -714,9 +730,15 @@ function createProcess(entry, args) {
   return process;
 }
 
+// Runs when the message of startBreak() arrives.
+function endBreak() {
+  breakEndPosted = false;
+  drain();
+}
+
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
 // run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
-// their microtask, so they get one here.
+// their microtask, so they get one here, unless run() has started a break.
 function endLoop() {
   running = false;
   state.process = null;
@@ -1455,7 +1477,7 @@ function resumeTimers(process) {
   process.receiveTimer?.resume(now);
 }
 
-// Schedules a run() on a microtask, unless there is one already.
+// Schedules a run() on a microtask, unless one is scheduled already.
 function scheduleDrain() {
   if (!drainScheduled) {
     drainScheduled = true;
@@ -1510,6 +1532,25 @@ function signalEndReason({from, process, reason, kind}) {
   }
 
   return reason;
+}
+
+// Schedules the run() that goes on after a break, in a task of its own. As it counts as scheduled, nothing
+// queued during the break schedules an earlier one.
+function startBreak() {
+  drainScheduled = true;
+
+  // After a direct run() during a break, the message of that break is still on its way.
+  if (breakEndPosted) {
+    return;
+  }
+
+  if (breakChannel === null) {
+    breakChannel = new MessageChannel();
+    breakChannel.port1.onmessage = endBreak;
+  }
+
+  breakEndPosted = true;
+  breakChannel.port2.postMessage(null);
 }
 
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
@@ -2306,6 +2347,14 @@ export default class Scheduler {
     running = false;
     calling = false;
     drainScheduled = false;
+
+    if (breakChannel !== null) {
+      breakChannel.port1.onmessage = null;
+      breakChannel.port1.close();
+      breakChannel = null;
+      breakEndPosted = false;
+    }
+
     state.process = null;
     state.stack = null;
     state.x.length = 0;
@@ -2364,9 +2413,10 @@ export default class Scheduler {
     enqueue(process);
   }
 
-  // Runs the queued processes until none is left. A call made while the loop already runs, from JS
-  // that a block calls, returns at once: the running loop takes whatever got queued. So does one made
-  // during a callEntry() outside the loop: a run() on a microtask takes whatever got queued.
+  // Runs the queued processes until none is left, or until it takes a break (see the header). A call
+  // made while the loop already runs, from JS that a block calls, returns at once: the running loop
+  // takes whatever got queued. So does one made during a callEntry() outside the loop: a run() on a
+  // microtask takes whatever got queued.
   static run() {
     if (Scheduler.isBusy()) {
       return;
@@ -2374,6 +2424,9 @@ export default class Scheduler {
 
     running = true;
     drainScheduled = false;
+
+    const breakTime =
+      ERTS.threads === null ? Infinity : performance.now() + RUN_LIMIT;
 
     try {
       while (queueHead < queue.length) {
@@ -2386,6 +2439,15 @@ export default class Scheduler {
         }
 
         runProcess(process);
+
+        if (
+          breakTime !== Infinity &&
+          queueHead < queue.length &&
+          performance.now() >= breakTime
+        ) {
+          startBreak();
+          break;
+        }
       }
     } finally {
       endLoop();

@@ -11,6 +11,7 @@ import {
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
+  waitForEventLoop,
 } from "../support/helpers.mjs";
 
 import ActionLock from "../../../assets/js/action_lock.mjs";
@@ -10562,6 +10563,253 @@ describe("Scheduler", () => {
 
       await nextMacrotask();
 
+      assert.strictEqual(queued.status, "done");
+    });
+  });
+
+  describe("breaks of the loop", () => {
+    const originalScheduler = ERTS.scheduler;
+
+    let log, now;
+
+    // Takes the given number of milliseconds, and logs the name.
+    const worker = () => {
+      const [name, duration] = x;
+      log.push(name);
+      now += duration;
+
+      return state.stack.pop();
+    };
+
+    // Lets the microtask that the first spawn scheduled run the loop. A direct run() would leave the
+    // microtask to end the break.
+    const runLoop = () => Promise.resolve();
+
+    // Takes longer than the limit, with another process queued behind it.
+    const startBreak = async () => {
+      Scheduler.spawn(worker, ["long", 5]);
+      const queued = Scheduler.spawn(worker, ["queued", 0]);
+
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["long"]);
+      assert.strictEqual(queued.status, "runnable");
+
+      return queued;
+    };
+
+    const waitUntil = async (condition) => {
+      while (!condition()) {
+        await waitForEventLoop();
+      }
+    };
+
+    beforeEach(() => {
+      log = [];
+      now = 1_000;
+
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      sinon.stub(performance, "now").callsFake(() => now);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      Threads.reset();
+
+      ERTS.scheduler = originalScheduler;
+      ERTS.threads = null;
+    });
+
+    it("starts once the limit has passed, and the loop goes on after it", async () => {
+      const logsAtBreaks = [];
+      const postMessage = MessagePort.prototype.postMessage;
+
+      sinon
+        .stub(MessagePort.prototype, "postMessage")
+        .callsFake(function (message) {
+          logsAtBreaks.push([...log]);
+          postMessage.call(this, message);
+        });
+
+      ["a", "b", "c", "d", "e"].forEach((name) =>
+        Scheduler.spawn(worker, [name, 3]),
+      );
+
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+      assert.isFalse(Scheduler.isBusy());
+      assert.strictEqual(Scheduler.current().id, 0);
+
+      await waitUntil(() => log.length > 4);
+
+      assert.deepStrictEqual(log, ["a", "b", "c", "d", "e"]);
+
+      assert.deepStrictEqual(logsAtBreaks, [
+        ["a", "b"],
+        ["a", "b", "c", "d"],
+      ]);
+    });
+
+    it("doesn't start when no other process is queued", () => {
+      const channelSpy = sinon.spy(globalThis, "MessageChannel");
+      Scheduler.spawn(worker, ["a", 10]);
+
+      Scheduler.run();
+
+      sinon.assert.notCalled(channelSpy);
+    });
+
+    it("doesn't start without the worker pool", () => {
+      ERTS.threads = null;
+
+      Scheduler.spawn(worker, ["a", 10]);
+      Scheduler.spawn(worker, ["b", 10]);
+      Scheduler.spawn(worker, ["c", 10]);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b", "c"]);
+    });
+
+    it("lets a message of another thread end processes that keep each other busy", async () => {
+      const {port1, port2} = new MessageChannel();
+      const originalHandlers = Threads.handlers;
+      let turnCount = 0;
+
+      // Gives up in the end, so that the test fails instead of hanging.
+      const busy = () => {
+        ++turnCount;
+        now += 0.01;
+
+        if (turnCount === 1_000_000) {
+          throw new Error("never ended");
+        }
+
+        state.stack.push(busy);
+        return Scheduler.yield;
+      };
+
+      const processes = [Scheduler.spawn(busy, []), Scheduler.spawn(busy, [])];
+
+      Threads.handlers = {
+        kill: () =>
+          processes.forEach((process) =>
+            Scheduler.exitSignal(
+              ERTS.INIT_PID,
+              process,
+              Type.atom("kill"),
+              "exit",
+            ),
+          ),
+      };
+
+      try {
+        Threads.connect(0, 1, port1);
+
+        port2.postMessage({
+          body: {type: "kill"},
+          clock: 0,
+          knows: {entries: [], spawns: []},
+          now: 0,
+        });
+
+        await waitUntil(() =>
+          processes.every((process) => process.exitReason !== null),
+        );
+      } finally {
+        Threads.handlers = originalHandlers;
+        port2.close();
+      }
+
+      processes.forEach((process) =>
+        assert.deepStrictEqual(process.exitReason, Type.atom("killed")),
+      );
+    });
+
+    it("isn't cut short by a process spawned during it", async () => {
+      await startBreak();
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      Scheduler.spawn(worker, ["spawned", 0]);
+
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued", "spawned"]);
+    });
+
+    it("isn't cut short by start(), which runs its process at once", async () => {
+      await startBreak();
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      const result = Scheduler.start(pausable(identity), [123]);
+
+      assert.strictEqual(result, 123);
+      assert.deepStrictEqual(log, ["long"]);
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued"]);
+    });
+
+    it("isn't cut short by callEntry(), which runs its call at once", async () => {
+      await startBreak();
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      const spawner = () => {
+        Scheduler.spawn(worker, ["spawned", 0]);
+        x[0] = 123;
+        return state.stack.pop();
+      };
+
+      assert.strictEqual(Scheduler.callEntry(spawner, []), 123);
+      assert.deepStrictEqual(log, ["long"]);
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued", "spawned"]);
+    });
+
+    it("has one message on its way when run() is called during it", async () => {
+      const postMessageSpy = sinon.spy(MessagePort.prototype, "postMessage");
+
+      ["a", "b", "c", "d"].forEach((name) =>
+        Scheduler.spawn(worker, [name, 5]),
+      );
+
+      await runLoop();
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+      sinon.assert.calledOnce(postMessageSpy);
+
+      await waitUntil(() => log.length > 3);
+
+      assert.deepStrictEqual(log, ["a", "b", "c", "d"]);
+      sinon.assert.calledTwice(postMessageSpy);
+    });
+
+    it("is cancelled by reset(), and later ones work", async () => {
+      const dropped = await startBreak();
+
+      Scheduler.reset();
+
+      // Long enough for the message of the break to arrive.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.strictEqual(dropped.status, "runnable");
+
+      log = [];
+      const queued = await startBreak();
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued"]);
       assert.strictEqual(queued.status, "done");
     });
   });

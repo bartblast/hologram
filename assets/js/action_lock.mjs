@@ -4,9 +4,10 @@
 // Task.await/1 or ends, and while it holds it no other action starts or resumes. That is what
 // keeps each action's writes in its own batch: the data layer has one slot for the batch of the
 // action running, and waiting code gives way at every await, not only at Task.await/1 - at a call
-// of a function that waits, a case, a callback. A pause like that settles within microtasks, since
-// every JS promise reaching Elixir comes through Task.await/1, so the lock is free again at every
-// macrotask boundary. Only Task.await/1 lets another action run, which is also what the docs
+// of a function that waits, a case, a callback. A pause like that mostly settles within microtasks,
+// since every JS promise reaching Elixir comes through Task.await/1. It can last longer when the
+// action waits for a message, or for its turn after a break of the scheduler's loop, and the lock
+// stays held for that time. Only Task.await/1 lets another action run, which is also what the docs
 // promise: other components' actions keep running while one awaits a task.
 //
 // The lock can't tell which code calls Task.await/1, so it takes every stop made while an action
