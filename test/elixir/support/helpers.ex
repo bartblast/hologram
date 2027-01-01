@@ -1038,6 +1038,33 @@ defmodule Hologram.Test.Helpers do
     end
   end
 
+  @doc """
+  Starts a fresh node with the given options of `:peer.start_link/1`, like `:args` and `:env`, calls
+  `fun` with a function that calls the node, stops the node, and returns what `fun` returned.
+
+  The node gets 45 seconds to boot and 30 seconds per call, since the defaults of `:peer`, 15 and 5
+  seconds, run out on a busy Windows CI runner. Together they pass the default 60 seconds a test has,
+  so a test that uses this needs a `@tag timeout` above the sum: 45 seconds plus 30 per call. A test
+  that runs on Windows CI also belongs in an `async: false` module, since even 45 seconds ran out
+  while other tests loaded the machine.
+
+  ## Examples
+
+      iex> with_peer([args: [~c"+T", ~c"9"]], fn call -> call.(:erlang, :abs, [-1]) end)
+      1
+  """
+  @spec with_peer(keyword, ((module, atom, [any] -> any) -> result)) :: result when result: any
+  def with_peer(opts, fun) do
+    start_opts = Map.merge(%{connection: :standard_io, wait_boot: 45_000}, Map.new(opts))
+    {:ok, peer, _node} = :peer.start_link(start_opts)
+
+    try do
+      fun.(&:peer.call(peer, &1, &2, &3, 30_000))
+    after
+      :peer.stop(peer)
+    end
+  end
+
   defp encode_oplog_value(column, id) when column in [:actor_id, :entity_id] do
     Codec.encode(id, :id)
   end
