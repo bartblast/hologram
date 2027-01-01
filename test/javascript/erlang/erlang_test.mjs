@@ -22589,6 +22589,26 @@ describe("Erlang", () => {
 
         assertBoxedFalse(result);
       });
+
+      it("returns false for the highest small integer arity", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("abs"),
+          Type.integer(2n ** 59n - 1n),
+        );
+
+        assertBoxedFalse(result);
+      });
+
+      it("returns false for the lowest small integer arity", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("abs"),
+          Type.integer(-(2n ** 59n)),
+        );
+
+        assertBoxedFalse(result);
+      });
     });
 
     describe("errors", () => {
@@ -22628,6 +22648,45 @@ describe("Erlang", () => {
             ),
           "ArgumentError",
           buildArgumentErrorMsg(3, "not an integer"),
+        );
+      });
+
+      it("raises ArgumentError if arity is above the small integer range", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("erlang"),
+              Type.atom("abs"),
+              Type.integer(2n ** 59n),
+            ),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises ArgumentError if arity is below the small integer range", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("erlang"),
+              Type.atom("abs"),
+              Type.integer(-(2n ** 59n) - 1n),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "out of range"),
+        );
+      });
+
+      it("raises ArgumentError for such an arity if the module doesn't exist", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("nonexistent_module"),
+              Type.atom("foo"),
+              Type.integer(2n ** 59n),
+            ),
+          "ArgumentError",
+          "argument error",
         );
       });
     });
