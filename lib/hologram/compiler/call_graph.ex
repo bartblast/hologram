@@ -286,6 +286,10 @@ defmodule Hologram.Compiler.CallGraph do
   # context the code is in.
   # Path.wildcard/2 gives Path.Wildcard to :filelib.wildcard/2 as a value, and the functions of :filelib
   # call it. The edges start at Path.wildcard/2, so other callers of :filelib don't get them.
+  # logger_backend reads the handlers, their formatters and the filters from the logger table, which the
+  # client fills with the functions of :hologram_logger (see assets/js/erts/ets_tables.mjs).
+  # logger_server:do_internal_log/5 spawns logger:macro_log/4 with a list of args it puts together, or
+  # macro_log/5 when it's given a format, which only logger_proxy does.
   @dynamic_dispatch_edges [
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
@@ -372,6 +376,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :fwrite, 3}, {:io_lib, :format, 2}},
     {{:io, :write, 1}, {:io_lib, :write, 1}},
     {{:io, :write, 2}, {:io_lib, :write, 1}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :check_config, 1}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :format, 2}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :log, 2}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :process_level, 2}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :translate, 2}},
+    {{:logger_proxy, :notify, 2}, {:logger, :macro_log, 5}},
+    {{:logger_server, :do_internal_log, 5}, {:logger, :macro_log, 4}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfc, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfd, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfkc, 1}},
@@ -499,7 +510,7 @@ defmodule Hologram.Compiler.CallGraph do
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ],
     server_reports: [
-      {{:logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
+      {{:hologram_logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
 
@@ -690,6 +701,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_error_map, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_ets_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_io_error, 3}},
+    {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_json_error, 4}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_lists_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_maps_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
@@ -986,6 +998,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
+    {{:file, :_check_args, 1}, {:file, :_find_error, 1}},
+    {{:file, :_find_encoding, 1}, {:file, :_is_tagged, 2}},
+    {{:file, :_find_error, 1}, {:file, :_is_tagged, 2}},
+    {{:file, :_iodata_bytes, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:file, :_join_line, 2}, {:file, :_text_to_chars, 1}},
     {{:file, :_join_line, 2}, {:file, :_write_term, 1}},
     {{:file, :_path_text, 1}, {:file, :_name_chars, 1}},
@@ -995,14 +1011,23 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :_read_info, 3}, {:file, :_with_path, 2}},
     {{:file, :_read_info, 3}, {:lists, :member, 2}},
     {{:file, :_with_path, 2}, {:file, :_path_text, 1}},
+    {{:file, :_with_path_status, 2}, {:file, :_with_path, 2}},
     {{:file, :altname, 1}, {:file, :_path_text, 1}},
+    {{:file, :del_dir, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :delete, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :delete, 2}, {:file, :_check_args, 1}},
+    {{:file, :delete, 2}, {:file, :_with_path_status, 2}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
     {{:file, :format_error, 1}, {:file, :_join_line, 2}},
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :get_cwd, 1}, {:file, :_name_chars, 1}},
     {{:file, :list_dir, 1}, {:file, :_with_path, 2}},
     {{:file, :list_dir_all, 1}, {:file, :_with_path, 2}},
+    {{:file, :make_dir, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :make_link, 2}, {:file, :_path_text, 1}},
+    {{:file, :make_symlink, 2}, {:file, :make_link, 2}},
     {{:file, :read_file, 1}, {:file, :_with_path, 2}},
+    {{:file, :read_file, 2}, {:file, :_check_args, 1}},
     {{:file, :read_file, 2}, {:file, :_with_path, 2}},
     {{:file, :read_file_info, 1}, {:file, :_read_info, 3}},
     {{:file, :read_file_info, 2}, {:file, :_read_info, 3}},
@@ -1010,25 +1035,34 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :read_link_all, 1}, {:file, :read_link, 1}},
     {{:file, :read_link_info, 1}, {:file, :_read_info, 3}},
     {{:file, :read_link_info, 2}, {:file, :_read_info, 3}},
-    {{:file, :set_cwd, 1}, {:file, :_with_path, 2}},
+    {{:file, :set_cwd, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 2}, {:file, :_iodata_bytes, 1}},
+    {{:file, :write_file, 2}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 3}, {:file, :_encode_bytes, 2}},
+    {{:file, :write_file, 3}, {:file, :_find_encoding, 1}},
+    {{:file, :write_file, 3}, {:file, :_find_error, 1}},
+    {{:file, :write_file, 3}, {:file, :_iodata_bytes, 1}},
+    {{:file, :write_file, 3}, {:file, :_is_tagged, 2}},
+    {{:file, :write_file, 3}, {:file, :_name_chars, 1}},
+    {{:file, :write_file, 3}, {:file, :_path_text, 1}},
+    {{:file, :write_file, 3}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 3}, {:lists, :member, 2}},
     {{:global, :del_lock, 2}, {:global, :_for_client_node, 4}},
     {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:logger, :log, 3}},
     {{:global, :set_lock_on_nodes, 2}, {:global, :_for_client_node, 4}},
     {{:global, :set_lock_on_nodes, 2}, {:lists, :member, 2}},
+    {{:hologram_logger, :_format_gen_server_terminate, 2},
+     {:hologram_logger, :_format_gen_server_reason, 1}},
+    {{:hologram_logger, :format_gen_server_terminate, 2},
+     {:hologram_logger, :_format_gen_server_terminate, 2}},
     {{:io, :_format_ansi_fragment, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
-    {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
-    {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
-    {{:logger, :_format_message, 2}, {:unicode, :characters_to_binary, 2}},
-    {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
-    {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
@@ -1137,15 +1171,21 @@ defmodule Hologram.Compiler.CallGraph do
   # or through a helper. A page or a chunk that holds one loads the script with the class (see
   # Hologram.Compiler.put_file_system_chunk/1).
   @file_system_mfas [
+    {:file, :del_dir, 1},
+    {:file, :delete, 1},
+    {:file, :delete, 2},
     {:file, :list_dir, 1},
     {:file, :list_dir_all, 1},
+    {:file, :make_dir, 1},
     {:file, :read_file, 1},
     {:file, :read_file, 2},
     {:file, :read_file_info, 1},
     {:file, :read_file_info, 2},
     {:file, :read_link_info, 1},
     {:file, :read_link_info, 2},
-    {:file, :set_cwd, 1}
+    {:file, :set_cwd, 1},
+    {:file, :write_file, 2},
+    {:file, :write_file, 3}
   ]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
@@ -1153,7 +1193,11 @@ defmodule Hologram.Compiler.CallGraph do
   # can't wait, a call of one raises. The compiler registers the Erlang ones with
   # Interpreter.defineWaitingPort(). No Elixir one is listed yet: its entry (see
   # Compiler.render_ported_functions/2) would have to register it that way too.
-  @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
+  @waiting_ported_mfas [
+    {:file, :altname, 1},
+    {:file, :make_link, 2},
+    {:file, :make_symlink, 2} | @file_system_mfas
+  ]
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
@@ -1468,6 +1512,9 @@ defmodule Hologram.Compiler.CallGraph do
     page_prefetch_class: [
       {:maps, :get, 2}
     ],
+    remote_processes_class: [
+      {:erlang, :error, 1}
+    ],
     renderer_class: [
       {String.Chars, :to_string, 1},
       {:erlang, :binary_to_atom, 2},
@@ -1760,10 +1807,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   An edge to a function `Hologram.Compiler.FixedOptions` guards gives its caller no
   edge to an option vertex. The only such edges are those from the functions of :io
-  that take a format, whose own callers are checked for it, the one from the
+  that take a format, whose own callers are checked for it, and the one from the
   config check of the application controller, which calls :io_lib.write/2 with no
-  chars_limit, and the one from the logger's formatting, which has an edge to the
-  option vertex of its own, since the format it gets is only known at runtime.
+  chars_limit.
 
   Also adds the runtime's entry functions (see `list_runtime_entry_mfas/0`) as vertices. The client's
   hand-written code calls them, which no edge shows, and a walk skips an entry the graph has no vertex
@@ -1779,15 +1825,12 @@ defmodule Hologram.Compiler.CallGraph do
     pausable_execution_edges =
       if call_graph.pausable_execution?, do: @pausable_execution_edges, else: []
 
-    # The logger's formatting gets its format at runtime, so it can need the pretty printer.
-    logger_edge = {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
-
     by_name_edges =
       Enum.map(FixedOptions.rules(), &{option_by_name_vertex(&1), option_vertex(&1)})
 
     ported_edges = for {rule, mfa} <- @ported_option_edges, do: {option_vertex(rule), mfa}
 
-    option_edges = [logger_edge | by_name_edges ++ ported_edges]
+    option_edges = by_name_edges ++ ported_edges
 
     update_graph(pid, fn graph ->
       graph

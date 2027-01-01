@@ -22,8 +22,6 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
            :multicall_recv_opt_success,
            :multicall_recv_opt_timeout,
            :multicall_remote,
-           :multicall_remote_old1,
-           :multicall_remote_old2,
            :send_request,
            :stop10,
            :stop8,
@@ -42,6 +40,11 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
         {"monitors the server after its start and expects the reason of its crash, but on the " <>
            "client the server has already crashed by then", [:undef_handle_continue]},
         {"upgrades code while it runs, which a browser never does", [:undef_code_change]}
+      ],
+      not_run: [
+        {"start nodes of an older Erlang version, which the client can't do, and wait without end " <>
+           "for Common Test's server to find that version, which the page doesn't have",
+         [:multicall_remote_old1, :multicall_remote_old2]}
       ]
     )
   end

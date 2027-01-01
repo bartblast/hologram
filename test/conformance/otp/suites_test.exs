@@ -13,9 +13,6 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
        "no module of stdlib", ["id_transform_SUITE"]},
     {"opens files for writing in its only case, which the client can't do yet (#3184)",
      ["ets_tough_SUITE"]},
-    {"makes a directory in the setup of every case, which the client can't do yet (#3180). " <>
-       "fixbag and other_process_deletes use only ETS, but are lost to that setup too",
-     ["fixtable_SUITE"]},
     {"test starting other nodes, which the client can't do",
      ["peer_SUITE", "pool_SUITE", "slave_SUITE"]}
   ]
@@ -48,18 +45,6 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
        "zip_SUITE",
        "zstd_SUITE",
        "zzz_SUITE"
-     ]},
-    {"#2842, property tests",
-     [
-       "base64_property_test_SUITE",
-       "binary_property_test_SUITE",
-       "calendar_prop_SUITE",
-       "ets_property_test_SUITE",
-       "gb_sets_property_test_SUITE",
-       "lists_property_test_SUITE",
-       "queue_property_test_SUITE",
-       "sets_property_test_SUITE",
-       "uri_string_property_test_SUITE"
      ]}
   ]
 

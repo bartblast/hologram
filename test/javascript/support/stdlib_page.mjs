@@ -4,9 +4,9 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineApplicationControl(),
-// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
-// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and the replacements in
-// start()).
+// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), definePropertyTests(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and
+// the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
@@ -54,8 +54,75 @@ const ETS_FORCE_TRAP = Type.atom("ets_force_trap");
 const REDUCTIONS_LEFT = Type.atom("reds_left");
 const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 
+// The atoms the property tests draw from in place of the BEAM's atom table. They have the kinds of names
+// that are easy to get wrong: an empty one, ones with spaces, quotes or upper case, Elixir's module names,
+// and ones with characters of two, three and four bytes in UTF-8. None starts with $, since ct_proper_ext
+// skips those.
+const PROPERTY_TEST_ATOMS = [
+  "",
+  " ",
+  "'",
+  "+",
+  "0",
+  "==",
+  "A",
+  "Elixir",
+  "Elixir.Enum",
+  "Elixir.Hologram.Page",
+  "Elixir.String.Chars",
+  "EXIT",
+  "Hello World",
+  "UPPER",
+  "[]",
+  "_",
+  "a",
+  "a b",
+  "a\nb",
+  "aa",
+  "ab",
+  "and",
+  "atom_with_a_name_that_is_much_longer_than_the_names_of_the_other_atoms",
+  "b",
+  "badarg",
+  "camelCase",
+  "error",
+  "erlang",
+  "false",
+  "foo",
+  "foo@bar",
+  "infinity",
+  "lists",
+  "nil",
+  "node@host",
+  "ok",
+  "true",
+  "undefined",
+  "with-dash",
+  "with.dot",
+  'with"quote',
+  "z",
+  "{}",
+  "é",
+  "ÿ",
+  "ż",
+  "привет",
+  "日本語",
+  "한국어",
+  "😀",
+].map((name) => Type.atom(name));
+
+// How many characters of what a failed case printed go in its result.
+const MAX_OUTPUT_LENGTH = 10_000;
+
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
+
+// What the random numbers of the property tests are seeded from (see definePropertyTests()): the case that
+// runs, and how many times PropEr has started a check in it.
+const propertySeed = {checks: 0, module: "", name: ""};
+
+// The client's folder for the app's files, the only one it can write to.
+const FILES_DIR = "/$hologram/files";
 
 // The scopes and the cases of a suite share the page, and with pausable execution off its root process
 // too, while on the BEAM each callback of a scope, and each case with its callbacks, runs in a new
@@ -257,6 +324,34 @@ function linkRows(process) {
   );
 }
 
+// Returns the seed of the next check PropEr starts, as the three integers rand:seed/2 takes.
+function nextPropertySeed() {
+  const {checks, module, name} = propertySeed;
+  const hash = moduleProxy("erlang")["phash2/1"];
+
+  propertySeed.checks += 1;
+
+  return Type.tuple([
+    hash(Type.atom(module)),
+    hash(Type.atom(name)),
+    Type.integer(checks),
+  ]);
+}
+
+// Returns the atom of PROPERTY_TEST_ATOMS the binary refers to by its index in the atom table, as
+// <<131, 75, Index:24>>, or null for any other term.
+function tableAtom(binary) {
+  if (!Type.isBinary(binary)) {
+    return null;
+  }
+
+  const bytes = Bitstring.toBytes(binary);
+
+  return bytes.length === 5 && bytes[0] === 131 && bytes[1] === 75
+    ? PROPERTY_TEST_ATOMS[(bytes[2] << 16) | (bytes[3] << 8) | bytes[4]]
+    : null;
+}
+
 // Returns the monitors the process made, then the ones on it, as the BEAM's
 // {erl_monitor, type, direction, ref, other, name} tuples. The other is the PID on the monitor's other
 // side, or the monitored item when that isn't a process, like clock_service. The name is the one the
@@ -278,10 +373,51 @@ function monitorRows(process) {
     ...[...(process.monitors?.values() ?? [])].map((monitor) =>
       row(monitor, "origin", monitor.target?.pid ?? monitor.item),
     ),
-    ...[...(process.monitoredBy ?? [])].map((monitor) =>
+    ...[...(process.monitoredBy?.values() ?? [])].map((monitor) =>
       row(monitor, "target", monitor.owner.pid),
     ),
   ];
+}
+
+// Lets the property tests run with PropEr, on a page that has proper:quickcheck/1, which
+// ct_property_test:quickcheck/2 calls by a name known only at run time (see :called in
+// Hologram.Test.StdlibCase):
+// - ct_property_test:init_per_suite/1 looks for the tool and compiles the property modules in files, which
+//   the page has neither of. The runner has compiled the modules, so this one only names the tool.
+// - PropEr seeds its random numbers from the clock at the start of each check, unless the process has a seed.
+//   Here the seed comes from the suite, the case and the number of the check in the case, so that each run
+//   draws the same numbers, and the checks of different cases, or of one case, different ones. A property
+//   that reads the clock, like the ones of calendar_prop, can still get other values in each run, and so can
+//   the ones of ets_prop, which pick a key with erlang:unique_integer/0.
+// - ct_proper_ext draws atoms from the BEAM's atom table, by an index below the atom count that only the
+//   BEAM's external term format can look up. Here both answer from a fixed list. Only a page with
+//   ct_proper_ext gets these, so that other suites keep the real answers.
+function definePropertyTests() {
+  // A property module calls other functions of proper, so the module alone can be there without :called.
+  if ("quickcheck/1" in moduleProxy("proper")) {
+    replaceFunction("ct_property_test", "init_per_suite", 1, (config) =>
+      Type.cons(
+        Type.tuple([Type.atom("property_test_tool"), Type.atom("proper")]),
+        config,
+      ),
+    );
+
+    const restart = moduleProxy("proper_arith")["rand_restart/1"];
+
+    replaceFunction("proper_arith", "rand_restart", 1, (_clockSeed) =>
+      restart(nextPropertySeed()),
+    );
+  }
+
+  if (Interpreter.moduleJsName("ct_proper_ext") in globalThis) {
+    replaceSomeCalls("erlang", "system_info", 1, (item) =>
+      Interpreter.isStrictlyEqual(item, Type.atom("atom_count"))
+        ? Type.integer(PROPERTY_TEST_ATOMS.length)
+        : null,
+    );
+
+    replaceSomeCalls("erlang", "binary_to_term", 1, tableAtom);
+  }
 }
 
 // Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
@@ -352,6 +488,74 @@ function defineTimeZoneCommand() {
   );
 }
 
+// Calls the function, and returns its result with all the text written to the standard output devices until
+// it settles. The text still goes to the console, with the line breaks handled as StandardDevices does, but
+// without the styles of ANSI codes, and with warnings as errors. The reports of crashed processes aren't
+// recorded, since the scheduler writes them to the console itself.
+async function recordOutput(fun) {
+  const {standardDevices} = ERTS;
+  let heldDevice = null;
+  let heldText = "";
+  let heldTimeout = null;
+  let output = "";
+
+  const print = (device, text) =>
+    device === "user" ? console.log("%s", text) : console.error("%s", text);
+
+  const flush = () => {
+    clearTimeout(heldTimeout);
+    heldTimeout = null;
+
+    if (heldText !== "") {
+      print(heldDevice, heldText);
+      heldText = "";
+    }
+  };
+
+  standardDevices.terminal = {
+    write(text, device) {
+      output += text;
+
+      if (heldDevice !== device) {
+        flush();
+        heldDevice = device;
+      }
+
+      const lines = (heldText + text).split("\n");
+      heldText = lines.pop();
+
+      if (lines.length > 0) {
+        print(device, lines.join("\n"));
+      }
+
+      // Shows an unfinished line also when the case never settles.
+      heldTimeout ??= setTimeout(flush, 0);
+    },
+  };
+
+  try {
+    const result = await fun();
+
+    return {output, result};
+  } finally {
+    flush();
+    standardDevices.terminal = null;
+  }
+}
+
+// Returns the text, without its start when it's too long, since what a case prints last is the closest to
+// its failure, like the smallest failing input PropEr finds.
+function cutOutput(text) {
+  if (text.length <= MAX_OUTPUT_LENGTH) {
+    return text;
+  }
+
+  // The cut can split a surrogate pair, which the runner couldn't decode.
+  const end = text.slice(-MAX_OUTPUT_LENGTH).toWellFormed();
+
+  return `[the first ${text.length - MAX_OUTPUT_LENGTH} characters are cut]\n${end}`;
+}
+
 // Gives the plain function an entry block, since pausable code enters a function it takes for a pausable
 // one through its entry, with the args in the registers (see Interpreter.definePausableFunction()).
 function addEntry(fun, arity) {
@@ -414,7 +618,8 @@ function defineTraceSessions() {
 
 // The steps of a case or a scope are written as a generator, which runSteps() runs. It yields each call
 // to make as {module, name, args}, with the names as strings, and gets the call's outcome back, as
-// callRaw returns it. What it returns is the result of the run.
+// callRaw returns it. A step can also be {promise}, which the run waits for, with the value it resolves
+// to or the error it's rejected with as the outcome. What the generator returns is the result of the run.
 //
 // All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. With
 // pausable execution off there is no scheduler, so they run in the root process, where a step that has
@@ -434,16 +639,26 @@ function resumeSteps(steps, outcome) {
   return {isOver: done, yielded: value};
 }
 
-function runStepsInRootProcess(steps) {
+async function runStepsInRootProcess(steps) {
   let {isOver, yielded} = resumeSteps(steps);
 
   while (!isOver) {
-    const {module, name, args} = yielded;
-    const outcome = callRaw(moduleProxy(module), name, args);
+    const outcome = await runStepInRootProcess(yielded);
     ({isOver, yielded} = resumeSteps(steps, outcome));
   }
 
   return yielded;
+}
+
+async function runStepInRootProcess({promise, module, name, args}) {
+  if (promise === undefined) {
+    return callRaw(moduleProxy(module), name, args);
+  }
+
+  return promise.then(
+    (returned) => ({returned}),
+    (error) => ({thrown: error}),
+  );
 }
 
 // Runs the steps in a new process, and returns once it has ended. One that waits forever never ends, so
@@ -487,9 +702,9 @@ async function runStepsInProcess(steps) {
   return run.outcome.returned;
 }
 
-// Ends a block of the steps' process with the call of the next step, or with the result of the run when
-// there is none. The generator runs in the process too. The run waits on the stack for the call's
-// outcome, below everything the call pushes.
+// Ends a block of the steps' process with the call or the wait of the next step, or with the result of
+// the run when there is none. The generator runs in the process too. The run waits on the stack for the
+// step's outcome, below everything a call pushes.
 function enterNextStep(stack, run) {
   const x = ERTS.scheduler.state.x;
 
@@ -503,7 +718,14 @@ function enterNextStep(stack, run) {
     return stack.pop();
   }
 
-  const {module, name, args} = yielded;
+  const {promise, module, name, args} = yielded;
+
+  // A function that catches errors is always pushed with a label. leaveStep doesn't read it.
+  if (promise !== undefined) {
+    stack.push(run, leaveStep, 0);
+    return Scheduler.awaitTerm(promise, stack.pop());
+  }
+
   const proxy = moduleProxy(module);
   const key = `${name}/${args.length}`;
   const fun = proxy[key];
@@ -518,13 +740,12 @@ function enterNextStep(stack, run) {
     x[index] = arg;
   });
 
-  // A function that catches errors is always pushed with a label. This one doesn't read it.
   stack.push(run, leaveStep, 0);
 
   return entry;
 }
 
-// The continuation of a step's call, which gets its result or the error it ended with.
+// The continuation of a step, which gets its result or the error it ended with.
 function leaveStep(stack, _label, thrown) {
   const run = stack.pop();
 
@@ -538,13 +759,57 @@ leaveStep.catches = true;
 
 // A step that calls the function and returns its result, or throws what it throws.
 function* callOrThrow(module, name, args) {
-  const outcome = yield {module, name, args};
+  return yield* resultOrThrow({module, name, args});
+}
+
+// Runs the step and returns its result, or throws what it ended with.
+function* resultOrThrow(step) {
+  const outcome = yield step;
 
   if ("thrown" in outcome) {
     throw outcome.thrown;
   }
 
   return outcome.returned;
+}
+
+// A step that waits for the promise and returns its value, or throws what it's rejected with.
+function* waitFor(promise) {
+  return yield* resultOrThrow({promise});
+}
+
+// Removes the file or the directory with all that is in it, when it's there.
+async function removeTree(path) {
+  const listing = await FileSystem.listDirectory(path);
+
+  if (!Type.isRecordTuple(listing, "ok", 2)) {
+    await FileSystem.deleteFile(path);
+    return;
+  }
+
+  for (const name of Type.listToArray(Type.tupleGet(listing, 1))) {
+    const codepoints = Type.listToArray(name).map(Type.integerToNumber);
+    await removeTree(`${path}/${String.fromCodePoint(...codepoints)}`);
+  }
+
+  await FileSystem.deleteDirectory(path);
+}
+
+// Makes the directory anew, with the ones it's in. It has to be in FILES_DIR.
+async function makeEmptyDirectory(path) {
+  await removeTree(path);
+
+  let current = FILES_DIR;
+  let result;
+
+  for (const name of path.slice(FILES_DIR.length + 1).split("/")) {
+    current += `/${name}`;
+    result = await FileSystem.makeDirectory(current);
+  }
+
+  if (!Type.isRecordTuple(result, "ok", 2)) {
+    throw new Error(`can't make ${path}: ${Interpreter.inspect(result)}`);
+  }
 }
 
 function moduleProxy(module) {
@@ -554,27 +819,33 @@ function moduleProxy(module) {
   );
 }
 
-// The tags of the {tag, reason} pairs an end callback can return to fail. Common Test takes only
-// {fail, _} from end_per_testcase, and all three from a scope's end callback.
-const CASE_FAILURE_TAGS = ["fail"];
-const SCOPE_FAILURE_TAGS = ["EXIT", "fail", "failed"];
+// The tags of the {tag, reason} pairs a step can return to fail. Common Test takes only {fail, _} from
+// end_per_testcase, and all three from a case and from a scope's end callback.
+const END_PER_TESTCASE_FAILURE_TAGS = ["fail"];
+const FAILURE_TAGS = ["EXIT", "fail", "failed"];
 
-// Calls the end callback when the suite has it. Returns its result as JSON when it raised, or
-// returned a pair with one of the tags or a value that isn't a term, and undefined otherwise.
+// Whether the step raised, or returned a pair with one of the tags or a value that isn't a term. Takes its
+// outcome and its result as JSON.
+function isFailure(outcome, json, failureTags) {
+  // Checked first, since isRecordTuple can throw on a value that isn't a term. Read from the JSON, since
+  // resultJson() gives a crash for a value JSON can't hold.
+  return (
+    !("ok" in JSON.parse(json)) ||
+    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2))
+  );
+}
+
+// Calls the end callback when the suite has it. Returns its result as JSON when it failed (see
+// isFailure()), and undefined otherwise.
 function* runEnd(callbacks, module, name, args, failureTags) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return undefined;
   }
 
   const outcome = yield {module, name, args};
-  const result = encodeOutcome(outcome);
+  const json = resultJson(encodeOutcome(outcome));
 
-  // Checked first, since isRecordTuple can throw on a value that isn't a term.
-  const isFailure =
-    !("ok" in result) ||
-    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2));
-
-  return isFailure ? resultJson(result) : undefined;
+  return isFailure(outcome, json, failureTags) ? json : undefined;
 }
 
 // Calls the init callback, whose last arg is the config, when the suite has it. Returns the config
@@ -622,10 +893,48 @@ function* seedRandomNumbers(module, name) {
   yield* callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
 }
 
-// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. Two
-// things ExUnit does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
-// - capture_log has no effect.
+// The path ExUnit gives a test for its files, in the folder of the app's files instead of the project's.
+// It leaves out the hash that ExUnit adds to tell apart the names that are the same once escaped, since
+// the tests run one after another and each gets an empty folder. Like Path.expand/1, it drops trailing
+// slashes and resolves the dots in the tag's path.
+function tmpDirPath(module, name, extraPath) {
+  const names = [module.replace(/^Elixir\./, ""), name].map((part) =>
+    part.replace(/[ [~#%&*{}\\:<>?/+|"\]]/g, "-"),
+  );
+
+  const parts = [];
+
+  for (const part of ["tmp", ...names, ...extraPath.split("/")]) {
+    if (part === "..") {
+      parts.pop();
+    } else if (part !== "" && part !== ".") {
+      parts.push(part);
+    }
+  }
+
+  return [FILES_DIR, ...parts].join("/");
+}
+
+// Makes the folder that the tmp_dir tag asks for and puts its path in the context, as ExUnit does.
+function* withTmpDir(module, name, context) {
+  const key = Type.atom("tmp_dir");
+  const tag = Type.mapHas(context, key)
+    ? Type.mapGet(context, key)
+    : Type.boolean(false);
+
+  if (!Type.isTrue(tag) && !Type.isBinary(tag)) {
+    return context;
+  }
+
+  const extraPath = Type.isBinary(tag) ? Bitstring.toText(tag) : "";
+  const path = tmpDirPath(module, name, extraPath);
+  yield* waitFor(makeEmptyDirectory(path));
+
+  return Type.mapPut(context, key, Type.bitstring(path));
+}
+
+// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. One
+// thing ExUnit does is left out: capture_log has no effect.
 function* testContext(module, name, context) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [
@@ -656,10 +965,12 @@ function* testContext(module, name, context) {
     ]),
   );
 
-  return Type.mapPut(
-    Type.mapMerge(context, tags),
-    Type.atom("test_pid"),
-    yield* callOrThrow("erlang", "self", []),
+  const testPid = yield* callOrThrow("erlang", "self", []);
+
+  return yield* withTmpDir(
+    module,
+    name,
+    Type.mapPut(Type.mapMerge(context, tags), Type.atom("test_pid"), testPid),
   );
 }
 
@@ -724,7 +1035,7 @@ function* closeCommonTestScope(callbacks, module, group, config) {
       ? ["end_per_suite", [config]]
       : ["end_per_group", [Type.atom(group), config]];
 
-  const end = yield* runEnd(callbacks, module, name, args, SCOPE_FAILURE_TAGS);
+  const end = yield* runEnd(callbacks, module, name, args, FAILURE_TAGS);
 
   return JSON.stringify({end});
 }
@@ -748,7 +1059,8 @@ function* openCommonTestScope({callbacks, configs}, module, group) {
 
 // Runs the case as Common Test does, between init_per_testcase, which gets the config of the
 // innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
-// init_per_testcase returned, and don't run without one.
+// init_per_testcase returned, and don't run without one. Returns the result of each step that has
+// something to tell, as JSON, and whether the runner may count the case as failed.
 function* runCommonTestCase({callbacks, configs}, module, name) {
   const nameAtom = Type.atom(name);
 
@@ -760,7 +1072,7 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
   );
 
   if (result !== undefined) {
-    return JSON.stringify({init: result});
+    return {init: result, hasFailed: true};
   }
 
   const outcome = yield {module, name, args: [config]};
@@ -771,10 +1083,15 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
     module,
     "end_per_testcase",
     [nameAtom, config],
-    CASE_FAILURE_TAGS,
+    END_PER_TESTCASE_FAILURE_TAGS,
   );
 
-  return JSON.stringify({case: caseResult, end});
+  return {
+    case: caseResult,
+    end,
+    hasFailed:
+      end !== undefined || isFailure(outcome, caseResult, FAILURE_TAGS),
+  };
 }
 
 // The functions below take the state of the suite's run:
@@ -783,12 +1100,17 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
+// - privDir: the path of the priv_dir in the config of a Common Test suite.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
 // - init: only when the init callback didn't return a config, or the setup callbacks no context.
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
+//
+// For a case of a Common Test suite there is also output, which is plain text: what the case and the
+// callbacks around it printed, only when they printed something and one of them failed or skipped by a
+// throw or an exit, or when the init callback returned no config.
 //
 // Each one clears the state the scope or the case before it left, once, before its first step.
 
@@ -810,6 +1132,11 @@ export async function closeScope(run, module, group) {
 export async function openScope(run, module, group) {
   clearProcessState();
 
+  // Common Test makes it before the suite starts.
+  if (group === null && run.privDir !== undefined) {
+    await makeEmptyDirectory(run.privDir);
+  }
+
   return runSteps(
     run.kind === "elixir"
       ? openExUnitScope(run, module)
@@ -821,18 +1148,29 @@ export async function openScope(run, module, group) {
 export async function runCase(run, module, name) {
   clearProcessState();
 
-  return runSteps(
-    run.kind === "elixir"
-      ? runExUnitCase(run, module, name)
-      : runCommonTestCase(run, module, name),
+  if (run.kind === "elixir") {
+    return runSteps(runExUnitCase(run, module, name));
+  }
+
+  Object.assign(propertySeed, {checks: 0, module, name});
+
+  const {output, result} = await recordOutput(() =>
+    runSteps(runCommonTestCase(run, module, name)),
   );
+
+  const {hasFailed, ...steps} = result;
+
+  return JSON.stringify({
+    ...steps,
+    output: hasFailed && output !== "" ? cutOutput(output) : undefined,
+  });
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
 // one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
 // included, since the page holds all the functions (see Compiler.render_ported_functions/2).
 export function start(
-  {appVersions, config, pausableExecution, pcre2Version},
+  {config, pausableExecution, pcre2Version},
   portedEntries,
 ) {
   globalThis.Hologram.config = config;
@@ -842,7 +1180,6 @@ export function start(
     ERTS.scheduler = Scheduler;
   }
 
-  ERTS.appVersions = appVersions;
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
@@ -898,6 +1235,7 @@ export function start(
   defineFileCompiler();
   defineInternalState();
   defineMemoryInfo();
+  definePropertyTests();
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimeZoneCommand();

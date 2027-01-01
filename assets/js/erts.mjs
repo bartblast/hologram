@@ -24,7 +24,8 @@ import Utils from "./utils.mjs";
 
 export default class ERTS {
   // The PID of the init process (#PID<0.0.0>), which is the first process started
-  // by the Erlang runtime.
+  // by the Erlang runtime. Here it's the PID of the page's root process, also in a web worker, whose own
+  // root process has another one (see Scheduler.rootProcess()).
   // Lazy getter to avoid circular dependency with Type. The PID is made again when the page load's
   // creation was assigned after it was made (see NodeTable.clientCreation).
   static #initPid = null;
@@ -69,11 +70,12 @@ export default class ERTS {
     return $.#taskMfaValue;
   }
 
-  // Version of each OTP application whose modules the bundle carries, keyed by
-  // application name - what :application.get_key/2 answers :vsn from. Assigned
-  // by the runtime bundle from compiler-emitted data, and empty when client
-  // stacktraces are disabled, which also emits no per-module app metadata.
-  static appVersions = {};
+  // Version of each OTP application whose modules the bundle carries, as the
+  // boxed term its spec holds, keyed by application name - what
+  // :application.get_key/2 answers :vsn from. Assigned by the runtime bundle from
+  // compiler-emitted data, and empty when client stacktraces are disabled, which
+  // also emits no per-module app metadata.
+  static appVersions = new Map();
 
   static applicationEnv = ApplicationEnv;
 
@@ -311,6 +313,10 @@ export default class ERTS {
   // script with the file system's class.
   static workingDirectory = "/$hologram/files";
 
+  // Called with the path before the file system's class changes the working directory. Null in an app
+  // without web workers. See SharedState.
+  static workingDirectoryChangeHook = null;
+
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS
   // table's ref comes back as the original object (see EtsTables.canonicalReference).
@@ -418,7 +424,7 @@ export default class ERTS {
   static lookupName(name) {
     return $.scheduler === null
       ? $.standardDevices.lookup(name)
-      : ($.scheduler.lookupName(name)?.pid ?? null);
+      : $.scheduler.whereis(name);
   }
 
   // Erlang's monotonic time in milliseconds, see :erlang.monotonic_time/0. It stands still while this
@@ -456,7 +462,11 @@ export default class ERTS {
     const ref = $.uniqueReference();
     $.promiseRegistry.put(ref, promise);
 
-    return Type.taskStruct($.#TASK_MFA, $.INIT_PID, ref);
+    // The owner is this thread's root process, whichever process made the JS call. So only the root's code
+    // passes the owner checks of Elixir's Task functions. Awaiting the task in a process checks no owner.
+    const owner = $.scheduler?.rootProcess().pid ?? $.INIT_PID;
+
+    return Type.taskStruct($.#TASK_MFA, owner, ref);
   }
 
   // Takes in the field names of the struct types of one bundle, like registerModuleMetadata().
@@ -488,6 +498,28 @@ export default class ERTS {
     }
 
     return promise;
+  }
+
+  // The reference with the given map key (see Type.encodeMapKey()), one that uniqueReference() made on any
+  // thread of this page load.
+  static referenceOfKey(key) {
+    const idWords = key.split(".").slice(1).reverse().map(Number);
+
+    // The key leaves out the highest words that are zero.
+    while (idWords.length < 3) {
+      idWords.push(0);
+    }
+
+    return Type.reference(
+      $.nodeTable.CLIENT_NODE,
+      $.nodeTable.clientCreation,
+      idWords,
+    );
+  }
+
+  // The slot that made the reference, one of this page load (see uniqueReference()).
+  static referenceSlot(ref) {
+    return ref.idWords[1] & 0x3ffff;
   }
 
   // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the

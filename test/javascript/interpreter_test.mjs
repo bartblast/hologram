@@ -19415,6 +19415,52 @@ describe("Interpreter", () => {
       assert.equal(ownFrame.function, "my_port_fun");
     });
 
+    it("keeps a frame of each calling function when several are given", () => {
+      const ownFrame = {
+        module: "MyPort",
+        function: "my_port_fun",
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
+      const callerFrame = {...ownFrame, module: "MyModule", function: "my_fun"};
+
+      CallStack.push(callerFrame);
+      CallStack.push(ownFrame);
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "maps",
+          "from_list",
+          [Type.atom("a")],
+          "erl_stdlib_errors",
+          null,
+          [
+            {function: "inner_helper", arityOrArgs: 2},
+            {module: "other", function: "outer_helper", arityOrArgs: 3},
+          ],
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace.slice(1), [
+        {...ownFrame, function: "inner_helper", arityOrArgs: 2},
+        {
+          ...ownFrame,
+          module: "other",
+          function: "outer_helper",
+          arityOrArgs: 3,
+        },
+        callerFrame,
+      ]);
+    });
+
     it("the raising frame stands alone when the calling function is given and frame tracking is disabled", () => {
       const args = [Type.atom("a")];
 

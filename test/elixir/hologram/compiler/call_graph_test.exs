@@ -1840,7 +1840,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(
                call_graph,
-               {:logger, :_format_gen_server_reason, 1},
+               {:hologram_logger, :_format_gen_server_reason, 1},
                {Exception, :format_exit, 1}
              )
     end
@@ -1849,6 +1849,40 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
+    end
+
+    test "adds edges from the logger to the client's log handler, which only its table names", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      for {function, arity} <- [
+            check_config: 1,
+            format: 2,
+            log: 2,
+            process_level: 2,
+            translate: 2
+          ] do
+        assert has_edge?(
+                 call_graph,
+                 {:logger_backend, :log_allowed, 3},
+                 {:hologram_logger, function, arity}
+               )
+      end
+    end
+
+    test "adds edges to the functions that log a message about the logger's own failure", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {:logger_server, :do_internal_log, 5},
+               {:logger, :macro_log, 4}
+             )
+
+      assert has_edge?(call_graph, {:logger_proxy, :notify, 2}, {:logger, :macro_log, 5})
     end
 
     test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
@@ -2248,18 +2282,18 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
-    test "adds edges to the option vertices from the by-name ones and the logger", %{
+    test "adds edges to the option vertices from the by-name ones", %{
       empty_call_graph: call_graph
     } do
       add_non_discoverable_edges(call_graph)
 
       assert option_edges(call_graph) == [
+               {option_by_name_vertex(:logger_settings), option_vertex(:logger_settings)},
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
                {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
                {option_by_name_vertex(:syntax_colors), option_vertex(:syntax_colors)},
-               {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
-               {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
+               {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)}
              ]
     end
 
@@ -2277,7 +2311,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     # The callers of a function without an edge to an option vertex have to be checked instead.
     # The config check of the application controller calls :io_lib.write/2 with no chars_limit.
-    test "only edges from :io's functions that take a format, the config check and the logger lead to guarded functions",
+    test "only edges from :io's functions that take a format and the config check lead to guarded functions",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -2288,16 +2322,11 @@ defmodule Hologram.Compiler.CallGraphTest do
           from_vertex
         end
 
-      logger_formatting = {:logger, :_format_message, 2}
-
       io_functions = for name <- [:format, :fwrite], arity <- 1..3, do: {:io, name, arity}
 
       config_check = {:application_controller, :check_conf_data, 1}
 
-      assert Enum.sort(from_vertices) ==
-               Enum.sort([config_check, logger_formatting | io_functions])
-
-      assert has_edge?(call_graph, logger_formatting, option_vertex(:pretty_print))
+      assert Enum.sort(from_vertices) == Enum.sort([config_check | io_functions])
     end
   end
 
@@ -9017,6 +9046,45 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       for function <- [:in_call, :in_tuple], arity <- 0..8 do
         refute {Module75, function, arity} in result
+      end
+    end
+
+    test "includes the code that removes a failing log handler or filter only when the page can add one",
+         %{ir_plt: ir_plt} do
+      gated_mfas = [
+        {:logger, :internal_log, 2},
+        {:logger, :remove_handler, 1},
+        {:logger_server, :remove_filter, 2}
+      ]
+
+      list_gated = fn mfas ->
+        result = otp_page_mfas([{:logger_backend, :log_allowed, 3} | mfas], ir_plt)
+
+        assert {:logger_backend, :call_handlers, 3} in result
+        assert {:logger_backend, :handle_filter_failed, 4} in result
+
+        Enum.filter(gated_mfas, &(&1 in result))
+      end
+
+      for mfa <- [
+            {:gen_server, :start, 3},
+            {:logger, :error, 1},
+            {:logger, :set_module_level, 2}
+          ] do
+        assert {mfa, list_gated.([mfa])} == {mfa, []}
+      end
+
+      for mfa <- [
+            {:logger, :add_handler, 3},
+            {:logger, :add_handler_filter, 3},
+            {:logger, :add_primary_filter, 2},
+            {:logger, :set_handler_config, 2},
+            {:logger, :set_handler_config, 3},
+            {:logger, :set_primary_config, 2},
+            {:logger, :update_handler_config, 2},
+            {:logger, :update_handler_config, 3}
+          ] do
+        assert {mfa, list_gated.([mfa])} == {mfa, gated_mfas}
       end
     end
 
@@ -16572,15 +16640,23 @@ defmodule Hologram.Compiler.CallGraphTest do
   test "waiting_ported_mfas/0" do
     assert waiting_ported_mfas() == [
              {:file, :altname, 1},
+             {:file, :make_link, 2},
+             {:file, :make_symlink, 2},
+             {:file, :del_dir, 1},
+             {:file, :delete, 1},
+             {:file, :delete, 2},
              {:file, :list_dir, 1},
              {:file, :list_dir_all, 1},
+             {:file, :make_dir, 1},
              {:file, :read_file, 1},
              {:file, :read_file, 2},
              {:file, :read_file_info, 1},
              {:file, :read_file_info, 2},
              {:file, :read_link_info, 1},
              {:file, :read_link_info, 2},
-             {:file, :set_cwd, 1}
+             {:file, :set_cwd, 1},
+             {:file, :write_file, 2},
+             {:file, :write_file, 3}
            ]
   end
 end

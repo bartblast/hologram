@@ -8,6 +8,7 @@ import {
   encodedSubscriptionReceiptKey,
   ownUrl,
   registerWebApis,
+  runWaitingTurn,
   setDevTools,
   sinon,
   snapshotKeyOf,
@@ -38,8 +39,10 @@ import BackForward from "../../assets/js/back_forward.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import ErrorCode from "../../assets/js/error_code.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
@@ -60,6 +63,7 @@ import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
@@ -2444,6 +2448,86 @@ describe("PageMount", () => {
         "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
         ":tick_2",
       );
+    });
+
+    describe("the processes they run in, once the page is left", () => {
+      const cid = Type.bitstring("page");
+
+      let originalScheduler;
+
+      const takeProcess = () =>
+        ComponentProcesses.take(
+          PageEpochs.componentsEpoch,
+          cid,
+          MountedPage.module(),
+        );
+
+      beforeEach(() => {
+        originalScheduler = ERTS.scheduler;
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = originalScheduler;
+      });
+
+      it("go on while a snapshot can restore the page, which finds them again", async () => {
+        const historyId = await mountPage("PageA");
+        const process = takeProcess();
+
+        await mountPage("PageB");
+        assert.isNull(process.exitReason);
+
+        await goToAndRender(historyId);
+        assert.isNull(process.exitReason);
+        assert.strictEqual(takeProcess(), process);
+      });
+
+      it("end at the next page's mount when the page has no snapshot", async () => {
+        await mountPage("PageA");
+        const process = takeProcess();
+
+        const saveStub = sinon.stub(BackForward, "savePageSnapshot").resolves();
+
+        try {
+          await mountPage("PageB", {
+            beforeMount: () => assert.isNull(process.exitReason),
+          });
+        } finally {
+          saveStub.restore();
+        }
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      it("end at the next page's mount when the page's identity has ended", async () => {
+        await mountPage("PageA");
+        const process = takeProcess();
+
+        IdentityTracker.observe("tag-2");
+        await mountPage("PageB");
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      it("end only once an action that waits has finished", async () => {
+        await mountPage("PageA");
+        const process = takeProcess();
+        const promise = runWaitingTurn(process);
+
+        IdentityTracker.observe("tag-2");
+        await mountPage("PageB");
+        assert.isNull(process.exitReason);
+
+        Scheduler.send(process.pid, Type.atom("go_on"));
+
+        assert.deepStrictEqual(await promise, Type.atom("finished"));
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
     });
 
     describe("from a process, on a page that is away", () => {

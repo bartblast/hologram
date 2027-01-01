@@ -123,10 +123,15 @@ describe("CodeLoader", () => {
   beforeEach(() => {
     Scheduler.reset();
     ERTS.scheduler = Scheduler;
+
+    // The loader was installed without the scheduler (see defineRuntimeGlobals()).
+    Scheduler.startMarker = CodeLoader.startMarker;
   });
 
   afterEach(() => {
+    sinon.restore();
     Scheduler.reset();
+    Scheduler.startMarker = null;
     ERTS.scheduler = null;
     CodeTable.reset();
     CodeTable.takeModule(NAME);
@@ -634,39 +639,13 @@ describe("CodeLoader", () => {
     const wait = Type.atom("wait");
     const apply = [Type.atom("erlang"), Type.atom("apply")];
 
-    // A copy of the loader hooked into the scheduler, since the test one was installed without it.
-    let Copy;
-    let originalSpawn;
-
-    before(async () => {
-      ({default: Copy} =
-        await import("../../../assets/js/erts/code_loader.mjs?spawn"));
-    });
-
-    beforeEach(() => {
-      originalSpawn = Scheduler.spawn;
-
-      const ertsCopy = Object.create(ERTS, {
-        codeLoader: {value: undefined, writable: true},
-      });
-
-      Copy.install({
-        ERTS: ertsCopy,
-        HologramBoxedError,
-        Interpreter: Object.create(Interpreter),
-        Type,
-      });
-    });
-
-    // The copy keeps the deps of its first install, but hooks into the scheduler each time.
     afterEach(() => {
-      Scheduler.spawn = originalSpawn;
       globalThis.Hologram.config.stacktraces = false;
     });
 
     // Loads a version whose wait/0 is also the code of its fun, and returns the fun.
     const loadWithFun = () => {
-      Copy.finishLoading([
+      CodeLoader.finishLoading([
         {
           name: NAME,
           define: (interpreter) => defineWaiting(NAME, interpreter),
@@ -687,9 +666,25 @@ describe("CodeLoader", () => {
 
     const applyArgs = (fun) => [...apply, Type.list([fun, Type.list()])];
 
+    const applyCapture = (arity) =>
+      Interpreter.buildFunctionCapture(...apply, arity);
+
     // Each starts a process with the given fun, and returns its PID or a tuple with it.
     const funStarts = {
       "spawn/1": (fun) => Erlang["spawn/1"](fun),
+      "spawn/3 of apply/2": (fun) => Erlang["spawn/3"](...applyArgs(fun)),
+      "spawn/3 of apply/2 through apply/3": (fun) =>
+        Erlang["spawn/3"](...apply, Type.list(applyArgs(fun))),
+      "spawn/3 of apply/2 with a capture of apply/2": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(2), Type.list([fun, Type.list()])]),
+        ),
+      "spawn/3 of apply/2 with a capture of apply/3": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(3), Type.list(applyArgs(fun))]),
+        ),
       "spawn_link/3 of apply/2": (fun) =>
         Erlang["spawn_link/3"](...applyArgs(fun)),
       "spawn_opt/4 of apply/2": (fun) =>
@@ -699,15 +694,37 @@ describe("CodeLoader", () => {
         ),
     };
 
-    // These look the function up when they start, so they run the version that's current then. (A start
-    // of apply/2 with spawn/3 isn't seen, see CodeLoader.install().)
+    // These look the function up when they start, so they run the version that's current then, or fail
+    // without running the given fun.
     const otherStarts = {
       "spawn/3 of a function": () =>
         Erlang["spawn/3"](module, wait, Type.list()),
       "spawn/1 of an external fun": () =>
         Erlang["spawn/1"](Interpreter.buildFunctionCapture(module, wait, 0)),
+      "spawn/1 of a capture of apply/2": () =>
+        Erlang["spawn/1"](applyCapture(2)),
       "spawn/3 of apply/3": () =>
         Erlang["spawn/3"](...apply, Type.list([module, wait, Type.list()])),
+      "spawn/3 of apply/2 with a capture of apply/3 and a function": () =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(3), Type.list([module, wait, Type.list()])]),
+        ),
+      "spawn/3 of apply/2 with a capture of apply/3 and two args": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(3), Type.list([fun, Type.list()])]),
+        ),
+      "spawn/3 of apply/3 with a function that isn't an atom": () =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([apply[0], Type.integer(1), Type.list()]),
+        ),
+      "spawn/3 of apply/3 with args that aren't a proper list": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([...apply, Type.improperList([fun, Type.integer(1)])]),
+        ),
     };
 
     const processOf = (result) =>
@@ -745,6 +762,19 @@ describe("CodeLoader", () => {
       });
     }
 
+    it("is seen before its first turn when its fun is under a deep nesting of apply/3 calls", () => {
+      let args = applyArgs(loadWithFun());
+
+      for (let i = 0; i < 20_000; ++i) {
+        args = [...apply, Type.list(args)];
+      }
+
+      const process = processOf(Erlang["spawn/3"](...args));
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.isInOldCode(process, NAME));
+    });
+
     it("is seen before its first turn when its fun was made before the version was loaded", () => {
       const fun = Type.compiledFunction(
         module,
@@ -756,7 +786,7 @@ describe("CodeLoader", () => {
         Interpreter.PENDING_LAMBDA,
       );
 
-      Copy.finishLoading([
+      CodeLoader.finishLoading([
         {
           name: NAME,
           define: (interpreter) =>
@@ -799,8 +829,8 @@ describe("CodeLoader", () => {
 
     for (const [title, start] of Object.entries(otherStarts)) {
       it(`${title} doesn't run it before its first turn`, () => {
-        loadWithFun();
-        const process = processOf(start());
+        const fun = loadWithFun();
+        const process = processOf(start(fun));
         CodeTable.deleteModule(NAME);
 
         assert.isFalse(CodeTable.isInOldCode(process, NAME));
@@ -853,9 +883,9 @@ describe("CodeLoader", () => {
         },
       };
 
-      Copy.finishLoading([code]);
-      Copy.callOnLoad(NAME);
-      Copy.finishOnLoad(NAME, false);
+      CodeLoader.finishLoading([code]);
+      CodeLoader.callOnLoad(NAME);
+      CodeLoader.finishOnLoad(NAME, false);
 
       assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
     });
@@ -1066,6 +1096,152 @@ describe("CodeLoader", () => {
         });
       }
     }
+
+    it("can run code again when the table of the function goes to an heir, after the function ended it", () => {
+      const heir = Scheduler.spawn(wait, []);
+      let loaderPid, stack;
+
+      sinon.stub(Scheduler, "sendAnywayFor").callsFake(() => {
+        stack = Scheduler.current().stack;
+      });
+
+      const {loader} = loadWith(
+        () => {
+          Erlang_Ets["new/2"](
+            Type.atom("my_table"),
+            Type.list([
+              Type.tuple([Type.atom("heir"), heir.pid, Type.atom("my_data")]),
+            ]),
+          );
+
+          Erlang["exit/2"](loaderPid, Type.atom("kill"));
+
+          return Type.atom("failed");
+        },
+        () => {
+          loaderPid = self();
+        },
+      );
+
+      assert.isArray(stack);
+      assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+    });
+
+    for (const [title, act] of Object.entries({
+      "links to": (pid) => Erlang["link/1"](pid),
+      monitors: (pid) => Erlang["monitor/2"](Type.atom("process"), pid),
+      "takes a monitor away from": (pid) => {
+        const ref = Erlang["monitor/2"](Type.atom("process"), pid);
+
+        Erlang["demonitor/2"](ref, Type.list([Type.atom("flush")]));
+      },
+    })) {
+      for (const isInVersion of [false, true]) {
+        it(`ends when the function ended it and code that runs with the end of ${isInVersion ? "a process in the dropped version" : "the function's process"} ${title} a process`, () => {
+          const heir = Scheduler.spawn(wait, []);
+          const child = Scheduler.spawn(wait, []);
+          const current = [];
+          let error = null;
+          let loaderPid;
+
+          sinon.stub(Scheduler, "sendAnywayFor").callsFake(() => {
+            current.push(Scheduler.current());
+
+            try {
+              act(child.pid);
+              Erlang["exit/2"](child.pid, Type.atom("my_reason"));
+            } catch (thrown) {
+              error = thrown;
+            }
+          });
+
+          const {loader} = loadWith(
+            () => {
+              const table = Erlang_Ets["new/2"](
+                Type.atom("my_table"),
+                Type.list([
+                  Type.tuple([
+                    Type.atom("heir"),
+                    heir.pid,
+                    Type.atom("my_data"),
+                  ]),
+                ]),
+              );
+
+              if (isInVersion) {
+                const inVersion = Scheduler.spawn(wait, []);
+
+                inVersion.stack.push(
+                  CodeTable.state.pendingModules.get(NAME).marker,
+                );
+
+                Erlang_Ets["give_away/3"](
+                  table,
+                  inVersion.pid,
+                  Type.atom("my_gift"),
+                );
+              }
+
+              Erlang["exit/2"](loaderPid, Type.atom("kill"));
+
+              return Type.atom("failed");
+            },
+            () => {
+              loaderPid = self();
+            },
+          );
+
+          assert.deepStrictEqual(current, [Scheduler.rootProcess()]);
+          assert.isNull(error);
+          assert.isNull(loader.error);
+          assert.deepStrictEqual(child.exitReason, Type.atom("my_reason"));
+          assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+        });
+      }
+    }
+
+    it("inherits no table after the function ended it, while the code is dropped", () => {
+      const originalFinish = CodeLoader.finishOnLoad;
+      const data = Type.atom("my_data");
+      let loaderPid, owner, table;
+
+      // Dropping the code ends the processes that run it.
+      CodeLoader.finishOnLoad = (...args) => {
+        Scheduler.exitSignal(owner.pid, owner, Type.atom("kill"), "exit");
+        return originalFinish(...args);
+      };
+
+      try {
+        const {answer, loader} = loadWith(
+          () => {
+            Erlang["exit/2"](loaderPid, Type.atom("kill"));
+            return Type.atom("failed");
+          },
+          () => {
+            loaderPid = self();
+            owner = Scheduler.spawn(wait, []);
+
+            table = Erlang_Ets["new/2"](
+              Type.atom("my_table"),
+              Type.list([Type.tuple([Type.atom("heir"), loaderPid, data])]),
+            );
+
+            Erlang_Ets["give_away/3"](table, owner.pid, data);
+          },
+        );
+
+        assert.isNull(answer);
+        assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+        assert.deepStrictEqual(owner.exitReason, Type.atom("killed"));
+
+        assert.deepStrictEqual(
+          Erlang_Ets["info/1"](table),
+          Type.atom("undefined"),
+        );
+      } finally {
+        CodeLoader.finishOnLoad = originalFinish;
+      }
+    });
 
     it("switches out as Scheduler.start() asks after the function ended it", () => {
       const switches = [];
@@ -1483,6 +1659,67 @@ describe("CodeLoader", () => {
         }
       };
 
+      it("gives a table the function makes after its process ended to the heir, with the message", () => {
+        const data = Type.atom("my_data");
+        const heir = Scheduler.spawn(wait, []);
+        let own, table;
+
+        loadFromRoot(() => {
+          own = Scheduler.current();
+          exit(own, "kill");
+
+          table = Erlang_Ets["new/2"](
+            Type.atom("my_table"),
+            Type.list([Type.tuple([Type.atom("heir"), heir.pid, data])]),
+          );
+
+          return Type.atom("ok");
+        });
+
+        assert.deepStrictEqual(own.exitReason, Type.atom("killed"));
+
+        assert.deepStrictEqual(
+          Erlang_Ets["info/2"](table, Type.atom("owner")),
+          heir.pid,
+        );
+
+        assert.deepStrictEqual(heir.mailbox.toArray(), [
+          Type.tuple([Type.atom("ETS-TRANSFER"), table, own.pid, data]),
+        ]);
+      });
+
+      it("stops the root's code when telling the heir of such a table ends it", () => {
+        const root = Scheduler.current();
+        const heir = Scheduler.spawn(wait, []);
+
+        sinon.stub(Scheduler, "sendAnywayFor").callsFake(() => {
+          exit(root, "my_reason");
+        });
+
+        let error = null;
+
+        try {
+          loadFromRoot(() => {
+            exit(Scheduler.current(), "kill");
+
+            Erlang_Ets["new/2"](
+              Type.atom("my_table"),
+              Type.list([
+                Type.tuple([Type.atom("heir"), heir.pid, Type.atom("my_data")]),
+              ]),
+            );
+
+            return Type.atom("ok");
+          });
+        } catch (thrown) {
+          error = thrown;
+        }
+
+        assert.instanceOf(error, ProcessExit);
+        assert.deepStrictEqual(error.reason, Type.atom("my_reason"));
+        assert.isFalse(CodeLoader.hasPendingCode(NAME));
+      });
+
       it("stops the root's code when the function ends it", () => {
         const root = Scheduler.current();
         let own = null;
@@ -1792,6 +2029,25 @@ describe("CodeLoader", () => {
       (await import(`../../../assets/js/erts/code_loader.mjs?${query}`))
         .default;
 
+    it("gives the scheduler the search for start markers", async () => {
+      const Copy = await importCopy("start_marker");
+      const scheduler = {startMarker: null};
+
+      Copy.install({
+        ERTS: Object.create(ERTS, {
+          argErrors: {value: new Map()},
+          codeLoader: {value: undefined, writable: true},
+          scheduler: {value: scheduler},
+        }),
+        HologramBoxedError,
+        HologramInterpreterError,
+        Interpreter: Object.create(Interpreter),
+        Type,
+      });
+
+      assert.equal(scheduler.startMarker, Copy.startMarker);
+    });
+
     it("leaves the first loader in place when the page runs a second copy of the script", async () => {
       const Copy = await importCopy("second");
       const nativeRecordEntry = Interpreter.nativeRecordEntry;
@@ -1805,6 +2061,7 @@ describe("CodeLoader", () => {
       });
 
       assert.equal(ERTS.codeLoader, CodeLoader);
+      assert.equal(ERTS.scheduler.startMarker, CodeLoader.startMarker);
       assert.equal(Interpreter.nativeRecordEntry, nativeRecordEntry);
     });
 

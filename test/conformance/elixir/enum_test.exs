@@ -2,7 +2,7 @@ defmodule Hologram.Conformance.Elixir.EnumTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"writes a file (#3180) and opens it (#3184), which the client can't do yet",
+    {"opens a file, which the client can't do yet (#3184)",
      [:"test take/2 does not consume next without a need"]}
   ]
 

@@ -358,7 +358,8 @@ const Erlang = {
     const current = scheduler.current();
     const wasActive = scheduler.demonitor(current, ref);
 
-    // The BEAM flushes only when the monitor was gone, since an active one can't have sent its DOWN.
+    // The BEAM flushes only when the monitor was gone, since the DOWN of an active one can't be in the mailbox.
+    // One that is still on its way from another thread is dropped when it arrives.
     // The flush is a receive there too (erts_internal:flush_monitor_messages/3).
     if (hasFlush && !wasActive) {
       scheduler.takeMessage(
@@ -729,6 +730,7 @@ const Erlang = {
       encodeInteger(Type.integer(oldIndex | 0));
       encodeInteger(Type.integer(oldUniq | 0));
 
+      // The page's root process in each thread, so that a fun is encoded the same in all of them.
       encodePid(ERTS.INIT_PID);
 
       return [...env, FUN_END];
@@ -953,38 +955,17 @@ const Erlang = {
       raise("badopt");
     }
 
-    let process = null;
-    let isPrioritySignal = false;
-
     if (Type.isPid(dest)) {
-      process = scheduler.lookup(dest);
+      const kind = functionName === "exit" ? "exit" : "signal";
+      scheduler.exitPid(dest, reason, kind);
     } else if (Type.isReference(dest)) {
-      const alias = scheduler.lookupAlias(dest);
+      // Every option is priority.
+      const isPrioritySignal =
+        options !== null && Type.listToArray(options).length > 0;
 
-      if (alias !== null) {
-        process = alias.process;
-
-        // Every option is priority.
-        isPrioritySignal =
-          alias.priority &&
-          options !== null &&
-          Type.listToArray(options).length > 0;
-      }
+      scheduler.exitAlias(dest, reason, isPrioritySignal);
     } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
       raise();
-    }
-
-    if (process !== null) {
-      const kind =
-        functionName === "exit" && Type.isPid(dest) ? "exit" : "signal";
-
-      scheduler.exitSignal(
-        scheduler.current().pid,
-        process,
-        reason,
-        kind,
-        isPrioritySignal,
-      );
     }
 
     return Type.boolean(true);
@@ -1262,7 +1243,7 @@ const Erlang = {
 
     const current = scheduler.current();
 
-    // A PID of the client's node from another creation goes on to lookup(), which finds no process
+    // A PID of the client's node from another creation goes on to linkPid(), which finds no process
     // for it, so it gets noproc, as on the BEAM.
     if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
       scheduler.exitSignal(
@@ -1276,11 +1257,11 @@ const Erlang = {
       return Type.boolean(true);
     }
 
-    const process = isPid ? scheduler.lookup(pidOrPort) : null;
+    if (isPid && scheduler.linkPid(current, pidOrPort, isPriorityLink)) {
+      return Type.boolean(true);
+    }
 
-    if (process !== null) {
-      scheduler.link(current, process, isPriorityLink);
-    } else if (current.trapExit) {
+    if (current.trapExit) {
       scheduler.exitSignal(
         pidOrPort,
         current,
@@ -2082,15 +2063,16 @@ const Erlang = {
       }
 
       // A PID of the client's node from another creation has no process, as on the BEAM.
-      const process = scheduler.lookup(item);
-
-      if (process === null) {
-        return sendDown(item, "noproc");
-      }
-
-      scheduler.monitor(current, process, ref, type, item, monitorOptions);
-
-      return ref;
+      return scheduler.monitorPid(
+        current,
+        item,
+        ref,
+        type,
+        item,
+        monitorOptions,
+      )
+        ? ref
+        : sendDown(item, "noproc");
     }
 
     // A port of the client's node from another creation counts as a port that has closed, as on
@@ -2133,15 +2115,12 @@ const Erlang = {
     const namedItem = Type.tuple([name, node]);
 
     // No port has a name, since the client has no live ports.
-    const process = typeName === "process" ? scheduler.lookupName(name) : null;
+    const pid = typeName === "process" ? scheduler.whereis(name) : null;
 
-    if (process === null) {
-      return sendDown(namedItem, "noproc");
-    }
-
-    scheduler.monitor(current, process, ref, type, namedItem, monitorOptions);
-
-    return ref;
+    return pid !== null &&
+      scheduler.monitorPid(current, pid, ref, type, namedItem, monitorOptions)
+      ? ref
+      : sendDown(namedItem, "noproc");
   },
   // End _monitor/3
   // Deps: [:erlang._monitor_options/1]
@@ -3288,7 +3267,7 @@ const Erlang = {
     const ref =
       spawnOptions.monitorOptions === null ? null : ERTS.uniqueReference();
 
-    const {pid} = Erlang["_start_with_options/5"](
+    const pid = Erlang["_start_with_options/5"](
       module,
       fun,
       args,
@@ -3398,46 +3377,24 @@ const Erlang = {
   // End _start_timer/5
   // Deps: []
 
-  // Starts a process that applies module:fun to args, and returns the process. options is what
+  // Starts a process that applies module:fun to args, and returns its PID. options is what
   // _spawn_options/2 returns for valid options, and ref becomes the reference of the monitor, if they
-  // ask for one. The link and the monitor are made before the new process runs. The other options
-  // become flags of the new process, over the defaults that the system flags give it. It inherits none
-  // from its parent, and like the flags the options change nothing else (see process_flag/2).
+  // ask for one. The options that aren't about the link or the monitor become flags of the new process,
+  // over the defaults that the system flags give it. It inherits none from its parent, and like the
+  // flags the options change nothing else (see process_flag/2).
   // Start _start_with_options/5
   "_start_with_options/5": (module, fun, args, options, ref) => {
-    const scheduler = Interpreter.scheduler();
-    const current = scheduler.current();
+    const {flags, isLink, isPriorityLink, monitorOptions} = options;
 
-    const process = scheduler.spawn(
-      () => scheduler.apply(module, fun, args),
-      [module, fun, args],
-      ERTS.callStack.newFrame(
-        Type.atomToString(module),
-        Type.atomToString(fun),
-        Type.listToArray(args).length,
-      ),
+    return Interpreter.scheduler().spawnDescribed(
+      {type: "apply", module: module, name: fun, args: args},
+      {
+        flags: flags,
+        link: isLink ? {isPriority: isPriorityLink} : null,
+        monitor:
+          monitorOptions === null ? null : {ref: ref, options: monitorOptions},
+      },
     );
-
-    if (options.flags !== null) {
-      process.flags = new Map([...(process.flags ?? []), ...options.flags]);
-    }
-
-    if (options.isLink) {
-      scheduler.link(current, process, options.isPriorityLink);
-    }
-
-    if (options.monitorOptions) {
-      scheduler.monitor(
-        current,
-        process,
-        ref,
-        Type.atom("process"),
-        process.pid,
-        options.monitorOptions,
-      );
-    }
-
-    return process;
   },
   // End _start_with_options/5
   // Deps: []
@@ -3659,14 +3616,23 @@ const Erlang = {
 
         return scheduler.processes().flatMap((process) => {
           const links = [
-            ...[...(process.links?.values() ?? [])].map(({pid}) =>
-              itemText(pid),
-            ),
+            // One with an unlinkId isn't a link anymore (see erts/process.mjs).
+            ...[...(process.links?.values() ?? [])]
+              .filter(({unlinkId}) => unlinkId === null)
+              .map(({pid}) => itemText(pid)),
             ...[...(process.monitors?.values() ?? [])].map(({item, ref}) =>
               monitorText("to", item, ref),
             ),
-            ...[...(process.monitoredBy ?? [])].map(({owner, ref}) =>
-              monitorText("from", owner.pid, ref),
+            // The entry of a monitor from another web worker has only the owner's number and the key.
+            ...[...(process.monitoredBy?.values() ?? [])].map(
+              ({key, owner, ownerNumber, ref}) =>
+                owner === null
+                  ? monitorText(
+                      "from",
+                      scheduler.pidFor(ownerNumber),
+                      ERTS.referenceOfKey(key),
+                    )
+                  : monitorText("from", owner.pid, ref),
             ),
           ];
 
@@ -7053,6 +7019,7 @@ const Erlang = {
     const name = fun.name === null ? Type.list() : Type.atom(fun.name);
 
     const info = {
+      // The page's root process in each thread, so that a fun has the same info in all of them.
       pid: ERTS.INIT_PID,
       module: identity.module,
       new_index: Type.integer(identity.index),
@@ -7125,6 +7092,13 @@ const Erlang = {
       raiseBadarg();
     }
 
+    const arityValue = Type.integerToBigInt(arity);
+
+    // The BEAM takes only small integers (60-bit).
+    if (arityValue < -(2n ** 59n) || arityValue >= 2n ** 59n) {
+      raiseBadarg();
+    }
+
     const moduleProxy = Interpreter.moduleProxy(module);
 
     if (typeof moduleProxy === "undefined") {
@@ -7132,7 +7106,6 @@ const Erlang = {
     }
 
     const name = Type.atomToString(functionName);
-    const arityValue = Type.integerToBigInt(arity);
 
     // Every loaded BEAM module exports module_info/0 and module_info/1,
     // so they're reported for every module on the client too.
@@ -9677,7 +9650,12 @@ const Erlang = {
         ) ?? Type.atom("undefined"),
       last_calls: (_process) => Type.boolean(false),
       links: (process) =>
-        Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+        Type.list(
+          [...(process.links?.values() ?? [])]
+            // One with an unlinkId isn't a link anymore (see erts/process.mjs).
+            .filter(({unlinkId}) => unlinkId === null)
+            .map(({pid}) => pid),
+        ),
       magic_ref: (_process) => Type.list(),
       max_heap_size: flagGetter("max_heap_size"),
       message_queue_data: flagGetter("message_queue_data"),
@@ -9693,7 +9671,13 @@ const Erlang = {
       min_bin_vheap_size: flagGetter("min_bin_vheap_size"),
       min_heap_size: flagGetter("min_heap_size"),
       monitored_by: (process) =>
-        Type.list([...(process.monitoredBy ?? [])].map(({owner}) => owner.pid)),
+        Type.list(
+          // The entry of a monitor from another web worker has only the owner's number.
+          [...(process.monitoredBy?.values() ?? [])].map(
+            ({owner, ownerNumber}) =>
+              owner === null ? scheduler.pidFor(ownerNumber) : owner.pid,
+          ),
+        ),
       monitors: (process) =>
         Type.list(
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -9712,7 +9696,7 @@ const Erlang = {
       sequential_trace_token: (_process) => Type.list(),
       stack_size: (_process) => Type.integer(0),
       // The root process always has the running status, but it has nothing to run while another
-      // process runs.
+      // process runs. A resident process is idle between turns, which the BEAM has no name for.
       status: (process) => {
         if (isCurrent(process)) {
           return Type.atom("running");
@@ -9723,7 +9707,9 @@ const Erlang = {
         }
 
         return Type.atom(
-          process.status === "running" ? "waiting" : process.status,
+          ["idle", "running"].includes(process.status)
+            ? "waiting"
+            : process.status,
         );
       },
       // No suspend is ever pending, the last element of the tuple, since each takes effect at once.
@@ -9965,7 +9951,7 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (scheduler.lookupName(name) !== null) {
+    if (scheduler.whereis(name) !== null) {
       raiseBadarg("none");
     }
 
@@ -10199,7 +10185,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "spawn", [fun]);
     }
 
-    return scheduler.spawn(() => scheduler.callFun(fun, []), [fun]).pid;
+    return scheduler.spawnDescribed({type: "fun", fun: fun});
   },
   // End spawn/1
   // Deps: []
@@ -10216,15 +10202,12 @@ const Erlang = {
       ]);
     }
 
-    return scheduler.spawn(
-      () => scheduler.apply(module, fun, args),
-      [],
-      ERTS.callStack.newFrame(
-        Type.atomToString(module),
-        Type.atomToString(fun),
-        Type.listToArray(args).length,
-      ),
-    ).pid;
+    return scheduler.spawnDescribed({
+      type: "apply",
+      module: module,
+      name: fun,
+      args: args,
+    });
   },
   // End spawn/3
   // Deps: []
@@ -10633,7 +10616,8 @@ const Erlang = {
       return value;
     }
 
-    // All Elixir code runs on the main thread, so the counts can only be set to the 1 they already are.
+    // The runtime places every process on the main thread until #3249, so the counts can only be set to the 1
+    // they already are.
     if (
       name === "dirty_cpu_schedulers_online" ||
       name === "schedulers_online"
@@ -11061,7 +11045,8 @@ const Erlang = {
         case "scheduler_bindings":
           return Type.tuple([Type.atom("unbound")]);
 
-        // All Elixir code runs on the main thread. The thread_pool_size is the BEAM's default.
+        // The runtime places every process on the main thread until #3249. The thread_pool_size is the
+        // BEAM's default.
         case "dirty_cpu_schedulers":
         case "dirty_cpu_schedulers_online":
         case "dirty_io_schedulers":
@@ -11695,11 +11680,7 @@ const Erlang = {
     const scheduler = Interpreter.scheduler();
 
     if (Type.isPid(pidOrPort)) {
-      const process = scheduler.lookup(pidOrPort);
-
-      if (process !== null) {
-        scheduler.unlink(scheduler.current(), process);
-      }
+      scheduler.unlinkPid(scheduler.current(), pidOrPort);
     } else if (
       !Type.isPort(pidOrPort) ||
       pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE

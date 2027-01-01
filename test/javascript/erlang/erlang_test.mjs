@@ -60,6 +60,7 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
@@ -21676,6 +21677,43 @@ describe("Erlang", () => {
         type: Type.atom("external"),
       });
 
+    it("gives and encodes the page's root process as the PID of a local fun in a web worker too", () => {
+      const originalScheduler = ERTS.scheduler;
+
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        0,
+        0,
+        1,
+        [],
+        () => Type.atom("my_result"),
+      );
+
+      const encodedInPage = Erlang["term_to_binary/1"](fun);
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assert.notDeepEqual(Erlang["self/0"](), ERTS.INIT_PID);
+
+        assert.deepStrictEqual(
+          fun_info(fun, Type.atom("pid")),
+          Type.tuple([Type.atom("pid"), ERTS.INIT_PID]),
+        );
+
+        assertBoxedStrictEqual(Erlang["term_to_binary/1"](fun), encodedInPage);
+      } finally {
+        Scheduler.reset();
+        Threads.reset();
+        ERTS.scheduler = originalScheduler;
+        ERTS.threads = null;
+      }
+    });
+
     it("external function, arity 0", () => {
       const fun = Type.functionCapture(
         "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
@@ -22589,6 +22627,26 @@ describe("Erlang", () => {
 
         assertBoxedFalse(result);
       });
+
+      it("returns false for the highest small integer arity", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("abs"),
+          Type.integer(2n ** 59n - 1n),
+        );
+
+        assertBoxedFalse(result);
+      });
+
+      it("returns false for the lowest small integer arity", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("abs"),
+          Type.integer(-(2n ** 59n)),
+        );
+
+        assertBoxedFalse(result);
+      });
     });
 
     describe("errors", () => {
@@ -22628,6 +22686,45 @@ describe("Erlang", () => {
             ),
           "ArgumentError",
           buildArgumentErrorMsg(3, "not an integer"),
+        );
+      });
+
+      it("raises ArgumentError if arity is above the small integer range", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("erlang"),
+              Type.atom("abs"),
+              Type.integer(2n ** 59n),
+            ),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises ArgumentError if arity is below the small integer range", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("erlang"),
+              Type.atom("abs"),
+              Type.integer(-(2n ** 59n) - 1n),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "out of range"),
+        );
+      });
+
+      it("raises ArgumentError for such an arity if the module doesn't exist", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("nonexistent_module"),
+              Type.atom("foo"),
+              Type.integer(2n ** 59n),
+            ),
+          "ArgumentError",
+          "argument error",
         );
       });
     });
@@ -37933,6 +38030,20 @@ describe("Erlang", () => {
           Type.list([process2.pid, process3.pid]),
         );
       });
+
+      // Client-only
+      it("leave out a process in a web worker that is being unlinked", () => {
+        const process = spawnWaiting();
+        const otherNumber = ProcessNumber.encode(1, 1, 3);
+        const otherPid = Scheduler.pidFor(otherNumber);
+
+        Scheduler.handleLink(process.id, otherNumber);
+        assertInfo(process.pid, "links", Type.list([otherPid]));
+
+        // The unlink waits for the answer of the other side.
+        process.links.get(Type.encodeMapKey(otherPid)).unlinkId = 1;
+        assertInfo(process.pid, "links", Type.list());
+      });
     });
 
     describe("monitors and monitored_by", () => {
@@ -38022,6 +38133,27 @@ describe("Erlang", () => {
           ERTS.INIT_PID,
           "monitors",
           Type.list([Type.tuple([type, item])]),
+        );
+      });
+
+      // Client-only
+      it("a monitor of a process in a web worker", () => {
+        const process = spawnWaiting();
+        const owner = spawnWaiting();
+        const remoteNumber = ProcessNumber.encode(1, 1, 3);
+
+        Scheduler.handleMonitor(
+          process.id,
+          remoteNumber,
+          Type.encodeMapKey(ERTS.uniqueReference()),
+        );
+
+        monitor(owner, process);
+
+        assertInfo(
+          process.pid,
+          "monitored_by",
+          Type.list([Scheduler.pidFor(remoteNumber), owner.pid]),
         );
       });
 
@@ -38244,6 +38376,15 @@ describe("Erlang", () => {
 
       it("a waiting process", () => {
         assertInfo(spawnWaiting().pid, "status", Type.atom("waiting"));
+      });
+
+      // Client-only
+      it("a resident process between turns", () => {
+        assertInfo(
+          Scheduler.createResident(() => {}).pid,
+          "status",
+          Type.atom("waiting"),
+        );
       });
 
       it("a process that is ready to run", () => {
@@ -39779,6 +39920,20 @@ describe("Erlang", () => {
 
       assertBoxedTrue(register(deviceName, pid));
       assert.strictEqual(whereis(deviceName), pid);
+    });
+
+    it("raises ArgumentError if a standard output device of the page has the name, in a web worker", () => {
+      const pid = waitingPid();
+
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assertInvalid([Type.atom("user"), pid], [[1, "name is in use"]]);
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
     });
 
     it("raises ArgumentError if a standard output device is given a second name", () => {
@@ -42228,12 +42383,12 @@ describe("Erlang", () => {
       assert.strictEqual(process.status, "runnable");
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: false}],
+        [{pid, priority: false, unlinkId: null, relinkedId: null}],
       );
 
       assert.deepStrictEqual(
         [...process.links.values()],
-        [{pid: parent.pid, priority: false}],
+        [{pid: parent.pid, priority: false, unlinkId: null, relinkedId: null}],
       );
     });
 
@@ -42384,12 +42539,12 @@ describe("Erlang", () => {
       assert.strictEqual(process.status, "runnable");
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: false}],
+        [{pid, priority: false, unlinkId: null, relinkedId: null}],
       );
 
       assert.deepStrictEqual(
         [...process.links.values()],
-        [{pid: parent.pid, priority: false}],
+        [{pid: parent.pid, priority: false, unlinkId: null, relinkedId: null}],
       );
     });
 
@@ -42410,11 +42565,21 @@ describe("Erlang", () => {
         const pid = spawnOpt(erlang, isAtom, args, Type.list(options));
         const process = Scheduler.lookup(pid);
 
-        assert.deepStrictEqual([...parent.links.values()], [{pid, priority}]);
+        assert.deepStrictEqual(
+          [...parent.links.values()],
+          [{pid, priority, unlinkId: null, relinkedId: null}],
+        );
 
         assert.deepStrictEqual(
           [...process.links.values()],
-          [{pid: parent.pid, priority: false}],
+          [
+            {
+              pid: parent.pid,
+              priority: false,
+              unlinkId: null,
+              relinkedId: null,
+            },
+          ],
         );
 
         Scheduler.unlink(parent, process);
@@ -45626,6 +45791,34 @@ describe("Erlang", () => {
           );
         });
       });
+
+      it("returns the links and the monitors from processes in web workers", () => {
+        withScheduler(() => {
+          const process = Scheduler.spawn(() => null, []);
+          const ownerNumber = ProcessNumber.encode(1, 1, 3);
+          const ownerPid = Scheduler.pidFor(ownerNumber);
+          const ref = ERTS.uniqueReference();
+
+          Scheduler.handleLink(process.id, ownerNumber);
+          Scheduler.handleMonitor(
+            process.id,
+            ownerNumber,
+            Type.encodeMapKey(ref),
+          );
+
+          const owner = pidText(ownerPid);
+          const monitor = `{from,${owner},${refText(ref)}}`;
+
+          assert.include(
+            report("procs"),
+            `\nLink list: [${owner}, ${monitor}]\n`,
+          );
+
+          // The unlink waits for the answer of the other side.
+          process.links.get(Type.encodeMapKey(ownerPid)).unlinkId = 1;
+          assert.include(report("procs"), `\nLink list: [${monitor}]\n`);
+        });
+      });
     });
 
     // Client-only
@@ -48043,6 +48236,18 @@ describe("Erlang", () => {
       ERTS.scheduler = null;
     });
 
+    it("raises ArgumentError for a standard output device of the page in a web worker", () => {
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assertNotRegistered(Type.atom("user"));
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
+    });
+
     it("returns true and frees the name", () => {
       Scheduler.register(name, Scheduler.current());
 
@@ -48160,6 +48365,19 @@ describe("Erlang", () => {
       Scheduler.register(name, process);
 
       assert.strictEqual(whereis(name), process.pid);
+    });
+
+    it("returns the PID of a standard output device of the page in a web worker", () => {
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
+        assertBoxedStrictEqual(whereis(name), Type.atom("undefined"));
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
     });
 
     it("finds a process named nil, true or false", () => {

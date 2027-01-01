@@ -1070,7 +1070,7 @@ describe("Elixir_IO", () => {
       };
 
       afterEach(() => {
-        ERTS.appVersions = {};
+        ERTS.appVersions = new Map();
         ERTS.moduleMetadata = {};
       });
 
@@ -1097,7 +1097,7 @@ describe("Elixir_IO", () => {
       // The app and its version differ from the Elixir twin, where the module has to be a real one.
       it("stacktrace with a module of an app", () => {
         ERTS.moduleMetadata = {MyModule: {app: "my_app", file: null}};
-        ERTS.appVersions = {my_app: "1.2.3"};
+        ERTS.appVersions = new Map([["my_app", Type.charlist("1.2.3")]]);
 
         assertWarning(
           list([frame]),
