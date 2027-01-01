@@ -594,6 +594,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       # With a plain g/1, the fun calls are plain ones.
       for pausable <- [:all, [{module, :f, 1}, {module, :via, 2}]] do
         assert run_js(binary, calls, tmp_dir,
+                 ported: [{:bytecode_runner_js, :frames, 0}],
                  stacktraces: true,
                  setup_js: frames_js(module),
                  pausable: pausable

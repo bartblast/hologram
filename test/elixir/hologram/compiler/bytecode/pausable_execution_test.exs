@@ -989,7 +989,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # For the atom now it raises badarg, before it returns a promise.
     @waiting_ports_source """
     -module(pausable_execution_test_waiting_ports).
-    -export([frames/1, own_port/1, read/2, started/0, trace/1, two/0]).
+    -export([frames/1, own_port/1, read/2, read_in_place/1, started/0, trace/1, two/0]).
 
     read(external, X) -> R = pausable_execution_test_waiting_ports_js:port(X), {R, X};
     read(external_tail, X) -> pausable_execution_test_waiting_ports_js:port(X);
@@ -1008,6 +1008,8 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     read(called_by_js, X) ->
       F = fun(Y) -> pausable_execution_test_waiting_ports_js:port(Y) end,
       pausable_execution_test_waiting_ports_js:call(F, X).
+
+    read_in_place(Kind) -> pausable_execution_test_waiting_ports_js:read_in_place(Kind).
 
     started() -> pausable_execution_test_waiting_ports_js:started().
 
@@ -1079,16 +1081,22 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       Interpreter.defineWaitingPort("#{@waiting_ports_module}", "own_port", 1, port);
       Interpreter.defineWaitingPort("#{@waiting_ports_js_module}", "port", 1, port);
       Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "call", 2, (fun, x) => Interpreter.callAnonymousFunction(fun, [x]));
+      Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "read_in_place", 1, (kind) =>
+        Interpreter.withNoWaitPlace(
+          () => "a test place",
+          () => Erlang_Pausable_Execution_Test_Waiting_Ports["read/2"](kind, Type.integer(1)),
+        ),
+      );
       Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "started", 0, () => Type.integer(started));
       """
 
       Keyword.merge(
         [
-          pausable: :listed,
           ported: [
             own_port,
             {:bytecode_runner_js, :frames, 0},
             {@waiting_ports_js_module, :call, 2},
+            {@waiting_ports_js_module, :read_in_place, 1},
             {@waiting_ports_js_module, :started, 0}
           ],
           setup_js: setup_js,
@@ -1200,10 +1208,10 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       assert message =~ "can't wait for :#{@waiting_ports_js_module}.port/1 here"
     end
 
-    test "raises before the port runs in plain functions", %{tmp_dir: tmp_dir} do
+    test "raises before the port runs in a place that can't wait", %{tmp_dir: tmp_dir} do
       binary = compile_erlang(@waiting_ports_source)
-      calls = Enum.flat_map(@waiting_port_forms, &[read: [&1, 1], started: []])
-      results = run_js(binary, calls, tmp_dir, waiting_ports_opts(pausable: nil))
+      calls = Enum.flat_map(@waiting_port_forms, &[read_in_place: [&1], started: []])
+      results = run_js(binary, calls, tmp_dir, waiting_ports_opts([]))
 
       for {form, [read, started]} <- Enum.zip(@waiting_port_forms, Enum.chunk_every(results, 2)) do
         port =
@@ -1214,7 +1222,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
           end
 
         assert {:error, :error, %MisuseError{message: message}} = read
-        assert message =~ "can't wait for #{port} here"
+        assert message =~ "can't wait for #{port} in a test place"
         assert started == {:ok, 0}
       end
     end
@@ -1925,7 +1933,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       run_js(compile_erlang(@await_source), calls, tmp_dir,
         other_modules: [enum_binary, lists_binary],
-        pausable: :listed,
         ported: [{:tasks_js, :start, 1} | CallGraph.manually_ported_elixir_mfas()],
         setup_js: @tasks_js <> ported_functions_js(),
         stacktraces: stacktraces?
@@ -2079,7 +2086,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       assert run_beam(binary, calls, other_modules: other_modules) == expected
 
       for stacktraces? <- [false, true] do
-        opts = [other_modules: other_modules, pausable: :listed, stacktraces: stacktraces?]
+        opts = [other_modules: other_modules, stacktraces: stacktraces?]
         assert run_js(binary, calls, tmp_dir, opts) == expected
       end
     end
@@ -2124,7 +2131,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
         assert {:ok, {:error, :undef, [{:lists, :missing, [1, [:a]], []}, _frame]}} = result
       end
 
-      opts = [other_modules: other_modules, pausable: :listed, stacktraces: true]
+      opts = [other_modules: other_modules, stacktraces: true]
       assert run_js(traced_binary, traced_calls, tmp_dir, opts) == expected
     end
   end

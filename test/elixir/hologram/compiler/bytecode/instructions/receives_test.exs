@@ -20,8 +20,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     :recv_marker_use
   ]
 
-  @would_wait_crash "HologramInterpreterError: receive has no matching message and would have " <>
-                      "to wait, which compiled code can't do yet"
+  # Like assert_runs_like_beam/4, with functions cut out of modules of OTP or Elixir. The BEAM runs its own
+  # version of those modules, which it can't load again.
+  defp assert_runs_with_cut_modules(source, calls, tmp_dir, cut_modules) do
+    binary = compile_erlang(source)
+    expected = run_beam(binary, calls)
+
+    for pausable <- [:listed, :all] do
+      opts = [other_modules: cut_modules, pausable: pausable]
+      assert run_js(binary, calls, tmp_dir, opts) == expected
+    end
+  end
 
   # f/1 of module m with entry label 2, fail label 1 and a local label 3 at the end.
   defp beam_file(body, location) do
@@ -393,17 +402,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
   describe "running pausable functions" do
     @describetag :tmp_dir
 
-    # The plain run shows that the call's process has to wait, and the pausable one that it does.
-    # The options are for the JS runs only.
-    defp assert_waits_like_beam(source, calls, tmp_dir, opts \\ []) do
-      binary = compile_erlang(source)
-
-      assert run_js(binary, calls, tmp_dir, opts) ==
-               Enum.map(calls, fn _call -> {:crash, @would_wait_crash} end)
-
-      assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts]) == run_beam(binary, calls)
-    end
-
     test "a process waits and gets its message", %{tmp_dir: tmp_dir} do
       source = """
       -module(receives_test_pausable_wait).
@@ -418,7 +416,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         receive {got, Y} -> [Y] end.
       """
 
-      assert_waits_like_beam(source, [{:f, [1]}, {:f, [{:a, "b"}]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [1]}, {:f, [{:a, "b"}]}], tmp_dir)
     end
 
     # The sender waits for an echo after each message, so the receiver looks at them one by one.
@@ -442,7 +440,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       rest(Acc) -> receive M -> rest([M | Acc]) after 0 -> Acc end.
       """
 
-      assert_waits_like_beam(source, [{:f, [0]}, {:f, [3]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [0]}, {:f, [3]}], tmp_dir)
     end
 
     test "y registers and the try handler are kept across the wait", %{tmp_dir: tmp_dir} do
@@ -468,7 +466,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       calls = for name <- [:own, :callee, :matched], do: {name, [1, [:b]]}
-      assert_waits_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "two processes answer each other", %{tmp_dir: tmp_dir} do
@@ -491,7 +489,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         end.
       """
 
-      assert_waits_like_beam(source, [{:f, [0]}, {:f, [1_000]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [0]}, {:f, [1_000]}], tmp_dir)
     end
 
     test "the call stack is right after a wait", %{tmp_dir: tmp_dir} do
@@ -541,7 +539,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       assert_keys(compile_erlang(source), @marker_keys)
-      assert_waits_like_beam(source, [{:f, [1]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [1]}], tmp_dir)
     end
 
     test "a receive that never gets its message leaves the process waiting", %{tmp_dir: tmp_dir} do
@@ -572,7 +570,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       calls = [{:const, [1, [:b]]}, {:var, [1, 2, "b"]}, {:var, [10, 2, "b"]}]
-      assert_waits_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "a message comes before the timeout", %{tmp_dir: tmp_dir} do
@@ -587,7 +585,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       calls = [{:f, [20_000, 1, [:b]]}, {:f, [:infinity, {:a, 1}, "b"]}]
-      assert_waits_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     # The messages take at least 200 ms, so the wanted one comes only if they extend the timeout.
@@ -605,7 +603,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         receive after 10 -> send_all(To, N - 1) end.
       """
 
-      assert_waits_like_beam(source, [{:f, [50]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [50]}], tmp_dir)
     end
 
     # erlc leaves the timeout of such a receive in an x register, which a message that wakes the
@@ -633,7 +631,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                |> Enum.find(&match?({:wait_timeout, _label, _src}, &1))
 
       assert run_beam(binary, [{:f, [100]}]) == [{:ok, {:a, :b}}]
-      assert_waits_like_beam(source, [{:f, [100]}], tmp_dir)
+      assert_runs_like_beam(source, [{:f, [100]}], tmp_dir)
     end
 
     test "a bad timeout caught in the same function keeps the y registers", %{tmp_dir: tmp_dir} do
@@ -856,7 +854,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         {Y, X, receive M -> M after 0 -> none end}.
       """
 
-      assert_waits_like_beam(source, [{:f, [1]}], tmp_dir, other_modules: [hibernate_beam_file()])
+      assert_runs_with_cut_modules(source, [{:f, [1]}], tmp_dir, [hibernate_beam_file()])
     end
 
     test "sleeps when it's called through apply/3 or a fun", %{tmp_dir: tmp_dir} do
@@ -875,9 +873,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       send_later(To) -> spawn(fun() -> To ! msg end).
       """
 
-      assert_waits_like_beam(source, [{:applied, [:erlang]}, {:made_fun, []}], tmp_dir,
-        other_modules: [hibernate_beam_file()]
-      )
+      calls = [{:applied, [:erlang]}, {:made_fun, []}]
+      assert_runs_with_cut_modules(source, calls, tmp_dir, [hibernate_beam_file()])
     end
 
     # The loop has the shape of the one of gen_server, which can't be compiled before #2306.
@@ -901,9 +898,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         loop([X | State]).
       """
 
-      assert_waits_like_beam(source, [{:f, [[1]]}, {:f, [[1, 2, 3, 4]]}], tmp_dir,
-        other_modules: [hibernate_beam_file()]
-      )
+      calls = [{:f, [[1]]}, {:f, [[1, 2, 3, 4]]}]
+      assert_runs_with_cut_modules(source, calls, tmp_dir, [hibernate_beam_file()])
     end
 
     test "sleeps on when no message ever comes", %{tmp_dir: tmp_dir} do
@@ -969,7 +965,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       messages() -> receive M -> [M | messages()] after 0 -> [] end.
       """
 
-      assert_waits_like_beam(source, [sleeps: [1], waiting: [1], skipped: [1]], tmp_dir)
+      assert_runs_like_beam(source, [sleeps: [1], waiting: [1], skipped: [1]], tmp_dir)
     end
 
     # The errors are exits with the reason normal, which the BEAM doesn't log.
@@ -1011,7 +1007,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
           {:f, [depth, sleeps, ends]}
         end
 
-      assert_waits_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "raises badarg in the caller, which goes on when it catches it", %{tmp_dir: tmp_dir} do
@@ -1071,7 +1067,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
           {:f, [List.duplicate(:a, count) ++ tail]}
         end
 
-      assert_waits_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "stacktraces hold the caller's frames for a badarg", %{tmp_dir: tmp_dir} do
@@ -1146,7 +1142,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
           Y.
       """
 
-      assert_waits_like_beam(source, [f: [0], f: [5]], tmp_dir, stacktraces: true)
+      assert_runs_like_beam(source, [f: [0], f: [5]], tmp_dir, stacktraces: true)
     end
 
     test "keeps the process dictionary", %{tmp_dir: tmp_dir} do
@@ -1164,7 +1160,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       woken(Parent) -> Parent ! {got, get(key)}.
       """
 
-      assert_waits_like_beam(source, [f: [1]], tmp_dir)
+      assert_runs_like_beam(source, [f: [1]], tmp_dir)
     end
 
     test "a server that hibernates between messages keeps its state", %{tmp_dir: tmp_dir} do
@@ -1185,7 +1181,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         end.
       """
 
-      assert_waits_like_beam(source, [f: [[1]], f: [[1, 2, 3, 4]]], tmp_dir)
+      assert_runs_like_beam(source, [f: [[1]], f: [[1, 2, 3, 4]]], tmp_dir)
     end
 
     test "the function can be one the BEAM implements in C", %{tmp_dir: tmp_dir} do
@@ -1209,7 +1205,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       calls = for kind <- [:send, :apply_fun, :apply_mfa, :hibernate], do: {:f, [kind, 1]}
-      assert_waits_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     # The call's own process hibernates, since its error is what's tested. The BEAM reports the error
@@ -1265,7 +1261,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       """
 
       kinds = [:inst, :inst_tail, :applied, :applied_tail, :made_fun, :applied_fun]
-      assert_waits_like_beam(source, Enum.map(kinds, &{:f, [&1, :erlang]}), tmp_dir)
+      assert_runs_like_beam(source, Enum.map(kinds, &{:f, [&1, :erlang]}), tmp_dir)
     end
 
     test "sleeps when it's called by Process.hibernate/3 or proc_lib:hibernate/3", %{
@@ -1291,12 +1287,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       woken(Parent, X) -> Parent ! {woken, X, receive M -> M after 0 -> none end}.
       """
 
-      assert_waits_like_beam(source, [process: [1], proc_lib: [1]], tmp_dir,
-        other_modules: [
-          cut_beam_file(Process, [:hibernate]),
-          cut_beam_file(:proc_lib, [:hibernate, :wake_up])
-        ]
-      )
+      assert_runs_with_cut_modules(source, [process: [1], proc_lib: [1]], tmp_dir, [
+        cut_beam_file(Process, [:hibernate]),
+        cut_beam_file(:proc_lib, [:hibernate, :wake_up])
+      ])
     end
 
     test "sleeps on when no message ever comes", %{tmp_dir: tmp_dir} do
@@ -1720,38 +1714,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert run_beam(binary, calls) == expected
       assert run_js(binary, calls, tmp_dir) == expected
-    end
-
-    test "a receive with no match, which would have to wait", %{tmp_dir: tmp_dir} do
-      binary =
-        compile_erlang("""
-        -module(receives_test_would_wait).
-        -export([f/0, caught/0]).
-        f() -> self() ! a, receive b -> b end.
-        caught() -> try receive b -> b end catch _:_ -> caught end.
-        """)
-
-      assert run_js(binary, [{:f, []}, {:caught, []}], tmp_dir) ==
-               [{:crash, @would_wait_crash}, {:crash, @would_wait_crash}]
-
-      assert_raise RuntimeError, ~r/receives_test_would_wait\.f\(\) didn't finish/, fn ->
-        run_beam(binary, [{:f, []}], timeout: 50)
-      end
-    end
-
-    test "a receive with a timeout that would have to wait", %{tmp_dir: tmp_dir} do
-      binary =
-        compile_erlang("""
-        -module(receives_test_timeout_would_wait).
-        -export([const/0, var/1]).
-        const() -> receive b -> b after 1 -> none end.
-        var(T) -> receive b -> b after T -> none end.
-        """)
-
-      calls = [{:const, []}, {:var, [1]}, {:var, [4_294_967_295]}, {:var, [:infinity]}]
-
-      assert run_js(binary, calls, tmp_dir) ==
-               Enum.map(calls, fn _call -> {:crash, @would_wait_crash} end)
     end
   end
 end

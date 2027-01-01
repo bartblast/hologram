@@ -136,7 +136,12 @@ defmodule Hologram.Compiler.Bytecode.EtsTableListingTest do
 
   @moduletag :tmp_dir
 
-  defp otp_opts, do: [{:setup_js, @printed_js} | otp_module_opts(@otp_modules)]
+  defp otp_opts do
+    @otp_modules
+    |> otp_module_opts()
+    |> Keyword.update!(:ported, &[{:ets_table_listing_test_js, :printed, 0} | &1])
+    |> Keyword.put(:setup_js, @printed_js)
+  end
 
   # The answers to the prompts come from another process, which only pausable code can wait for.
   defp assert_answers_like_beam(calls, tmp_dir) do
@@ -196,7 +201,7 @@ defmodule Hologram.Compiler.Bytecode.EtsTableListingTest do
                    " REF ets_table_listing_test_unnamed bag   0      MEMORY ets_table_listing_test_owner"
                  ]
 
-      for pausable <- [nil, :all] do
+      for pausable <- [:listed, :all] do
         opts = [{:pausable, pausable} | otp_opts()]
 
         assert [{:ok, ^result}, {:ok, text}] =
@@ -262,7 +267,7 @@ defmodule Hologram.Compiler.Bytecode.EtsTableListingTest do
 
       js_calls = Enum.flat_map(args_list, &[{:i, &1}, {:printed, []}])
 
-      for pausable <- [nil, :all] do
+      for pausable <- [:listed, :all] do
         opts = [{:pausable, pausable} | otp_opts()]
 
         assert run_js(binary, js_calls, tmp_dir, opts) == expected

@@ -5,7 +5,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.RangeTest do
   @moduletag :tmp_dir
 
   setup_all do
-    [prepared_other_modules: prepare_other_modules(elixir_modules(Range))]
+    [prepared_other_modules: prepare_other_modules(elixir_modules(Range), main: Range)]
   end
 
   test "Range", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do

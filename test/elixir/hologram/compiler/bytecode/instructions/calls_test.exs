@@ -2774,6 +2774,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       expected = [tail_result, tail_result, tail_result, body_result]
 
       assert run_js(binary, calls, tmp_dir,
+               ported: [{:bytecode_runner_js, :frames, 0}],
                stacktraces: true,
                setup_js: frames_js(module),
                pausable: :all
@@ -2785,6 +2786,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         for {name, arity} <- [f: 2, via: 2, inst: 2, ext: 2, funs: 2], do: {module, name, arity}
 
       assert run_js(binary, calls, tmp_dir,
+               ported: [{:bytecode_runner_js, :frames, 0}],
                stacktraces: true,
                setup_js: frames_js(module),
                pausable: pausable
@@ -3811,6 +3813,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       js_results =
         run_js(binary, calls, tmp_dir,
           other_modules: [%{erlang_beam_file | functions: functions}],
+          ported: [{:erlang, :big_binary_to_int, 2}],
           stacktraces: true,
           timeout: 120_000
         )
