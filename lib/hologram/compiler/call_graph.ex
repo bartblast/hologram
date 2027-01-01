@@ -1355,6 +1355,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
 
+  # The manually ported Elixir functions that the port of another one calls by name, so the runtime must
+  # define them too. They aren't runtime entries, and the call gives them no args that need what
+  # @manually_ported_elixir_mfa_edges has for them.
+  @manually_ported_elixir_mfas_called_by_name %{{IO, :warn_once, 3} => [{IO, :warn, 2}]}
+
   # The modules whose functions only build error messages. With the message/1 and the blame/2 of every
   # exception module, their functions are the ones the runtime's eager walk stops at (see
   # error_function?/2).
@@ -1562,6 +1567,7 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_erlang_error_module:
       [
         {IO, :chardata_to_string, 1},
+        {Kernel, :inspect, 1},
         {String.Chars, :to_string, 1},
         {:erl_erts_errors, :format_bs_fail, 2},
         {:erl_erts_errors, :format_error, 2},
@@ -2952,7 +2958,8 @@ defmodule Hologram.Compiler.CallGraph do
   `remove_manually_ported_mfas/1`).
 
   A ported function that only another ported one calls isn't listed: the walks don't go through ported
-  functions, and the JavaScript of the one imports that of the other.
+  functions, and the JavaScript of the one imports that of the other. One that the JavaScript calls by
+  name is listed with its caller.
   """
   @spec list_reached_ported_mfas(t, chunk_reach) :: [mfa]
   def list_reached_ported_mfas(%{pid: pid} = call_graph, chunk_reach) do
@@ -2983,6 +2990,7 @@ defmodule Hologram.Compiler.CallGraph do
     list_runtime_entry_mfas()
     |> Enum.filter(&(&1 in @manually_ported_elixir_mfas))
     |> Enum.concat(called_mfas)
+    |> Enum.flat_map(&[&1 | Map.get(@manually_ported_elixir_mfas_called_by_name, &1, [])])
     |> Enum.uniq()
     |> Enum.sort()
   end

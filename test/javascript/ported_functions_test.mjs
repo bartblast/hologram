@@ -117,4 +117,25 @@ describe("PortedFunctions", () => {
       );
     });
   });
+
+  describe("lacksAny()", () => {
+    it("is true when the entries have none for one of the functions", () => {
+      assert.isTrue(
+        PortedFunctions.lacksAny(["String.replace/3", "String.trim/2"]),
+      );
+    });
+
+    it("is false when the entries have one for each of the functions", () => {
+      assert.isFalse(
+        PortedFunctions.lacksAny([
+          "String.Unicode.case_context/1",
+          "String.trim/1",
+        ]),
+      );
+    });
+
+    it("is false for no functions", () => {
+      assert.isFalse(PortedFunctions.lacksAny([]));
+    });
+  });
 });

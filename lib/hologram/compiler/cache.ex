@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 16
+  @dump_version 17
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see

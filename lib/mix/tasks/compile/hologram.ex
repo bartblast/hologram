@@ -1442,6 +1442,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         opts: opts,
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
+        ported_function_names:
+          Compiler.list_runtime_ported_function_names(subsystems, ported_mfas),
         read_graph: nil,
         runtime_analysis: runtime_analysis,
         runtime_body_atoms: runtime_body_atoms,
@@ -1458,15 +1460,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The chunk registry names the chunks the kept state names until the first batch replaces
       # them, so a page served meanwhile is given chunks that are on disk.
       # What needs the file system's script goes by the code of those chunks too, and by the code of
-      # the old runtime, which is served until then as well.
+      # the old runtime, which is served until then as well. So the ported functions the registry names
+      # are the old runtime's, or none when they aren't known (see initial_ported_function_names/1).
       initial_file_system_types =
         initial_file_system_types(cache.chunks, chunks, chunks_to_build)
 
       initial_file_scripts = initial_file_scripts(cache.runtime)
 
+      initial_ported_function_names = initial_ported_function_names(cache.runtime)
+
       dump_chunk_registry_plt(bundles, %{
         batch_context
         | file_system_types: initial_file_system_types,
+          ported_function_names: initial_ported_function_names,
           runtime_file_scripts: initial_file_scripts
       })
 
@@ -2155,7 +2161,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # code table's, the code loader's and the file system's when the page or every page needs them, and
   # the files with the code the page shares with other pages. It also holds the digest of all the
   # bundles the given ones name and the data model bundle, so in the middle of a compile the digest
-  # covers the old bundles of the pages still to build, which are served until then.
+  # covers the old bundles of the pages still to build, which are served until then. And it names the
+  # manually ported functions that the served runtime defines, with the digest that runtime has of them,
+  # or none when they aren't known (see initial_ported_function_names/1).
   defp dump_chunk_registry_plt(bundles, context) do
     shared_types =
       Enum.concat([
@@ -2191,7 +2199,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Enum.concat(List.wrap(context.data_model_bundle))
       |> Compiler.build_digest()
 
-    PLT.put(chunk_registry_plt, :build_digest, build_digest)
+    ported_functions_digest = Compiler.ported_functions_digest(context.ported_function_names)
+
+    chunk_registry_plt
+    |> PLT.put(:build_digest, build_digest)
+    |> PLT.put(:ported_functions, context.ported_function_names)
+    |> PLT.put(:ported_functions_digest, ported_functions_digest)
 
     PLT.dump(chunk_registry_plt, chunk_registry_plt_dump_path)
     PLT.stop(chunk_registry_plt)
@@ -2612,6 +2625,16 @@ defmodule Mix.Tasks.Compile.Hologram do
         key <- signature,
         uniq: true,
         do: key
+  end
+
+  # The names of the ported functions that the runtime served until the first batch defines. No runtime
+  # is kept after a compile that failed while rebuilding it (see keep_runtime_state/4), and what the old
+  # one defines isn't known then. So none are named: a tab that lacks a named one loads every page as a
+  # new document, which would get the same old runtime.
+  defp initial_ported_function_names(nil), do: []
+
+  defp initial_ported_function_names(kept_runtime) do
+    Compiler.list_runtime_ported_function_names(kept_runtime.subsystems, kept_runtime.ported_mfas)
   end
 
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit

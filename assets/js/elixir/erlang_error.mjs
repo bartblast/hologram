@@ -74,7 +74,7 @@ const badApplyMessage = (frame) => {
 // Based on: ErlangError.error_info/3. Asks the formatter that the top frame's error_info names what
 // was wrong with the call. Returns the details as a binary and the formatter's own reason (undefined
 // when it gives none), or null when there are no details.
-// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, Kernel.inspect/1, String.Chars.to_string/1]
 const errorDetails = (reason, stacktrace, frame) => {
   if (frame === null) return null;
 

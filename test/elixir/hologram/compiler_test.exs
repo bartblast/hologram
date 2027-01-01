@@ -10317,8 +10317,16 @@ defmodule Hologram.CompilerTest do
 
       assert runtime_imports =~ ~s'import Utils from "#{@js_dir}/utils.mjs";'
 
-      assert [_before_entries, after_entries] = String.split(js, entries_statement)
+      assert [before_entries, after_entries] = String.split(js, entries_statement)
       assert after_entries =~ "Hologram.run("
+
+      names =
+        list_runtime_ported_function_names([], CallGraph.manually_ported_elixir_mfas())
+
+      assert String.ends_with?(
+               before_entries,
+               ~s'\nPortedFunctions.digest = "#{ported_functions_digest(names)}";\n'
+             )
     end
 
     test "gives the runtime only the given manually ported functions, and the clause heads of their modules",
@@ -10345,6 +10353,10 @@ defmodule Hologram.CompilerTest do
 
       assert js =~ "\n#{ported_functions.import_statements}\n\nconst startTime"
       assert js =~ "\nPortedFunctions.entries = #{ported_functions.entries};\n"
+
+      assert js =~
+               ~s'\nPortedFunctions.digest = "#{ported_functions_digest(["String.trim/1"])}";\n'
+
       assert js =~ render_manually_ported_clause_heads(ir_plt, [], ported_mfas)
 
       refute js =~ ~s/defineFunctionClauseHeads("Code"/
@@ -11045,7 +11057,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\n\nPortedFunctions.entries = ["
+               "\n\nHologram.dataLayer = DataLayer;\n\nPortedFunctions.digest = "
              )
     end
 
@@ -11063,7 +11075,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.entries = ["
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.digest = "
              )
     end
 
@@ -11081,7 +11093,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.entries = ["
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.digest = "
              )
     end
 
@@ -11109,7 +11121,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\nERTS.threads = Threads;\nERTS.workerPool = WorkerPool;\n\nPortedFunctions.entries = ["
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\nERTS.threads = Threads;\nERTS.workerPool = WorkerPool;\n\nPortedFunctions.digest = "
              )
 
       expected_end =
@@ -16583,6 +16595,50 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_runtime_ported_function_names/2" do
+    test "names the functions the runtime defines, sorted" do
+      ported_mfas = [
+        {String, :trim, 1},
+        {FunctionClauseError, :message, 1},
+        {Hologram.DB, :create, 1},
+        {Kernel, :inspect, 2}
+      ]
+
+      assert list_runtime_ported_function_names([], ported_mfas) == [
+               "Kernel.inspect/2",
+               "String.trim/1"
+             ]
+    end
+
+    test "names the functions of a given subsystem" do
+      ported_mfas = [{String, :trim, 1}, {Hologram.DB, :create, 1}]
+
+      assert list_runtime_ported_function_names([:data_layer], ported_mfas) == [
+               "Hologram.DB.create/1",
+               "String.trim/1"
+             ]
+    end
+
+    # The tab looks for the names among its entries.
+    test "names each function as the entry the runtime gets for it does" do
+      ported_mfas = CallGraph.manually_ported_elixir_mfas()
+      subsystem = Keyword.fetch!(optional_runtime_subsystems(), :data_layer)
+
+      %{entries: entries} =
+        [subsystem]
+        |> list_runtime_ported_mfas(ported_mfas)
+        |> render_ported_functions(@js_dir)
+
+      entry_names =
+        for [_entry, module, key] <- Regex.scan(~r/\["([^"]+)",\s*"([^"]+)",/, entries) do
+          "#{module}.#{key}"
+        end
+
+      assert Enum.sort(entry_names) ==
+               list_runtime_ported_function_names([:data_layer], ported_mfas)
+    end
+  end
+
   describe "list_runtime_ported_mfas/2" do
     test "leaves out the error bundle's functions and the ones of a subsystem that isn't given" do
       result = list_runtime_ported_mfas([])
@@ -19165,6 +19221,18 @@ defmodule Hologram.CompilerTest do
       diff = %{diff | added_modules: modules}
 
       assert patch_module_metadata(%{}, diff) == build_module_metadata(module_info_plt)
+    end
+  end
+
+  describe "ported_functions_digest/1" do
+    test "digests the names" do
+      assert ported_functions_digest(["Kernel.inspect/2", "String.trim/1"]) ==
+               CryptographicUtils.short_digest("Kernel.inspect/2,String.trim/1", 16)
+    end
+
+    test "differs when the names do" do
+      assert ported_functions_digest(["String.trim/1"]) !=
+               ported_functions_digest(["Kernel.inspect/2", "String.trim/1"])
     end
   end
 

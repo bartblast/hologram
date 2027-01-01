@@ -10744,6 +10744,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Task, :await, 1} in result
     end
 
+    # In code that can wait, the port of warn_once/3 calls warn/2 by name.
+    test "lists a ported function that the port of a listed one calls by name" do
+      modules = reach_modules_with_server_calls([], [{IO, :warn_once, 3}])
+      result = reached_ported_mfas(modules)
+
+      assert {IO, :warn_once, 3} in result
+      assert {IO, :warn, 2} in result
+    end
+
+    test "leaves out a ported function called by name when its caller isn't listed" do
+      refute {IO, :warn, 2} in reached_ported_mfas(reach_modules())
+    end
+
     test "lists a ported function that reached client code calls through a gated call" do
       caller = {ReachTest.Page, :template, 0}
       gated_call = gated_call_vertex(:pretty_print, caller, {Code, :ensure_compiled, 1})
@@ -10916,6 +10929,62 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert Enum.reject(port_reads, fn {_path, mfa} = read ->
                read in read_for_blocks or mfa in entry_mfas
+             end) == []
+    end
+
+    # No edge of the graph shows these either. A name in a variable isn't checked: the code that gives it
+    # comes from the app or is a port the calls' own tests cover. The args of a named call aren't
+    # counted, so a call spelling a port's name needs every port of that name.
+    test "includes every ported Elixir function the hand-written client code names in a capture or a call" do
+      name_pattern = ~S/Type\.alias\(\s*"([^"]+)"\s*\),\s*Type\.atom\(\s*"([^"]+)"\s*\)/
+
+      captures =
+        for {path, js} <- read_client_js(),
+            [_capture, module, function, arity] <-
+              Regex.scan(~r/\bbuildFunctionCapture\(\s*#{name_pattern},\s*(\d+)/, js) do
+          {path, module, function, String.to_integer(arity)}
+        end
+
+      calls =
+        for {path, js} <- read_client_js(),
+            [_call, module, function] <-
+              Regex.scan(
+                ~r/\b(?:callNamedFunction|asyncCallNamedFunction|apply|applySync|asyncApply)\(\s*#{name_pattern}/,
+                js
+              ) do
+          {path, module, function, :any}
+        end
+
+      assert {"elixir/erlang_error.mjs", "Kernel", "inspect", 1} in captures
+
+      # Only the port of IO.warn_once/3 calls it, which the exemption below counts on.
+      assert Enum.count(calls, &(&1 == {"elixir/io.mjs", "IO", "warn", :any})) == 1
+
+      port_uses =
+        for {path, module, function, arity} <- captures ++ calls,
+            {port_module, port_function, port_arity} = mfa <- manually_ported_elixir_mfas(),
+            Reflection.module_name(port_module) == module,
+            to_string(port_function) == function,
+            arity in [port_arity, :any] do
+          {path, mfa}
+        end
+
+      assert {"elixir/erlang_error.mjs", {Kernel, :inspect, 1}} in port_uses
+
+      exempt = [
+        # Only an argument shown by a function clause error, which nothing calls.
+        {"inspector.mjs", {Inspect.Algebra, :to_doc_with_opts, 2}},
+        # The call gives two args, which is warn/2. It ships with its caller (see
+        # @manually_ported_elixir_mfas_called_by_name in Hologram.Compiler.CallGraph).
+        {"elixir/io.mjs", {IO, :warn, 2}}
+      ]
+
+      assert exempt -- port_uses == []
+
+      entry_mfas = list_runtime_entry_mfas()
+
+      assert Enum.reject(port_uses, fn {_path, mfa} = port_use ->
+               port_use in exempt or mfa in entry_mfas
              end) == []
     end
   end

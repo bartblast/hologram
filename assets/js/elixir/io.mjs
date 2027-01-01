@@ -114,6 +114,8 @@ const warnOnce = (key, messageFun, stacktraceDropLevels, canWait) => {
 
   if (canWait) {
     // The call of warn/2 is a tail call, as on the BEAM, so its errors have no frame of this function.
+    // It finds warn/2 by name, which ships with this function for that (see
+    // @manually_ported_elixir_mfas_called_by_name in Hologram.Compiler.CallGraph).
     return new WaitingCall(
       (scheduler) => scheduler.callFun(messageFun, []),
       (message) =>

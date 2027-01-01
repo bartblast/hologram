@@ -13,6 +13,8 @@ defmodule Hologram.Assets.ChunkRegistryTest do
   @items %{
     :build_digest => "89abcdef0123456789abcdef01234567",
     :chunks_digest => "fedcba9876543210fedcba9876543210",
+    :ported_functions => ["Kernel.inspect/2", "String.trim/1"],
+    :ported_functions_digest => "0011223344556677",
     {:blame, KeyError} => ["DDDDDDDD", "EEEEEEEE"],
     {:exception, File.Error} => ["HHHHHHHH"],
     {:exception, KeyError} => ["EEEEEEEE", "FFFFFFFF"],
@@ -66,6 +68,10 @@ defmodule Hologram.Assets.ChunkRegistryTest do
     test "digest of the whole build" do
       refute chunk?("89abcdef0123456789abcdef01234567")
     end
+
+    test "name of a ported function" do
+      refute chunk?("String.trim/1")
+    end
   end
 
   describe "lookup_build_digest/0" do
@@ -111,6 +117,28 @@ defmodule Hologram.Assets.ChunkRegistryTest do
       assert_raise KeyError, "key {:page, :module_c} not found in the PLT", fn ->
         lookup_page(:module_c)
       end
+    end
+  end
+
+  describe "lookup_ported_functions/0" do
+    setup do
+      init(nil)
+      :ok
+    end
+
+    test "returns the names of the ported functions the build's runtime defines" do
+      assert lookup_ported_functions() == ["Kernel.inspect/2", "String.trim/1"]
+    end
+  end
+
+  describe "lookup_ported_functions_digest/0" do
+    setup do
+      init(nil)
+      :ok
+    end
+
+    test "returns the digest of the ported functions the build's runtime defines" do
+      assert lookup_ported_functions_digest() == "0011223344556677"
     end
   end
 

@@ -931,8 +931,15 @@ defmodule Hologram.Compiler do
       code does, and a build with no chunks has one too. The server sends it to the client with
       every page, and the client stamps page snapshots with the document's.
 
-  The compile task adds one more item, `:build_digest`, a digest of all the bundles the build serves
-  (see `build_digest/1`).
+  The compile task adds three more items:
+
+    * `:build_digest` - a digest of all the bundles the build serves (see `build_digest/1`).
+
+    * `:ported_functions` - the names of the manually ported Elixir functions that the runtime the
+      build serves defines (see `list_runtime_ported_function_names/2`).
+
+    * `:ported_functions_digest` - the digest of those names (see `ported_functions_digest/1`), which
+      the runtime has too.
 
   Whatever needs the regex compiler's chunk also gets the `:regex_unicode` one, since a string can
   name any Unicode property. Whatever needs only the regex engine's gets the `:regex_used_unicode`
@@ -1946,6 +1953,11 @@ defmodule Hologram.Compiler do
       |> list_runtime_ported_mfas(ported_mfas)
       |> render_ported_functions(js_dir)
 
+    ported_functions_digest =
+      subsystem_keys
+      |> list_runtime_ported_function_names(ported_mfas)
+      |> ported_functions_digest()
+
     # A module bundled into the runtime script registers its JS bindings here, because
     # remove_runtime_mfas!/2 takes its MFAs out of every page graph, so no page bundle
     # can register them.
@@ -2027,6 +2039,8 @@ defmodule Hologram.Compiler do
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};#{module_metadata_registration}#{struct_fields_registration}#{js_bindings_registration_call}#{subsystem_handles}
+
+    PortedFunctions.digest = "#{ported_functions_digest}";
 
     PortedFunctions.entries = #{ported_functions.entries};#{error_stubs}#{defs}#{atom_list}
 
@@ -3534,6 +3548,24 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Lists the names of the manually ported Elixir functions that a runtime defines, like
+  `"String.trim/1"`, sorted. Takes what the runtime is built from: the keys of its optional
+  subsystems and the ported functions it's given (see the `:subsystems` and `:ported_mfas` opts of
+  `build_runtime_js/5`). The functions that the error bundle defines are left out, since every build
+  ships all of them.
+  """
+  @spec list_runtime_ported_function_names([atom], [mfa]) :: [String.t()]
+  def list_runtime_ported_function_names(subsystem_keys, ported_mfas) do
+    subsystem_keys
+    |> Enum.map(&fetch_optional_runtime_subsystem!/1)
+    |> list_runtime_ported_mfas(ported_mfas)
+    |> Enum.map(fn {module, function, arity} ->
+      "#{Reflection.module_name(module)}.#{function}/#{arity}"
+    end)
+    |> Enum.sort()
+  end
+
+  @doc """
   Lists the manually ported Elixir functions that the runtime defines from generated entries (see
   `render_ported_functions/2`): all of the given ones, by default every manually ported function, but
   the ones that the error bundle defines and the ones that ship only with an optional runtime subsystem
@@ -4230,6 +4262,19 @@ defmodule Hologram.Compiler do
     module_metadata
     |> Map.drop(module_digests_diff.removed_modules ++ module_digests_diff.edited_modules)
     |> Map.merge(rebuilt_entries)
+  end
+
+  @doc """
+  Builds the digest of the given names of ported functions (see
+  `list_runtime_ported_function_names/2`): the first 16 bytes of the SHA-256 of the names, joined with
+  commas, as lowercase hex. An open tab sends its runtime's digest with every page request, and the
+  server compares it with its own build's to tell whether that runtime can lack a function.
+  """
+  @spec ported_functions_digest([String.t()]) :: String.t()
+  def ported_functions_digest(names) do
+    names
+    |> Enum.join(",")
+    |> CryptographicUtils.short_digest(16)
   end
 
   @doc """

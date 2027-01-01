@@ -1645,7 +1645,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     [digest] = items[{:type, :file_system}]
 
     for {key, digests} <- items,
-        key not in [:build_digest, :chunks_digest, {:type, :file_system}],
+        key not in [
+          :build_digest,
+          :chunks_digest,
+          :ported_functions,
+          :ported_functions_digest,
+          {:type, :file_system}
+        ],
         digest in digests,
         do: key
   end
@@ -2307,6 +2313,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert Enum.sort(chunk_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
     assert items[:build_digest] == static_dir_build_digest(opts)
+
+    test_registered_ported_functions(opts)
+  end
+
+  # The chunk registry dump names the ported functions of the runtime that is served, which has their
+  # digest.
+  defp test_registered_ported_functions(opts) do
+    items = load_chunk_registry_items(opts)
+    runtime = cache_state().runtime
+
+    assert items[:ported_functions] ==
+             Compiler.list_runtime_ported_function_names(runtime.subsystems, runtime.ported_mfas)
+
+    assert items[:ported_functions_digest] ==
+             Compiler.ported_functions_digest(items[:ported_functions])
+
+    assert File.read!(runtime.bundle_info.static_bundle_path) =~ items[:ported_functions_digest]
   end
 
   defp test_dirs(opts) do
@@ -7745,7 +7768,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {16, compile_state} = load_compile_state_dump(opts)
+      {17, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7768,7 +7791,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {16, compile_state} = load_compile_state_dump(opts)
+      {17, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7987,7 +8010,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 2 + num_chunk_bundles()
 
-      assert {16, _compile_state} = load_compile_state_dump(opts)
+      assert {17, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -8100,7 +8123,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {16, compile_state} = load_compile_state_dump(opts)
+      {17, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8616,6 +8639,62 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert run_recording_built(opts) == [:runtime]
       assert cache_state().runtime == runtime
       test_runtime_bundle(opts)
+    end
+
+    # An edit that makes the app reach one more ported function leaves the kept runtime without it.
+    test "the chunk registry names the kept runtime's ported functions until the first batch replaces it",
+         %{opts: opts} do
+      run(opts)
+
+      test_chunk_registry_plt(opts)
+      new_items = load_chunk_registry_items(opts)
+
+      runtime = cache_state().runtime
+      [added_mfa | _rest] = Compiler.list_runtime_ported_mfas([], runtime.ported_mfas)
+      old_mfas = List.delete(runtime.ported_mfas, added_mfa)
+
+      old_names = Compiler.list_runtime_ported_function_names(runtime.subsystems, old_mfas)
+      old_digest = Compiler.ported_functions_digest(old_names)
+
+      Cache.put_runtime(%{runtime | ported_mfas: old_mfas})
+      Cache.put_pending_pages([Module1])
+
+      {record_items, recorded_items} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        items = load_chunk_registry_items(opts)
+        record_items.({items[:ported_functions], items[:ported_functions_digest]})
+        MapSet.to_list(remaining_pages)
+      end
+
+      run(Keyword.put(opts, :next_batch, next_batch))
+
+      assert hd(recorded_items.()) == {old_names, old_digest}
+
+      assert length(new_items[:ported_functions]) == length(old_names) + 1
+      assert load_chunk_registry_items(opts) == new_items
+      test_chunk_registry_plt(opts)
+    end
+
+    # No runtime is kept after a compile that failed while rebuilding it.
+    test "the chunk registry names no ported functions until the first batch when no runtime state is kept",
+         %{opts: opts} do
+      run(opts)
+
+      Cache.put_runtime(nil)
+      Cache.put_pending_pages([Module1])
+
+      {record_names, recorded_names} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        record_names.(load_chunk_registry_items(opts)[:ported_functions])
+        MapSet.to_list(remaining_pages)
+      end
+
+      run(Keyword.put(opts, :next_batch, next_batch))
+
+      assert hd(recorded_names.()) == []
+      test_chunk_registry_plt(opts)
     end
 
     test "renders the same runtime from the kept chunks when no runtime state is kept",
@@ -10504,7 +10583,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       keys_with = fn info ->
         keys =
           for {key, digests} <- registry_items,
-              key not in [:build_digest, :chunks_digest],
+              key not in [
+                :build_digest,
+                :chunks_digest,
+                :ported_functions,
+                :ported_functions_digest
+              ],
               info.digest in digests,
               do: key
 
@@ -10538,7 +10622,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       keys_with_it =
         for {key, digests} <- items,
-            key not in [:build_digest, :chunks_digest],
+            key not in [
+              :build_digest,
+              :chunks_digest,
+              :ported_functions,
+              :ported_functions_digest
+            ],
             digest in digests,
             do: key
 
@@ -12875,6 +12964,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       added_record = build_incrementally(opts)
       assert port in list_shipped_ports()
+      assert "String.trim/1" in load_chunk_registry_items(opts)[:ported_functions]
+      test_registered_ported_functions(opts)
       assert :runtime in list_changed_bundles(added_record, initial_record)
 
       # Nothing changed, so every bundle is kept.
@@ -12882,12 +12973,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       unchanged_record = build_incrementally(opts)
       assert unchanged_record.built == expected_built([])
       assert unchanged_record.bundles == added_record.bundles
+      test_registered_ported_functions(opts)
 
       assert list_changed_bundles(added_record, build_from_scratch(opts)) == []
 
       edit_incremental_source(IncrementalBuild.Shared, shared_source("shared"))
       removed_record = build_incrementally(opts)
       refute port in list_shipped_ports()
+      test_registered_ported_functions(opts)
 
       assert list_changed_bundles(removed_record, initial_record) == []
     end
