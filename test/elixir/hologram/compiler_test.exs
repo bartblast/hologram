@@ -9655,15 +9655,15 @@ defmodule Hologram.CompilerTest do
              )
     end
 
-    test "its bundle holds the class's file only, with no second copy of the runtime's classes" do
+    test "its bundle holds the class's files only, with no second copy of the runtime's classes" do
       opts = bundling_opts("build_file_system_js_1_bundle")
 
       sources =
         @js_dir
         |> build_file_system_js()
-        |> script_bundle_sources("/file_system.mjs", opts)
+        |> script_bundle_sources("/js/file_", opts)
 
-      assert sources == ["file_system.mjs"]
+      assert sources == ["file_locks.mjs", "file_system.mjs"]
     end
   end
 

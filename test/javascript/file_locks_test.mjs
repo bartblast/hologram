@@ -5,6 +5,7 @@ import {
   callFromAnotherTab,
   defineRuntimeGlobals,
   installOpfs,
+  sinon,
 } from "./support/helpers.mjs";
 
 import FileLocks from "../../assets/js/file_locks.mjs";
@@ -929,6 +930,43 @@ describe("FileLocks", () => {
         assert.equal(runCount, 2);
       });
     }
+
+    it("leaves no pagehide listener behind", async () => {
+      const added = sinon.spy(window, "addEventListener");
+      const removed = sinon.spy(window, "removeEventListener");
+
+      // Gives the listeners that the calls were made with.
+      const listeners = (spy) =>
+        spy.args
+          .filter(([event]) => event === "pagehide")
+          .map(([_event, listener]) => listener);
+
+      try {
+        await FileLocks.run(paths, async () => {});
+
+        assert.equal(listeners(added).length, 1);
+        assert.deepStrictEqual(listeners(removed), listeners(added));
+
+        await FileLocks.run(paths, async () => {
+          throw new Error("failed");
+        }).catch(() => {});
+
+        assert.equal(listeners(added).length, 2);
+        assert.deepStrictEqual(listeners(removed), listeners(added));
+
+        const change = startChange(paths);
+        await settle();
+        leave();
+        change.runs[0].goOn();
+        await assertChanges(change, 2);
+
+        assert.equal(listeners(added).length, 4);
+        assert.deepStrictEqual(listeners(removed), listeners(added));
+      } finally {
+        added.restore();
+        removed.restore();
+      }
+    });
 
     it("starts a later run of the same path once the one that lost them has run again", async () => {
       const change_1 = startChange(paths);
