@@ -4,10 +4,14 @@
 
 import Deserializer from "../deserializer.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessNumber from "./process_number.mjs";
 import Serializer from "../serializer.mjs";
 import Type from "../type.mjs";
+
+// What goes in place of a term that can be neither written nor inspected.
+const UNINSPECTABLE_TEXT = "a term that can't be inspected";
 
 const serialize = (term) => Serializer.serialize(term, "client");
 
@@ -24,7 +28,41 @@ const serialize = (term) => Serializer.serialize(term, "client");
 //   the defaults that the spawner's thread changed. The process's own thread adds none.
 // - groupLeader: the PID of its group leader, serialized.
 // - origin: the page and the user it works for (see Process), or null for none.
+//
+// The other bodies name a process by its number, a timer by its key on the slot that set it, and have
+// terms serialized:
+//
+// - "message": a message for a process, as number, message and isPriority.
+// - "aliasMessage": a message for an alias, as ref, message and isPriority. The slot in the reference has
+//   the alias, and does what Scheduler.sendToAlias() does.
+// - "watchTimer": the sending slot has set a message timer, key, that sends to the process with the number.
+//   Once the process has ended, which can be before this arrives, its slot answers with a "timerEvent".
+// - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
+// - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
+//   "paused" when it was suspended, or "resumed".
 export default class RemoteProcesses {
+  // The functions that handle the bodies, by their type (see Threads.handlers).
+  static handlers = {
+    aliasMessage: ({isPriority, message, ref}) => {
+      const [refTerm, messageTerm] = $.#read(ref, message);
+      ERTS.scheduler.sendToAlias(refTerm, messageTerm, isPriority);
+    },
+
+    message: ({isPriority, message, number}) => {
+      const [term] = $.#read(message);
+      ERTS.scheduler.send(ERTS.scheduler.pidFor(number), term, isPriority);
+    },
+
+    spawn: RemoteProcesses.handleSpawn,
+
+    timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
+
+    unwatchTimer: ({key, number}) => ERTS.scheduler.unwatchTimer(number, key),
+
+    watchTimer: ({key, number}, peerSlot) =>
+      ERTS.scheduler.watchTimer(number, key, peerSlot),
+  };
+
   // Handles a "spawn" body.
   static handleSpawn({entry, entryType, flags, groupLeader, number, origin}) {
     // The spawning thread tells the others of the atoms.
@@ -45,6 +83,55 @@ export default class RemoteProcesses {
         origin: origin,
       });
     });
+  }
+
+  // Sends the message from the given slot to the process with the number, which lives on another one. Drops
+  // it when no process can have the number, and raises when it can't be written.
+  static send(number, message, isPriority, slot) {
+    const homeSlot = $.#homeSlot(number);
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return;
+    }
+
+    $.#postMessage(homeSlot, number, serialize(message), isPriority, slot);
+  }
+
+  // Sends like send() the message that wrap() makes of the term, for code that can't raise, like the end of a
+  // process. When the message can't be written, a text goes in place of the term (see #serializeAnyway()).
+  static sendAnyway(number, term, wrap, slot) {
+    const homeSlot = $.#homeSlot(number);
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return;
+    }
+
+    $.#postMessage(
+      homeSlot,
+      number,
+      $.#serializeAnyway(term, wrap),
+      false,
+      slot,
+    );
+  }
+
+  // Sends the message from the given slot to the alias ref, which the other given slot made. Drops and
+  // raises like send().
+  static sendToAlias(homeSlot, ref, message, isPriority, slot) {
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return;
+    }
+
+    $.#post(
+      homeSlot,
+      {
+        type: "aliasMessage",
+        ref: serialize(ref),
+        message: serialize(message),
+        isPriority: isPriority,
+      },
+      slot,
+    );
   }
 
   // Starts a process on the given slot, which isn't the acting one, and returns its PID. Returns null, with
@@ -94,8 +181,100 @@ export default class RemoteProcesses {
     return ERTS.scheduler.pidFor(number);
   }
 
+  // Tells the timers with the keys on the given slot what has happened to the process that they send to, which
+  // lives on homeSlot.
+  static tellTimers(timerSlot, keys, event, homeSlot) {
+    $.#post(
+      timerSlot,
+      {type: "timerEvent", keys: keys, event: event},
+      homeSlot,
+    );
+  }
+
+  // Ends what watchTimer() started.
+  static unwatchTimer(number, key, slot) {
+    $.#post(
+      $.#homeSlot(number),
+      {type: "unwatchTimer", key: key, number: number},
+      slot,
+    );
+  }
+
+  // Asks the slot of the process with the number to tell the timer with the key, on the given slot, when the
+  // process ends, is suspended or goes on. Returns the function that sends the timer's message to the
+  // process, or null when no process can have the number. Raises when the message can't be written.
+  static watchTimer(number, key, message, slot) {
+    const homeSlot = $.#homeSlot(number);
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return null;
+    }
+
+    const serializedMessage = serialize(message);
+
+    $.#post(homeSlot, {type: "watchTimer", key: key, number: number}, slot);
+
+    return () =>
+      $.#postMessage(homeSlot, number, serializedMessage, false, slot);
+  }
+
+  // The root process and the output devices that others can send to are the page's.
+  static #homeSlot(number) {
+    return number < ProcessNumber.FIRST_SPAWNED
+      ? 0
+      : ProcessNumber.homeSlot(number);
+  }
+
+  // Returns the inspected text of the term. For a struct, it comes from the app's own code. When that fails,
+  // its error is reported and a fixed text is returned. A block of a process can end another process, so the
+  // deferring flag can be on here. The error goes straight to the browser, so it must have its report.
+  static #inspectedText(term) {
+    try {
+      return HologramBoxedError.withReport(() => Interpreter.inspect(term));
+    } catch (error) {
+      try {
+        HologramBoxedError.withoutDeferring(() => reportError(error));
+      } catch {
+        // There is nowhere left to report it.
+      }
+
+      return UNINSPECTABLE_TEXT;
+    }
+  }
+
+  // Posts the body from the given slot to another one that can have a process.
+  static #post(peerSlot, body, slot) {
+    // The page has no channel to an unstarted slot. It can know of a process there from a third thread, before
+    // the spawner's own request to start the slot arrives.
+    if (slot === 0) {
+      ERTS.threads.requestStart(peerSlot);
+    }
+
+    ERTS.threads.post(peerSlot, body, slot);
+  }
+
+  static #postMessage(homeSlot, number, serializedMessage, isPriority, slot) {
+    $.#post(
+      homeSlot,
+      {
+        type: "message",
+        number: number,
+        message: serializedMessage,
+        isPriority: isPriority,
+      },
+      slot,
+    );
+  }
+
   static #raiseNotYetPorted(unportedCase) {
     Interpreter.raiseNotYetPortedError("erlang", "spawn_opt", 4, unportedCase);
+  }
+
+  // Reads terms of another thread, which tells the others of their atoms itself.
+  static #read(...serializedTerms) {
+    return Type.ignoringNewAtoms(() =>
+      serializedTerms.map((term) => Deserializer.deserialize(term)),
+    );
   }
 
   // Returns the described entry and the group leader. Some terms can be written but not read, like a PID
@@ -126,6 +305,20 @@ export default class RemoteProcesses {
         },
         groupLeader: ERTS.scheduler.current().groupLeader,
       };
+    }
+  }
+
+  // Returns what wrap() makes of the term, serialized. When that can't be written, the term's inspected text, or
+  // a fixed one, takes its place. The whole is written at once, since a term that can be written alone may
+  // not be inside another one. Any error counts, as the serializer runs the toJSON() of the app's objects.
+  // Never raises, as long as wrap() adds nothing that can't be written.
+  static #serializeAnyway(term, wrap) {
+    const whole = wrap(term);
+
+    try {
+      return serialize(whole);
+    } catch {
+      return serialize(wrap(Type.bitstring($.#inspectedText(term))));
     }
   }
 

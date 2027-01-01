@@ -879,6 +879,79 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("in a web worker", () => {
+    const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
+    const originalScheduler = ERTS.scheduler;
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      Threads.reset();
+      ERTS.scheduler = originalScheduler;
+      ERTS.threads = null;
+    });
+
+    it("lookup() finds no devices, and the root process only for its own code", () => {
+      const root = Scheduler.rootProcess();
+      let found;
+
+      Scheduler.spawn(() => {
+        found = [0, 1, 2].map((id) => Scheduler.lookup(clientPid(id)));
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(found, [null, null, null]);
+
+      assert.deepStrictEqual(
+        [0, 1, 2].map((id) => Scheduler.lookup(clientPid(id))),
+        [root, null, null],
+      );
+    });
+
+    it("whereis() gives the PIDs of the page's devices, and lookupName() doesn't", () => {
+      assert.strictEqual(
+        Scheduler.whereis(Type.atom("user")),
+        StandardDevices.userPid,
+      );
+
+      assert.strictEqual(
+        Scheduler.whereis(Type.atom("standard_error")),
+        StandardDevices.standardErrorPid,
+      );
+
+      assert.isNull(Scheduler.whereis(Type.atom("my_name")));
+      assert.isNull(Scheduler.lookupName(Type.atom("user")));
+    });
+
+    it("registeredNames() has the devices and the worker's own names", () => {
+      const name = Type.atom("my_name");
+      Scheduler.register(name, Scheduler.spawn(pauser, []));
+
+      assert.deepStrictEqual(Scheduler.registeredNames(), [
+        ...deviceNames,
+        name,
+      ]);
+    });
+
+    it("starts no server on demand", () => {
+      const name = Type.atom("elixir_config");
+      const spawn = sinon.spy(Scheduler, "spawn");
+
+      assert.isNull(Scheduler.lookupName(name));
+      assert.isNull(Scheduler.whereis(name));
+      assert.isFalse(Scheduler.sendToName(name, Type.atom("my_message")));
+
+      sinon.assert.notCalled(spawn);
+    });
+  });
+
   describe("ended processes", () => {
     beforeEach(() => {
       globalThis.Hologram.config.stacktraces = true;
@@ -9956,7 +10029,7 @@ describe("Scheduler", () => {
       end(process);
 
       assert.strictEqual(table.owner, heirProcess.pid);
-      assert.strictEqual(table.heir, heir);
+      assert.deepStrictEqual(table.heir, {...heir, process: heirProcess});
 
       assert.deepStrictEqual(
         [...EtsTables.owned],
@@ -10272,6 +10345,24 @@ describe("Scheduler", () => {
             reason,
           ]),
         ]);
+      });
+
+      it("drops the message for an heir that an earlier signal ended", () => {
+        const heirProcess = spawnWaiting();
+
+        const {process, table} = spawnOwner({
+          heir: {pid: heirProcess.pid, data},
+        });
+
+        // Its end sends a signal to the owner first, and the message goes behind the one to the heir.
+        const linked = spawnWaiting();
+        Scheduler.link(linked, process);
+        Scheduler.link(linked, heirProcess);
+
+        Scheduler.exitSignal(ERTS.INIT_PID, linked, reason, "exit");
+
+        assert.deepStrictEqual(heirProcess.exitReason, reason);
+        assertCleanedUp(process, table);
       });
     });
   });

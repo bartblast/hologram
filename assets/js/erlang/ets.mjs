@@ -3085,7 +3085,8 @@ const Erlang_Ets = {
       raiseBadarg("owner");
     }
 
-    ERTS.etsTables.giveAway(table, newOwner, giftData);
+    // The root process can't give a table to itself, so without the scheduler nothing gets here.
+    ERTS.etsTables.giveAway(table, ERTS.scheduler.lookup(newOwner), giftData);
 
     return Type.boolean(true);
   },

@@ -56,6 +56,8 @@ import Mailbox from "./mailbox.mjs";
 //   Null when it doesn't wait in a receive, and when the receive has no timeout.
 // - timers: the set of the scheduler's entries for the active message timers that send to it. Null
 //   until the first one is set, and once it has ended.
+// - remoteTimers: the message timers on other slots that send to it, as a map from the timer's key there to
+//   the slot. Null until the first one is set, and once it has ended.
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
 //   of a process that has ended.
@@ -103,6 +105,7 @@ export default class Process {
     this.receiveTimer = null;
     this.timeoutNext = null;
     this.timers = null;
+    this.remoteTimers = null;
     this.registeredName = null;
     this.groupLeader = null;
     this.origin = null;

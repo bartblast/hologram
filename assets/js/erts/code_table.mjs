@@ -119,8 +119,9 @@ function killProcesses(marker) {
     try {
       ERTS.scheduler.exitSignal(callerPid, process, Type.atom("kill"), "exit");
     } catch (error) {
-      // Only the exit of the running process gets here, directly or through a link.
-      ownExit = error;
+      // Only the exit of the running process gets here, directly or through a link. The first one gives its
+      // reason.
+      ownExit ??= error;
     }
   }
 
@@ -139,7 +140,7 @@ function processesAt(marker) {
 
   // The scheduler's table doesn't have the root process.
   return [
-    ERTS.scheduler.lookup(ERTS.INIT_PID),
+    ERTS.scheduler.rootProcess(),
     ...ERTS.scheduler.processTable.values(),
   ].filter((process) => isAt(process, marker));
 }

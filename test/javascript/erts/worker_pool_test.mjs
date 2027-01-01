@@ -917,6 +917,16 @@ describe("WorkerPool", () => {
       });
     });
 
+    it("puts the page's output devices in its process table first", () => {
+      const installDevices = sinon.spy(Scheduler, "installDevices");
+      const snapshot = sinon.spy(Threads, "snapshot");
+
+      WorkerPool.startSlot(2);
+
+      sinon.assert.callOrder(installDevices, snapshot);
+      assert.isTrue(Scheduler.processTable.has(1));
+    });
+
     it("adopts the slot at once after a failure", () => {
       startReadyWorkers(1)[0].fail();
       WorkerPool.startSlot(2);

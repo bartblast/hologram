@@ -76,6 +76,13 @@ function addToIndex(index, pid, table) {
   }
 }
 
+// Makes the process with the given own PID object the table's owner.
+function changeOwner(table, pid) {
+  removeFromIndex(owned, table.owner, table);
+  table.owner = pid;
+  addToIndex(owned, pid, table);
+}
+
 // The PID object of the running process. Interpreter.scheduler() would throw in a build without
 // pausable execution.
 function currentPid() {
@@ -156,7 +163,7 @@ function isAccessible(table, operation) {
 function makeElixirConfig() {
   hasElixirConfig = true;
 
-  const table = addTable($.livePid(ERTS.INIT_PID), {
+  const table = addTable(ERTS.INIT_PID, {
     hasDecentralizedCounters: false,
     hasReadConcurrency: true,
     heir: null,
@@ -185,9 +192,19 @@ function removeFromIndex(index, pid, table) {
 
 // Returns the heir setting to store for the given one, which can be null. An heir that isn't alive is
 // stored as none, the way the BEAM does it. The PID of a stored heir can be a copy, not its process's
-// own PID object.
+// own PID object. Its process is looked up now, since in a web worker PID 0 is the worker's own root
+// process only to that process's code.
 function storedHeir(heir) {
-  return heir !== null && $.livePid(heir.pid) !== null ? heir : null;
+  if (heir === null || $.livePid(heir.pid) === null) {
+    return null;
+  }
+
+  return {...heir, process: ERTS.scheduler?.lookup(heir.pid) ?? null};
+}
+
+// The message that tells a table's new owner about it.
+function transferMessage(table, oldOwner, data) {
+  return Type.tuple([Type.atom("ETS-TRANSFER"), table.id, oldOwner, data]);
 }
 
 export default class EtsTables {
@@ -296,21 +313,22 @@ export default class EtsTables {
     addToIndex(fixed, pid, table);
   }
 
-  // Makes the process the table's owner, given its own PID object, as livePid() returns it. The new
-  // owner gets a message about it with the data (a term), unless the data is null.
-  static giveAway(table, pid, data) {
-    const oldOwner = table.owner;
-
-    removeFromIndex(owned, oldOwner, table);
-    table.owner = pid;
-    addToIndex(owned, pid, table);
-
+  // Makes the live process, one of the scheduler's, the table's owner. The new owner gets a message
+  // about it with the data (a term), unless the data is null. Raises, with the table left as it is, when
+  // the data can't be written for the slot of the new owner.
+  static giveAway(table, process, data) {
+    // First, since it can raise.
     if (data !== null) {
-      ERTS.scheduler.send(
-        pid,
-        Type.tuple([Type.atom("ETS-TRANSFER"), table.id, oldOwner, data]),
+      const oldOwner = table.owner;
+
+      ERTS.scheduler.sendFor(
+        oldOwner,
+        process,
+        transferMessage(table, oldOwner, data),
       );
     }
+
+    changeOwner(table, process.pid);
   }
 
   // Returns whether the current process owns the table.
@@ -348,19 +366,35 @@ export default class EtsTables {
   // For the scheduler: lets go of the tables of a process that ended, given its own PID object. The
   // process must be out of the process table, so one that is its own heir counts as ended. A table
   // goes to its heir when that process is alive, and is deleted otherwise. The heir gets a message
-  // about it when the heir setting has data.
+  // about it when the heir setting has data. Sends nothing itself, and returns those messages for the
+  // scheduler to send, as {process, term, wrap}: the heir's process, the data, and the function that makes
+  // the message of the data, or of what replaces it (see Scheduler.sendAnywayFor()).
   static releaseOwnedBy(pid) {
+    const transfers = [];
+
     for (const table of owned.get(pid) ?? []) {
       const heir = table.heir;
-      const heirPid = heir === null ? null : $.livePid(heir.pid);
 
-      if (heirPid === null) {
+      if (heir === null || !ERTS.scheduler.isLive(heir.process)) {
         $.delete(table);
-      } else {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        $.giveAway(table, heirPid, heir.data);
+        continue;
+      }
+
+      changeOwner(table, heir.process.pid);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const data = heir.data;
+
+      if (data !== null) {
+        transfers.push({
+          process: heir.process,
+          term: data,
+          wrap: (sentData) => transferMessage(table, pid, sentData),
+        });
       }
     }
+
+    return transfers;
   }
 
   // Gives the table another name. Returns false when it's a named table and the name is taken, also

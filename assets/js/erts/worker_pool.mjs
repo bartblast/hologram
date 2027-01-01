@@ -195,6 +195,9 @@ export default class WorkerPool {
       $.#handleMessage(slot, event.data),
     );
 
+    // Before the snapshots, so that a worker never knows of a page without its output devices.
+    ERTS.scheduler.installDevices();
+
     // Makes sure there is an offset to send, and that it's up to date.
     Erlang["time_offset/0"]();
 

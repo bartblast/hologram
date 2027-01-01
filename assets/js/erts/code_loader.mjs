@@ -366,6 +366,36 @@ function runOnLoad(name, file) {
   let ownExit = null;
   let endReason = null;
 
+  // For when a signal ended the caller, whose code still runs.
+  const reviveLoader = () => {
+    if (loader.exitReason === null) {
+      return;
+    }
+
+    endReason = loader.exitReason;
+
+    Object.assign(loader, {
+      exitReason: null,
+      stack: loaderStack,
+      status: "running",
+      switchIn,
+      switchOut,
+      trapExit: false,
+    });
+  };
+
+  // Calls the function, which sends signals. They can run code of the app, and when the function ended the
+  // caller, that code runs in the root process, since an ended process can't get links, monitors and messages.
+  const sendSignals = (fun) => {
+    state.process = loader.exitReason === null ? formerProcess : null;
+
+    try {
+      return fun();
+    } finally {
+      state.process = formerProcess;
+    }
+  };
+
   try {
     state.process = process;
 
@@ -387,40 +417,32 @@ function runOnLoad(name, file) {
         throw error;
       }
     } finally {
-      state.process = formerProcess;
-
-      // Outside the scheduler's loop a signal ends the process at once, and the function goes on.
-      if (process.exitReason !== null) {
-        isKept = false;
-        ERTS.etsTables.releaseOwnedBy(process.pid);
-        ERTS.etsTables.releaseFixedBy(process.pid);
-      } else {
-        process.trapExit = false;
-
-        try {
-          scheduler.exitSignal(process.pid, process, result, "exit");
-        } catch (error) {
-          // The caller was linked to a process that went down with this one.
-          ownExit ??= error;
-        }
+      try {
+        sendSignals(() => {
+          // Outside the scheduler's loop a signal ends the process at once, and the function goes on.
+          if (process.exitReason !== null) {
+            isKept = false;
+            ERTS.etsTables.releaseFixedBy(process.pid);
+            scheduler.releaseTables(process.pid);
+          } else {
+            process.trapExit = false;
+            scheduler.exitSignal(process.pid, process, result, "exit");
+          }
+        });
+      } catch (error) {
+        // The caller was linked to a process that went down with this one.
+        ownExit ??= error;
       }
     }
   } finally {
-    // The function ended the caller, whose code still runs.
-    if (loader.exitReason !== null) {
-      endReason = loader.exitReason;
-
-      Object.assign(loader, {
-        exitReason: null,
-        stack: loaderStack,
-        status: "running",
-        switchIn,
-        switchOut,
-        trapExit: false,
-      });
+    try {
+      // Dropping the version kills the processes that run it.
+      wasPending = sendSignals(() =>
+        finishPending(name, isKept, isForRoot ? ownExit : null),
+      );
+    } finally {
+      reviveLoader();
     }
-
-    wasPending = finishPending(name, isKept, isForRoot ? ownExit : null);
   }
 
   if (isKept && wasPending) {

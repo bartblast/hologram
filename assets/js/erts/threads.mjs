@@ -52,7 +52,7 @@ export default class Threads {
 
   // The functions that handle what arrives, by the type of the body. Each takes the body and the slot it
   // came from, and runs with the slot it was sent to as the acting one.
-  static handlers = {spawn: RemoteProcesses.handleSpawn};
+  static handlers = {...RemoteProcesses.handlers};
 
   // The slot that the next spawn of Scheduler.spawnDescribed() goes to, whichever process makes it, or null
   // for the acting one. Set by JS code of the runtime.
@@ -101,6 +101,19 @@ export default class Threads {
     return number < ProcessNumber.FIRST_SPAWNED
       ? ($.#receivingSlot ?? $.ownSlot)
       : ProcessNumber.homeSlot(number);
+  }
+
+  // Whether the slot can have a process, as far as this thread knows. A PID or a reference made from text can
+  // name any slot, and then nothing may be posted to it. A real one can't arrive before the count of the
+  // spawns to its slot, except from a slot that is started.
+  static canHaveProcess(slot) {
+    return (
+      slot === 0 ||
+      $.slotStates.has(slot) ||
+      [...$.#spawnCounts.keys()].some(
+        (pair) => ProcessNumber.homeOfPair(pair) === slot,
+      )
+    );
   }
 
   // Moves this thread's times up to the ones that times() gave in another thread, and never down. So

@@ -189,6 +189,27 @@ describe("Threads", () => {
     });
   });
 
+  describe("canHaveProcess()", () => {
+    it("is true for the page and the started slots", () => {
+      Threads.slotStates.set(2, "starting");
+
+      assert.isTrue(Threads.canHaveProcess(0));
+      assert.isTrue(Threads.canHaveProcess(2));
+      assert.isFalse(Threads.canHaveProcess(3));
+    });
+
+    it("is true for an unstarted slot once a spawn to it is known", async () => {
+      await connectPeer(1).send(message("m"), {spawns: [[pair(1, 3), 1]]});
+
+      assert.isTrue(Threads.canHaveProcess(3));
+      assert.isFalse(Threads.canHaveProcess(2));
+    });
+
+    it("is false for a number that is no slot's", () => {
+      assert.isFalse(Threads.canHaveProcess(0x3ffff));
+    });
+  });
+
   describe("connect()", () => {
     it("handles what was sent to the port before", async () => {
       const {port1, port2} = new MessageChannel();

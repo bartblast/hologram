@@ -6,6 +6,7 @@ import {
   contextFixture,
   defineRuntimeGlobals,
   loadVersion,
+  sinon,
 } from "../support/helpers.mjs";
 
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
@@ -95,6 +96,7 @@ describe("CodeLoader", () => {
   });
 
   afterEach(() => {
+    sinon.restore();
     Scheduler.reset();
     ERTS.scheduler = null;
     CodeTable.reset();
@@ -1021,6 +1023,152 @@ describe("CodeLoader", () => {
       }
     }
 
+    it("can run code again when the table of the function goes to an heir, after the function ended it", () => {
+      const heir = Scheduler.spawn(wait, []);
+      let loaderPid, stack;
+
+      sinon.stub(Scheduler, "sendAnywayFor").callsFake(() => {
+        stack = Scheduler.current().stack;
+      });
+
+      const {loader} = loadWith(
+        () => {
+          Erlang_Ets["new/2"](
+            Type.atom("my_table"),
+            Type.list([
+              Type.tuple([Type.atom("heir"), heir.pid, Type.atom("my_data")]),
+            ]),
+          );
+
+          Erlang["exit/2"](loaderPid, Type.atom("kill"));
+
+          return Type.atom("failed");
+        },
+        () => {
+          loaderPid = self();
+        },
+      );
+
+      assert.isArray(stack);
+      assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+    });
+
+    for (const [title, act] of Object.entries({
+      "links to": (pid) => Erlang["link/1"](pid),
+      monitors: (pid) => Erlang["monitor/2"](Type.atom("process"), pid),
+      "takes a monitor away from": (pid) => {
+        const ref = Erlang["monitor/2"](Type.atom("process"), pid);
+
+        Erlang["demonitor/2"](ref, Type.list([Type.atom("flush")]));
+      },
+    })) {
+      for (const isInVersion of [false, true]) {
+        it(`ends when the function ended it and code that runs with the end of ${isInVersion ? "a process in the dropped version" : "the function's process"} ${title} a process`, () => {
+          const heir = Scheduler.spawn(wait, []);
+          const child = Scheduler.spawn(wait, []);
+          const current = [];
+          let error = null;
+          let loaderPid;
+
+          sinon.stub(Scheduler, "sendAnywayFor").callsFake(() => {
+            current.push(Scheduler.current());
+
+            try {
+              act(child.pid);
+              Erlang["exit/2"](child.pid, Type.atom("my_reason"));
+            } catch (thrown) {
+              error = thrown;
+            }
+          });
+
+          const {loader} = loadWith(
+            () => {
+              const table = Erlang_Ets["new/2"](
+                Type.atom("my_table"),
+                Type.list([
+                  Type.tuple([
+                    Type.atom("heir"),
+                    heir.pid,
+                    Type.atom("my_data"),
+                  ]),
+                ]),
+              );
+
+              if (isInVersion) {
+                const inVersion = Scheduler.spawn(wait, []);
+
+                inVersion.stack.push(
+                  CodeTable.state.pendingModules.get(NAME).marker,
+                );
+
+                Erlang_Ets["give_away/3"](
+                  table,
+                  inVersion.pid,
+                  Type.atom("my_gift"),
+                );
+              }
+
+              Erlang["exit/2"](loaderPid, Type.atom("kill"));
+
+              return Type.atom("failed");
+            },
+            () => {
+              loaderPid = self();
+            },
+          );
+
+          assert.deepStrictEqual(current, [Scheduler.rootProcess()]);
+          assert.isNull(error);
+          assert.isNull(loader.error);
+          assert.deepStrictEqual(child.exitReason, Type.atom("my_reason"));
+          assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+        });
+      }
+    }
+
+    it("inherits no table after the function ended it, while the code is dropped", () => {
+      const originalFinish = CodeLoader.finishOnLoad;
+      const data = Type.atom("my_data");
+      let loaderPid, owner, table;
+
+      // Dropping the code ends the processes that run it.
+      CodeLoader.finishOnLoad = (...args) => {
+        Scheduler.exitSignal(owner.pid, owner, Type.atom("kill"), "exit");
+        return originalFinish(...args);
+      };
+
+      try {
+        const {answer, loader} = loadWith(
+          () => {
+            Erlang["exit/2"](loaderPid, Type.atom("kill"));
+            return Type.atom("failed");
+          },
+          () => {
+            loaderPid = self();
+            owner = Scheduler.spawn(wait, []);
+
+            table = Erlang_Ets["new/2"](
+              Type.atom("my_table"),
+              Type.list([Type.tuple([Type.atom("heir"), loaderPid, data])]),
+            );
+
+            Erlang_Ets["give_away/3"](table, owner.pid, data);
+          },
+        );
+
+        assert.isNull(answer);
+        assert.deepStrictEqual(loader.exitReason, Type.atom("killed"));
+        assert.deepStrictEqual(owner.exitReason, Type.atom("killed"));
+
+        assert.deepStrictEqual(
+          Erlang_Ets["info/1"](table),
+          Type.atom("undefined"),
+        );
+      } finally {
+        CodeLoader.finishOnLoad = originalFinish;
+      }
+    });
+
     it("switches out as Scheduler.start() asks after the function ended it", () => {
       const switches = [];
       let loader = null;
@@ -1402,6 +1550,67 @@ describe("CodeLoader", () => {
           assert.isFalse(CodeTable.files.has(name));
         }
       };
+
+      it("gives a table the function makes after its process ended to the heir, with the message", () => {
+        const data = Type.atom("my_data");
+        const heir = Scheduler.spawn(wait, []);
+        let own, table;
+
+        loadFromRoot(() => {
+          own = Scheduler.current();
+          exit(own, "kill");
+
+          table = Erlang_Ets["new/2"](
+            Type.atom("my_table"),
+            Type.list([Type.tuple([Type.atom("heir"), heir.pid, data])]),
+          );
+
+          return Type.atom("ok");
+        });
+
+        assert.deepStrictEqual(own.exitReason, Type.atom("killed"));
+
+        assert.deepStrictEqual(
+          Erlang_Ets["info/2"](table, Type.atom("owner")),
+          heir.pid,
+        );
+
+        assert.deepStrictEqual(heir.mailbox.toArray(), [
+          Type.tuple([Type.atom("ETS-TRANSFER"), table, own.pid, data]),
+        ]);
+      });
+
+      it("stops the root's code when telling the heir of such a table ends it", () => {
+        const root = Scheduler.current();
+        const heir = Scheduler.spawn(wait, []);
+
+        sinon.stub(Scheduler, "sendAnywayFor").callsFake(() => {
+          exit(root, "my_reason");
+        });
+
+        let error = null;
+
+        try {
+          loadFromRoot(() => {
+            exit(Scheduler.current(), "kill");
+
+            Erlang_Ets["new/2"](
+              Type.atom("my_table"),
+              Type.list([
+                Type.tuple([Type.atom("heir"), heir.pid, Type.atom("my_data")]),
+              ]),
+            );
+
+            return Type.atom("ok");
+          });
+        } catch (thrown) {
+          error = thrown;
+        }
+
+        assert.instanceOf(error, ProcessExit);
+        assert.deepStrictEqual(error.reason, Type.atom("my_reason"));
+        assert.isFalse(CodeLoader.hasPendingCode(NAME));
+      });
 
       it("stops the root's code when the function ends it", () => {
         const root = Scheduler.current();

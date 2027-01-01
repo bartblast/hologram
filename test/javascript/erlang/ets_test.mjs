@@ -4040,7 +4040,7 @@ describe("Erlang_Ets", () => {
 
       assert.deepStrictEqual(
         settingsOf([tuple([atom("heir"), process.pid, data])]).heir,
-        {pid: process.pid, data},
+        {pid: process.pid, data, process},
       );
     });
 
@@ -4049,7 +4049,7 @@ describe("Erlang_Ets", () => {
 
       assert.deepStrictEqual(
         settingsOf([tuple([atom("heir"), process.pid])]).heir,
-        {pid: process.pid, data: null},
+        {pid: process.pid, data: null, process},
       );
     });
 
@@ -8895,12 +8895,16 @@ describe("Erlang_Ets", () => {
 
       assertBoxedTrue(ets_setopts(table, heirOption(process.pid, data)));
       assert.deepStrictEqual(info(table, "heir"), process.pid);
-      assert.deepStrictEqual(settings.heir, {pid: process.pid, data});
+      assert.deepStrictEqual(settings.heir, {pid: process.pid, data, process});
 
       // The old data goes too.
       assertBoxedTrue(ets_setopts(table, heirOption(process.pid)));
       assert.deepStrictEqual(info(table, "heir"), process.pid);
-      assert.deepStrictEqual(settings.heir, {pid: process.pid, data: null});
+      assert.deepStrictEqual(settings.heir, {
+        pid: process.pid,
+        data: null,
+        process,
+      });
 
       assertBoxedTrue(ets_setopts(table, heirNone));
       assert.deepStrictEqual(info(table, "heir"), atom("none"));

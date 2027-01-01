@@ -39168,6 +39168,20 @@ describe("Erlang", () => {
       assert.strictEqual(whereis(deviceName), pid);
     });
 
+    it("raises ArgumentError if a standard output device of the page has the name, in a web worker", () => {
+      const pid = waitingPid();
+
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assertInvalid([Type.atom("user"), pid], [[1, "name is in use"]]);
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
+    });
+
     it("raises ArgumentError if a standard output device is given a second name", () => {
       assertInvalid(
         [name, StandardDevices.userPid],
@@ -46625,6 +46639,18 @@ describe("Erlang", () => {
       ERTS.scheduler = null;
     });
 
+    it("raises ArgumentError for a standard output device of the page in a web worker", () => {
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assertNotRegistered(Type.atom("user"));
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
+    });
+
     it("returns true and frees the name", () => {
       Scheduler.register(name, Scheduler.current());
 
@@ -46742,6 +46768,19 @@ describe("Erlang", () => {
       Scheduler.register(name, process);
 
       assert.strictEqual(whereis(name), process.pid);
+    });
+
+    it("returns the PID of a standard output device of the page in a web worker", () => {
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
+        assertBoxedStrictEqual(whereis(name), Type.atom("undefined"));
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
     });
 
     it("finds a process named nil, true or false", () => {

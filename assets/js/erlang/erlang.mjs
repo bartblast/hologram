@@ -9626,7 +9626,7 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (scheduler.lookupName(name) !== null) {
+    if (scheduler.whereis(name) !== null) {
       raiseBadarg("none");
     }
 
@@ -10998,6 +10998,8 @@ const Erlang = {
 
       if (process !== null) {
         scheduler.unlink(scheduler.current(), process);
+      } else {
+        scheduler.unlinkEnded(scheduler.current(), pidOrPort);
       }
     } else if (
       !Type.isPort(pidOrPort) ||

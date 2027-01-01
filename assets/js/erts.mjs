@@ -417,7 +417,7 @@ export default class ERTS {
   static lookupName(name) {
     return $.scheduler === null
       ? $.standardDevices.lookup(name)
-      : ($.scheduler.lookupName(name)?.pid ?? null);
+      : $.scheduler.whereis(name);
   }
 
   // Erlang's monotonic time in milliseconds, see :erlang.monotonic_time/0. It stands still while this
@@ -487,6 +487,11 @@ export default class ERTS {
     }
 
     return promise;
+  }
+
+  // The slot that made the reference, one of this page load (see uniqueReference()).
+  static referenceSlot(ref) {
+    return ref.idWords[1] & 0x3ffff;
   }
 
   // The ID words hold a 64-bit counter the way the BEAM's do: its low 18 bits in the first word, the

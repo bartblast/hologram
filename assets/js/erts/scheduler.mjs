@@ -119,6 +119,11 @@ import WaitingCall from "./waiting_call.mjs";
 // or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
 // the error.
 //
+// closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
+// gives its ETS tables to their heirs, and collects what the end sends in a list of signals: the ETS-TRANSFER
+// messages to the heirs, then the exit signals of the links, then the DOWN messages of the monitors.
+// deliverExitSignals() sends them in that order.
+//
 // link() links two processes, and a process that ends sends each process it's linked to an exit
 // signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
 // 1. A kill sent with exitSignal() ends the process with the reason killed, trapping or not. Through
@@ -129,7 +134,10 @@ import WaitingCall from "./waiting_call.mjs";
 // 4. Any other signal ends the process with the signal's reason.
 // Signals are delivered at once. A process that a signal ends sends signals of its own, so they are
 // handled from a list (see deliverExitSignals()), and a long chain of links doesn't grow the JS
-// stack.
+// stack. The delivery can run code of the app, like when the data for an heir can't be written for another
+// slot and is inspected instead. A signal that code sends joins the list that is being delivered, so it
+// takes effect only after the ones before it, and the code goes on until then. When it takes away a link
+// or a monitor whose signal is still in the list, the signal isn't delivered.
 //
 // monitor() makes a monitor: its owner watches another process. When that process ends, the owner
 // gets the message {'DOWN', Ref, process, Pid, Reason}, with the exit reason, after the EXIT messages
@@ -160,7 +168,8 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
-// are delivered. No compiled code catches it, so it reaches the loop, which ends the process.
+// are delivered. No compiled code catches it, so it reaches the loop, which ends the process. For a
+// signal that joined the list, it's the exitSignal() that started the delivery that throws.
 //
 // JS code calls a compiled function with callEntry(), which runs the blocks to the end of the call
 // and returns the result. It works outside the loop and in JS code that a running block called, also
@@ -197,6 +206,11 @@ import WaitingCall from "./waiting_call.mjs";
 // erts/remote_processes.mjs) gets its PID here, but is only in the process table of the slot's thread, once
 // the spawn has arrived there. Blocks of the runtime's own are spawned with spawn(), always here.
 //
+// A message goes straight to the mailbox only when its receiver lives on the slot that sends it. Any other
+// goes over the channel of the two slots, also between two slots of one thread, which share a process
+// table. So what one process sends another always takes one path, and can't arrive in another order. A PID
+// has the slot in its number, and an alias in its reference.
+//
 // Each process has a group leader, the PID its output goes to. A spawned process takes the one its
 // parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
 // is the user device unless it was set, and doesn't look there again. The devices have user.
@@ -216,9 +230,16 @@ import WaitingCall from "./waiting_call.mjs";
 // linked and monitored like any other process, but no exit signal ends them or reaches them, since on
 // the BEAM a supervisor would start them again.
 //
+// Only the page has the devices and the servers below. A web worker has neither in its process table, and
+// finds no server by its name. The devices have the same PIDs in each thread, so a worker still knows the
+// PIDs behind their names, and what is sent to those goes to the page. Each thread has a root process with
+// the same PID. In a worker the PID means its own root only to the root's code, and the page's to any
+// other process.
+//
 // A function that a request names runs in the process that sends it, not in the device as on the
 // BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
-// a message. The sender of a message timer's message is the root process here.
+// a message. The sender of a message timer's message is the root process here, and so is the one of a
+// request that comes from another slot.
 //
 // Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
 // for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
@@ -266,7 +287,9 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // A message timer sends a message at a given time: startTimer() sets it, and readTimer() and
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
-// timer to a name belongs to no process, since the name is looked up only when the timer expires.
+// timer to a name belongs to no process, since the name is looked up only when the timer expires. A
+// timer lives on the slot that set it, also one to a process on another slot, which tells it when the
+// process ends, is suspended or goes on (see erts/remote_processes.mjs).
 //
 // suspend() keeps another process from running until unsuspend() has taken the suspend away. A
 // process can suspend another one more than once, and several processes can suspend the same one: it
@@ -420,8 +443,9 @@ let rootProcess = null;
 const onDemandProcesses = new Map();
 
 // The active message timers, paused ones included, by the map key of their reference. An entry is
-// {timer, process, key}: the timer (erts/timer.mjs), the destination process, which is null for a
-// name, and the entry's key in this map.
+// {timer, process, key, slot, remoteNumber}: the timer (erts/timer.mjs), the destination process, which is
+// null for a name and for a process on another slot, the entry's key in this map, the slot that set the
+// timer, and the number of the destination process when it's on another slot, or else null.
 const messageTimers = new Map();
 
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
@@ -430,6 +454,9 @@ const queue = [];
 let queueHead = 0;
 
 let running = false;
+
+// The list that deliverExitSignals() is going through, or null when it isn't running.
+let activeSignals = null;
 
 // A callEntry() is in progress.
 let calling = false;
@@ -494,6 +521,14 @@ function dropMessageTimer(entry) {
   if (entry.process !== null) {
     entry.process.timers.delete(entry);
   }
+
+  if (entry.remoteNumber !== null) {
+    ERTS.threads.remoteProcesses.unwatchTimer(
+      entry.remoteNumber,
+      entry.key,
+      entry.slot,
+    );
+  }
 }
 
 // Frees the registered name of a process, if it has one.
@@ -502,6 +537,21 @@ function dropName(process) {
     processNames.delete(Type.atomToString(process.registeredName));
     process.registeredName = null;
   }
+}
+
+// Takes out of the list that is being delivered the signals still to come for which the function returns true.
+// Returns whether there were any.
+function dropSignals(matches) {
+  let isDropped = false;
+
+  activeSignals?.forEach((signal, index) => {
+    if (signal !== null && matches(signal)) {
+      activeSignals[index] = null;
+      isDropped = true;
+    }
+  });
+
+  return isDropped;
 }
 
 // Ends the timeout of the process's current receive, if it has one.
@@ -539,8 +589,8 @@ function dropSuspender(target, process) {
   }
 }
 
-// Drops every timer of a process, for when it ends: the one of its current receive and the message
-// timers set to send to it.
+// Drops every timer of a process that this thread has, for when it ends: the one of its current receive
+// and the message timers set to send to it.
 function dropTimers(process) {
   dropReceiveTimer(process);
 
@@ -554,10 +604,19 @@ function dropTimers(process) {
   }
 }
 
+// Gives the ETS tables of a process that ended to their heirs, and adds the messages about it to the list of
+// signals (see deliverExitSignals()).
+function addTransfers(pid, signals) {
+  for (const transfer of ERTS.etsTables.releaseOwnedBy(pid)) {
+    signals.push({from: pid, kind: "transfer", ...transfer});
+  }
+}
+
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that
-// holds the process, and adds to the given list the exit signals to the processes it was linked to,
-// then the DOWN signals of the monitors on it. Each later place that holds a process drops it here
-// too.
+// holds the process, and adds to the given list the messages to the heirs of its ETS tables, then the exit
+// signals to the processes it was linked to, then the DOWN signals of the monitors on it. Runs no code of
+// the app and delivers none of these itself, so nothing sees the process half closed. Each later place that
+// holds a process drops it here too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
   process.exitReason = reason;
@@ -567,6 +626,8 @@ function closeProcess(process, status, reason, signals) {
   process.awaiting = null;
 
   dropTimers(process);
+  tellRemoteTimers(process, "ended");
+  process.remoteTimers = null;
   dropName(process);
   process.timeoutNext = null;
 
@@ -578,7 +639,7 @@ function closeProcess(process, status, reason, signals) {
   process.switchOut = null;
   process.mailbox = null;
   processTable.delete(process.id);
-  ERTS.etsTables.releaseOwnedBy(process.pid);
+  addTransfers(process.pid, signals);
   ERTS.etsTables.releaseFixedBy(process.pid);
   ERTS.systemFlags.releaseHeldBy(process.pid);
   ERTS.globalNames.releaseOwnedBy(process.pid);
@@ -603,7 +664,7 @@ function closeProcess(process, status, reason, signals) {
     const key = Type.encodeMapKey(process.pid);
 
     for (const {pid} of process.links.values()) {
-      const linked = Scheduler.lookup(pid);
+      const linked = findProcess(processNumber(pid));
 
       // The receiving side of the link says whether the signal has priority.
       const isPriority = linked.links.get(key).priority;
@@ -656,60 +717,119 @@ function closeProcess(process, status, reason, signals) {
   process.onEnd?.();
 }
 
-// Delivers the exit signals in the list, along with the ones sent by the processes they end, which
-// are added to the list on the way. A signal is {from, process, reason, kind, isPriority}, like the
-// params of exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry
-// as entry instead of isPriority. Returns the reason the running process has to end with, or null
-// when it goes on. It's the caller that has to end it, since its code is still running.
+// Delivers the signals in the list, along with the ones sent by the processes they end, which are added to
+// the list on the way. A signal is {from, process, reason, kind, isPriority}, like the params of
+// exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry as entry instead
+// of isPriority. The message to the heir of an ETS table is of kind "transfer" and has the term and wrap of
+// Scheduler.sendAnywayFor() instead of reason and isPriority. Returns the reason the running process has to
+// end with, or null when it goes on. It's the caller that has to end it, since its code is still running.
+// Called by code that a delivery runs, it only adds the signals to the list of that delivery and returns
+// null, and the outer call returns the reason.
 function deliverExitSignals(signals) {
+  if (activeSignals !== null) {
+    for (const signal of signals) {
+      activeSignals.push(signal);
+    }
+
+    return null;
+  }
+
   // Null when the loop is between two processes.
   const runningProcess = running ? state.process : getRootProcess();
 
   let runningProcessReason = null;
 
-  for (const signal of signals) {
-    const {process, from} = signal;
+  activeSignals = signals;
 
-    // An earlier signal has ended it, or it's a native process, which can't end.
-    if (process.exitReason !== null || process.handler !== null) {
-      continue;
-    }
+  try {
+    // The list can grow on the way, and a reset() empties it.
+    for (let i = 0; i < signals.length; ++i) {
+      const signal = signals[i];
 
-    if (signal.kind === "down") {
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const {ref, type, item, tag, priority} = signal.entry;
+      // So that dropSignals() finds only the ones still to be delivered.
+      signals[i] = null;
 
-      deliver(
-        process,
-        Type.tuple([tag ?? Type.atom("DOWN"), ref, type, item, signal.reason]),
-        priority,
-      );
+      if (signal !== null) {
+        const reason = deliverSignal(signal, runningProcess, signals);
 
-      continue;
-    }
-
-    const reason = signalEndReason(signal);
-
-    if (reason !== null) {
-      if (process === runningProcess) {
-        // More than one signal can end it here, when it's linked to several of the processes that
-        // end, but they all have the same reason.
-        runningProcessReason = reason;
-      } else if (process === rootProcess) {
-        logIgnoredExit(from, reason);
-      } else {
-        closeProcess(process, "exited", reason, signals);
+        // More than one signal can end it, and as on the BEAM the first one does.
+        runningProcessReason ??= reason;
       }
-    } else if (process.trapExit) {
-      deliver(
-        process,
-        Type.tuple([Type.atom("EXIT"), from, signal.reason]),
-        signal.isPriority,
-      );
+    }
+  } finally {
+    // After a reset() in the meantime, it can be the list of another delivery.
+    if (activeSignals === signals) {
+      activeSignals = null;
     }
   }
 
   return runningProcessReason;
+}
+
+// Delivers the signals in the list that the running code sends. Throws a ProcessExit when they end the
+// running process.
+function deliverAndStop(signals) {
+  const ownReason = deliverExitSignals(signals);
+
+  if (ownReason !== null) {
+    throw new ProcessExit(ownReason);
+  }
+}
+
+// Delivers one signal for deliverExitSignals(), and adds the signals of a process it ends to the list.
+// Returns the reason the running process has to end with because of it, or else null.
+function deliverSignal(signal, runningProcess, signals) {
+  const {process, from} = signal;
+
+  // An earlier signal has ended it, or it's a native process, which can't end.
+  if (process.exitReason !== null || process.handler !== null) {
+    return null;
+  }
+
+  if (signal.kind === "transfer") {
+    // The end of an heir that ended since then took care of the table. Its exitReason may not tell, see
+    // isLive().
+    if (Scheduler.isLive(process)) {
+      Scheduler.sendAnywayFor(from, process, signal.term, signal.wrap);
+    }
+
+    return null;
+  }
+
+  if (signal.kind === "down") {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const {ref, type, item, tag, priority} = signal.entry;
+
+    deliver(
+      process,
+      Type.tuple([tag ?? Type.atom("DOWN"), ref, type, item, signal.reason]),
+      priority,
+    );
+
+    return null;
+  }
+
+  const reason = signalEndReason(signal);
+
+  if (reason !== null) {
+    if (process === runningProcess) {
+      return reason;
+    }
+
+    if (process === rootProcess) {
+      logIgnoredExit(from, reason);
+    } else {
+      closeProcess(process, "exited", reason, signals);
+    }
+  } else if (process.trapExit) {
+    deliver(
+      process,
+      Type.tuple([Type.atom("EXIT"), from, signal.reason]),
+      signal.isPriority,
+    );
+  }
+
+  return null;
 }
 
 // Ends a process that isn't switched in, with the reason term it ended for, and every process that
@@ -803,6 +923,11 @@ function inspectPid(pid) {
   return `#PID<${localIncarnationId}.${id}.${serial}>`;
 }
 
+// The live process with the number in this thread, or null when there is none.
+function findProcess(number) {
+  return number === 0 ? getRootProcess() : (processTable.get(number) ?? null);
+}
+
 function getRootProcess() {
   if (rootProcess === null) {
     rootProcess = new Process(ERTS.INIT_PID, 0, null, []);
@@ -841,14 +966,20 @@ function handleDeviceMessage(devicePid, message) {
   }
 
   const reply = ERTS.standardDevices.request(devicePid, request, isFromPid);
-  sendReply(from, Type.tuple([Type.atom("io_reply"), replyAs, reply]));
+
+  try {
+    sendReply(from, Type.tuple([Type.atom("io_reply"), replyAs, reply]));
+  } catch {
+    // The reply can't be written for another slot. The request was carried out, so its sender goes on.
+  }
 }
 
 // Puts the standard output devices in the process table and registers their names, unless they are
 // there already. Everything that can find them, or could take their names, calls it first. They aren't
-// put there while the modules load, for the same reason as the root process.
+// put there while the modules load, for the same reason as the root process. Does nothing in a web worker,
+// which has none (see the header).
 function installDevices() {
-  if (hasDevices) {
+  if (hasDevices || isInWorker()) {
     return;
   }
 
@@ -866,6 +997,11 @@ function installDevices() {
     processTable.set(process.id, process);
     Scheduler.register(name, process);
   }
+}
+
+// Whether this thread is a web worker, and not the page.
+function isInWorker() {
+  return ERTS.threads !== null && ERTS.threads.ownSlot !== 0;
 }
 
 // Marks the process done. The loop then ends it.
@@ -1317,14 +1453,35 @@ function handleReceiveTimeout(process) {
 
 // Returns the number of the next process that the acting slot starts on itself.
 function nextLocalNumber() {
-  const slot = ERTS.threads?.actingSlot ?? 0;
+  const slot = ownSlot();
 
   return ProcessNumber.next(slot, slot);
+}
+
+// The slot that the running code sends from, see Threads.actingSlot.
+function ownSlot() {
+  return ERTS.threads?.actingSlot ?? 0;
+}
+
+// The number that the PID is made from (see erts/process_number.mjs), or null when it belongs to another
+// node or creation, or its id is one that no process here gets.
+function processNumber(pid) {
+  const [id, serial] = pid.segments;
+
+  return Scheduler.isLocalPid(pid) && id < ProcessNumber.ID_LIMIT
+    ? serial * ProcessNumber.ID_LIMIT + id
+    : null;
 }
 
 // The reason the BEAM gives for a throw nobody caught.
 function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
+}
+
+// In a web worker, the PID of the page's output device with the name (an atom), or null for any other name.
+// Always null in the page, which has the devices among its processes.
+function pageDevicePid(name) {
+  return isInWorker() ? ERTS.standardDevices.lookup(name) : null;
 }
 
 // Pauses the timers of a process, for its first suspend: the one of its current receive and the
@@ -1338,6 +1495,7 @@ function pauseTimers(process) {
     }
   }
 
+  tellRemoteTimers(process, "paused");
   process.receiveTimer?.pause(now);
 }
 
@@ -1507,6 +1665,7 @@ function resumeTimers(process) {
     }
   }
 
+  tellRemoteTimers(process, "resumed");
   process.receiveTimer?.resume(now);
 }
 
@@ -1524,8 +1683,59 @@ function scheduleDrain() {
   }
 }
 
+// Sends the message from the given slot of this thread to the process with the PID (see Scheduler.send()).
+function sendFrom(slot, pid, message, isPriority = false) {
+  if (slotOfPid(pid, slot) !== slot) {
+    ERTS.threads.remoteProcesses.send(
+      processNumber(pid),
+      message,
+      isPriority,
+      slot,
+    );
+
+    return;
+  }
+
+  const process = Scheduler.lookup(pid);
+
+  if (process !== null) {
+    deliver(process, message, isPriority);
+  }
+}
+
+// Sends the message from the given slot of this thread to the process registered under the name (see
+// Scheduler.sendToName()).
+function sendToNameFrom(slot, name, message) {
+  const process = Scheduler.lookupName(name);
+
+  if (process === null) {
+    const devicePid = pageDevicePid(name);
+
+    if (devicePid === null) {
+      return false;
+    }
+
+    sendFrom(slot, devicePid, message);
+  } else {
+    sendToProcessFrom(slot, process, message);
+  }
+
+  return true;
+}
+
+// Sends the message from the given slot of this thread to the process, which is one of this thread, on
+// whichever of its slots. Raises when the message can't be written for another slot.
+function sendToProcessFrom(slot, process, message) {
+  if (slotOfProcess(process) === slot) {
+    deliver(process, message);
+  } else {
+    ERTS.threads.remoteProcesses.send(process.id, message, false, slot);
+  }
+}
+
 // Sends a device's reply to a PID, an alias, a registered name or a {name, node} tuple. The reply is dropped when
-// it can't be sent. On the BEAM the device would crash on some of those, and be started again.
+// it can't be sent. On the BEAM the device would crash on some of those, and be started again. Raises when the
+// reply can't be written for another slot.
 function sendReply(dest, reply) {
   if (Type.isPid(dest)) {
     Scheduler.send(dest, reply);
@@ -1583,15 +1793,39 @@ function spawnFields() {
   };
 }
 
+// The slot that the process with the PID lives on, for code that acts for the given slot. A PID that is no
+// process's here counts as one of that slot, where no process is found for it.
+function slotOfPid(pid, slot) {
+  const number = ERTS.threads === null ? null : processNumber(pid);
+
+  if (number === null) {
+    return slot;
+  }
+
+  if (number >= ProcessNumber.FIRST_SPAWNED) {
+    return ProcessNumber.homeSlot(number);
+  }
+
+  // The root process's own PID in its own code.
+  return number === 0 && state.process === null ? ERTS.threads.ownSlot : 0;
+}
+
+// The slot that the process, one of this thread, lives on.
+function slotOfProcess(process) {
+  return process.id < ProcessNumber.FIRST_SPAWNED
+    ? (ERTS.threads?.ownSlot ?? 0)
+    : ProcessNumber.homeSlot(process.id);
+}
+
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
 // what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
 // such server or the page doesn't have its code. The key has to be the module's own, since a module
 // gives a stub for a function it doesn't have. Returns null too when the last one still lives, so when
-// unregister() took its name.
+// unregister() took its name, and in a web worker (see the header).
 function startOnDemand(nameText) {
   const startKey = ON_DEMAND_SERVERS.get(nameText);
 
-  if (startKey === undefined) {
+  if (startKey === undefined || isInWorker()) {
     return null;
   }
 
@@ -1624,6 +1858,27 @@ function startTurn() {
   turnEndPosted = true;
   turnDeadline = performance.now() + RUN_LIMIT;
   turnChannel.port2.postMessage(null);
+}
+
+// Tells the timers on other slots that send to the process what has happened to it: "ended", "paused" or
+// "resumed".
+function tellRemoteTimers(process, event) {
+  if (process.remoteTimers !== null) {
+    const homeSlot = slotOfProcess(process);
+    const keysBySlot = new Map();
+
+    for (const [key, slot] of process.remoteTimers) {
+      if (!keysBySlot.has(slot)) {
+        keysBySlot.set(slot, []);
+      }
+
+      keysBySlot.get(slot).push(key);
+    }
+
+    for (const [slot, keys] of keysBySlot) {
+      ERTS.threads.remoteProcesses.tellTimers(slot, keys, event, homeSlot);
+    }
+  }
 }
 
 function takeFromQueue() {
@@ -1972,13 +2227,19 @@ export default class Scheduler {
 
   // Takes away the monitor that owner made with the reference ref. Returns whether there was one,
   // false for a monitor that already fired or was taken away, and for a reference of no monitor of
-  // owner's. The monitor's alias goes with it, unless its mode is explicit_unalias.
+  // owner's. The monitor's alias goes with it, unless its mode is explicit_unalias. One whose DOWN signal is
+  // still to be delivered hasn't fired yet, and its signal is dropped.
   static demonitor(owner, ref) {
     const key = Type.encodeMapKey(ref);
     const entry = owner.monitors?.get(key);
 
     if (entry === undefined) {
-      return false;
+      return dropSignals(
+        (signal) =>
+          signal.kind === "down" &&
+          signal.process === owner &&
+          signal.entry.key === key,
+      );
     }
 
     owner.monitors.delete(key);
@@ -2003,15 +2264,10 @@ export default class Scheduler {
   // signal sent to a PID with erlang:exit/2,3, "signal" for one sent to an alias or with
   // erlang:exit_signal/2,3, and "link" for one that comes through a link. isPriority is whether its
   // 'EXIT' message goes ahead of the ordinary ones. See the header for what a signal does. Throws a
-  // ProcessExit when it ends the running process, directly or through links.
+  // ProcessExit when it ends the running process, directly or through links. Called by code that the delivery
+  // of other signals runs, it returns before the signal is delivered, and never throws.
   static exitSignal(from, process, reason, kind, isPriority = false) {
-    const ownReason = deliverExitSignals([
-      {from, process, reason, kind, isPriority},
-    ]);
-
-    if (ownReason !== null) {
-      throw new ProcessExit(ownReason);
-    }
+    deliverAndStop([{from, process, reason, kind, isPriority}]);
   }
 
   // The entry block of file:format_error/1: calls the format_error/1 of the module in a reason with a
@@ -2045,6 +2301,36 @@ export default class Scheduler {
       : null;
   }
 
+  // Does to the timers with the given keys what happened to the process on another slot that they send to:
+  // "ended", "paused" or "resumed". Skips the ones that are gone.
+  static handleTimerEvent(keys, event) {
+    // One time for all of them, see Timer.pause().
+    const now = performance.now();
+
+    for (const key of keys) {
+      const entry = messageTimers.get(key);
+
+      if (entry === undefined) {
+        continue;
+      }
+
+      switch (event) {
+        case "ended":
+          entry.timer.cancel();
+          messageTimers.delete(key);
+          break;
+
+        case "paused":
+          entry.timer.pause(now);
+          break;
+
+        case "resumed":
+          entry.timer.resume(now);
+          break;
+      }
+    }
+  }
+
   // The entry block of erlang:hibernate/3: drops all the running process's calls, the ones that catch
   // errors included, and calls the given function once a message is in the mailbox, which can be at
   // once. The message stays there. The process ends when the function returns. Bad args raise in the
@@ -2075,6 +2361,11 @@ export default class Scheduler {
     return Scheduler.current().mailbox.length === 0
       ? Scheduler.waitForMessage(next)
       : next();
+  }
+
+  // Puts the standard output devices in the process table, unless they are there already.
+  static installDevices() {
+    installDevices();
   }
 
   // Whether the loop runs or a call from JS is in progress, so start() can't be called. It's always
@@ -2126,26 +2417,30 @@ export default class Scheduler {
     }
   }
 
-  // The live process with the given PID, or null when the PID is of a process that ended, never
-  // existed, or belongs to another node or creation.
-  static lookup(pid) {
-    const [id, serial] = pid.segments;
+  // Whether the process, one of this thread, is alive. Its exitReason doesn't tell, since a process whose
+  // on_load function ended it has none while the code loader cleans up (see CodeLoader).
+  static isLive(process) {
+    return findProcess(process.id) === process;
+  }
 
-    if (!Scheduler.isLocalPid(pid) || id >= ProcessNumber.ID_LIMIT) {
+  // The live process of this thread with the given PID, or null when the PID is of a process that ended,
+  // never existed, lives in another thread, or belongs to another node or creation. In a web worker the
+  // root process's PID gives the worker's own one only to its own code (see the header).
+  static lookup(pid) {
+    const number = processNumber(pid);
+
+    if (
+      number === null ||
+      (number === 0 && isInWorker() && state.process !== null)
+    ) {
       return null;
     }
 
-    const number = serial * ProcessNumber.ID_LIMIT + id;
-
-    if (number === 0) {
-      return getRootProcess();
-    }
-
-    if (number < ProcessNumber.FIRST_SPAWNED) {
+    if (number > 0 && number < ProcessNumber.FIRST_SPAWNED) {
       installDevices();
     }
 
-    return processTable.get(number) ?? null;
+    return findProcess(number);
   }
 
   // The entry {process, mode, priority} of the alias with the reference ref, or null when the
@@ -2160,8 +2455,8 @@ export default class Scheduler {
     return processAliases.get(Type.encodeMapKey(ref)) ?? null;
   }
 
-  // The live process registered under the name (an atom), or null when nobody has it. Starts
-  // the server when the name is of one started on demand that doesn't run (see the header).
+  // The live process of this thread registered under the name (an atom), or null when nobody has it.
+  // Starts the server when the name is of one started on demand that doesn't run (see the header).
   static lookupName(name) {
     installDevices();
 
@@ -2309,14 +2604,24 @@ export default class Scheduler {
     process.registeredName = name;
   }
 
-  // The names of the live processes that have one, as an array of atoms.
+  // The names of the live processes that have one, as an array of atoms. A web worker has the devices'
+  // names too, and else only the ones of its own processes.
   static registeredNames() {
     installDevices();
 
-    return Array.from(
-      processNames.values(),
-      (process) => process.registeredName,
-    );
+    return [
+      ...(isInWorker() ? ERTS.standardDevices.registeredNames() : []),
+      ...Array.from(processNames.values(), (process) => process.registeredName),
+    ];
+  }
+
+  // For the code loader, whose process can go on after its end: lets go of the ETS tables it made since then,
+  // given its own PID object. Tells the heirs, and throws like exitSignal(), since telling them can run code
+  // of the app that sends signals.
+  static releaseTables(pid) {
+    const signals = [];
+    addTransfers(pid, signals);
+    deliverAndStop(signals);
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
@@ -2365,6 +2670,9 @@ export default class Scheduler {
       dropTimers(process);
       process.awaiting = null;
 
+      // Their channels can be closed by the time the process ends.
+      process.remoteTimers = null;
+
       // Neither may be left without the other. So the end of a process whose block called this doesn't
       // queue one from before, and an exit signal can still end a suspended one.
       process.suspending = null;
@@ -2389,6 +2697,12 @@ export default class Scheduler {
     running = false;
     calling = false;
     drainScheduled = false;
+
+    // A delivery that called this has nothing left to deliver, and a later signal starts a new one.
+    if (activeSignals !== null) {
+      activeSignals.length = 0;
+      activeSignals = null;
+    }
 
     if (turnChannel !== null) {
       turnChannel.port1.onmessage = null;
@@ -2455,6 +2769,11 @@ export default class Scheduler {
     enqueue(process);
   }
 
+  // The root process of this thread.
+  static rootProcess() {
+    return getRootProcess();
+  }
+
   // Runs the queued processes until none is left, or until the limit of this turn of the event loop has
   // passed (see the header). A call made while the loop already runs, from JS that a block calls,
   // returns at once: the running loop takes whatever got queued. So does one made during a callEntry()
@@ -2495,22 +2814,58 @@ export default class Scheduler {
     }
   }
 
-  // Sends the message to the process with the given PID. The message is dropped when no live local
-  // process has the PID, the way the BEAM drops a message sent to a dead process. isPriority is
-  // whether it goes ahead of the ordinary messages.
+  // Sends the message to the process with the given PID, on whichever slot it lives. The message is
+  // dropped when no live process of this client has the PID, the way the BEAM drops a message sent to a
+  // dead process. isPriority is whether it goes ahead of the ordinary messages. Raises when the process
+  // lives on another slot and the message can't be written for it.
   static send(pid, message, isPriority = false) {
-    const process = Scheduler.lookup(pid);
+    sendFrom(ownSlot(), pid, message, isPriority);
+  }
 
-    if (process !== null) {
-      deliver(process, message, isPriority);
+  // Sends like sendFor() the message that wrap() makes of the term, for code that can't raise. When the message
+  // can't be written for another slot, a text goes in place of the term (see RemoteProcesses.sendAnyway()).
+  static sendAnywayFor(sender, process, term, wrap) {
+    const slot = slotOfPid(sender, ownSlot());
+
+    if (slotOfProcess(process) === slot) {
+      deliver(process, wrap(term));
+    } else {
+      ERTS.threads.remoteProcesses.sendAnyway(process.id, term, wrap, slot);
     }
+  }
+
+  // Sends the message to the live process, one of this thread, for the process of this thread with the PID
+  // sender, which can have ended. So it goes from the slot of that process, after what the process sent
+  // itself. Raises when the message can't be written for another slot.
+  static sendFor(sender, process, message) {
+    sendToProcessFrom(slotOfPid(sender, ownSlot()), process, message);
   }
 
   // Sends the message to the process with the alias ref, and takes a reply alias away, or a
   // reply_demonitor one along with its monitor. The message is dropped when the reference is of no
   // alias, or of one that is gone. isPriority is whether it's sent with the priority option, which
-  // puts it ahead of the ordinary messages only when the alias was made with that option too.
+  // puts it ahead of the ordinary messages only when the alias was made with that option too. The
+  // process's own slot does all this, so for a process on another one the message is only sent there, and
+  // raises when it can't be written.
   static sendToAlias(ref, message, isPriority = false) {
+    const slot = ownSlot();
+
+    if (ERTS.threads !== null && NodeTable.isLocal(ref.node, ref.creation)) {
+      const homeSlot = ERTS.referenceSlot(ref);
+
+      if (homeSlot !== slot) {
+        ERTS.threads.remoteProcesses.sendToAlias(
+          homeSlot,
+          ref,
+          message,
+          isPriority,
+          slot,
+        );
+
+        return;
+      }
+    }
+
     const entry = Scheduler.lookupAlias(ref);
 
     if (entry === null) {
@@ -2532,15 +2887,7 @@ export default class Scheduler {
   // Sends the message to the process registered under the name (an atom) and returns true, or returns
   // false when nobody has the name.
   static sendToName(name, message) {
-    const process = Scheduler.lookupName(name);
-
-    if (process === null) {
-      return false;
-    }
-
-    deliver(process, message);
-
-    return true;
+    return sendToNameFrom(ownSlot(), name, message);
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
@@ -2685,26 +3032,49 @@ export default class Scheduler {
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
   // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
   // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive. One
-  // for a suspended process starts paused.
+  // for a suspended process starts paused. One for a process on another slot is dropped or paused as soon
+  // as that slot says so. Raises, with no timer set, when the message can't be written for that slot.
   static startTimer(ref, dest, message, deadline) {
+    const slot = ownSlot();
     const isName = Type.isAtom(dest);
-    const process = isName ? null : Scheduler.lookup(dest);
+    const homeSlot = isName ? slot : slotOfPid(dest, slot);
+    const isRemote = homeSlot !== slot;
+    const process = isName || isRemote ? null : Scheduler.lookup(dest);
 
-    if (!isName && process === null) {
+    const entry = {
+      timer: null,
+      process: process,
+      key: Type.encodeMapKey(ref),
+      slot: slot,
+      remoteNumber: isRemote ? processNumber(dest) : null,
+    };
+
+    let send;
+
+    if (isName) {
+      // The message is dropped when nobody has the name by then. One that can't be written for the slot of the
+      // name's process raises then, as an uncaught error.
+      send = () => sendToNameFrom(slot, dest, message);
+    } else if (isRemote) {
+      send = ERTS.threads.remoteProcesses.watchTimer(
+        entry.remoteNumber,
+        entry.key,
+        message,
+        slot,
+      );
+    } else if (process !== null) {
+      send = () => deliver(process, message);
+    } else {
+      send = null;
+    }
+
+    if (send === null) {
       return;
     }
 
-    const entry = {timer: null, process, key: Type.encodeMapKey(ref)};
-
     entry.timer = new Timer(deadline, () => {
       dropMessageTimer(entry);
-
-      // The message is dropped when nobody has the name now.
-      if (isName) {
-        Scheduler.sendToName(dest, message);
-      } else {
-        Scheduler.send(dest, message);
-      }
+      send();
     });
 
     messageTimers.set(entry.key, entry);
@@ -2789,6 +3159,17 @@ export default class Scheduler {
     process2.links?.delete(Type.encodeMapKey(process1.pid));
   }
 
+  // Like unlink(), for the PID of a process that isn't there, or not any more. An exit signal of its link to the
+  // process that isn't delivered yet is dropped.
+  static unlinkEnded(process, pid) {
+    dropSignals(
+      (signal) =>
+        signal.kind === "link" &&
+        signal.process === process &&
+        Interpreter.isStrictlyEqual(signal.from, pid),
+    );
+  }
+
   // Frees the name (an atom). Returns whether a process had it.
   static unregister(name) {
     installDevices();
@@ -2821,6 +3202,11 @@ export default class Scheduler {
     }
 
     return true;
+  }
+
+  // Undoes watchTimer().
+  static unwatchTimer(number, key) {
+    Scheduler.lookup(Scheduler.pidFor(number))?.remoteTimers?.delete(key);
   }
 
   // For receive: moves the current process's receive cursor to the marker of the reference, so that the
@@ -2864,6 +3250,31 @@ export default class Scheduler {
     process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
+  }
+
+  // Notes that a timer on another slot, with the given key there, sends to the process with the number, so
+  // that the timer hears what happens to the process. The code acts for the process's slot.
+  static watchTimer(number, key, timerSlot) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    const {remoteProcesses, actingSlot} = ERTS.threads;
+
+    if (process === null) {
+      remoteProcesses.tellTimers(timerSlot, [key], "ended", actingSlot);
+      return;
+    }
+
+    process.remoteTimers ??= new Map();
+    process.remoteTimers.set(key, timerSlot);
+
+    if (process.suspendedBy !== null) {
+      remoteProcesses.tellTimers(timerSlot, [key], "paused", actingSlot);
+    }
+  }
+
+  // The PID registered under the name (an atom), or null when nobody has it. A web worker finds the
+  // devices by their fixed PIDs (see the header), and else only its own processes.
+  static whereis(name) {
+    return Scheduler.lookupName(name)?.pid ?? pageDevicePid(name);
   }
 
   // Calls callable and returns its result. The current process has the given origin, which can be null,

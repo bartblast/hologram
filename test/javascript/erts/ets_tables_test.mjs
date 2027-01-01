@@ -11,6 +11,7 @@ import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -261,8 +262,12 @@ describe("EtsTables", () => {
       const heir1 = {pid: process.pid, data: Type.integer(1)};
       const heir2 = {pid: ERTS.INIT_PID, data: null};
 
-      assert.strictEqual(create({heir: heir1}).heir, heir1);
-      assert.strictEqual(create({heir: heir2}).heir, heir2);
+      assert.deepStrictEqual(create({heir: heir1}).heir, {...heir1, process});
+
+      assert.deepStrictEqual(create({heir: heir2}).heir, {
+        ...heir2,
+        process: Scheduler.current(),
+      });
     });
 
     it("stores an heir that isn't alive as none", () => {
@@ -436,6 +441,23 @@ describe("EtsTables", () => {
       assert.isNull(Scheduler.lookup(process.pid));
       assert.strictEqual(table.owner, ERTS.INIT_PID);
       assert.strictEqual(EtsTables.find(elixirConfig, "read"), table);
+    });
+
+    it("the worker's root process owns it in a web worker", () => {
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        const {result: table} = runInProcess(() =>
+          EtsTables.find(elixirConfig, "write"),
+        );
+
+        assert.strictEqual(table.owner, ERTS.INIT_PID);
+      } finally {
+        Scheduler.reset();
+        ERTS.threads = null;
+        Threads.reset();
+      }
     });
 
     it("in a build without the scheduler", () => {
@@ -675,7 +697,7 @@ describe("EtsTables", () => {
       const otherTable = create();
       const {process, result: ownTable} = runInProcess(() => create());
 
-      EtsTables.giveAway(table, process.pid, null);
+      EtsTables.giveAway(table, process, null);
 
       assert.strictEqual(table.owner, process.pid);
 
@@ -693,12 +715,11 @@ describe("EtsTables", () => {
       const table = createNamed();
       const data = Type.integer(1);
 
-      EtsTables.giveAway(table, process.pid, null);
+      EtsTables.giveAway(table, process, null);
       assert.strictEqual(process.mailbox.length, 0);
 
-      EtsTables.giveAway(table, ERTS.INIT_PID, data);
-
       const rootProcess = Scheduler.lookup(ERTS.INIT_PID);
+      EtsTables.giveAway(table, rootProcess, data);
 
       assert.deepStrictEqual(rootProcess.mailbox.toArray(), [
         Type.tuple([Type.atom("ETS-TRANSFER"), myTable, process.pid, data]),
@@ -816,10 +837,13 @@ describe("EtsTables", () => {
       const table = create();
 
       EtsTables.setHeir(table, heir1);
-      assert.strictEqual(table.heir, heir1);
+      assert.deepStrictEqual(table.heir, {...heir1, process});
 
       EtsTables.setHeir(table, heir2);
-      assert.strictEqual(table.heir, heir2);
+      assert.deepStrictEqual(table.heir, {
+        ...heir2,
+        process: Scheduler.current(),
+      });
 
       EtsTables.setHeir(table, null);
       assert.isNull(table.heir);
@@ -903,7 +927,10 @@ describe("EtsTables", () => {
       const rootHeir = {pid: rootPidCopy, data: null};
       const otherHeir = {pid: Scheduler.pidFor(3), data: null};
 
-      assert.strictEqual(create({heir: rootHeir}).heir, rootHeir);
+      assert.deepStrictEqual(create({heir: rootHeir}).heir, {
+        ...rootHeir,
+        process: null,
+      });
       assert.isNull(create({heir: otherHeir}).heir);
     });
   });
