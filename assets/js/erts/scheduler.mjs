@@ -1707,11 +1707,7 @@ function sendFrom(slot, pid, message, isPriority = false) {
     return;
   }
 
-  const process = Scheduler.lookup(pid);
-
-  if (process !== null) {
-    deliver(process, message, isPriority);
-  }
+  Scheduler.deliverTo(pid, message, isPriority);
 }
 
 // Sends the message from the given slot of this thread to the process registered under the name (see
@@ -2223,6 +2219,38 @@ export default class Scheduler {
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
+  }
+
+  // Puts the message in the mailbox of the live process of this thread with the given PID, whichever slot of
+  // the thread the running code acts for. The message is dropped when there is no such process. This is the
+  // receiving side of send().
+  static deliverTo(pid, message, isPriority) {
+    const process = Scheduler.lookup(pid);
+
+    if (process !== null) {
+      deliver(process, message, isPriority);
+    }
+  }
+
+  // Does what sendToAlias() says for an alias of a process of this thread, whichever slot of the thread the
+  // running code acts for.
+  static deliverToAlias(ref, message, isPriority) {
+    const entry = Scheduler.lookupAlias(ref);
+
+    if (entry === null) {
+      return;
+    }
+
+    const {process, mode, priority} = entry;
+
+    if (mode === "reply") {
+      dropAlias(process, Type.encodeMapKey(ref));
+    } else if (mode === "reply_demonitor") {
+      // The alias goes with the monitor.
+      Scheduler.demonitor(process, ref);
+    }
+
+    deliver(process, message, isPriority && priority);
   }
 
   // Takes away the monitor that owner made with the reference ref. Returns whether there was one,
@@ -2862,22 +2890,7 @@ export default class Scheduler {
       }
     }
 
-    const entry = Scheduler.lookupAlias(ref);
-
-    if (entry === null) {
-      return;
-    }
-
-    const {process, mode, priority} = entry;
-
-    if (mode === "reply") {
-      dropAlias(process, Type.encodeMapKey(ref));
-    } else if (mode === "reply_demonitor") {
-      // The alias goes with the monitor.
-      Scheduler.demonitor(process, ref);
-    }
-
-    deliver(process, message, isPriority && priority);
+    Scheduler.deliverToAlias(ref, message, isPriority);
   }
 
   // Sends the message to the process registered under the name (an atom) and returns true, or returns
@@ -3249,13 +3262,14 @@ export default class Scheduler {
   }
 
   // Notes that a timer on another slot, with the given key there, sends to the process with the number, so
-  // that the timer hears what happens to the process. The code acts for the process's slot.
+  // that the timer hears what happens to the process.
   static watchTimer(number, key, timerSlot) {
     const process = Scheduler.lookup(Scheduler.pidFor(number));
-    const {remoteProcesses, actingSlot} = ERTS.threads;
+    const {remoteProcesses} = ERTS.threads;
+    const homeSlot = ProcessNumber.homeSlot(number);
 
     if (process === null) {
-      remoteProcesses.tellTimers(timerSlot, [key], "ended", actingSlot);
+      remoteProcesses.tellTimers(timerSlot, [key], "ended", homeSlot);
       return;
     }
 
@@ -3263,7 +3277,7 @@ export default class Scheduler {
     process.remoteTimers.set(key, timerSlot);
 
     if (process.suspendedBy !== null) {
-      remoteProcesses.tellTimers(timerSlot, [key], "paused", actingSlot);
+      remoteProcesses.tellTimers(timerSlot, [key], "paused", homeSlot);
     }
   }
 

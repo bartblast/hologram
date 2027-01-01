@@ -184,8 +184,8 @@ describe("WorkerPool", () => {
   const collectOnPage = (type) => {
     const handled = [];
 
-    Threads.handlers[type] = (body, peerSlot) =>
-      handled.push([Threads.actingSlot, peerSlot, body.name]);
+    Threads.handlers[type] = (body, peerSlot, slot) =>
+      handled.push([slot, peerSlot, body.name]);
 
     return async (count) => {
       await waitUntil(() => handled.length >= count);
@@ -987,13 +987,19 @@ describe("WorkerPool", () => {
 
     let pid;
 
-    Threads.handlers.message = () => {
+    // Makes the process live on the adopted slot.
+    const actingSlot = sinon.stub(Threads, "actingSlot").get(() => 1);
+
+    Scheduler.spawn((stack) => {
       Threads.nextSpawnSlot = 2;
       pid = Scheduler.spawnDescribed(entry);
-    };
+
+      return stack.pop();
+    }, []);
+
+    actingSlot.restore();
 
     const startDescribed = sinon.spy(Scheduler, "startDescribed");
-    Threads.post(1, {type: "message"});
     await waitUntil(() => startDescribed.called);
 
     // The failed worker keeps others from starting, so the page stands in for the slot too.
@@ -1265,8 +1271,8 @@ describe("WorkerPool", () => {
 
       const messagesOnPage = collectOnPage("message");
 
-      Threads.handlers.spawn = () =>
-        Threads.post(2, {type: "message", name: "a"});
+      Threads.handlers.spawn = (_body, _peerSlot, slot) =>
+        Threads.post(2, {type: "message", name: "a"}, slot);
 
       Threads.post(1, {type: "spawn"});
 

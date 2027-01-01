@@ -34,23 +34,25 @@ const serialize = (term) => Serializer.serialize(term, "client");
 //
 // - "message": a message for a process, as number, message and isPriority.
 // - "aliasMessage": a message for an alias, as ref, message and isPriority. The slot in the reference has
-//   the alias, and does what Scheduler.sendToAlias() does.
+//   the alias, and does what Scheduler.deliverToAlias() does.
 // - "watchTimer": the sending slot has set a message timer, key, that sends to the process with the number.
 //   Once the process has ended, which can be before this arrives, its slot answers with a "timerEvent".
 // - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
 // - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
 //   "paused" when it was suspended, or "resumed".
 export default class RemoteProcesses {
-  // The functions that handle the bodies, by their type (see Threads.handlers).
+  // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
+  // its process, since a handler acts for its thread's own slot, and Scheduler.send() would post a message
+  // for a process of an adopted slot back to that slot.
   static handlers = {
     aliasMessage: ({isPriority, message, ref}) => {
       const [refTerm, messageTerm] = $.#read(ref, message);
-      ERTS.scheduler.sendToAlias(refTerm, messageTerm, isPriority);
+      ERTS.scheduler.deliverToAlias(refTerm, messageTerm, isPriority);
     },
 
     message: ({isPriority, message, number}) => {
       const [term] = $.#read(message);
-      ERTS.scheduler.send(ERTS.scheduler.pidFor(number), term, isPriority);
+      ERTS.scheduler.deliverTo(ERTS.scheduler.pidFor(number), term, isPriority);
     },
 
     spawn: RemoteProcesses.handleSpawn,

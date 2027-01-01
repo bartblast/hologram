@@ -50,8 +50,9 @@ export default class Threads {
   // Made public to make tests easier
   static clock = 0;
 
-  // The functions that handle what arrives, by the type of the body. Each takes the body and the slot it
-  // came from, and runs with the slot it was sent to as the acting one.
+  // The functions that handle what arrives, by the type of the body. Each takes the body, the slot it came
+  // from and the one it was sent to, and runs as code of the root process. So the acting slot isn't the one
+  // it was sent to when the page stands in for that, and a handler has to name the slot in what it posts.
   static handlers = {...RemoteProcesses.handlers};
 
   // The slot that the next spawn of Scheduler.spawnDescribed() goes to, whichever process makes it, or null
@@ -86,20 +87,13 @@ export default class Threads {
   // what the worker knew when it made the entry. The page's snapshot for a new worker may not have them.
   static #keptEntries = [];
 
-  // The slot whose envelope is being handled, or null.
-  static #receivingSlot = null;
-
   // How many spawns this thread knows of, by the pair of their slots.
   static #spawnCounts = new Map();
 
-  // The slot that the running code acts for: the one its process lives on. Outside a spawned process, it's
-  // the slot whose envelope is being handled, or else the thread's own one.
+  // The slot that the running code acts for: the one its process lives on. Outside a spawned process, that's
+  // the root process, which lives on the thread's own slot.
   static get actingSlot() {
-    const process = ERTS.scheduler.current();
-
-    return process === ERTS.scheduler.rootProcess()
-      ? ($.#receivingSlot ?? $.ownSlot)
-      : ProcessNumber.homeSlot(process.id);
+    return ProcessNumber.homeSlot(ERTS.scheduler.current().id);
   }
 
   // Whether the slot can have a process, as far as this thread knows. A PID or a reference made from text can
@@ -388,15 +382,11 @@ export default class Threads {
       return;
     }
 
-    $.#receivingSlot = channel.slot;
-
     try {
-      $.handlers[body.type](body, channel.peerSlot);
+      $.handlers[body.type](body, channel.peerSlot, channel.slot);
     } catch (error) {
       // Counts as an uncaught error, and what comes after the body is still handled.
       reportError(error);
-    } finally {
-      $.#receivingSlot = null;
     }
 
     // What the envelope knows is all that this is for.

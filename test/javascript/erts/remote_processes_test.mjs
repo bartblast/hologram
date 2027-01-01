@@ -128,28 +128,30 @@ describe("RemoteProcesses", () => {
   // The PID of the root process of the worker with the slot.
   const rootPidOf = (slot) => Scheduler.pidFor(ProcessNumber.ofRoot(slot));
 
-  // A reference that the slot has made.
-  const referenceOf = (slot) => {
-    const ownSlot = Threads.ownSlot;
-    Threads.ownSlot = slot;
-    const ref = ERTS.uniqueReference();
-    Threads.ownSlot = ownSlot;
+  // Calls fun with the slot as the acting one, and returns its result.
+  const actingFor = (slot, fun) => {
+    const stub = sinon.stub(Threads, "actingSlot").get(() => slot);
 
-    return ref;
+    try {
+      return fun();
+    } finally {
+      stub.restore();
+    }
   };
+
+  // A reference that the slot has made.
+  const referenceOf = (slot) => actingFor(slot, () => ERTS.uniqueReference());
 
   // Starts a process of this thread that lives on the slot and waits after its first turn, in which it
   // calls fun.
   const startOn = (slot, fun = () => {}) => {
-    const ownSlot = Threads.ownSlot;
-    Threads.ownSlot = slot;
+    const process = actingFor(slot, () =>
+      Scheduler.spawn(() => {
+        fun();
+        return Scheduler.pause((stack) => stack.pop());
+      }, []),
+    );
 
-    const process = Scheduler.spawn(() => {
-      fun();
-      return Scheduler.pause((stack) => stack.pop());
-    }, []);
-
-    Threads.ownSlot = ownSlot;
     Scheduler.run();
 
     return process;
@@ -252,9 +254,6 @@ describe("RemoteProcesses", () => {
     Threads.handlers = {...originalHandlers};
     ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
-
-    // Made here, since it gets its PID from the thread's own slot, which the helpers change for a while.
-    Scheduler.rootProcess();
   });
 
   afterEach(() => {
@@ -693,6 +692,50 @@ describe("RemoteProcesses", () => {
       startOn(1, () => Scheduler.send(receiver.pid, a));
 
       assert.deepStrictEqual(receiver.mailbox.toArray(), [a]);
+    });
+
+    describe("by the page's root process while it handles envelopes", () => {
+      let process;
+
+      // Has the page's root process run fun as the handler of an envelope for the slot, at once.
+      const handleOn = (slot, fun) => {
+        const [port] = openChannel();
+        Threads.connect(slot, 2, port);
+        Threads.handlers.run = ({fun}) => fun();
+
+        port.onmessage({
+          data: {
+            body: {type: "run", fun: fun},
+            clock: 0,
+            knows: {entries: [], spawns: []},
+            now: 0,
+          },
+        });
+      };
+
+      beforeEach(() => {
+        adoptSlot(1);
+        process = startOn(1);
+      });
+
+      it("keeps the order, whichever slot each envelope was for", async () => {
+        handleOn(0, () => Scheduler.send(process.pid, a));
+        handleOn(1, () => Scheduler.send(process.pid, b));
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a, b]);
+      });
+
+      it("keeps the order of messages sent by PID and by alias", async () => {
+        const ref = referenceOf(1);
+        Scheduler.alias(process, ref, "explicit_unalias", false);
+
+        handleOn(0, () => Scheduler.send(process.pid, a));
+        handleOn(1, () => Scheduler.sendToAlias(ref, b));
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a, b]);
+      });
     });
 
     it("drops the message for a process that has ended", async () => {

@@ -746,11 +746,13 @@ describe("ERTS", () => {
         ERTS.referenceCounter = referenceCounter;
         ERTS.scheduler = null;
         ERTS.threads = null;
+        Scheduler.reset();
         Threads.reset();
       });
 
-      // Makes the running code act for the given slot.
+      // Makes the running code act for the given slot, as the root process of its thread.
       const actAs = (slot) => {
+        Scheduler.reset();
         ERTS.scheduler = Scheduler;
         ERTS.threads = Threads;
         Threads.ownSlot = slot;
