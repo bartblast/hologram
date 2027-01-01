@@ -12422,7 +12422,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
           {step, build_from_scratch(opts)}
         end)
 
-      # Each edit changes the bundles it is there to change, and no others.
+      # Each edit changes the bundles it is there to change, and no others. The protocol isn't
+      # consolidated, so its dispatcher calls Code.ensure_compiled/1, a ported function that the runtime
+      # has only while the template of Page2 calls the protocol.
       {changed_bundles, _last_record} =
         Enum.map_reduce(scratch_records, initial_record, fn {step, record}, previous_record ->
           {{step, list_changed_bundles(previous_record, record)}, record}
@@ -12440,13 +12442,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
                ],
                remove_called_module: [{:page, IncrementalBuild.Page2}],
                restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
-               call_init_code_from_template: [{:page, IncrementalBuild.Page2}],
+               call_init_code_from_template: [:runtime, {:page, IncrementalBuild.Page2}],
                add_struct_types: [
                  {:chunk, [IncrementalBuild.Plain]},
                  {:chunk, [IncrementalBuild.QuotaError]},
                  {:chunk, [{:exception, IncrementalBuild.QuotaError}]}
                ],
-               drop_init_code_from_template: [{:page, IncrementalBuild.Page2}]
+               drop_init_code_from_template: [:runtime, {:page, IncrementalBuild.Page2}]
              ]
 
       # Page2 ships the implementation and what only it calls while its template calls the protocol,
@@ -13157,9 +13159,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
           build_incrementally(opts)
         end)
 
-      # A protocol's dispatcher always counts as able to pause, so no edit changes the page's bundle.
-      chunk_built = expected_built([{:chunk, [IncrementalBuild.Struct1]}])
-      assert Enum.map(records, & &1.built) == List.duplicate(chunk_built, 3)
+      # A protocol's dispatcher always counts as able to pause, so no edit changes the page's bundle. The
+      # runtime has the port of Task.await/1 only while the implementation calls it, so it's built for the
+      # edits that add and remove the call.
+      chunk = {:chunk, [IncrementalBuild.Struct1]}
+
+      assert Enum.map(records, & &1.built) == [
+               expected_built([:runtime, chunk]),
+               expected_built([chunk]),
+               expected_built([:runtime, chunk])
+             ]
 
       changed_bundles =
         impl_codes
