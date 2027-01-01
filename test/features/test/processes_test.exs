@@ -86,6 +86,16 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_printed_text("processes_page_results processes_page_results set   0 ")
   end
 
+  feature "Process.list/0 lists the live processes", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("List processes"))
+    |> assert_text(
+      css("#result"),
+      "%{has_killed?: false, has_self?: true, has_spawned?: true, same_count?: true}"
+    )
+  end
+
   feature "an action waits for a message", %{session: session} do
     session
     |> visit(ProcessesPage)
