@@ -83,6 +83,25 @@ describe("UncaughtErrorOverlay", () => {
       ]);
     });
 
+    it("leaves out a frame with no module and function", () => {
+      const error = errorWith([]);
+
+      error.stacktrace = [
+        {
+          module: null,
+          function: null,
+          arityOrArgs: 0,
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ];
+
+      assert.deepStrictEqual(contentOf(error), [
+        [{text: "** (MyError) my message", tone: "banner"}],
+      ]);
+    });
+
     // A FunctionClauseError's message lists the arguments it was given over
     // several lines, and stays the one thing the frames are set against.
     it("keeps a message running over several lines in one piece", () => {

@@ -705,6 +705,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert :erts_internal.binary_to_integer(text, 2) == :big
     end
+
+    test "the most characters in base 10 that fit in a machine word, with an invalid one" do
+      text = "-00" <> String.duplicate("1", 16) <> "x"
+
+      assert :erts_internal.binary_to_integer(text, 10) == :badarg
+    end
+
+    test "one character more than fits in a machine word in base 10, with an invalid one" do
+      text = "-00" <> String.duplicate("1", 17) <> "x"
+
+      assert :erts_internal.binary_to_integer(text, 10) == :big
+    end
+
+    test "the most characters in base 36 that fit in a machine word, with an invalid one" do
+      text = String.duplicate("z", 10) <> "!"
+
+      assert :erts_internal.binary_to_integer(text, 36) == :badarg
+    end
+
+    test "one character more than fits in a machine word in base 36, with an invalid one" do
+      text = String.duplicate("z", 11) <> "!"
+
+      assert :erts_internal.binary_to_integer(text, 36) == :big
+    end
+
+    test "many characters in base 37" do
+      text = String.duplicate("1", 100)
+
+      assert :erts_internal.binary_to_integer(text, 37) == :badarg
+    end
   end
 
   describe "check_process_code/1" do
@@ -1522,6 +1552,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert integer == 11_111_111_111_111_111
       assert length(rest) == 1_262_595
+    end
+
+    test "invalid character after the most digits that fit in a machine word" do
+      charlist = String.to_charlist("-00" <> String.duplicate("1", 17) <> "x")
+
+      assert :erts_internal.list_to_integer(charlist, 10) == {-11_111_111_111_111_111, ~c"x"}
+    end
+
+    test "invalid character after one digit more than fits in a machine word" do
+      charlist = String.to_charlist("-00" <> String.duplicate("1", 18) <> "x")
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
+    end
+
+    test "improper tail after more digits than fit in a machine word" do
+      charlist = List.duplicate(?1, 18) ++ ?1
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
     end
   end
 
@@ -2832,6 +2880,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       assert Process.info(self(), :links) == {:links, []}
       assert Process.info(self(), :monitors) == {:monitors, []}
       refute_more_messages()
+    end
+
+    @tag timeout: 120_000
+    test "sends an error when the system flags leave max_heap_size below min_heap_size" do
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            for options <- [[], [max_heap_size: 0]] do
+              ref = :erts_internal.spawn_request(:erlang, :is_atom, [:a], options)
+
+              receive do
+                {:spawn_reply, ^ref, :ok, pid} -> is_pid(pid)
+                {:spawn_reply, ^ref, :error, reason} -> reason
+              end
+            end
+          end
+        )
+
+      assert result == [:badopt, true]
     end
 
     test "the reply option says which replies are sent" do

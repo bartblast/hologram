@@ -12,30 +12,42 @@ import NodeTable from "./node_table.mjs";
 import PageCode from "../page_code.mjs";
 import PortedFunctions from "../ported_functions.mjs";
 import Serializer from "../serializer.mjs";
+import SharedState from "./shared_state.mjs";
+import Threads from "./threads.mjs";
 import TrustedTypes from "../trusted_types.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
 
-// Runs the runtime in a web worker, which has no document and mounts no page. The page tells it what
-// to do with messages, plain objects with a type:
+// Runs the runtime in a web worker, which has no document and mounts no page. The page posts two
+// messages to it, plain objects with a type:
 //
-//   * start - the page's values, and the scripts it has loaded so far. Always the first message
-//   * load - a script the page has loaded since
-//   * release - the digests of scripts that a live reload rebuilt or deleted
-//   * assets - the asset manifest, after a live reload of the CSS
+//   * start - the worker's slot, the page's values, and the scripts it has loaded so far
+//   * connect - the worker's ports, each with its peer slot, and the page's times (see Threads.times()),
+//     once the worker is ready
+//
+// Everything else comes over the channels (see Threads), in envelopes with these bodies:
+//
 //   * call - a function to run, as the serialized tuple {module, function, args}, and the call's id
+//   * entry - a change to what the threads share, with one of these kinds:
+//       * assets - the asset manifest, after a live reload of the CSS
+//       * load - a script the page has loaded since the start
+//       * release - the digests of scripts that a live reload rebuilt or deleted
+//       * slot - the new state of a slot
+//       * rules - the rules a server enforces in place of the bundle's
+//       * atoms, env, appEnv and persistentTerm - see SharedState
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
-// as text, the digests of the scripts it was loading, none when the error came before them, and the ids
-// of the calls it has started and not answered yet. It answers a call with its id and one of:
+// as text and the digests of the scripts it was loading, none when the error came before them. It
+// answers a call with its id and one of:
 //
 //   * result - what the function returned, serialized
 //   * raised - what it raised, threw or exited with, as the serialized tuple {kind, value}
 //   * errored - the name and the message of any other error, also of one in reading the call or in
 //     serializing the answer
+//   * lost - the reason why the worker takes no calls any more
 //
-// Messages are handled in the order they were posted, and importing a script is synchronous, so what
-// the page posts after a script finds the script's functions defined.
+// A channel keeps its order, and importing a script is synchronous, so what the page posts after a
+// script finds the script's functions defined.
 export default class WorkerRuntime {
   // The data layer's class (see data_layer.mjs), or null for an app without a data model. The runtime
   // entry file passes it to run().
@@ -43,42 +55,36 @@ export default class WorkerRuntime {
   // Made public to make tests easier
   static dataLayer = null;
 
-  // Whether a script failed to load. The worker's code is incomplete then, so it handles no message
-  // from there on. The calls that have started go on, and are still answered.
+  // Why the worker's code is incomplete, as text, or null as long as it's complete. The worker starts no
+  // call after a script failed to load. But its processes go on, so it still handles everything else, and
+  // loads the scripts that come later.
   //
   // Made public to make tests easier
-  static hasFailed = false;
-
-  // The ids of the calls that have started and aren't answered yet.
-  //
-  // Made public to make tests easier
-  static startedCalls = new Set();
+  static failureReason = null;
 
   // Made public to make tests easier
   static handleMessage(event) {
-    if ($.hasFailed) {
-      return;
-    }
-
     const message = event.data;
 
     switch (message.type) {
-      case "assets":
-        AssetPathRegistry.populate(message.assetManifest);
-        break;
+      case "connect":
+        // The offset from the start is wrong when the OS clock changed, or the computer slept, while the
+        // worker loaded. This one doesn't go by the OS clock. It leaves the worker behind by the time the
+        // message took, or ahead by less than one step of the browser's rounding of the two clocks. Before
+        // the ports, since the monotonic time of the other threads stands still for a worker that's ahead.
+        ERTS.clockOffset = message.times.pageNow - performance.now();
 
-      case "call":
-        $.#call(message);
-        break;
+        // The shared state can have times that the page has read, and another worker's envelope, which can
+        // come before the page's first one, can be behind them.
+        Threads.catchUp(message.times);
 
-      case "load":
-        $.#loadScripts([message.script]);
-        break;
-
-      case "release":
-        message.digests.forEach((digest) =>
-          Interpreter.releaseScriptCopies(digest),
+        message.ports.forEach(([peerSlot, port]) =>
+          Threads.connect(Threads.ownSlot, peerSlot, port),
         );
+
+        // Before this, only the page's code was defined, whose atoms the other threads have, and there
+        // was no port to tell them anything over.
+        SharedState.install();
         break;
 
       case "start":
@@ -90,6 +96,9 @@ export default class WorkerRuntime {
   static run(dataLayer) {
     $.dataLayer = dataLayer;
 
+    Threads.handlers.call = $.#call;
+    Threads.handlers.entry = $.#applyEntry;
+
     globalThis.addEventListener("message", $.handleMessage);
   }
 
@@ -97,7 +106,7 @@ export default class WorkerRuntime {
   static async #answer(serializedCall) {
     try {
       const [module, fun, args] = Type.tupleToArray(
-        Deserializer.deserialize(serializedCall),
+        Type.ignoringNewAtoms(() => Deserializer.deserialize(serializedCall)),
       );
 
       const scheduler = Interpreter.scheduler();
@@ -114,13 +123,43 @@ export default class WorkerRuntime {
     }
   }
 
+  static #applyEntry(entry) {
+    switch (entry.kind) {
+      case "assets":
+        AssetPathRegistry.populate(entry.assetManifest);
+        break;
+
+      case "load":
+        $.#loadScripts([entry.script]);
+        break;
+
+      case "release":
+        entry.digests.forEach((digest) =>
+          Interpreter.releaseScriptCopies(digest),
+        );
+        break;
+
+      case "rules":
+        $.dataLayer.enforceRules(entry.frame);
+        break;
+
+      case "slot":
+        Threads.setSlotState(entry.slot, entry.state);
+        break;
+
+      default:
+        SharedState.applyEntry(entry);
+        break;
+    }
+  }
+
   // Never rejects, so every call gets an answer.
   static async #call({call, id}) {
-    $.startedCalls.add(id);
+    const answer =
+      $.failureReason === null
+        ? await $.#answer(call)
+        : {type: "lost", reason: $.failureReason};
 
-    const answer = await $.#answer(call);
-
-    $.startedCalls.delete(id);
     globalThis.postMessage({...answer, id: id});
   }
 
@@ -154,13 +193,12 @@ export default class WorkerRuntime {
       fun();
       return true;
     } catch (error) {
-      $.hasFailed = true;
+      $.failureReason = $.#describeFailure(error);
 
       globalThis.postMessage({
         type: "failed",
         digests: digests,
-        reason: $.#failureReason(error),
-        startedCalls: [...$.startedCalls],
+        reason: $.failureReason,
       });
 
       return false;
@@ -170,7 +208,7 @@ export default class WorkerRuntime {
   // The text of an error in loading the worker's code. Never throws, since the page would then count the
   // worker as live. A boxed error's own message isn't used, as it ends with a heading for the JS frames
   // that a browser prints below it.
-  static #failureReason(error) {
+  static #describeFailure(error) {
     if (HologramBoxedError.is(error)) {
       try {
         return `** (${error.type}) ${error.text}`;
@@ -192,9 +230,12 @@ export default class WorkerRuntime {
       return;
     }
 
+    // An earlier import that failed can have left some of its scripts here.
+    globalThis.Hologram.pendingScripts = [];
+
     $.#importScripts(scripts.map(({path}) => path));
 
-    const pendingScripts = globalThis.Hologram.pendingScripts ?? [];
+    const pendingScripts = globalThis.Hologram.pendingScripts;
 
     if (pendingScripts.length !== scripts.length) {
       const paths = scripts.map(({path}) => path).join(", ");
@@ -231,18 +272,21 @@ export default class WorkerRuntime {
     clientCreation,
     clockOrigin,
     localTermHashSeed,
+    maxSize,
+    sharedState,
+    slot,
+    threads,
     timeOffset,
   }) {
     // First, since the functions defined below can make identifiers and read the clock.
+    Threads.ownSlot = slot;
+    Threads.restore(threads);
+    ERTS.workerPool.maxSize = maxSize;
     NodeTable.clientCreation = clientCreation;
     ERTS.localTermHashSeed = localTermHashSeed;
     ERTS.keptTimeOffset = timeOffset;
 
-    // The page works out its clockOrigin the same way when it posts the message. The difference between
-    // the two performance.timeOrigin values would be wrong for a worker started after a sleep or a
-    // change of the OS clock: browsers set timeOrigin from the OS clock once, when the page or worker
-    // starts.
-    ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
+    $.#setClockOffset(clockOrigin);
 
     globalThis.Hologram.assetManifest = assetManifest;
 
@@ -257,7 +301,22 @@ export default class WorkerRuntime {
     PortedFunctions.define();
     $.dataLayer?.defineManuallyPortedFunctions();
 
+    // There are none in an app without a data layer.
+    sharedState.rules.forEach((frame) => $.dataLayer.enforceRules(frame));
+
     AssetPathRegistry.populate(assetManifest);
+    SharedState.restore(sharedState);
+  }
+
+  // Puts the worker's monotonic time in step with the page's until the connect message, since the scripts
+  // can read it. The page works out its clockOrigin the same way when it posts the message. The difference
+  // between the two performance.timeOrigin values would be wrong for a worker started after a sleep or a
+  // change of the OS clock: browsers set timeOrigin from the OS clock once, when the page or worker starts.
+  //
+  // Date.now() is read first, so that a pause between the two clocks leaves the worker behind and not
+  // ahead, as in WorkerPool.
+  static #setClockOffset(clockOrigin) {
+    ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
   }
 
   static #start(message) {

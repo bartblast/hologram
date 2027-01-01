@@ -876,12 +876,27 @@ describe("Erlang_Erts_Internal", () => {
       assert.isTrue(result === 1n - (1n << 4_194_240n));
     });
 
-    it("the most characters in base 10, with an invalid one", () => {
-      assert.deepStrictEqual(call("x" + "1".repeat(1_262_610), 10), badarg);
+    it("the most characters in base 10 that fit in a machine word, with an invalid one", () => {
+      assert.deepStrictEqual(call("-00" + "1".repeat(16) + "x", 10), badarg);
     });
 
-    it("the most characters in base 2, with an invalid one", () => {
-      assert.deepStrictEqual(call("x" + "1".repeat(4_194_303), 2), badarg);
+    it("one character more than fits in a machine word in base 10, with an invalid one", () => {
+      assert.deepStrictEqual(
+        call("-00" + "1".repeat(17) + "x", 10),
+        Type.atom("big"),
+      );
+    });
+
+    it("the most characters in base 36 that fit in a machine word, with an invalid one", () => {
+      assert.deepStrictEqual(call("z".repeat(10) + "!", 36), badarg);
+    });
+
+    it("one character more than fits in a machine word in base 36, with an invalid one", () => {
+      assert.deepStrictEqual(call("z".repeat(11) + "!", 36), Type.atom("big"));
+    });
+
+    it("many characters in base 37", () => {
+      assert.deepStrictEqual(call("1".repeat(100), 37), badarg);
     });
   });
 
@@ -2378,6 +2393,32 @@ describe("Erlang_Erts_Internal", () => {
 
       assert.deepStrictEqual(integer, Type.integer(11_111_111_111_111_111n));
       assert.equal(Type.listLength(rest), 1_262_595);
+    });
+
+    it("invalid character after the most digits that fit in a machine word", () => {
+      assert.deepStrictEqual(
+        call("-00" + "1".repeat(17) + "x", 10),
+        result(-11_111_111_111_111_111n, Type.charlist("x")),
+      );
+    });
+
+    it("invalid character after one digit more than fits in a machine word", () => {
+      assert.deepStrictEqual(
+        call("-00" + "1".repeat(18) + "x", 10),
+        Type.atom("big"),
+      );
+    });
+
+    it("improper tail after more digits than fit in a machine word", () => {
+      const list = Type.improperList([
+        ...Array.from({length: 18}, () => Type.integer(49)),
+        Type.integer(49),
+      ]);
+
+      assert.deepStrictEqual(
+        listToInteger(list, Type.integer(10)),
+        Type.atom("big"),
+      );
     });
 
     // The BEAM returns big for the next case, so it has no Elixir consistency test.
@@ -4749,6 +4790,21 @@ describe("Erlang_Erts_Internal", () => {
 
       assert.deepStrictEqual(process.result, Type.boolean(true));
       assert.deepStrictEqual(takeMessages(), []);
+    });
+
+    it("sends an error when the system flags leave max_heap_size below min_heap_size", () => {
+      const system_flag = Erlang["system_flag/2"];
+
+      system_flag(Type.atom("max_heap_size"), Type.integer(5000000));
+      system_flag(Type.atom("min_heap_size"), Type.integer(5000000));
+
+      const failedRef = request();
+
+      assert.deepStrictEqual(takeMessages(), [
+        errorReply(spawnReply, failedRef),
+      ]);
+
+      takeRepliedPid(request(option("max_heap_size", Type.integer(0))));
     });
 
     it("the reply option says which replies are sent", () => {

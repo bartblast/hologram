@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import CallStack from "./erts/call_stack.mjs";
 import Config from "./config.mjs";
 import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import ERTS from "./erts.mjs";
@@ -894,7 +895,11 @@ export default class Inspector {
                 // eslint-disable-next-line hologram/no-term-field-access -- not a term
                 Interpreter.normalizeError(error.value, stacktrace),
             ],
-            [Type.atom("stacktrace"), stacktrace],
+            [
+              Type.atom("stacktrace"),
+              // The text has no nameless frame, like the report of an error, but code gets it
+              isSafe ? CallStack.dropNamelessEntries(stacktrace) : stacktrace,
+            ],
             [
               Type.atom("inspected_struct"),
               Type.bitstring(Inspector.#structTextAsMap(struct, opts)),

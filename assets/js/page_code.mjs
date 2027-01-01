@@ -24,8 +24,26 @@ export default class PageCode {
   // again.
   static mountedChunkDigests = new Map();
 
+  // Made public to make tests easier
+  // The build of the last page the server described to the tab with a navigation's payload, as
+  // {buildDigest, chunksDigest}, each null when the payload names none, which a server of an earlier
+  // release sends. Null until a navigation: the build is the document's then.
+  //
+  // It is one value for the whole tab, since the tab holds each function once. A page whose code the
+  // tab holds keeps that code when it is mounted again, so its own code can be of an earlier build.
+  // A restore from a snapshot brings no payload and leaves the build as it is.
+  static pageBuild = null;
+
   // The modules of the pages mounted so far, whose code the tab holds.
   static #registeredPageModules = new Set();
+
+  // The digest of all the bundles of the build that the last page the server described is of (see
+  // pageBuild), or null when the server named none.
+  static buildDigest() {
+    return $.pageBuild === null
+      ? (globalThis.Hologram.buildDigest ?? null)
+      : $.pageBuild.buildDigest;
+  }
 
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
   static chunkBundlePath(chunkDigest) {
@@ -33,6 +51,9 @@ export default class PageCode {
   }
 
   // The digest of the chunk files of the build the document was served from, sent in the boot data.
+  // Navigations don't move it, unlike pageChunksDigest: page snapshots are stamped with it and
+  // compared with it, so if it moved, Back and Forward would refuse the snapshots taken before a
+  // navigation to a page of another build.
   static chunksDigest() {
     return globalThis.Hologram.chunksDigest ?? null;
   }
@@ -122,13 +143,13 @@ export default class PageCode {
 
     delete globalThis.Hologram.pendingDataModel;
 
-    define(scriptDeps());
+    Type.ignoringNewAtoms(() => define(scriptDeps()));
   }
 
   // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and nothing
   // else: a worker, which has no page to mount, calls it directly.
   static definePendingScripts() {
-    ScriptRegistry.defineLoaded(scriptDeps());
+    Type.ignoringNewAtoms(() => ScriptRegistry.defineLoaded(scriptDeps()));
   }
 
   // A page bundle or a chunk failed, one the document carried from the start or one requested
@@ -172,6 +193,12 @@ export default class PageCode {
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
   static pageBundlePath(pageModule, pageDigest) {
     return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
+  }
+
+  // The digest of the chunk files of the build that the last page the server described is of (see
+  // pageBuild), or null when the server named none.
+  static pageChunksDigest() {
+    return $.pageBuild === null ? $.chunksDigest() : $.pageBuild.chunksDigest;
   }
 
   static registerPageModule(pageModule) {
@@ -228,6 +255,15 @@ export default class PageCode {
         (!ScriptRegistry.isSharedPageCode(digest) ||
           mountedDigests?.has(digest) === true),
     );
+  }
+
+  // Takes the build of the page the given navigation payload describes (see pageBuild). The digests
+  // have no order, so a payload of an older build moves the tab back to it.
+  static takePageBuild(payload) {
+    $.pageBuild = {
+      buildDigest: payload.buildDigest ?? null,
+      chunksDigest: payload.chunksDigest ?? null,
+    };
   }
 
   // The digest of the bundle the document's asset manifest names under the given static path, or

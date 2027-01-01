@@ -3,6 +3,7 @@
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Unicode from "./unicode.mjs";
+import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -100,12 +101,19 @@ const Erlang_Logger = {
     }
 
     try {
+      // Code gets a nameless frame too, but the report leaves it out, like the one of any error.
+      const shownStacktrace = ERTS.callStack.dropNamelessEntries(stacktrace);
+
       // With client stacktraces off the stacktrace is empty, and is left out. So is the empty list of
       // a stop reason that really is {Reason, []}, which can't be told apart.
-      const report = Interpreter.formatBoxedError({type, text, stacktrace});
+      const report = Interpreter.formatBoxedError({
+        type,
+        text,
+        stacktrace: shownStacktrace,
+      });
 
       // The stacktrace ends with a newline.
-      return Type.isEmptyList(stacktrace) ? report : report.slice(0, -1);
+      return Type.isEmptyList(shownStacktrace) ? report : report.slice(0, -1);
     } catch (error) {
       if (Interpreter.isProcessExit(error)) throw error;
 

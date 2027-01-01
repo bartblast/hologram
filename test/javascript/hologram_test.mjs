@@ -32,6 +32,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import LeftPageStores from "../../assets/js/left_page_stores.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -425,10 +426,13 @@ describe("Hologram", () => {
       LiveReload.requestedPageDigests.clear();
       MountGate.require([]);
       MountGate.cancel();
+      ERTS.pageOrigin = null;
       ERTS.workerPool = null;
       ScriptRegistry.failureHandler = null;
       ScriptRegistry.loadHandler = null;
       ScriptRegistry.paths.clear();
+      ScriptRegistry.reportedLoads.clear();
+      ScriptRegistry.unsettledRequests.clear();
       ScriptRegistry.statuses.clear();
       ScriptRegistry.waiters = [];
     });
@@ -616,7 +620,8 @@ describe("Hologram", () => {
 
     it("tells the pool of workers about the document's own scripts and the later ones", async () => {
       const addScript = sinon.spy();
-      ERTS.workerPool = {addScript: addScript};
+      const shareState = sinon.spy();
+      ERTS.workerPool = {addScript: addScript, shareState: shareState};
 
       await startFreshDocument("with-worker-pool");
 
@@ -625,6 +630,8 @@ describe("Hologram", () => {
         path: PageCode.pageBundlePath(errorPageModule, "document-error-page"),
       };
 
+      sinon.assert.calledOnce(shareState);
+      assert.isTrue(shareState.calledBefore(addScript));
       sinon.assert.calledOnceWithExactly(addScript, documentScript);
 
       const laterScript = {digest: "later", path: "/hologram/chunk-later.js"};
@@ -637,6 +644,37 @@ describe("Hologram", () => {
       PageCode.defineLoadedScripts();
 
       assert.deepStrictEqual(addScript.args, [[documentScript], [laterScript]]);
+    });
+
+    it("gives the processes started outside others the page whose components the registry holds, and its user", async () => {
+      const originalComponentsEpoch = PageEpochs.componentsEpoch;
+      await startFreshDocument("with-page-origin");
+
+      try {
+        // As while a history restore waits for its page's code.
+        PageEpochs.componentsEpoch = 3;
+        PageEpochs.registryEpoch = 4;
+        sandbox.stub(PageUser, "actorKeyChanges").returns(2);
+
+        assert.deepStrictEqual(ERTS.pageOrigin(), {
+          epoch: 3,
+          actorKeyChanges: 2,
+        });
+      } finally {
+        PageEpochs.componentsEpoch = originalComponentsEpoch;
+      }
+    });
+
+    // The page on screen gets its room in session storage first.
+    it("makes the held stores of the pages left when the document is left, after it saves the page on screen", async () => {
+      const listenForPagehide = sandbox.spy(BackForward, "listenForPagehide");
+      const listen = sandbox.spy(LeftPageStores, "listen");
+
+      await startFreshDocument("with-left-page-stores");
+
+      sinon.assert.calledOnce(listenForPagehide);
+      sinon.assert.calledOnce(listen);
+      sinon.assert.callOrder(listenForPagehide, listen);
     });
 
     it("sets no load handler without a pool of workers", async () => {

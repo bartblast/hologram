@@ -48,6 +48,8 @@ export {
   inspectEx,
 } from "./runtime_globals.mjs";
 
+export {installOpfs} from "./opfs.mjs";
+
 export {assert} from "../../../assets/node_modules/chai/index.js";
 
 import {JSDOM} from "../../../assets/node_modules/jsdom/lib/api.js";
@@ -1155,70 +1157,55 @@ export function inspectJs(term) {
   return term;
 }
 
-// jsdom has no OPFS. A directory held in memory: a read finds the files the test put in it,
-// and a write commits when it closes, or, with commits held, when the test settles it.
-export function installOpfs({holdCommits = false} = {}) {
-  const opfs = {
-    commits: [],
-    files: new Map(),
-    heldCommits: [],
-    writables: [],
+// jsdom has no FileSystemFileEntry. The one of a dropped file.
+export function droppedFile(file) {
+  return {
+    file: (resolve) => resolve(file),
+    isDirectory: false,
+    isFile: true,
+    name: file.name,
+  };
+}
+
+// jsdom has no FileSystemDirectoryEntry. The one of a dropped folder with the given entries, each a File
+// or another folder. Its reader gives two entries at a time, as the browser gives them in batches, and
+// it refuses to look up a name with a backslash, as the Entries API allows.
+export function droppedFolder(name, content) {
+  const entries = content.map((entry) =>
+    entry.isDirectory ? entry : droppedFile(entry),
+  );
+
+  const get = (isDirectory) => (entryName, _opts, resolve, reject) => {
+    const entry = entries.find((entry) => entry.name === entryName);
+
+    if (entryName.includes("\\")) {
+      reject(new DOMException("Invalid name", "TypeMismatchError"));
+    } else if (!entry) {
+      reject(new DOMException("Entry not found", "NotFoundError"));
+    } else if (entry.isDirectory !== isDirectory) {
+      reject(new DOMException("Wrong type of entry", "TypeMismatchError"));
+    } else {
+      resolve(entry);
+    }
   };
 
-  const directory = {
-    getFileHandle: async (name, {create = false} = {}) => {
-      if (!create && !opfs.files.has(name)) {
-        throw new DOMException("File not found", "NotFoundError");
-      }
+  return {
+    createReader: () => {
+      let position = 0;
 
       return {
-        createWritable: async () => {
-          let content;
-
-          const writable = {
-            close: () => {
-              const commit = () => {
-                opfs.files.set(name, content);
-                opfs.commits.push(writable);
-              };
-
-              if (!holdCommits) {
-                commit();
-                return Promise.resolve();
-              }
-
-              return new Promise((resolve, reject) => {
-                opfs.heldCommits.push({
-                  fail: () => reject(new Error("OPFS write failed")),
-                  name: name,
-                  succeed: () => {
-                    commit();
-                    resolve();
-                  },
-                  writable: writable,
-                });
-              });
-            },
-            write: async (data) => {
-              content = data;
-            },
-          };
-
-          opfs.writables.push(writable);
-
-          return writable;
+        readEntries: (resolve) => {
+          resolve(entries.slice(position, position + 2));
+          position += 2;
         },
-        getFile: async () => ({text: async () => opfs.files.get(name)}),
       };
     },
+    getDirectory: get(true),
+    getFile: get(false),
+    isDirectory: true,
+    isFile: false,
+    name: name,
   };
-
-  Object.defineProperty(navigator, "storage", {
-    configurable: true,
-    value: {getDirectory: async () => directory},
-  });
-
-  return opfs;
 }
 
 // Returns the first of the given clauses whose params and guards match the args, with the context

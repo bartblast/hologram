@@ -5,6 +5,11 @@
 import Type from "../type.mjs";
 
 export default class ApplicationEnv {
+  // Called with the changes, each as [app, key, value], before put(), putAll() and delete() make them. A
+  // value of null stands for a delete. When it raises, none of the changes is made. Null in an app without
+  // web workers. See SharedState.
+  static changeHook = null;
+
   // Encoded app -> Map of encoded key -> [key, value], null until first used.
   static #dataValue = null;
 
@@ -24,6 +29,12 @@ export default class ApplicationEnv {
   }
 
   static delete(app, key) {
+    $.changeHook?.([[app, key, null]]);
+    $.deleteLocal(app, key);
+  }
+
+  // Changes only this thread's copy.
+  static deleteLocal(app, key) {
     $.data.get(Type.encodeMapKey(app))?.delete(Type.encodeMapKey(key));
   }
 
@@ -43,6 +54,18 @@ export default class ApplicationEnv {
   }
 
   static put(app, key, value) {
+    $.putAll([[app, key, value]]);
+  }
+
+  // Puts all the entries, each given as [app, key, value], or none when one of them can't be shared with
+  // the web workers.
+  static putAll(entries) {
+    $.changeHook?.(entries);
+    entries.forEach((entry) => $.putLocal(...entry));
+  }
+
+  // Changes only this thread's copy.
+  static putLocal(app, key, value) {
     const encodedApp = Type.encodeMapKey(app);
 
     if (!$.data.has(encodedApp)) {

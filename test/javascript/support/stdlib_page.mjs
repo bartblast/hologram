@@ -5,13 +5,15 @@
 //
 // The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
 // defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
-// defineProtocolImpls(), defineRuntimeStatistics(), defineSystemFlags(), defineTimeZoneCommand(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(),
 // defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
 import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
@@ -32,6 +34,7 @@ import {
 // The classes a script's define function takes, the ones PageCode hands to it (see scriptDeps()).
 export const deps = {
   Bitstring,
+  DroppedFileRegistry,
   ERTS,
   ElementRefRegistry,
   HologramBoxedError,
@@ -65,10 +68,11 @@ const TIME_ZONE = "Europe/Warsaw";
 // functions that would leave anything else raise without a scheduler, and the root process is the only
 // one.
 //
-// The depth of stacktraces is reset too. The BEAM keeps it for the whole node, so there a case that
-// changes it changes it for the cases after it.
+// The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
+// so there a case that changes one changes it for the cases after it.
 function clearProcessState() {
   ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+  ERTS.systemFlags.reset();
 
   if (ERTS.scheduler !== null) {
     ERTS.scheduler.reset();
@@ -365,25 +369,6 @@ function defineRuntimeStatistics() {
   });
 }
 
-// Lets max_heap_size be set to its default, no limit, which it already has. process_SUITE does that after
-// each case, and the ported erlang:system_flag/2, which gets every other call, doesn't have the flag. To be
-// removed once #3199 ports it.
-function defineSystemFlags() {
-  const maxHeapSize = Type.map([
-    [Type.atom("error_logger"), Type.boolean(true)],
-    [Type.atom("include_shared_binaries"), Type.boolean(false)],
-    [Type.atom("kill"), Type.boolean(true)],
-    [Type.atom("size"), Type.integer(0)],
-  ]);
-
-  replaceSomeCalls("erlang", "system_flag", 2, (flag, value) =>
-    Interpreter.isStrictlyEqual(flag, Type.atom("max_heap_size")) &&
-    Interpreter.isStrictlyEqual(value, maxHeapSize)
-      ? maxHeapSize
-      : null,
-  );
-}
-
 // Answers the OS command the suites ask for the time zone's name with, since the browser can't run one,
 // and they check the local time only in a zone they know. The answer holds only for the zone the runner
 // sets, so in any other one the command fails, like every other command. The name is the one the zone has
@@ -598,7 +583,7 @@ async function seedRandomNumbers(module, name) {
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
 // test_pid is the same for every test until each has a process of its own (#2996). Two things ExUnit
 // does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client has no files (#1532).
+// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
 // - capture_log has no effect.
 async function testContext(module, name, context) {
   const testModule = await callOrThrow(module, "__ex_unit__", []);
@@ -820,6 +805,8 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   }
 
   ERTS.appVersions = appVersions;
+  FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
+  ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
 
   // The page holds all the functions, so there is no error bundle to define these.
@@ -871,7 +858,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineMemoryInfo();
   defineProtocolImpls();
   defineRuntimeStatistics();
-  defineSystemFlags();
   defineTimeZoneCommand();
   defineTimetrapScaleFactor();
   defineTraceSessions();

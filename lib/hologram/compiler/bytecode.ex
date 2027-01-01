@@ -79,7 +79,10 @@ defmodule Hologram.Compiler.Bytecode do
   `$.formatFileError`. And so does a call to `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`,
   which waits when the text goes to an output process of the app's own or the app's `String.Chars` code
   for the label or the message waits, and the last one also when its message function waits: it enters
-  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to any other
+  `$.inspect1`, `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`.
+  A call to a hand port that waits for a promise (see
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
+  set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
   function is the same JS call as in a plain function.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
@@ -120,8 +123,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   An attribute whose value can't be written as JS, like a reference, is left out too. The functions
   that the other attributes hold captures of count as called by `module_info/0,1`, so the client has
-  them. For a module that's preloaded into the VM, like `:erlang`, the server gives no attributes, no
-  compile info and another MD5 than its BEAM file's, so the info has the same.
+  them. For a module that's preloaded into the VM, like `:erlang`, the info is what the running VM
+  gives, which can differ from its BEAM file's.
 
   The NIFs are the ones in the module's `-nifs` list, so there are none without one. The server lists
   the ones that the loaded C library defines, which can be fewer than the list, or some where there's
@@ -255,6 +258,10 @@ defmodule Hologram.Compiler.Bytecode do
       `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
       the function and its caller. One that the module itself defines must be in `:skip` too, or
       the module's own calls run its compiled version.
+    * `:waiting_ports` - the hand ports that wait for a promise (default: the ones of
+      `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`). A pausable function enters one as a block
+      of the scheduler loop. One that the module itself defines must be in `:skip` too, like any
+      hand port.
     * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
       the output holds no source file or line, and no statement that sets a frame's location.
 
@@ -272,6 +279,7 @@ defmodule Hologram.Compiler.Bytecode do
           pausable_mfas: MapSet.t(mfa),
           drops_frames?: boolean,
           server_only_mfas: MapSet.t(mfa),
+          waiting_ports: MapSet.t(mfa),
           stacktraces?: boolean
         ) :: String.t()
   def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
@@ -388,7 +396,8 @@ defmodule Hologram.Compiler.Bytecode do
         Keyword.get(opts, :async_mfas, MapSet.new()),
         Keyword.get(opts, :copy_mfas, MapSet.new()),
         Keyword.get(opts, :pausable_mfas, MapSet.new()),
-        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas()))
+        Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas())),
+        Keyword.get(opts, :waiting_ports, MapSet.new(CallGraph.waiting_ported_mfas()))
       )
 
     %{
@@ -547,8 +556,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp attribute_calls(%BeamFile{info: info, module: module}) do
     calls =
-      module
-      |> client_attributes(info)
+      info
+      |> client_attributes()
       |> ModuleInfoCalls.list_term_calls()
 
     Map.new([0, 1], fn arity ->
@@ -1064,13 +1073,13 @@ defmodule Hologram.Compiler.Bytecode do
   defp module_info_js(context, info) do
     if Map.has_key?(context.functions, {:module_info, 0}) or
          Map.has_key?(context.functions, {:module_info, 1}),
-       do: define_module_info_js(context.module, info),
+       do: define_module_info_js(info),
        else: []
   end
 
   # The functions come with 1 or 0 for exported, so the exports aren't written twice. The terms are
   # in a function, so nothing is built until the info is asked for.
-  defp define_module_info_js(module, info) do
+  defp define_module_info_js(info) do
     functions_js =
       Enum.map_join(info.functions, ", ", fn {name, arity} = function ->
         exported = if function in info.exports, do: 1, else: 0
@@ -1081,8 +1090,8 @@ defmodule Hologram.Compiler.Bytecode do
       Enum.map_join(info.nifs, ", ", fn {name, arity} -> "#{encode_atom(name)}, #{arity}" end)
 
     terms_js =
-      module
-      |> module_info_terms(info)
+      info
+      |> module_info_terms()
       |> Enum.map_join(", ", &Constant.encode/1)
 
     [
@@ -1097,23 +1106,15 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   # The attributes, the compile info and the MD5 as the client gives them (see "Module info" in the
-  # module docs). A preloaded module is always loaded, so the running VM has its MD5.
-  defp module_info_terms(module, info) do
-    if module in :erlang.pre_loaded() do
-      [[], [], module.module_info(:md5)]
-    else
-      [client_attributes(module, info), Keyword.take(info.compile, [:version]), info.md5]
-    end
+  # module docs).
+  defp module_info_terms(info) do
+    [client_attributes(info), Keyword.take(info.compile, [:version]), info.md5]
   end
 
-  defp client_attributes(module, info) do
-    if module in :erlang.pre_loaded() do
-      []
-    else
-      Enum.filter(info.attributes, fn {name, _value} = attribute ->
-        public_attribute?(name) and encodable?(attribute)
-      end)
-    end
+  defp client_attributes(info) do
+    Enum.filter(info.attributes, fn {name, _value} = attribute ->
+      public_attribute?(name) and encodable?(attribute)
+    end)
   end
 
   defp public_attribute?(:external_resource), do: false

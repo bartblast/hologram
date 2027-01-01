@@ -12,6 +12,7 @@ import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
+import ProcessNumber from "./process_number.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
@@ -103,6 +104,9 @@ import WaitingCall from "./waiting_call.mjs";
 //    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
 //    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
 //    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+// 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
+//    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
+//    block of a compiled function that can pause, and it gets a call stack frame as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -172,8 +176,8 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
-// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the standard output
-// devices (see below). An action runs in a process of its own, made by start(). Code that runs
+// erts/process_number.mjs), and is the table's entry for that number. Numbers 1 and 2 are the standard
+// output devices (see below). An action runs in a process of its own, made by start(). Code that runs
 // outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process: PID
 // ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry.
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
@@ -191,6 +195,13 @@ import WaitingCall from "./waiting_call.mjs";
 // Each process has a group leader, the PID its output goes to. A spawned process takes the one its
 // parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
 // is the user device unless it was set, and doesn't look there again. The devices have user.
+//
+// Each process has an origin, the page and the user it works for (see erts/process.mjs), or null when it
+// works for none. start() is given it, and a spawned process takes the one its parent has at that time.
+// The root process has none of its own, since it runs code of whatever page is there: what it spawns
+// takes the one ERTS.pageOrigin gives at that time, or none without it, like in a worker. The exception
+// is a callback JavaScript calls: withOrigin() gives the current process the origin of the code that
+// made the callback while it runs. A server started on demand has none, since it serves every page.
 //
 // The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
 // user and standard_error, from the first time something could look for them (see installDevices()).
@@ -281,7 +292,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Hologram.JSError with the stacktrace of the wait. A boxed error keeps the stacktrace it has already,
 // and an error of the runtime fails the process. A message doesn't end the wait and stays in the
 // mailbox. A promise that settles once the wait is over, because the process has ended or reset()
-// dropped it, does nothing.
+// dropped it, does nothing. Scheduler.awaitTerm(promise, next) is the same for a promise of the
+// runtime's own that gives a term. It doesn't box the value, and an error that isn't a boxed one fails
+// the process.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
@@ -304,12 +317,6 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
-
-// The BEAM's local PID id is 28 bits (see list_to_pid/1). A number past that carries into the serial.
-const PID_ID_LIMIT = 2 ** 28;
-
-// The numbers below are the root process's and the ones of the standard output devices.
-const FIRST_SPAWNED_NUMBER = 3;
 
 // The servers that start when something asks for their name (see the header): the key of the
 // function in the hologram_kernel module that starts each, by the name's string.
@@ -383,9 +390,6 @@ let hasDevices = false;
 // {process, mode, priority}: the process, the alias's mode (see the header) and whether it was made
 // with the priority option of :erlang.alias/1, which is never so for the alias of a monitor.
 const processAliases = new Map();
-
-// The number the next spawned process's PID is made from.
-let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
@@ -546,6 +550,7 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+  ERTS.systemFlags.releaseHeldBy(process.pid);
   ERTS.globalNames.releaseOwnedBy(process.pid);
 
   if (process.aliases !== null) {
@@ -696,11 +701,14 @@ function canPause() {
 }
 
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
-// the current process.
+// the current process. The defaults of its flags are the ones the system flags give at this moment.
 function createProcess(entry, args) {
-  const number = nextProcessNumber++;
+  const slot = ERTS.threads?.actingSlot ?? 0;
+  const number = ProcessNumber.next(slot, slot);
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
+  process.flags = ERTS.systemFlags.changedProcessFlags();
   process.groupLeader = Scheduler.current().groupLeader;
+  process.origin = Scheduler.originForSpawn();
   processTable.set(number, process);
   process.stack.push(exitBlock);
 
@@ -757,6 +765,9 @@ function getRootProcess() {
 
     // Not ERTS.groupLeader, which would ask for the root process again.
     rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
+
+    // Not null, which says that what it spawns has no origin either (see Scheduler.originForSpawn()).
+    rootProcess.origin = undefined;
   }
 
   return rootProcess;
@@ -940,6 +951,66 @@ function formatCrash(error) {
   } finally {
     HologramBoxedError.deferring = previous;
   }
+}
+
+// The awaitPromise() and awaitTerm() of the scheduler. subscribe() is called with wake(), and makes the
+// promise call it once with a function that gives the term, or throws. That function is called when the
+// process runs again, so its errors are thrown to the continuations.
+function awaitSettled(next, subscribe) {
+  if (!canPause()) {
+    raiseCantPause("wait for a promise");
+  }
+
+  const process = state.process;
+
+  // Tells this wait from a later one of the same process.
+  const token = {};
+
+  // What the first call of wake() was given when it came before the process waits.
+  let early = null;
+  let isWaiting = false;
+
+  const wake = (takeValue) => {
+    if (!isWaiting) {
+      early ??= takeValue;
+      return;
+    }
+
+    if (process.awaiting !== token) {
+      return;
+    }
+
+    process.next = (stack) => {
+      // On the stack while something can throw, so that a continuation that catches errors has its
+      // label, and a frame marker pops its frame.
+      stack.push(next);
+      return finishPlainCall(takeValue());
+    };
+
+    Scheduler.resume(process);
+  };
+
+  // Before the process is marked, so a then() that throws does it while the process still runs.
+  try {
+    subscribe(wake);
+  } catch (error) {
+    // As with await in JS, what then() throws after it called back changes nothing. An exit signal
+    // and an error of the runtime still go on.
+    if (early === null || !HologramBoxedError.is(error)) {
+      throw error;
+    }
+  }
+
+  const paused = Scheduler.pause(next);
+  process.awaiting = token;
+  isWaiting = true;
+
+  // A promise's own then() can call back before it returns.
+  if (early !== null) {
+    wake(early);
+  }
+
+  return paused;
 }
 
 // Calls the lambda of a compiled fun that Interpreter.canCallFun() accepted with the args. The
@@ -1490,6 +1561,7 @@ function startOnDemand(nameText) {
 
   const process = Scheduler.spawn(module[startKey].entry, [ERTS.INIT_PID]);
   process.groupLeader = ERTS.standardDevices.userPid;
+  process.origin = null;
   Scheduler.register(Type.atom(nameText), process);
   onDemandProcesses.set(nameText, process);
 
@@ -1646,41 +1718,7 @@ export default class Scheduler {
   // app's JS throws in the promise's own then() or while the value is boxed. The block returns what
   // this returns. Raises in the root process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
-    if (!canPause()) {
-      raiseCantPause("wait for a promise");
-    }
-
-    const process = state.process;
-
-    // Tells this wait from a later one of the same process.
-    const token = {};
-
-    // What the first call of wake() was given when it came before the process waits.
-    let early = null;
-    let isWaiting = false;
-
-    const wake = (takeValue) => {
-      if (!isWaiting) {
-        early ??= takeValue;
-        return;
-      }
-
-      if (process.awaiting !== token) {
-        return;
-      }
-
-      process.next = (stack) => {
-        // On the stack while something can throw, so that a continuation that catches errors has its
-        // label, and a frame marker pops its frame.
-        stack.push(next);
-        return finishPlainCall(takeValue());
-      };
-
-      Scheduler.resume(process);
-    };
-
-    // Before the process is marked, so a then() that throws does it while the process still runs.
-    try {
+    return awaitSettled(next, (wake) =>
       runAppJs(() =>
         promise.then(
           (value) => wake(() => runAppJs(() => JsInterop.box(value))),
@@ -1689,25 +1727,22 @@ export default class Scheduler {
               throw JsError.wrap(error);
             }),
         ),
-      );
-    } catch (error) {
-      // As with await in JS, what then() throws after it called back changes nothing. An exit signal
-      // and an error of the runtime still go on.
-      if (early === null || !HologramBoxedError.is(error)) {
-        throw error;
-      }
-    }
+      ),
+    );
+  }
 
-    const paused = Scheduler.pause(next);
-    process.awaiting = token;
-    isWaiting = true;
-
-    // A promise's own then() can call back before it returns.
-    if (early !== null) {
-      wake(early);
-    }
-
-    return paused;
+  // For blocks: awaitPromise() for a promise of the runtime's own that gives a term, which goes to x[0]
+  // as it is. What it's rejected with is thrown as it is too.
+  static awaitTerm(promise, next) {
+    return awaitSettled(next, (wake) =>
+      promise.then(
+        (term) => wake(() => term),
+        (error) =>
+          wake(() => {
+            throw error;
+          }),
+      ),
+    );
   }
 
   // The entry block of Task.await/1: makes the process wait for the promise of the task, and returns its
@@ -2041,17 +2076,17 @@ export default class Scheduler {
   static lookup(pid) {
     const [id, serial] = pid.segments;
 
-    if (!Scheduler.isLocalPid(pid) || id >= PID_ID_LIMIT) {
+    if (!Scheduler.isLocalPid(pid) || id >= ProcessNumber.ID_LIMIT) {
       return null;
     }
 
-    const number = serial * PID_ID_LIMIT + id;
+    const number = serial * ProcessNumber.ID_LIMIT + id;
 
     if (number === 0) {
       return getRootProcess();
     }
 
-    if (number < FIRST_SPAWNED_NUMBER) {
+    if (number < ProcessNumber.FIRST_SPAWNED) {
       installDevices();
     }
 
@@ -2176,14 +2211,30 @@ export default class Scheduler {
   // Made public to make tests easier
   // The PID of the spawned process with the given number.
   static pidFor(number) {
-    const id = number % PID_ID_LIMIT;
-    const serial = Math.floor(number / PID_ID_LIMIT);
+    const id = number % ProcessNumber.ID_LIMIT;
+    const serial = Math.floor(number / ProcessNumber.ID_LIMIT);
 
     return Type.pid(NodeTable.CLIENT_NODE, [
       id,
       serial,
       NodeTable.clientCreation,
     ]);
+  }
+
+  // Makes the entry block of a port that waits: a JS function that takes terms and returns a
+  // promise of a term. The process waits for the promise. In code that can't wait it raises an error
+  // that names the port, before it calls the port, so the port changes nothing then.
+  static portEntry(moduleExName, functionName, arity, port) {
+    return (stack) => {
+      if (!canPause()) {
+        Interpreter.raisePortCantWaitError(moduleExName, functionName, arity);
+      }
+
+      // The port runs before the pop, so an error it throws finds the caller's continuation.
+      const promise = port(...state.x.slice(0, arity));
+
+      return Scheduler.awaitTerm(promise, stack.pop());
+    };
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the
@@ -2275,7 +2326,7 @@ export default class Scheduler {
     processNames.clear();
     hasDevices = false;
     processAliases.clear();
-    nextProcessNumber = FIRST_SPAWNED_NUMBER;
+    ProcessNumber.reset();
     rootProcess = null;
     onDemandProcesses.clear();
     queue.length = 0;
@@ -2287,8 +2338,17 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ERTS.systemFlags.releaseAllHeld();
     ERTS.globalNames.reset();
     ProcessDictionary.clear();
+  }
+
+  // The origin of a process the running code spawns, null when it has none.
+  static originForSpawn() {
+    const origin = Scheduler.current().origin;
+
+    // Only the root process has none set.
+    return origin === undefined ? (ERTS.pageOrigin?.() ?? null) : origin;
   }
 
   // For blocks: makes the running process wait, with next as the block (or label) to run when it's
@@ -2421,9 +2481,14 @@ export default class Scheduler {
   // process of its own. Returns its result or throws its error when the process ends before it first
   // pauses, and otherwise returns a promise of them. A function that can't pause has no entry block,
   // and runs as the process's only block. It mustn't be an async one, since the promise it returns
-  // would count as its result, which ends the process. See the header for the rest, and for switchIn and
-  // switchOut. Raises when isBusy().
-  static start(fun, args, {switchIn = null, switchOut = null} = {}) {
+  // would count as its result, which ends the process. origin is the page and the user the process works
+  // for, by default the one a process spawned here has. See the header for the rest, and for switchIn
+  // and switchOut. Raises when isBusy().
+  static start(
+    fun,
+    args,
+    {origin = undefined, switchIn = null, switchOut = null} = {},
+  ) {
     if (Scheduler.isBusy()) {
       throw new HologramInterpreterError(
         "can't start a process while other code of the scheduler runs",
@@ -2438,6 +2503,10 @@ export default class Scheduler {
     const ended = new Promise((resolve) => {
       process.onEnd = resolve;
     });
+
+    if (origin !== undefined) {
+      process.origin = origin;
+    }
 
     process.switchIn = switchIn;
     process.switchOut = switchOut;
@@ -2641,6 +2710,21 @@ export default class Scheduler {
     process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
+  }
+
+  // Calls callable and returns its result. The current process has the given origin, which can be null,
+  // during the call, and so do the processes spawned in it. A nested call sets its own. callable can't
+  // pause.
+  static withOrigin(origin, callable) {
+    const process = Scheduler.current();
+    const outerOrigin = process.origin;
+    process.origin = origin;
+
+    try {
+      return callable();
+    } finally {
+      process.origin = outerOrigin;
+    }
   }
 
   // The entry block of erlang:yield/0: puts the running process behind the ones that are ready to

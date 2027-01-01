@@ -6,8 +6,7 @@ defmodule Hologram.Conformance.OTP.SysSuiteTest do
       called: [:sys_SUITE, :sys_sp1, :sys_sp2],
       case_timeout: 15_000,
       failing: [
-        {"needs the suite's private folder, and the client has no files yet (#1532)",
-         [:log_to_file]}
+        {"needs the suite's private folder, which the page doesn't have", [:log_to_file]}
       ],
       not_run: [
         {"waits for the answer of Common Test's group leader, which the client doesn't have",

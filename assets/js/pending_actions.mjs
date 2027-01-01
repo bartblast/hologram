@@ -8,9 +8,11 @@
 //
 // An entry holds the action, how many times the logged-in user had changed when it was scheduled, or
 // when its page was last saved or restored (see stamp), null for an action any user may run, the
-// wall-clock time its delay runs out at, and whether the server pushed it. It's told apart by
-// identity, and stays in its list until ActionRunner runs its action, or until it's dropped, because
-// the user changed or because its page was left and no snapshot can bring it back.
+// wall-clock time its delay runs out at, whether that count must be exactly the one of now for the
+// action to run (see PageUser.isCurrent), and the origin of the process that dispatched it (see
+// ActionScheduler.dispatchFromProcess), null for an action that isn't from a process. An entry is told apart by identity, and stays in its list until ActionRunner runs
+// its action, or until it's dropped, because the user changed or because its page was left and no
+// snapshot can bring it back.
 export default class PendingActions {
   // Made public to make tests easier
   // The list of each epoch, created on first use. A page's visit and its restore name the same
@@ -23,12 +25,21 @@ export default class PendingActions {
   static #onRunCallbacks = new WeakMap();
 
   // Adds an action to the list of the given epoch and returns its entry.
-  static add(epoch, action, actorKeyChanges, delay, isPushed, onRun = null) {
+  static add(
+    epoch,
+    action,
+    actorKeyChanges,
+    delay,
+    needsExactCount,
+    onRun = null,
+    origin = null,
+  ) {
     const entry = {
       action: action,
       actorKeyChanges: actorKeyChanges,
       dueAt: Date.now() + delay,
-      isPushed: isPushed,
+      needsExactCount: needsExactCount,
+      origin: origin,
     };
 
     if (onRun !== null) {
@@ -92,6 +103,19 @@ export default class PendingActions {
     for (const entry of list) {
       if (entry.actorKeyChanges !== null) {
         entry.actorKeyChanges = actorKeyChanges;
+      }
+    }
+  }
+
+  // Makes the entries another document stored this document's: they take the count of changes of the
+  // given origin, and those from a process take the origin itself, since the epoch and the count of
+  // their own are the other document's.
+  static takeOver(list, origin) {
+    $.stamp(list, origin.actorKeyChanges);
+
+    for (const entry of list) {
+      if (entry.origin) {
+        entry.origin = origin;
       }
     }
   }

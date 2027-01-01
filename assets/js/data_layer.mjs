@@ -788,6 +788,11 @@ export default class DataLayer {
     Batches.discard(batch);
   }
 
+  // Based on SyncStream.enforceRules(). For a web worker, which holds no rows.
+  static enforceRules(frame) {
+    SyncStream.enforceRules(frame);
+  }
+
   // After the render rather than before it: what the user sees does not wait on the network.
   static flush() {
     Batches.flush();

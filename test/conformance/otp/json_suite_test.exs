@@ -6,8 +6,7 @@ defmodule Hologram.Conformance.OTP.JsonSuiteTest do
       # error_info calls the functions of json by a module name known only at run time.
       called: [:json],
       failing: [
-        {"reads a file of the suite, which the client can't do yet (#1532)",
-         [:test_json_test_suite]}
+        {"reads files of the suite, which the page doesn't have", [:test_json_test_suite]}
       ]
     )
   end

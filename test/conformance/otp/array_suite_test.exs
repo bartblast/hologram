@@ -5,7 +5,7 @@ defmodule Hologram.Conformance.OTP.ArraySuiteTest do
     assert_suite_passes({:otp, "array_SUITE"}, tmp_dir,
       failing:
         from_otp(29, [
-          {"reads the module's docs from its BEAM file, which the client can't do yet (#1532), " <>
+          {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
              "and past that needs the file, which the browser doesn't have", [:doctests]}
         ])
     )
