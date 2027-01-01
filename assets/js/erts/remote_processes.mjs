@@ -29,9 +29,10 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - groupLeader: the PID of its group leader, serialized.
 // - origin: the page and the user it works for (see Process), or null for none.
 // - parentNumber and isLinked: the number of the spawner, and whether the two are linked from the start.
+// - monitorKey: the key of the monitor that the spawner has on the process from the start, or null for none.
 //
-// The other bodies name a process by its number, a timer by its key on the slot that set it, and have
-// terms serialized:
+// The other bodies name a process by its number, a timer by its key on the slot that set it, a monitor by its
+// key on the slot of its owner, and have terms serialized:
 //
 // - "message": a message for a process, as number, message and isPriority.
 // - "aliasMessage": a message for an alias, as ref, message and isPriority. The slot in the reference has
@@ -42,14 +43,18 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
 //   "paused" when it was suspended, or "resumed".
 //
-// These are about links and exit signals (see the header of Scheduler). number is the process they're for, and
-// from the number of the one that they come from:
+// These are about links, monitors and exit signals (see the header of Scheduler). number is the process
+// they're for, and from the number of the one that they come from:
 //
 // - "link": the process from has linked itself to the other. When that has ended, its slot answers with a
 //   "linkExit" with the reason noproc.
 // - "unlink": the process from has taken the link away, and waits for the "unlinkAnswer" with the same id.
 // - "unlinkAnswer": the slot of the process from has taken its side of the link away, or had none.
 // - "linkExit": the process from has ended for the reason, and was linked to the other.
+// - "monitor": the process from has made the monitor with the key on the other. When that has ended, its slot
+//   answers with a "down" with the reason noproc.
+// - "demonitor": the process from has taken that monitor away, or has ended.
+// - "down": the process from has ended for the reason, and the other had the monitor with the key on it.
 // - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
 // - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
 export default class RemoteProcesses {
@@ -73,6 +78,11 @@ export default class RemoteProcesses {
       ERTS.scheduler.deliverToAlias(refTerm, messageTerm, isPriority);
     },
 
+    demonitor: ({key, number}) => ERTS.scheduler.handleDemonitor(number, key),
+
+    down: ({from, key, number, reason}) =>
+      ERTS.scheduler.handleDown(number, from, key, $.#readReason(reason)),
+
     exit: ({from, kind, number, reason}) =>
       ERTS.scheduler.handleExit(number, from, $.#readReason(reason), kind),
 
@@ -85,6 +95,9 @@ export default class RemoteProcesses {
       const [term] = $.#read(message);
       ERTS.scheduler.deliverTo(ERTS.scheduler.pidFor(number), term, isPriority);
     },
+
+    monitor: ({from, key, number}) =>
+      ERTS.scheduler.handleMonitor(number, from, key),
 
     spawn: RemoteProcesses.handleSpawn,
 
@@ -104,7 +117,13 @@ export default class RemoteProcesses {
 
   // Answers the unlink with the id, which the process with the number made, for the process from.
   static answerUnlink(number, from, id) {
-    $.#postLinkBody({type: "unlinkAnswer", number: number, from: from, id: id});
+    $.#postPairBody({type: "unlinkAnswer", number: number, from: from, id: id});
+  }
+
+  // Takes away the monitor with the key, which the process with the number from made on the process with the
+  // number.
+  static demonitor({from, key, number}) {
+    $.#postPairBody({type: "demonitor", number: number, from: from, key: key});
   }
 
   // Handles a "spawn" body.
@@ -114,6 +133,7 @@ export default class RemoteProcesses {
     flags,
     groupLeader,
     isLinked,
+    monitorKey,
     number,
     origin,
     parentNumber,
@@ -140,12 +160,22 @@ export default class RemoteProcesses {
       if (isLinked) {
         ERTS.scheduler.handleLink(number, parentNumber);
       }
+
+      if (monitorKey !== null) {
+        ERTS.scheduler.handleMonitor(number, parentNumber, monitorKey);
+      }
     });
   }
 
   // Links the process with the number to the process from, which lives on another slot.
   static link(number, from) {
-    $.#postLinkBody({type: "link", number: number, from: from});
+    $.#postPairBody({type: "link", number: number, from: from});
+  }
+
+  // Makes the monitor with the key of the process from on the process with the number, which lives on
+  // another slot.
+  static monitor(number, from, key) {
+    $.#postPairBody({type: "monitor", number: number, from: from, key: key});
   }
 
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops
@@ -176,6 +206,18 @@ export default class RemoteProcesses {
       false,
       slot,
     );
+  }
+
+  // Tells the process with the number, whose monitor has the key, that the process with the number from has
+  // ended. Never raises because of the reason.
+  static sendDown({from, key, number, reason}) {
+    $.#postPairBody({
+      type: "down",
+      number: number,
+      from: from,
+      key: key,
+      reason: $.#serializeReason(reason),
+    });
   }
 
   // Sends an exit signal from the process with the number from, on fromSlot, to the process with the number,
@@ -212,7 +254,7 @@ export default class RemoteProcesses {
   // Sends the exit signal of the process with the number from, which has ended, through its link to the process
   // with the number. Never raises because of the reason.
   static sendLinkExit({from, number, reason}) {
-    $.#postLinkBody({
+    $.#postPairBody({
       type: "linkExit",
       number: number,
       from: from,
@@ -243,24 +285,18 @@ export default class RemoteProcesses {
   // nothing started, when the entry can't be written for another thread. The options are the ones of
   // Scheduler.spawnDescribed(), with all the flags of the process, and its group leader and origin.
   //
-  // parentNumber is the number of the spawner. With isLinked, the home links the process to it, and the
-  // spawner's side of the link is up to the caller.
+  // parentNumber is the number of the spawner. With isLinked, the home links the process to it, and with a
+  // monitorKey other than null, it notes the spawner's monitor with that key. The spawner's side of both is up
+  // to the caller.
   static spawn(
     homeSlot,
     entry,
-    {flags, groupLeader, isLinked, monitor, origin, parentNumber},
+    {flags, groupLeader, isLinked, monitorKey, origin, parentNumber},
   ) {
     const serializedEntry = $.#serializeEntry(entry);
 
     if (serializedEntry === null) {
       return null;
-    }
-
-    // TODO: in #3173, replace this with the monitors across threads.
-    if (monitor !== null) {
-      $.#raiseNotYetPorted(
-        "the monitor option with a process on another thread",
-      );
     }
 
     const threads = ERTS.threads;
@@ -284,6 +320,7 @@ export default class RemoteProcesses {
         origin: origin,
         parentNumber: parentNumber,
         isLinked: isLinked,
+        monitorKey: monitorKey,
       },
       spawnerSlot,
     );
@@ -303,7 +340,7 @@ export default class RemoteProcesses {
 
   // Takes the link of the process with the number to the process from away. The answer has the same id.
   static unlink(number, from, id) {
-    $.#postLinkBody({type: "unlink", number: number, from: from, id: id});
+    $.#postPairBody({type: "unlink", number: number, from: from, id: id});
   }
 
   // Ends what watchTimer() started.
@@ -361,9 +398,9 @@ export default class RemoteProcesses {
     ERTS.threads.post(peerSlot, body, slot);
   }
 
-  // Posts the body, which is about a link, from the slot of the process from to the one of the process with the
-  // number.
-  static #postLinkBody(body) {
+  // Posts the body, which is about a link or a monitor, from the slot of the process from to the one of the
+  // process with the number.
+  static #postPairBody(body) {
     $.#post(
       ProcessNumber.homeSlot(body.number),
       body,
@@ -382,10 +419,6 @@ export default class RemoteProcesses {
       },
       slot,
     );
-  }
-
-  static #raiseNotYetPorted(unportedCase) {
-    Interpreter.raiseNotYetPortedError("erlang", "spawn_opt", 4, unportedCase);
   }
 
   // Reads terms of another thread, which tells the others of their atoms itself.

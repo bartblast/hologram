@@ -38,8 +38,9 @@ import Mailbox from "./mailbox.mjs";
 //   The other process has this one in its links too. Null until the first link, and once it has ended.
 // - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
 //   their reference. Null until the first one, and once it has ended.
-// - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its
-//   owner's monitors too. Null until the first one, and once it has ended.
+// - monitoredBy: the monitors that watch it, oldest first, as a map by the map key of their reference. One of a
+//   process on its slot has the monitor entry, which is in its owner's monitors too. One of a process on another
+//   slot has {key, owner, ownerNumber}, with owner null. Null until the first one, and once it has ended.
 // - aliases: the set of the map keys of its aliases' references. The aliases themselves are the
 //   scheduler's entries. Null until the first one, and once it has ended.
 // - suspending: the processes it suspends, as a map from each Process to how many times it does. Each

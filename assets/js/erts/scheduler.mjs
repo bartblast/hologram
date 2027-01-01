@@ -121,9 +121,10 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
 // gives its ETS tables to their heirs, and collects what the end sends in a list of signals: what tells the
-// timers on other slots, the ETS-TRANSFER messages to the heirs, the exit signals of the links, then the DOWN
-// messages of the monitors. deliverExitSignals() sends them in that order. Only the timers on other slots of a
-// process that it had suspended hear at once that they go on, like the local ones.
+// timers on other slots, the ETS-TRANSFER messages to the heirs, the exit signals of the links, the DOWN
+// messages of the monitors on it, then what takes its own monitors on processes of other slots away.
+// deliverExitSignals() sends them in that order. Only the timers on other slots of a process that it had
+// suspended hear at once that they go on, like the local ones.
 //
 // link() links two processes, and a process that ends sends each process it's linked to an exit
 // signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
@@ -156,13 +157,20 @@ import WaitingCall from "./waiting_call.mjs";
 // in the list. A reason that can't be written for another slot is inspected, and its text takes its place. No
 // process runs when a signal arrives, so one for the root process is logged and dropped, as inside the loop.
 //
-// monitor() makes a monitor: its owner watches another process. When that process ends, the owner
-// gets the message {'DOWN', Ref, process, Pid, Reason}, with the exit reason, after the EXIT messages
-// of the links. The monitors on a process fire oldest first, as on the BEAM. A monitor that fired
-// is gone, and so are the monitors a process made when it ends. These signals go on the same list
-// as the exit signals, so a process gets them in the order they were sent. demonitor() takes a
-// monitor away before it fires. A monitor can have a tag, a term that takes the place of 'DOWN' in
+// monitorPid() makes a monitor, and monitor() does for two processes on one slot. Its owner watches another
+// process. When that process ends, the owner gets the message {'DOWN', Ref, process, Pid, Reason}, with the
+// exit reason, after the EXIT messages of the links. The monitors on a process fire oldest first, as on the
+// BEAM. A monitor that fired is gone, and so are the monitors a process made when it ends. These signals go
+// on the same list as the exit signals, so a process gets them in the order they were sent. demonitor()
+// takes a monitor away before it fires. A monitor can have a tag, a term that takes the place of 'DOWN' in
 // the message.
+//
+// A monitor on a process of another slot goes over the channel of the slots, like a link. The owner has the
+// entry with all that the DOWN message names, and the watched process has only the entry's key and the owner's
+// number. The watched one's end sends the key with the reason, from its own slot, so it arrives after what the
+// process has sent before. Then the monitor fires, or nothing happens when the entry is gone. So demonitor()
+// and the owner's end take effect at once, also while a DOWN is on its way. They tell the other slot too, which
+// forgets the monitor. One on a process that has ended fires with the reason noproc once the answer comes.
 //
 // alias() makes an alias of a process: a reference that messages can be sent to with sendToAlias().
 // Its mode is "explicit_unalias", which keeps it until unalias(), or "reply", which also takes it
@@ -639,11 +647,21 @@ function assertCanLink(process) {
   }
 }
 
+// Throws when the process has ended, since nothing would ever take a monitor of it away.
+function assertCanMonitor(process) {
+  if (process.exitReason !== null) {
+    throw new HologramInterpreterError(
+      "can't monitor from or on a process that has ended",
+    );
+  }
+}
+
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that holds the
-// process, and adds to the given list what tells the timers on other slots, then the messages to the heirs of
-// its ETS tables, then the exit signals to the processes it was linked to, then the DOWN signals of the
-// monitors on it. Runs no code of the app and delivers none of these itself, so nothing sees the process half
-// closed. Each later place that holds a process drops it here too.
+// process, and adds to the given list what tells the timers on other slots, then the messages to the heirs
+// of its ETS tables, then the exit signals to the processes it was linked to, then the DOWN signals of the
+// monitors on it, then what takes its own monitors on other slots away. Runs no code of the app and delivers
+// none of these itself, so nothing sees the process half closed. Each later place that holds a process drops
+// it here too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
   process.exitReason = reason;
@@ -688,14 +706,6 @@ function closeProcess(process, status, reason, signals) {
     process.aliases = null;
   }
 
-  if (process.monitors !== null) {
-    for (const entry of process.monitors.values()) {
-      entry.target?.monitoredBy.delete(entry);
-    }
-
-    process.monitors = null;
-  }
-
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
     const homeSlot = slotOfProcess(process);
@@ -734,7 +744,19 @@ function closeProcess(process, status, reason, signals) {
   }
 
   if (process.monitoredBy !== null) {
-    for (const entry of process.monitoredBy) {
+    for (const entry of process.monitoredBy.values()) {
+      if (entry.owner === null) {
+        signals.push({
+          from: process.id,
+          reason,
+          kind: "remoteDown",
+          key: entry.key,
+          number: entry.ownerNumber,
+        });
+
+        continue;
+      }
+
       entry.owner.monitors.delete(entry.key);
       dropMonitorAlias(entry);
       signals.push({
@@ -747,6 +769,23 @@ function closeProcess(process, status, reason, signals) {
     }
 
     process.monitoredBy = null;
+  }
+
+  if (process.monitors !== null) {
+    for (const {key, remoteNumber, target} of process.monitors.values()) {
+      target?.monitoredBy.delete(key);
+
+      if (remoteNumber !== null) {
+        signals.push({
+          from: process.id,
+          kind: "remoteDemonitor",
+          key,
+          number: remoteNumber,
+        });
+      }
+    }
+
+    process.monitors = null;
   }
 
   if (process.suspending !== null) {
@@ -773,12 +812,13 @@ function closeProcess(process, status, reason, signals) {
 // exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry as entry instead
 // of isPriority. The message to the heir of an ETS table is of kind "transfer" and has the term and wrap of
 // Scheduler.sendAnywayFor() instead of reason and isPriority. The ones for another slot have no process:
-// "remoteLink" and "remoteExit" have the params of the RemoteProcesses function that sends them, and "timers"
-// has the remoteTimers of a process that ended, and its slot as fromSlot. Returns the reason the running
-// process has to end with, or null when it goes on. It's the caller that has to end it, since its code is
-// still running. Called by code that a delivery runs, it only adds the signals to the list of that delivery
-// and returns null, and the outer call returns the reason. runningProcess is null when no process's code
-// runs, like when the signals come from another slot. The root process only logs its own then.
+// "remoteLink", "remoteExit", "remoteDown" and "remoteDemonitor" have the params of the RemoteProcesses
+// function that sends them, and "timers" has the remoteTimers of a process that ended, and its slot as
+// fromSlot. Returns the reason the running process has to end with, or null when it goes on. It's the caller
+// that has to end it, since its code is still running. Called by code that a delivery runs, it only adds the
+// signals to the list of that delivery and returns null, and the outer call returns the reason.
+// runningProcess is null when no process's code runs, like when the signals come from another slot. The root
+// process only logs its own then.
 function deliverExitSignals(
   signals,
   // Null too when the loop is between two processes.
@@ -835,6 +875,14 @@ function deliverAndStop(signals) {
 // Returns the reason the running process has to end with because of it, or else null.
 function deliverSignal(signal, runningProcess, signals) {
   switch (signal.kind) {
+    case "remoteDemonitor":
+      ERTS.threads.remoteProcesses.demonitor(signal);
+      return null;
+
+    case "remoteDown":
+      ERTS.threads.remoteProcesses.sendDown(signal);
+      return null;
+
     case "remoteExit":
       ERTS.threads.remoteProcesses.sendExit(signal);
       return null;
@@ -1921,6 +1969,41 @@ function setLink(process, pid, isPriority) {
   });
 }
 
+// Puts the entry of a monitor in its owner's monitors, along with the alias that the options ask for, and
+// returns it. See Scheduler.monitor() for the params and the entry. target is null for a process on another
+// slot, which has the number remoteNumber.
+function setMonitor(
+  owner,
+  target,
+  remoteNumber,
+  ref,
+  type,
+  item,
+  {tag = null, alias = null, priority = false},
+) {
+  const entry = {
+    ref,
+    owner,
+    target,
+    remoteNumber,
+    type,
+    item,
+    key: Type.encodeMapKey(ref),
+    tag,
+    priority,
+  };
+
+  owner.monitors ??= new Map();
+  owner.monitors.set(entry.key, entry);
+
+  // The priority option of a monitor is for its DOWN, not for the messages sent to its alias.
+  if (alias !== null) {
+    Scheduler.alias(owner, ref, alias, false);
+  }
+
+  return entry;
+}
+
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
 // what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
 // such server or the page doesn't have its code. The key has to be the module's own, since a module
@@ -2378,8 +2461,16 @@ export default class Scheduler {
     }
 
     owner.monitors.delete(key);
-    entry.target?.monitoredBy.delete(entry);
+    entry.target?.monitoredBy.delete(key);
     dropMonitorAlias(entry);
+
+    if (entry.remoteNumber !== null) {
+      ERTS.threads.remoteProcesses.demonitor({
+        from: owner.id,
+        key,
+        number: entry.remoteNumber,
+      });
+    }
 
     return true;
   }
@@ -2493,7 +2584,7 @@ export default class Scheduler {
       : null;
   }
 
-  // The handle functions of links and exit signals do what a process on another slot asks for, over the
+  // The handle functions of links, monitors and exit signals do what a process on another slot asks for, over the
   // channel. number is the one of the process that they act on, and from is the number of the other one.
 
   // Delivers an exit signal of kind "exit" or "signal" (see exitSignal()) to the process with the number.
@@ -2524,6 +2615,31 @@ export default class Scheduler {
         null,
       );
     }
+  }
+
+  // Forgets the monitor with the key on the process with the number.
+  static handleDemonitor(number, key) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    process?.monitoredBy?.delete(key);
+  }
+
+  // Fires the monitor with the key, which the process with the number made on the process from. Does nothing
+  // when the monitor is gone.
+  static handleDown(number, from, key, reason) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    const entry = process?.monitors?.get(key);
+
+    if (entry === undefined) {
+      return;
+    }
+
+    process.monitors.delete(key);
+    dropMonitorAlias(entry);
+
+    deliverExitSignals(
+      [{from: Scheduler.pidFor(from), process, reason, kind: "down", entry}],
+      null,
+    );
   }
 
   // Makes this side of a link. Answers with an exit signal when the process has ended.
@@ -2597,6 +2713,26 @@ export default class Scheduler {
     if (links?.get(key)?.unlinkId === id) {
       links.delete(key);
     }
+  }
+
+  // Notes the monitor with the key that the process from has made on the process with the number. Answers with a
+  // DOWN when that has ended.
+  static handleMonitor(number, from, key) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+
+    if (process === null) {
+      ERTS.threads.remoteProcesses.sendDown({
+        from: number,
+        reason: Type.atom("noproc"),
+        key,
+        number: from,
+      });
+
+      return;
+    }
+
+    process.monitoredBy ??= new Map();
+    process.monitoredBy.set(key, {key, owner: null, ownerNumber: from});
   }
 
   // Does to the timers with the given keys what happened to the process on another slot that they send to:
@@ -2794,58 +2930,64 @@ export default class Scheduler {
     return startOnDemand(nameText);
   }
 
-  // Makes a monitor from owner, a live process, with the reference ref. target is the live process
-  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item
+  // Makes a monitor from owner, a live process, with the reference ref. target is the live process on the
+  // same slot it watches, or null when there's nothing to watch, so the monitor never fires. type and item
   // are what the DOWN message names, like the atom process and the target's PID. Does nothing for a
   // process and itself, as on the BEAM. Throws when one has ended, since nothing would ever take
   // that monitor away. The options are the tag, or null for 'DOWN', the mode of the alias to make
   // with the reference, or null for none (see the header), and whether the monitor was made with
   // the priority option. The monitor's entry, in the owner's monitors and the target's monitoredBy,
-  // is {ref, owner, target, type, item, key, tag, priority}, with key the map key of ref.
-  static monitor(
-    owner,
-    target,
-    ref,
-    type,
-    item,
-    {tag = null, alias = null, priority = false} = {},
-  ) {
-    if (
-      owner.exitReason !== null ||
-      (target !== null && target.exitReason !== null)
-    ) {
-      throw new HologramInterpreterError(
-        "can't monitor from or on a process that has ended",
-      );
+  // is {ref, owner, target, remoteNumber, type, item, key, tag, priority}, with key the map key of ref, and
+  // remoteNumber null but for a monitor on a process of another slot (see monitorPid()).
+  static monitor(owner, target, ref, type, item, options = {}) {
+    assertCanMonitor(owner);
+
+    if (target !== null) {
+      assertCanMonitor(target);
     }
 
     if (owner === target) {
       return;
     }
 
-    const entry = {
-      ref,
-      owner,
-      target,
-      type,
-      item,
-      key: Type.encodeMapKey(ref),
-      tag,
-      priority,
-    };
-
-    owner.monitors ??= new Map();
-    owner.monitors.set(entry.key, entry);
+    const entry = setMonitor(owner, target, null, ref, type, item, options);
 
     if (target !== null) {
-      target.monitoredBy ??= new Set();
-      target.monitoredBy.add(entry);
+      target.monitoredBy ??= new Map();
+      target.monitoredBy.set(entry.key, entry);
+    }
+  }
+
+  // Makes a monitor like monitor(), on the process with the PID, on whichever slot that lives. Returns false
+  // when there is no such process. For one on another slot that isn't known here, and returns true: the monitor
+  // fires with the reason noproc when it has ended.
+  static monitorPid(owner, pid, ref, type, item, options = {}) {
+    const slot = slotOfProcess(owner);
+    const homeSlot = slotOfPid(pid, slot);
+
+    if (homeSlot === slot) {
+      const target = Scheduler.lookup(pid);
+
+      if (target === null) {
+        return false;
+      }
+
+      Scheduler.monitor(owner, target, ref, type, item, options);
+
+      return true;
     }
 
-    // The priority option of a monitor is for its DOWN, not for the messages sent to its alias.
-    if (alias !== null) {
-      Scheduler.alias(owner, ref, alias, false);
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return false;
     }
+
+    assertCanMonitor(owner);
+
+    const number = processNumber(pid);
+    const {key} = setMonitor(owner, null, number, ref, type, item, options);
+    ERTS.threads.remoteProcesses.monitor(number, owner.id, key);
+
+    return true;
   }
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
@@ -3002,6 +3144,18 @@ export default class Scheduler {
       process.links?.forEach(({pid}, key, links) => {
         if (slotOfPid(pid, homeSlot) !== homeSlot) {
           links.delete(key);
+        }
+      });
+
+      process.monitors?.forEach(({remoteNumber}, key, monitors) => {
+        if (remoteNumber !== null) {
+          monitors.delete(key);
+        }
+      });
+
+      process.monitoredBy?.forEach(({owner}, key, monitoredBy) => {
+        if (owner === null) {
+          monitoredBy.delete(key);
         }
       });
 
@@ -3247,19 +3401,36 @@ export default class Scheduler {
         assertCanLink(parent);
       }
 
+      if (monitor !== null) {
+        assertCanMonitor(parent);
+      }
+
       const remotePid =
         slot === slotOfProcess(parent)
           ? null
           : threads.remoteProcesses.spawn(slot, entry, {
               ...fields,
               isLinked: link !== null,
-              monitor: monitor,
+              monitorKey:
+                monitor === null ? null : Type.encodeMapKey(monitor.ref),
               parentNumber: parent.id,
             });
 
       if (remotePid !== null) {
         if (link !== null) {
           setLink(parent, remotePid, link.isPriority);
+        }
+
+        if (monitor !== null) {
+          setMonitor(
+            parent,
+            null,
+            processNumber(remotePid),
+            monitor.ref,
+            Type.atom("process"),
+            remotePid,
+            monitor.options,
+          );
         }
 
         return remotePid;

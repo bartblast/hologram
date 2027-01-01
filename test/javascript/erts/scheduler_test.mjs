@@ -2556,6 +2556,7 @@ describe("Scheduler", () => {
           ref,
           owner,
           target,
+          remoteNumber: null,
           type: Type.atom("process"),
           item: target.pid,
           key: Type.encodeMapKey(ref),
@@ -2564,7 +2565,7 @@ describe("Scheduler", () => {
         });
 
         assert.strictEqual(owner.monitors.size, 1);
-        assert.deepStrictEqual([...target.monitoredBy], [entry]);
+        assert.deepStrictEqual([...target.monitoredBy.values()], [entry]);
         assert.isNull(owner.monitoredBy);
         assert.isNull(target.monitors);
       });
@@ -2741,7 +2742,7 @@ describe("Scheduler", () => {
 
         assertExited(owner, reason);
         assert.deepStrictEqual(
-          [...target.monitoredBy].map((entry) => entry.owner),
+          [...target.monitoredBy.values()].map((entry) => entry.owner),
           [other],
         );
 

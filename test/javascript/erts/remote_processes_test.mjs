@@ -456,23 +456,6 @@ describe("RemoteProcesses", () => {
       assert.strictEqual(process.monitoredBy.size, 1);
     });
 
-    it("raises for the monitor option, with nothing sent", async () => {
-      const received = connectWorker(1);
-
-      assert.throws(
-        () =>
-          spawnOn(1, entry, {
-            monitor: {ref: ERTS.uniqueReference(), options: {}},
-          }),
-        "Function :erlang.spawn_opt/4 is not yet ported for the monitor option with a process on another thread",
-      );
-
-      // The next spawn goes on here, with the slot taken.
-      assert.strictEqual(Threads.nextSpawnSlot, null);
-
-      assert.lengthOf(await bodiesSoFar(received), 0);
-    });
-
     it("links the two before the process runs, with the priority option", async () => {
       const received = connectWorker(1);
       const parent = startOn(0);
@@ -1403,7 +1386,7 @@ describe("RemoteProcesses", () => {
       });
 
       it("demonitor/2 leaves the DOWN message of another process's monitor", () => {
-        const watching = startOn(0);
+        const watching = startOn(1);
         const ref = ERTS.uniqueReference();
         let wasActive;
 
@@ -2765,6 +2748,773 @@ describe("RemoteProcesses", () => {
       assert.strictEqual(device.links.size, 0);
       assert.isNull(device.exitReason);
       assert.lengthOf(await bodiesSoFar(received), 0);
+    });
+  });
+
+  describe("monitors", () => {
+    const noproc = Type.atom("noproc");
+    const processType = Type.atom("process");
+
+    const monitorFrom = (process, item, ...options) =>
+      runIn(process, () =>
+        options.length === 0
+          ? Erlang["monitor/2"](processType, item)
+          : Erlang["monitor/3"](processType, item, Type.list(options)),
+      );
+
+    const option = (name, value) => Type.tuple([Type.atom(name), value]);
+
+    const demonitorFrom = (process, ref, ...options) =>
+      runIn(process, () =>
+        Erlang["demonitor/2"](ref, Type.list(options.map(Type.atom))),
+      );
+
+    const end = (process, reason) =>
+      runIn(process, () => Erlang["exit/1"](reason));
+
+    const downMessage = (ref, item, reason, tag = Type.atom("DOWN")) =>
+      Type.tuple([tag, ref, processType, item, reason]);
+
+    const messagesOf = (process) => process.mailbox.toArray();
+
+    describe("with a process of a worker", () => {
+      let process, received, remote, remoteNumber;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+        process = startOn(0);
+        remote = remotePid(1);
+        remoteNumber = ProcessNumber.encode(1, 1, 3);
+      });
+
+      const fromRemote = async (type, fields = {}) => {
+        postFrom(1, {
+          type: type,
+          number: process.id,
+          from: remoteNumber,
+          ...fields,
+        });
+
+        await settleFrom(1);
+      };
+
+      const downFrom = (ref, reason) =>
+        fromRemote("down", {
+          key: Type.encodeMapKey(ref),
+          reason: Serializer.serialize(reason, "client"),
+        });
+
+      const reasonOf = ({reason}) => Deserializer.deserialize(reason);
+
+      it("monitor/2 tells the slot of the process, and keeps the entry here", async () => {
+        const ref = monitorFrom(process, remote);
+        const key = Type.encodeMapKey(ref);
+
+        assert.deepStrictEqual(
+          [...process.monitors],
+          [
+            [
+              key,
+              {
+                ref: ref,
+                owner: process,
+                target: null,
+                remoteNumber: remoteNumber,
+                type: processType,
+                item: remote,
+                key: key,
+                tag: null,
+                priority: false,
+              },
+            ],
+          ],
+        );
+
+        assert.deepStrictEqual(await bodiesSoFar(received), [
+          {type: "monitor", number: remoteNumber, from: process.id, key: key},
+        ]);
+
+        assert.deepStrictEqual(messagesOf(process), []);
+      });
+
+      it("monitor/2 gives noproc at once for a PID that no process can have", async () => {
+        const pid = remotePid(9);
+        const ref = monitorFrom(process, pid);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, pid, noproc),
+        ]);
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("a DOWN gives its message with the reason once, and takes the monitor away", async () => {
+        const ref = monitorFrom(process, remote);
+        await downFrom(ref, a);
+        await downFrom(ref, b);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, remote, a),
+        ]);
+
+        assert.strictEqual(process.monitors.size, 0);
+      });
+
+      it("a DOWN wakes a process that waits for a message", async () => {
+        const waiting = actingFor(0, () =>
+          Scheduler.spawn(
+            () => Scheduler.waitForMessage((stack) => stack.pop()),
+            [],
+          ),
+        );
+
+        Scheduler.run();
+        assert.strictEqual(waiting.status, "waiting");
+
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitorPid(waiting, remote, ref, processType, remote);
+
+        postFrom(1, {
+          type: "down",
+          number: waiting.id,
+          from: remoteNumber,
+          key: Type.encodeMapKey(ref),
+          reason: Serializer.serialize(a, "client"),
+        });
+
+        await waitUntil(() => waiting.status === "done");
+      });
+
+      it("a DOWN has the monitor's tag and goes ahead with the priority option", async () => {
+        const ref = monitorFrom(
+          process,
+          remote,
+          option("tag", c),
+          Type.atom("priority"),
+        );
+
+        Scheduler.send(process.pid, b);
+        await downFrom(ref, a);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, remote, a, c),
+          b,
+        ]);
+      });
+
+      it("a DOWN to a process that has ended is dropped", async () => {
+        const ref = monitorFrom(process, remote);
+        kill(process);
+        await downFrom(ref, a);
+
+        assert.isNull(process.mailbox);
+      });
+
+      it("a DOWN whose reason can't be read has the error's text", async () => {
+        const ref = monitorFrom(process, remote);
+
+        await fromRemote("down", {
+          key: Type.encodeMapKey(ref),
+          reason: "not a term",
+        });
+
+        const [message] = messagesOf(process);
+        assert.isTrue(Type.isBinary(Type.tupleGet(message, 4)));
+      });
+
+      it("demonitor/2 takes the monitor away at once and tells the other slot", async () => {
+        const ref = monitorFrom(process, remote);
+        const key = Type.encodeMapKey(ref);
+
+        assert.deepStrictEqual(
+          demonitorFrom(process, ref, "flush", "info"),
+          Type.boolean(true),
+        );
+
+        assert.strictEqual(process.monitors.size, 0);
+
+        // Its DOWN was on its way.
+        await downFrom(ref, a);
+        assert.deepStrictEqual(messagesOf(process), []);
+
+        assert.deepStrictEqual((await bodiesSoFar(received)).slice(1), [
+          {type: "demonitor", number: remoteNumber, from: process.id, key: key},
+        ]);
+      });
+
+      it("demonitor/2 flushes a DOWN that has arrived, with nothing sent", async () => {
+        const ref = monitorFrom(process, remote);
+        await downFrom(ref, a);
+
+        assert.deepStrictEqual(
+          demonitorFrom(process, ref, "flush", "info"),
+          Type.boolean(false),
+        );
+
+        assert.deepStrictEqual(messagesOf(process), []);
+        assert.deepStrictEqual(bodyTypes(await receive(received, 1)), [
+          "monitor",
+        ]);
+      });
+
+      it("the owner's end takes the monitor away, after what it has sent", async () => {
+        const ref = monitorFrom(process, remote);
+
+        runIn(process, () => {
+          Scheduler.send(remote, a);
+          Erlang["exit/1"](b);
+        });
+
+        const all = await bodiesSoFar(received);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["monitor", "message", "demonitor"],
+        );
+
+        assert.deepStrictEqual(all[2], {
+          type: "demonitor",
+          number: remoteNumber,
+          from: process.id,
+          key: Type.encodeMapKey(ref),
+        });
+      });
+
+      it("the end of the process sends a DOWN after the messages and the exit signal", async () => {
+        await fromRemote("monitor", {key: "my_key"});
+        await fromRemote("link");
+
+        runIn(process, () => {
+          Scheduler.send(remote, a);
+          Erlang["exit/1"](b);
+        });
+
+        const all = await bodiesSoFar(received);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["message", "linkExit", "down"],
+        );
+
+        assert.strictEqual(all[2].number, remoteNumber);
+        assert.strictEqual(all[2].from, process.id);
+        assert.strictEqual(all[2].key, "my_key");
+        assert.deepStrictEqual(reasonOf(all[2]), b);
+      });
+
+      it("the end sends its DOWN messages before it takes its own monitors away", async () => {
+        monitorFrom(process, remote);
+        await fromRemote("monitor", {key: "my_key"});
+        kill(process);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(received)).map(({type}) => type),
+          ["monitor", "down", "demonitor"],
+        );
+      });
+
+      it("the DOWN has the inspected text of a reason that can't be written", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+        await fromRemote("monitor", {key: "my_key"});
+        end(process, unwritableFun());
+
+        const [body] = await bodiesSoFar(received);
+        assert.deepStrictEqual(reasonOf(body), Type.bitstring("my text"));
+      });
+
+      it("monitors of both slots fire oldest first", async () => {
+        const order = [];
+        const watching = startOn(0);
+
+        sinon
+          .stub(RemoteProcesses, "sendDown")
+          .callsFake(({key}) => order.push([key, messagesOf(watching).length]));
+
+        await fromRemote("monitor", {key: "my_key_1"});
+        monitorFrom(watching, process.pid);
+        await fromRemote("monitor", {key: "my_key_2"});
+        kill(process);
+
+        assert.deepStrictEqual(order, [
+          ["my_key_1", 0],
+          ["my_key_2", 1],
+        ]);
+      });
+
+      it("the end sends no DOWN for a monitor that the other side took away", async () => {
+        await fromRemote("monitor", {key: "my_key_1"});
+        await fromRemote("monitor", {key: "my_key_2"});
+        await fromRemote("demonitor", {key: "my_key_1"});
+        kill(process);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(received)).map(({key}) => key),
+          ["my_key_2"],
+        );
+      });
+
+      it("a monitor on a process that has ended is answered with noproc", async () => {
+        kill(process);
+        await fromRemote("monitor", {key: "my_key"});
+
+        const [body] = await bodiesSoFar(received);
+
+        assert.strictEqual(body.type, "down");
+        assert.strictEqual(body.number, remoteNumber);
+        assert.strictEqual(body.from, process.id);
+        assert.strictEqual(body.key, "my_key");
+        assert.deepStrictEqual(reasonOf(body), noproc);
+      });
+
+      it("a demonitor for a process that has ended or has no monitor does nothing", async () => {
+        await fromRemote("demonitor", {key: "my_key"});
+        kill(process);
+        await fromRemote("demonitor", {key: "my_key"});
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      for (const [mode, isKept] of [
+        ["explicit_unalias", true],
+        ["demonitor", false],
+        ["reply_demonitor", false],
+      ]) {
+        it(`a DOWN ${isKept ? "keeps" : "drops"} the alias with ${mode}`, async () => {
+          const ref = monitorFrom(
+            process,
+            remote,
+            option("alias", Type.atom(mode)),
+          );
+
+          assert.isNotNull(Scheduler.lookupAlias(ref));
+          await downFrom(ref, a);
+          assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
+        });
+      }
+
+      it("a message through a reply_demonitor alias takes the monitor away on both slots", async () => {
+        const ref = monitorFrom(
+          process,
+          remote,
+          option("alias", Type.atom("reply_demonitor")),
+        );
+
+        await fromRemote("aliasMessage", {
+          ref: Serializer.serialize(ref, "client"),
+          message: Serializer.serialize(a, "client"),
+          isPriority: false,
+        });
+
+        await downFrom(ref, b);
+
+        assert.deepStrictEqual(messagesOf(process), [a]);
+        assert.isNull(Scheduler.lookupAlias(ref));
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(received)).map(({type}) => type),
+          ["monitor", "demonitor"],
+        );
+      });
+
+      it("the spawn has the monitor's key, and the spawner the entry and the alias", async () => {
+        const ref = ERTS.uniqueReference();
+
+        const pid = spawnFrom(process, 1, entry, {
+          monitor: {
+            ref: ref,
+            options: {tag: b, alias: "demonitor", priority: true},
+          },
+        });
+
+        const [{body}] = await receive(received, 1);
+        assert.strictEqual(body.monitorKey, Type.encodeMapKey(ref));
+        assert.strictEqual(body.parentNumber, process.id);
+
+        const [monitor] = process.monitors.values();
+        assert.deepStrictEqual(monitor.item, pid);
+        assert.strictEqual(monitor.remoteNumber, body.number);
+        assert.deepStrictEqual(monitor.tag, b);
+        assert.isTrue(monitor.priority);
+        assert.strictEqual(Scheduler.lookupAlias(ref).mode, "demonitor");
+      });
+
+      it("the spawn has no monitor's key without the monitor option", async () => {
+        spawnFrom(process, 1, entry);
+
+        const [{body}] = await receive(received, 1);
+        assert.isNull(body.monitorKey);
+        assert.isNull(process.monitors);
+      });
+
+      it("raises for a monitor of a process that has ended, with nothing sent", async () => {
+        kill(process);
+        const message = "can't monitor from or on a process that has ended";
+        const ref = ERTS.uniqueReference();
+
+        assert.throws(
+          () => Scheduler.monitorPid(process, remote, ref, processType, remote),
+          message,
+        );
+
+        sinon.stub(Scheduler, "current").returns(process);
+
+        assert.throws(
+          () => spawnOn(1, entry, {monitor: {ref: ref, options: {}}}),
+          message,
+        );
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("a reset drops the monitors from and on other slots, and no others", async () => {
+        const other = startOn(0);
+        monitorFrom(process, remote);
+        monitorFrom(process, other.pid);
+        monitorFrom(other, process.pid);
+        await fromRemote("monitor", {key: "my_key"});
+        assert.strictEqual(process.monitoredBy.size, 2);
+
+        Scheduler.reset();
+
+        assert.strictEqual(process.monitors.size, 1);
+        assert.strictEqual(process.monitoredBy.size, 1);
+      });
+    });
+
+    describe("with a process of an adopted slot", () => {
+      beforeEach(() => adoptSlot(1));
+
+      const settleAll = async () => {
+        for (let i = 0; i < 3; ++i) {
+          await settle(0, 1);
+          await settle(1, 0);
+        }
+      };
+
+      it("the DOWN comes after a message sent before the end, and after the EXIT", async () => {
+        const process = startOn(0);
+        const ending = startOn(1);
+        process.trapExit = true;
+
+        const ref = monitorFrom(process, ending.pid);
+        runIn(process, () => Erlang["link/1"](ending.pid));
+        await settleAll();
+
+        runIn(ending, () => {
+          Scheduler.send(process.pid, a);
+          Erlang["exit/1"](b);
+        });
+
+        // Nothing goes past the channel.
+        assert.deepStrictEqual(messagesOf(process), []);
+
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(process), [
+          a,
+          Type.tuple([Type.atom("EXIT"), ending.pid, b]),
+          downMessage(ref, ending.pid, b),
+        ]);
+      });
+
+      it("the DOWN comes after the ETS-TRANSFER of the ended process", async () => {
+        const heir = startOn(0);
+        let table;
+
+        const owner = startOn(1, () => {
+          table = createTable({pid: heir.pid, data: c});
+        });
+
+        const ref = monitorFrom(heir, owner.pid);
+        await settleAll();
+        end(owner, a);
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(heir), [
+          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, owner.pid, c]),
+          downMessage(ref, owner.pid, a),
+        ]);
+      });
+
+      it("monitor/2 by name goes over the channel too, and the DOWN has the name", async () => {
+        const name = Type.atom("my_name");
+        const process = startOn(0);
+        const target = startOn(1);
+        Scheduler.register(name, target);
+
+        const ref = monitorFrom(process, name);
+        assert.isNull(target.monitoredBy);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 1);
+
+        end(target, a);
+        await settleAll();
+
+        const item = Type.tuple([name, Type.atom(ERTS.nodeTable.CLIENT_NODE)]);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, item, a),
+        ]);
+      });
+
+      it("monitor/2 of a process that has ended gives noproc", async () => {
+        const process = startOn(0);
+        const ended = startOn(1);
+        kill(ended);
+
+        const ref = monitorFrom(process, ended.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, ended.pid, noproc),
+        ]);
+
+        assert.strictEqual(process.monitors.size, 0);
+      });
+
+      it("demonitor/2 with flush drops a DOWN that is on its way", async () => {
+        const process = startOn(0);
+        const ending = startOn(1);
+        const ref = monitorFrom(process, ending.pid);
+        await settleAll();
+
+        end(ending, a);
+
+        assert.deepStrictEqual(
+          demonitorFrom(process, ref, "flush", "info"),
+          Type.boolean(true),
+        );
+
+        await settleAll();
+        assert.deepStrictEqual(messagesOf(process), []);
+      });
+
+      it("demonitor/2 and the owner's end take the monitor away on the other slot", async () => {
+        const process = startOn(0);
+        const target = startOn(1);
+        const ref = monitorFrom(process, target.pid);
+        monitorFrom(process, target.pid);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 2);
+
+        demonitorFrom(process, ref);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 1);
+
+        kill(process);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 0);
+      });
+
+      it("a spawned process that ends at once sends its DOWN to the spawner", async () => {
+        const parent = startOn(0);
+        const ref = ERTS.uniqueReference();
+
+        const pid = spawnFrom(parent, 1, applyEntry("exit", a), {
+          monitor: {ref: ref, options: {}},
+        });
+
+        await waitUntil(() => messagesOf(parent).length > 0);
+
+        assert.deepStrictEqual(messagesOf(parent), [downMessage(ref, pid, a)]);
+
+        assert.strictEqual(parent.monitors.size, 0);
+      });
+
+      it("a process spawned with a link and a monitor gives the EXIT, then the DOWN", async () => {
+        const parent = startOn(0);
+        parent.trapExit = true;
+        const ref = ERTS.uniqueReference();
+
+        const pid = spawnFrom(parent, 1, applyEntry("exit", a), {
+          link: {isPriority: false},
+          monitor: {ref: ref, options: {}},
+        });
+
+        await waitUntil(() => messagesOf(parent).length > 1);
+
+        assert.deepStrictEqual(messagesOf(parent), [
+          Type.tuple([Type.atom("EXIT"), pid, a]),
+          downMessage(ref, pid, a),
+        ]);
+      });
+
+      it("the root process can have a monitor, and be watched from the other slot", async () => {
+        const root = Scheduler.current();
+        const process = startOn(1);
+
+        const ref = Erlang["monitor/2"](processType, process.pid);
+        monitorFrom(process, root.pid);
+        await settleAll();
+
+        assert.strictEqual(root.monitoredBy.size, 1);
+        assert.deepStrictEqual(messagesOf(process), []);
+
+        end(process, a);
+        await settleAll();
+
+        assert.strictEqual(root.monitoredBy.size, 0);
+
+        assert.deepStrictEqual(messagesOf(root), [
+          downMessage(ref, process.pid, a),
+        ]);
+      });
+
+      it("a process of the adopted slot can watch one of the page's own", async () => {
+        const process = startOn(1);
+        const target = startOn(0);
+
+        const ref = monitorFrom(process, target.pid);
+        await settleAll();
+        end(target, a);
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, target.pid, a),
+        ]);
+      });
+
+      it("spawn_opt/4 with the monitor option, as in spawn_monitor, watches a process that it starts there", async () => {
+        const parent = startOn(0);
+
+        const result = runIn(parent, () => {
+          Threads.nextSpawnSlot = 1;
+
+          return Erlang["spawn_opt/4"](
+            erlang,
+            Type.atom("exit"),
+            Type.list([a]),
+            Type.list([Type.atom("monitor")]),
+          );
+        });
+
+        const [pid, ref] = Type.tupleToArray(result);
+
+        assert.deepStrictEqual(
+          pid,
+          Scheduler.pidFor(ProcessNumber.encode(0, 1, 3)),
+        );
+
+        await waitUntil(() => messagesOf(parent).length > 0);
+
+        assert.deepStrictEqual(messagesOf(parent), [downMessage(ref, pid, a)]);
+      });
+    });
+
+    // What io:request/2 does, whose code waits for the reply or the DOWN.
+    describe("an :io request from a worker", () => {
+      const ioRequest = (from, ref) =>
+        Type.tuple([
+          Type.atom("io_request"),
+          from,
+          ref,
+          Type.tuple([
+            Type.atom("put_chars"),
+            Type.atom("unicode"),
+            Type.bitstring("my_text"),
+          ]),
+        ]);
+
+      const namedItem = (name) =>
+        Type.tuple([Type.atom(name), Type.atom(ERTS.nodeTable.CLIENT_NODE)]);
+
+      for (const [text, number, getItem, expectedItem] of [
+        ["by PID", 1, () => StandardDevices.userPid, null],
+        ["as user", 1, () => Type.atom("user"), () => namedItem("user")],
+        [
+          "as standard_error",
+          2,
+          () => Type.atom("standard_error"),
+          () => namedItem("standard_error"),
+        ],
+      ]) {
+        it(`monitors the page's device ${text}, from the worker's side`, async () => {
+          becomeWorker(1);
+          const received = connectWorker(0, 1);
+          const process = startOn(1);
+
+          const ref = runIn(process, () => {
+            const ref = Erlang["monitor/2"](processType, getItem());
+            const device = Scheduler.pidFor(number);
+            Scheduler.send(device, ioRequest(process.pid, ref));
+
+            return ref;
+          });
+
+          // No noproc.
+          assert.deepStrictEqual(messagesOf(process), []);
+
+          assert.deepStrictEqual(
+            [...process.monitors.values()][0].item,
+            expectedItem === null ? getItem() : expectedItem(),
+          );
+
+          demonitorFrom(process, ref, "flush");
+
+          assert.deepStrictEqual(
+            (await bodiesSoFar(received, 0, 1)).map((body) => [
+              body.type,
+              body.number,
+            ]),
+            [
+              ["monitor", number],
+              ["message", number],
+              ["demonitor", number],
+            ],
+          );
+        });
+      }
+
+      it("gets its reply and no DOWN, from the page's side", async () => {
+        const printed = [];
+
+        StandardDevices.reset();
+        StandardDevices.terminal = {write: (text) => printed.push(text)};
+
+        try {
+          const received = connectWorker(1);
+          const from = ProcessNumber.encode(1, 1, 3);
+          const ref = referenceOf(1);
+          const key = Type.encodeMapKey(ref);
+
+          postFrom(1, {type: "monitor", number: 1, from: from, key: key});
+
+          postFrom(1, {
+            type: "message",
+            number: 1,
+            message: Serializer.serialize(
+              ioRequest(remotePid(1), ref),
+              "client",
+            ),
+            isPriority: false,
+          });
+
+          await settleFrom(1);
+
+          const device = Scheduler.lookup(StandardDevices.userPid);
+          assert.strictEqual(device.monitoredBy.size, 1);
+
+          postFrom(1, {type: "demonitor", number: 1, from: from, key: key});
+          await settleFrom(1);
+
+          assert.strictEqual(device.monitoredBy.size, 0);
+          assert.deepStrictEqual(printed, ["my_text"]);
+
+          const all = await bodiesSoFar(received);
+
+          assert.deepStrictEqual(
+            all.map(({type}) => type),
+            ["message"],
+          );
+
+          assert.deepStrictEqual(
+            Deserializer.deserialize(all[0].message),
+            Type.tuple([Type.atom("io_reply"), ref, Type.atom("ok")]),
+          );
+        } finally {
+          StandardDevices.reset();
+        }
+      });
     });
   });
 

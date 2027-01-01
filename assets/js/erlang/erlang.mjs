@@ -282,7 +282,8 @@ const Erlang = {
     const current = scheduler.current();
     const wasActive = scheduler.demonitor(current, ref);
 
-    // The BEAM flushes only when the monitor was gone, since an active one can't have sent its DOWN.
+    // The BEAM flushes only when the monitor was gone, since the DOWN of an active one can't be in the mailbox.
+    // One that is still on its way from another thread is dropped when it arrives.
     // The flush is a receive there too (erts_internal:flush_monitor_messages/3).
     if (hasFlush && !wasActive) {
       scheduler.takeMessage(
@@ -1986,15 +1987,16 @@ const Erlang = {
       }
 
       // A PID of the client's node from another creation has no process, as on the BEAM.
-      const process = scheduler.lookup(item);
-
-      if (process === null) {
-        return sendDown(item, "noproc");
-      }
-
-      scheduler.monitor(current, process, ref, type, item, monitorOptions);
-
-      return ref;
+      return scheduler.monitorPid(
+        current,
+        item,
+        ref,
+        type,
+        item,
+        monitorOptions,
+      )
+        ? ref
+        : sendDown(item, "noproc");
     }
 
     // A port of the client's node from another creation counts as a port that has closed, as on
@@ -2037,15 +2039,12 @@ const Erlang = {
     const namedItem = Type.tuple([name, node]);
 
     // No port has a name, since the client has no live ports.
-    const process = typeName === "process" ? scheduler.lookupName(name) : null;
+    const pid = typeName === "process" ? scheduler.whereis(name) : null;
 
-    if (process === null) {
-      return sendDown(namedItem, "noproc");
-    }
-
-    scheduler.monitor(current, process, ref, type, namedItem, monitorOptions);
-
-    return ref;
+    return pid !== null &&
+      scheduler.monitorPid(current, pid, ref, type, namedItem, monitorOptions)
+      ? ref
+      : sendDown(namedItem, "noproc");
   },
   // End _monitor/3
   // Deps: [:erlang._monitor_options/1]
