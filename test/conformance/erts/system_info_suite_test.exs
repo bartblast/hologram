@@ -9,7 +9,6 @@ defmodule Hologram.Conformance.ERTS.SystemInfoSuiteTest do
         {"asks for system info that the client doesn't have yet (#3234)",
          [
            :atom_count,
-           :ets_count,
            :memory,
            :misc_smoke_tests,
            :process_count,

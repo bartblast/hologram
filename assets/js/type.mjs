@@ -151,6 +151,11 @@ export default class Type {
     return atom;
   }
 
+  // The number of atoms in the table.
+  static atomCount() {
+    return ATOMS.size;
+  }
+
   // Returns the atom's text, or null for any other term.
   static atomText(term) {
     return Type.isAtom(term) ? Type.atomToString(term) : null;

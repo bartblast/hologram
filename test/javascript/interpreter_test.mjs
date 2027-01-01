@@ -10642,7 +10642,7 @@ describe("Interpreter", () => {
               Type.list(),
               Type.atom("trace"),
             ),
-          () => Erlang["system_info/1"](Type.atom("my_item")),
+          () => Erlang["system_info/1"](Type.atom("snifs")),
           () => Erlang["term_to_binary/1"]({entity: "MyEntity"}),
           () => Elixir_Exception["format_stacktrace/1"](Type.nil()),
           () =>
@@ -11315,8 +11315,8 @@ describe("Interpreter", () => {
             "Function :erlang.process_info/2 is not yet ported for the :memory item.",
           ],
           [
-            () => Erlang["system_info/1"](Type.atom("my_item")),
-            "the :my_item system info item is not yet implemented in Hologram",
+            () => Erlang["system_info/1"](Type.atom("snifs")),
+            "the :snifs system info item is not yet implemented in Hologram",
           ],
         ];
 

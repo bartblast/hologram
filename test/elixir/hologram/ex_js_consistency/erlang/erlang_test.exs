@@ -24693,6 +24693,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_info/1" do
+    # The other tests make atoms too, which never go away.
+    test "returns the atom count, which goes up with a new atom" do
+      count = :erlang.system_info(:atom_count)
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      _atom = String.to_atom("system_info_test_#{System.unique_integer([:positive])}")
+
+      assert :erlang.system_info(:atom_count) > count
+    end
+
     test "returns the build type" do
       assert :erlang.system_info(:build_type) == :opt
     end
@@ -24743,8 +24753,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:endian) == :little
     end
 
+    test "returns the end time" do
+      # The BEAM's clock starts below 0 and the client's at 0, so the ends differ too.
+      result = :erlang.system_info(:end_time)
+
+      assert is_integer(result)
+      assert result > :erlang.monotonic_time()
+    end
+
     test "returns that ETS tables aren't always compressed" do
       assert :erlang.system_info(:ets_always_compress) == false
+    end
+
+    # Many tables, since the other tests make and delete some at the same time. The count can go down
+    # a bit after the delete, when the process has moved to another scheduler since it made the tables.
+    test "returns the ETS table count, which goes up with a new table and down with a deleted one" do
+      count_1 = :erlang.system_info(:ets_count)
+
+      tables = for _index <- 1..1_000, do: :ets.new(:my_table, [])
+      count_2 = :erlang.system_info(:ets_count)
+
+      assert count_2 > count_1 + 500
+
+      Enum.each(tables, &:ets.delete/1)
+
+      wait_until(fn -> :erlang.system_info(:ets_count) < count_2 - 500 end)
     end
 
     # Note: JS test is named "returns no details of a thread library"
@@ -24797,6 +24830,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns the heap type" do
       assert :erlang.system_info(:heap_type) == :private
+    end
+
+    test "returns the number of logical processors" do
+      for item <- [
+            :logical_processors,
+            :logical_processors_available,
+            :logical_processors_online
+          ] do
+        result = :erlang.system_info(item)
+
+        assert result == :unknown or (is_integer(result) and result >= 1)
+      end
     end
 
     test "returns the default max_heap_size" do
@@ -24858,6 +24903,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 2
     end
 
+    # The functions, the resolutions and the clock_id, which the client doesn't have, depend on the OS.
+    test "returns the source of the OS monotonic time" do
+      result = :erlang.system_info(:os_monotonic_time_source)
+
+      assert Keyword.keys(result) -- [:clock_id] ==
+               [:function, :resolution, :used_resolution, :extended, :parallel, :time]
+
+      assert is_atom(result[:function])
+      assert is_integer(result[:resolution])
+      assert is_integer(result[:used_resolution])
+      assert result[:extended] in [:no, :yes]
+      assert result[:parallel] in [:no, :yes]
+      assert is_integer(result[:time])
+    end
+
+    test "returns the source of the OS system time" do
+      result = :erlang.system_info(:os_system_time_source)
+
+      assert Keyword.keys(result) -- [:clock_id] == [:function, :resolution, :parallel, :time]
+
+      assert is_atom(result[:function])
+      assert is_integer(result[:resolution])
+      assert result[:parallel] == :yes
+      assert abs(:os.system_time() - result[:time]) < 60_000_000_000
+    end
+
+    # Note: JS test is named "returns no ports"
+    # The BEAM has some ports of its own, while the client has none.
+    test "returns the port count" do
+      result = :erlang.system_info(:port_count)
+
+      assert is_integer(result)
+      assert result >= 0
+    end
+
+    # Many processes, since the other tests start and end some at the same time.
+    test "returns the process count, which goes up with a new process and down with an ended one" do
+      count_1 = :erlang.system_info(:process_count)
+
+      processes = for _index <- 1..1_000, do: spawn_monitor(fn -> Process.sleep(:infinity) end)
+      count_2 = :erlang.system_info(:process_count)
+
+      for {pid, _ref} <- processes, do: Process.exit(pid, :kill)
+
+      for {_pid, ref} <- processes,
+          do: assert_receive({:DOWN, ^ref, :process, _pid, :killed}, 5_000)
+
+      count_3 = :erlang.system_info(:process_count)
+
+      assert count_2 > count_1 + 500
+      assert count_3 < count_2 - 500
+    end
+
     test "returns that schedulers aren't bound to CPUs" do
       assert :erlang.system_info(:scheduler_bind_type) == :unbound
 
@@ -24893,6 +24991,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:smp_support) == true
     end
 
+    test "returns the start time" do
+      # The BEAM's clock starts below 0 and the client's at 0.
+      result = :erlang.system_info(:start_time)
+
+      assert is_integer(result)
+      assert result <= :erlang.monotonic_time()
+    end
+
     # Note: JS test is named "returns the default system logger"
     # The kernel application sets it to a process at the start of the node, which the client doesn't have.
     test "returns the system logger" do
@@ -24925,6 +25031,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),
                    {:erlang, :system_info, [123]}
+    end
+
+    test "raises ArgumentError on an unknown item" do
+      for item <- [:abc, {:abc, 1}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid system info item"),
+                     {:erlang, :system_info, [item]}
+      end
     end
 
     test "raises ArgumentError on an invalid cpu_topology tuple" do

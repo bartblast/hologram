@@ -53,6 +53,7 @@ import Deserializer from "../../../assets/js/deserializer.mjs";
 import Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
@@ -43920,6 +43921,34 @@ describe("Erlang", () => {
   describe("system_info/1", () => {
     const system_info = Erlang["system_info/1"];
 
+    // Returns what the function returns while the browser gives the number of logical processors.
+    const withHardwareConcurrency = (hardwareConcurrency, fun) => {
+      const descriptor = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "navigator",
+      );
+
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: {hardwareConcurrency},
+      });
+
+      try {
+        return fun();
+      } finally {
+        Object.defineProperty(globalThis, "navigator", descriptor);
+      }
+    };
+
+    it("returns the atom count, which goes up with a new atom", () => {
+      const item = Type.atom("atom_count");
+      const count = Type.integerToNumber(system_info(item));
+
+      Type.atom(freshAtomName());
+
+      assert.deepStrictEqual(system_info(item), Type.integer(count + 1));
+    });
+
     it("returns the build type", () => {
       const result = system_info(Type.atom("build_type"));
 
@@ -43985,10 +44014,27 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.atom("little"));
     });
 
+    it("returns the end time", () => {
+      const result = system_info(Type.atom("end_time"));
+
+      assert.deepStrictEqual(result, Type.integer(9223372035000000000n));
+    });
+
     it("returns that ETS tables aren't always compressed", () => {
       const result = system_info(Type.atom("ets_always_compress"));
 
       assert.deepStrictEqual(result, Type.boolean(false));
+    });
+
+    it("returns the ETS table count, which goes up with a new table and down with a deleted one", () => {
+      const item = Type.atom("ets_count");
+      const count = Type.integerToNumber(system_info(item));
+
+      const table = Erlang_Ets["new/2"](Type.atom("my_table"), Type.list());
+      assert.deepStrictEqual(system_info(item), Type.integer(count + 1));
+
+      Erlang_Ets["delete/1"](table);
+      assert.deepStrictEqual(system_info(item), Type.integer(count));
     });
 
     it("returns no details of a thread library", () => {
@@ -44049,6 +44095,27 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("private"));
     });
 
+    it("returns the number of logical processors", () => {
+      for (const name of [
+        "logical_processors",
+        "logical_processors_available",
+        "logical_processors_online",
+      ]) {
+        const item = Type.atom(name);
+
+        assert.deepStrictEqual(
+          withHardwareConcurrency(7, () => system_info(item)),
+          Type.integer(7),
+        );
+
+        // The browser doesn't tell the number.
+        assert.deepStrictEqual(
+          withHardwareConcurrency(undefined, () => system_info(item)),
+          Type.atom("unknown"),
+        );
+      }
+    });
+
     it("returns the default max_heap_size", () => {
       assert.deepStrictEqual(
         system_info(Type.atom("max_heap_size")),
@@ -44090,6 +44157,54 @@ describe("Erlang", () => {
         system_info(flag),
         Type.tuple([flag, Type.integer(233)]),
       );
+    });
+
+    it("returns the source of the OS monotonic time", () => {
+      const clock = sinon.useFakeTimers({toFake: ["performance"]});
+      const {clockOffset} = ERTS;
+
+      try {
+        clock.tick(1234);
+
+        // The time is the one of the OS clock, without the offset.
+        ERTS.clockOffset = 5000;
+
+        assert.deepStrictEqual(
+          system_info(Type.atom("os_monotonic_time_source")),
+          Type.keywordList([
+            [Type.atom("function"), Type.atom("performance_now")],
+            [Type.atom("resolution"), Type.integer(1000000)],
+            [Type.atom("used_resolution"), Type.integer(1000000)],
+            [Type.atom("extended"), Type.atom("no")],
+            [Type.atom("parallel"), Type.atom("yes")],
+            [Type.atom("time"), Type.integer(1234000000)],
+          ]),
+        );
+      } finally {
+        ERTS.clockOffset = clockOffset;
+        clock.restore();
+      }
+    });
+
+    it("returns the source of the OS system time", () => {
+      const clock = sinon.useFakeTimers({
+        now: 1798762079797,
+        toFake: ["Date"],
+      });
+
+      try {
+        assert.deepStrictEqual(
+          system_info(Type.atom("os_system_time_source")),
+          Type.keywordList([
+            [Type.atom("function"), Type.atom("date_now")],
+            [Type.atom("resolution"), Type.integer(1000)],
+            [Type.atom("parallel"), Type.atom("yes")],
+            [Type.atom("time"), Type.integer(1798762079797000000n)],
+          ]),
+        );
+      } finally {
+        clock.restore();
+      }
     });
 
     it("returns the OS type", () => {
@@ -44149,6 +44264,46 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2));
     });
 
+    // Note: Elixir test is named "returns the port count"
+    it("returns no ports", () => {
+      const result = system_info(Type.atom("port_count"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the process count, which goes up with a new process and down with an ended one", () => {
+      const item = Type.atom("process_count");
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        // The root process, user and standard_error
+        assert.deepStrictEqual(system_info(item), Type.integer(3));
+
+        const process = Scheduler.spawn(() => Scheduler.pause(null), []);
+        Scheduler.run();
+        assert.deepStrictEqual(system_info(item), Type.integer(4));
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+        assert.deepStrictEqual(system_info(item), Type.integer(3));
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    // Client-only
+    it("returns the same process count without a scheduler", () => {
+      assert.isNull(ERTS.scheduler);
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("process_count")),
+        Type.integer(3),
+      );
+    });
+
     it("returns that schedulers aren't bound to CPUs", () => {
       const unbound = Type.atom("unbound");
 
@@ -44188,6 +44343,12 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("smp_support"));
 
       assert.deepStrictEqual(result, Type.boolean(true));
+    });
+
+    it("returns the start time", () => {
+      const result = system_info(Type.atom("start_time"));
+
+      assert.deepStrictEqual(result, Type.integer(0));
     });
 
     // Note: Elixir test is named "returns the system logger"
@@ -44236,6 +44397,25 @@ describe("Erlang", () => {
         () => system_info(Type.integer(123)),
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid system info item"),
+      );
+    });
+
+    it("raises ArgumentError on an unknown item", () => {
+      for (const item of [atomAbc, Type.tuple([atomAbc, integer1])]) {
+        assertBoxedError(
+          () => system_info(item),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+      }
+    });
+
+    // Client-only
+    it("throws on an item that the client doesn't have yet", () => {
+      assert.throw(
+        () => system_info(Type.atom("snifs")),
+        HologramInterpreterError,
+        "the :snifs system info item is not yet implemented in Hologram",
       );
     });
 

@@ -10410,10 +10410,23 @@ const Erlang = {
     const cpuTopology = () =>
       systemFlags.cpuTopology?.formatted ?? Type.atom("undefined");
 
+    // The details of a clock of the OS, whose time is given in nanoseconds, as a BigInt
+    const timeSource = (details, time) =>
+      Type.list(
+        [
+          ...details,
+          ["parallel", Type.atom("yes")],
+          ["time", Type.integer(time)],
+        ].map(([key, value]) => Type.tuple([Type.atom(key), value])),
+      );
+
     if (Type.isAtom(item)) {
       const name = Type.atomToString(item);
 
       switch (name) {
+        case "atom_count":
+          return Type.integer(Type.atomCount());
+
         // The BEAM's regular build, not a debug one
         case "build_type":
           return Type.atom("opt");
@@ -10438,6 +10451,11 @@ const Erlang = {
         case "emu_type":
           return Type.atom("opt");
 
+        // In nanoseconds, as long after the start_time as on the BEAM. It's the end of the timers too, see
+        // _start_timer/5.
+        case "end_time":
+          return Type.integer(9_223_372_035_000_000_000n);
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
@@ -10445,6 +10463,10 @@ const Erlang = {
         // The BEAM's default. ETS tables are compressed only when they ask for it.
         case "ets_always_compress":
           return Type.boolean(false);
+
+        // The tables of the thread that asks
+        case "ets_count":
+          return Type.integer(ERTS.etsTables.count());
 
         // The client has no thread library to describe.
         case "ethread_info":
@@ -10485,6 +10507,15 @@ const Erlang = {
         case "heap_type":
           return Type.atom("private");
 
+        // The browser gives one number, and none when it doesn't tell.
+        case "logical_processors":
+        case "logical_processors_available":
+        case "logical_processors_online": {
+          const count = globalThis.navigator?.hardwareConcurrency;
+
+          return count ? Type.integer(count) : Type.atom("unknown");
+        }
+
         // The map alone, while the BEAM's docs say {max_heap_size, Map}
         case "max_heap_size":
           return systemFlags.processDefault(name);
@@ -10503,6 +10534,28 @@ const Erlang = {
         case "multi_scheduling_blockers":
         case "normal_multi_scheduling_blockers":
           return Type.list();
+
+        // The browser's own clock, without what ERTS.monotonicTime() adds to it. The resolutions, in ticks
+        // per second, are nominal, since browsers don't tell how much they round the time.
+        case "os_monotonic_time_source":
+          return timeSource(
+            [
+              ["function", Type.atom("performance_now")],
+              ["resolution", Type.integer(1_000_000)],
+              ["used_resolution", Type.integer(1_000_000)],
+              ["extended", Type.atom("no")],
+            ],
+            BigInt(Math.round(performance.now() * 1_000_000)),
+          );
+
+        case "os_system_time_source":
+          return timeSource(
+            [
+              ["function", Type.atom("date_now")],
+              ["resolution", Type.integer(1000)],
+            ],
+            BigInt(Date.now()) * 1_000_000n,
+          );
 
         // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
         // (paths, etc.), and :web identifies the browser or webview.
@@ -10523,6 +10576,18 @@ const Erlang = {
 
         case "outstanding_system_requests_limit":
           return Type.integer(systemFlags.outstandingSystemRequestsLimit);
+
+        // The client has no ports.
+        case "port_count":
+          return Type.integer(0);
+
+        // The processes of the thread that asks. Without the scheduler there are only the root process
+        // and the standard output devices.
+        case "process_count":
+          return Type.integer(
+            ERTS.scheduler?.processCount() ??
+              ERTS.standardDevices.registeredNames().length + 1,
+          );
 
         case "scheduler_bind_type":
           return Type.atom("unbound");
@@ -10555,6 +10620,10 @@ const Erlang = {
         case "smp_support":
           return Type.boolean(true);
 
+        // The client's monotonic clock starts at 0.
+        case "start_time":
+          return Type.integer(0);
+
         case "system_logger":
           return systemFlags.systemLogger ?? Type.atom("logger");
 
@@ -10568,12 +10637,81 @@ const Erlang = {
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
           return Type.integer(8);
-      }
 
-      throw new HologramInterpreterError(
-        `the ${Interpreter.inspectAtomAs("literal", name)} system info item is not yet implemented in Hologram`,
-        {isUnported: true},
-      );
+        // The items that the BEAM has and the client doesn't yet
+        case "all_schedulers_state":
+        case "alloc_util_allocators":
+        case "allocated_areas":
+        case "allocator":
+        case "async_dist":
+        case "atom_limit":
+        case "beam_jump_table":
+        case "break_ignored":
+        case "c_compiler_used":
+        case "check_io":
+        case "compat_rel":
+        case "compile_info":
+        case "constant_pool_support":
+        case "cpu_quota":
+        case "decentralized_counter_groups_map":
+        case "delayed_node_table_gc":
+        case "dirty_cpu_schedulers":
+        case "dirty_io_schedulers":
+        case "dist":
+        case "dist_buf_busy_limit":
+        case "dist_ctrl":
+        case "driver_version":
+        case "dynamic_trace":
+        case "dynamic_trace_probes":
+        case "eager_check_io":
+        case "embedded_3pps":
+        case "emu_args":
+        case "emu_flavor":
+        case "ethread_used_tse":
+        case "ets_limit":
+        case "ets_realloc_moves":
+        case "halt_flush_timeout":
+        case "hipe_architecture":
+        case "info":
+        case "io_thread":
+        case "kernel_poll":
+        case "literal_test":
+        case "loaded":
+        case "lock_checking":
+        case "lock_counting":
+        case "machine":
+        case "modified_timing_level":
+        case "nif_version":
+        case "port_limit":
+        case "port_parallelism":
+        case "port_tasks":
+        case "process_limit":
+        case "procs":
+        case "reader_groups_map":
+        case "run_queues":
+        case "scheduler_id":
+        case "schedulers_active":
+        case "schedulers_state":
+        case "schedulers_total":
+        case "scheduling_statistics":
+        case "snifs":
+        case "system_architecture":
+        case "system_version":
+        case "taints":
+        case "thread_pool_size":
+        case "thread_progress":
+        case "threads":
+        case "time_correction":
+        case "time_offset":
+        case "tolerant_timeofday":
+        case "total_scheduling_statistics":
+        case "update_cpu_info":
+        case "version":
+          throw new HologramInterpreterError(
+            `the :${name} system info item is not yet implemented in Hologram`,
+            {isUnported: true},
+          );
+      }
     }
 
     if (Type.isRecordTuple(item, "cpu_topology", 2)) {

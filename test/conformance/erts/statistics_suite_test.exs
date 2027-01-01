@@ -20,7 +20,6 @@ defmodule Hologram.Conformance.ERTS.StatisticsSuiteTest do
         {"asks for system info that the client doesn't have yet (#3234)",
          [
            :msb_scheduler_wall_time,
-           :runtime_sanity,
            :scheduler_wall_time,
            :scheduler_wall_time_all
          ]}

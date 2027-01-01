@@ -2165,6 +2165,13 @@ export default class Scheduler {
     ]);
   }
 
+  // The number of live processes: the root process, the standard output devices and the spawned ones.
+  static processCount() {
+    installDevices();
+
+    return processTable.size + 1;
+  }
+
   // The whole milliseconds the message timer with the given reference has left, or null when the
   // reference has no active timer. 0 when its time has passed and its message isn't sent yet. The time
   // of a paused timer stands still.
