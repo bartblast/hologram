@@ -64,6 +64,30 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
     {:error, :my_reason}
   ]
 
+  # Paths in the directory of a case.
+  @names [
+    "a.txt",
+    "empty.txt",
+    "new.txt",
+    "dir/b.txt",
+    "dir/new.txt",
+    "./dir//..///a.txt",
+    "zażółć 😀.txt",
+    "back\\slash",
+    " ",
+    "...",
+    String.duplicate("a", 255),
+    String.duplicate("a", 256),
+    "dir",
+    "dir/.",
+    "dir/..",
+    "missing/new.txt",
+    "missing/../a.txt",
+    "a.txt/new.txt",
+    "a.txt/../new.txt",
+    "a\0.txt"
+  ]
+
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
@@ -160,6 +184,44 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
       nil -> nil
     end
   end
+
+  # Functions that take the directory of a case and give the path of each name in it, as a binary and as
+  # a charlist.
+  defp in_dir(names) do
+    Enum.flat_map(names, fn name ->
+      [&"#{&1}/#{name}", &String.to_charlist("#{&1}/#{name}")]
+    end)
+  end
+
+  # Paths that aren't just a name in the directory, and terms that can't be a path.
+  defp other_paths do
+    [
+      &[String.to_charlist(&1), [~c"/new", [?.]], :txt],
+      &[&1, "/new.txt"],
+      &[String.to_charlist(&1) | ~c"/new.txt"],
+      &[String.to_charlist(&1), -1],
+      &[String.to_charlist(&1), ~c"/", 0xD800],
+      fn _dir -> "" end,
+      fn _dir -> [] end,
+      fn _dir -> :"" end,
+      fn _dir -> :"missing/new.txt" end,
+      fn _dir -> 123 end,
+      fn _dir -> {:a} end
+    ]
+  end
+
+  # Cases that make the first step, the first two and so on, to compare what's there after each one.
+  defp growing_cases(steps) do
+    for count <- 1..length(steps) do
+      fn dir ->
+        steps
+        |> Enum.take(count)
+        |> Enum.map(& &1.(dir))
+      end
+    end
+  end
+
+  defp call(function, name), do: &{:file, function, ["#{&1}/#{name}"]}
 
   defp write(name, data), do: &{:file, :write_file, ["#{&1}/#{name}", data]}
 
@@ -272,53 +334,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
   end
 
   test "the paths of file:write_file/2,3", context do
-    names = [
-      "a.txt",
-      "empty.txt",
-      "new.txt",
-      "dir/b.txt",
-      "dir/new.txt",
-      "./dir//..///a.txt",
-      "zażółć 😀.txt",
-      "back\\slash",
-      " ",
-      "...",
-      String.duplicate("a", 255),
-      String.duplicate("a", 256),
-      "dir",
-      "dir/.",
-      "dir/..",
-      "missing/new.txt",
-      "missing/../a.txt",
-      "a.txt/new.txt",
-      "a.txt/../new.txt",
-      "a\0.txt"
-    ]
-
-    paths =
-      Enum.flat_map(names, fn name ->
-        [&"#{&1}/#{name}", &String.to_charlist("#{&1}/#{name}")]
-      end)
-
-    other_paths = [
-      &[String.to_charlist(&1), [~c"/new", [?.]], :txt],
-      &[&1, "/new.txt"],
-      &[String.to_charlist(&1) | ~c"/new.txt"],
-      &[String.to_charlist(&1), -1],
-      &[String.to_charlist(&1), ~c"/", 0xD800],
-      fn _dir -> "" end,
-      fn _dir -> [] end,
-      fn _dir -> :"" end,
-      fn _dir -> :"missing/new.txt" end,
-      fn _dir -> 123 end,
-      fn _dir -> {:a} end
-    ]
-
     modes = [[], [:append], [:exclusive], [:read], [:raw], [:raw, :exclusive], [:compressed]]
     args = [["x"]] ++ Enum.map(modes, &["x", &1]) ++ [[:abc], [:abc, []]]
 
     cases =
-      for path <- paths ++ other_paths, rest <- args do
+      for path <- in_dir(@names) ++ other_paths(), rest <- args do
         &{:file, :write_file, [path.(&1) | rest]}
       end
 
@@ -340,17 +360,9 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
       write("dir/../new.txt", "ij", [:append, :raw])
     ]
 
-    cases =
-      for count <- 1..length(steps) do
-        fn dir ->
-          steps
-          |> Enum.take(count)
-          |> Enum.map(& &1.(dir))
-        end
-      end
-
     result =
-      cases
+      steps
+      |> growing_cases()
       |> assert_changes_like_beam(context)
       |> List.last()
 
@@ -360,5 +372,123 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
              [:ok, :ok, :ok, :ok, {:error, :eexist}, {:error, :enotdir}, :ok]
 
     assert content(result, ~c"new.txt") == "xycdefghéij"
+  end
+
+  test "the paths of file:make_dir/1, file:delete/1,2 and file:del_dir/1", context do
+    names =
+      @names ++
+        [
+          ".",
+          "..",
+          "empty",
+          "empty/",
+          "empty/.",
+          "empty/..",
+          "new/",
+          "dir/",
+          "missing/.",
+          "missing/..",
+          "a.txt/.",
+          "a.txt/.."
+        ]
+
+    # On macOS file:make_dir/1 gives another error for it than on Linux.
+    file_with_slash = in_dir(["a.txt/"])
+
+    functions = [
+      {:make_dir, [], []},
+      {:del_dir, [], file_with_slash},
+      {:delete, [], file_with_slash},
+      {:delete, [[]], file_with_slash},
+      {:delete, [[:raw]], file_with_slash}
+    ]
+
+    cases =
+      for {function, rest, more_paths} <- functions,
+          path <- in_dir(names) ++ other_paths() ++ more_paths do
+        &[{:file, :make_dir, ["#{&1}/empty"]}, {:file, function, [path.(&1) | rest]}]
+      end
+
+    results = assert_changes_like_beam(cases, context)
+
+    reasons =
+      for {[{:ok, :ok}, {:ok, {:error, reason}}], _tree} <- results, uniq: true, do: reason
+
+    assert Enum.sort(reasons) ==
+             [:badarg, :eexist, :einval, :enametoolong, :enoent, :enotdir, :eperm]
+
+    assert Enum.any?(results, &(content(&1, ~c"zażółć 😀.txt") == []))
+    assert Enum.any?(results, &(content(&1, ~c"a.txt") == nil))
+    assert Enum.any?(results, &(content(&1, ~c"empty") == nil))
+  end
+
+  test "the options of file:delete/2", context do
+    options = [:raw, :abc, 1, {:raw, true}, {:error, :my_reason}, {:error, :my_reason, 1}]
+    lists = Enum.map(options, &[&1]) ++ for first <- options, last <- options, do: [first, last]
+    improper_lists = for first <- options, last <- options, do: [first | last]
+
+    paths = [&"#{&1}/a.txt", &"#{&1}/missing.txt", fn _dir -> "" end, fn _dir -> 1 end]
+
+    cases =
+      for path <- paths, opts <- [[]] ++ lists ++ improper_lists ++ options do
+        &{:file, :delete, [path.(&1), opts]}
+      end
+
+    results = assert_changes_like_beam(cases, context)
+    reasons = for {[{:ok, {:error, reason}}], _tree} <- results, uniq: true, do: reason
+
+    assert Enum.sort(reasons) == [:badarg, :enoent, :my_reason]
+    assert Enum.any?(results, &match?({[{:ok, :ok}], _tree}, &1))
+    assert Enum.any?(results, &match?({[{:error, :error, :function_clause}], _tree}, &1))
+  end
+
+  test "several calls that make and delete in the same directory", context do
+    steps = [
+      call(:make_dir, "new"),
+      call(:make_dir, "new"),
+      call(:make_dir, "new/sub"),
+      write("new/sub/a.txt", "x"),
+      call(:del_dir, "new/sub"),
+      call(:delete, "new/sub"),
+      call(:delete, "new/sub/a.txt"),
+      call(:delete, "new/sub/a.txt"),
+      call(:del_dir, "new/sub"),
+      call(:del_dir, "new/sub"),
+      write("new/sub", "y"),
+      call(:make_dir, "new/sub"),
+      call(:del_dir, "new/sub"),
+      call(:delete, "new/sub"),
+      call(:make_dir, "new/sub/"),
+      call(:del_dir, "new/../new/sub"),
+      call(:del_dir, "new")
+    ]
+
+    {call_results, tree} =
+      steps
+      |> growing_cases()
+      |> assert_changes_like_beam(context)
+      |> List.last()
+
+    assert Keyword.get_values(call_results, :ok) == [
+             :ok,
+             {:error, :eexist},
+             :ok,
+             :ok,
+             {:error, :eexist},
+             {:error, :eperm},
+             :ok,
+             {:error, :enoent},
+             :ok,
+             {:error, :enoent},
+             :ok,
+             {:error, :eexist},
+             {:error, :enotdir},
+             :ok,
+             :ok,
+             :ok,
+             :ok
+           ]
+
+    refute List.keymember?(tree, ~c"new", 0)
   end
 end

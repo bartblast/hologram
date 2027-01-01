@@ -16789,8 +16789,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   test "waiting_ported_mfas/0" do
     assert waiting_ported_mfas() == [
              {:file, :altname, 1},
+             {:file, :del_dir, 1},
+             {:file, :delete, 1},
+             {:file, :delete, 2},
              {:file, :list_dir, 1},
              {:file, :list_dir_all, 1},
+             {:file, :make_dir, 1},
              {:file, :read_file, 1},
              {:file, :read_file, 2},
              {:file, :read_file_info, 1},

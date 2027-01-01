@@ -199,6 +199,28 @@ const Erlang_File = {
   // End _find_error/1
   // Deps: [:file._is_tagged/2]
 
+  // Gives the first {error, Reason} of the options, a list, or null. The port has to call it before its
+  // first await, as it raises for an improper list without such a tuple.
+  // Start _check_args/1
+  "_check_args/1": (opts) => {
+    const items = Type.listToArray(opts);
+    const tail = Type.isProperList(opts) ? null : items.pop();
+
+    const error = Erlang_File["_find_error/1"](items);
+
+    if (error !== undefined) {
+      return error;
+    }
+
+    if (tail !== null) {
+      Interpreter.raiseFunctionClauseError("file", "check_args", 1, [tail]);
+    }
+
+    return null;
+  },
+  // End _check_args/1
+  // Deps: [:file._find_error/1]
+
   // Calls the function with the path's text, or gives the error of a path that can't name anything.
   // Start _with_path/2
   "_with_path/2": async (path, fun) => {
@@ -555,6 +577,41 @@ const Erlang_File = {
   // End altname/1
   // Deps: [:file._path_text/1]
 
+  // Start del_dir/1
+  "del_dir/1": (path) =>
+    Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.deleteDirectory(text),
+    ),
+  // End del_dir/1
+  // Deps: [:file._with_path_status/2]
+
+  // Start delete/1
+  "delete/1": (path) =>
+    Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.deleteFile(text),
+    ),
+  // End delete/1
+  // Deps: [:file._with_path_status/2]
+
+  // Start delete/2
+  "delete/2": (path, opts) => {
+    if (!Type.isList(opts)) {
+      Interpreter.raiseFunctionClauseError("file", "delete", 2, [path, opts]);
+    }
+
+    const error = Erlang_File["_check_args/1"](opts);
+
+    if (error !== null) {
+      return Promise.resolve(error);
+    }
+
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.deleteFile(text),
+    );
+  },
+  // End delete/2
+  // Deps: [:file._check_args/1, :file._with_path_status/2]
+
   // Ported for the bundle size: compiled, it brings in io_lib:format/2, which only the reasons with a
   // line need, to every page that can raise a File.Error.
   // Start format_error/1
@@ -675,6 +732,14 @@ const Erlang_File = {
   // End list_dir_all/1
   // Deps: [:file._with_path/2]
 
+  // Start make_dir/1
+  "make_dir/1": (path) =>
+    Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.makeDirectory(text),
+    ),
+  // End make_dir/1
+  // Deps: [:file._with_path_status/2]
+
   // Start native_name_encoding/0
   "native_name_encoding/0": () => Type.atom("utf8"),
   // End native_name_encoding/0
@@ -707,20 +772,10 @@ const Erlang_File = {
       ]);
     }
 
-    const items = Type.listToArray(opts);
-    const tail = Type.isProperList(opts) ? null : items.pop();
+    const error = Erlang_File["_check_args/1"](opts);
 
-    const error = Erlang_File["_find_error/1"](items);
-
-    if (error !== undefined) {
+    if (error !== null) {
       return Promise.resolve(error);
-    }
-
-    if (tail !== null) {
-      Interpreter.raiseFunctionClauseError("file", "check_args", 1, [tail], {
-        function: "read_file",
-        arityOrArgs: 2,
-      });
     }
 
     return Erlang_File["_with_path/2"](path, (text) =>
@@ -728,7 +783,7 @@ const Erlang_File = {
     );
   },
   // End read_file/2
-  // Deps: [:file._find_error/1, :file._with_path/2]
+  // Deps: [:file._check_args/1, :file._with_path/2]
 
   // Start read_file_info/1
   // No file is open on the client, so a PID or a file descriptor isn't one.

@@ -43,6 +43,18 @@ describe("Erlang_File", () => {
   const error = (reason) => Type.tuple([Type.atom("error"), Type.atom(reason)]);
   const ok = (value) => Type.tuple([Type.atom("ok"), value]);
 
+  const assertMissing = async (path) =>
+    assert.deepStrictEqual(
+      await Erlang_File["read_file_info/1"](path),
+      error("enoent"),
+    );
+
+  const assertExists = async (path) => {
+    const result = await Erlang_File["read_file_info/1"](path);
+
+    assert.deepStrictEqual(Type.tupleGet(result, 0), Type.atom("ok"));
+  };
+
   let originalStorage;
 
   beforeEach(() => {
@@ -675,6 +687,172 @@ describe("Erlang_File", () => {
     });
   });
 
+  describe("del_dir/1", () => {
+    const del_dir = Erlang_File["del_dir/1"];
+
+    it("empty directory", async () => {
+      const path = Type.bitstring("dir/ż");
+
+      assert.deepStrictEqual(await del_dir(path), Type.atom("ok"));
+      await assertMissing(path);
+    });
+
+    it("charlist path", async () => {
+      const path = Type.charlist("dir/ż");
+
+      assert.deepStrictEqual(await del_dir(path), Type.atom("ok"));
+      await assertMissing(path);
+    });
+
+    const errors = [
+      ["directory with entries", Type.bitstring("dir"), "eexist"],
+      ["file", Type.bitstring("dir/b.txt"), "enotdir"],
+      ["path that doesn't exist", Type.bitstring("dir/nonexistent"), "enoent"],
+      ["path under a file", Type.bitstring("dir/b.txt/new"), "enotdir"],
+      ["empty path", Type.bitstring(""), "enoent"],
+      ["empty list path", Type.list(), "enoent"],
+      ["binary with a null character", Type.bitstring("dir/ż\0"), "badarg"],
+      ["term that can't be a path", Type.integer(1), "badarg"],
+    ];
+
+    for (const [label, path, reason] of errors) {
+      it(label, async () => {
+        assert.deepStrictEqual(await del_dir(path), error(reason));
+      });
+    }
+
+    // Client-only, with no Elixir consistency twin - a server has no such place.
+    it("path that can't be changed", async () => {
+      const result = await del_dir(Type.bitstring("/$hologram/files"));
+
+      assert.deepStrictEqual(result, error("erofs"));
+    });
+  });
+
+  for (const name of ["delete/1", "delete/2"]) {
+    describe(name, () => {
+      // delete/2 without options does the same as delete/1.
+      const remove = (path) =>
+        Erlang_File[name](path, ...(name === "delete/2" ? [Type.list()] : []));
+
+      it("file", async () => {
+        const path = Type.bitstring("dir/b.txt");
+
+        assert.deepStrictEqual(await remove(path), Type.atom("ok"));
+        await assertMissing(path);
+      });
+
+      it("charlist path", async () => {
+        const path = Type.charlist("dir/b.txt");
+
+        assert.deepStrictEqual(await remove(path), Type.atom("ok"));
+        await assertMissing(path);
+      });
+
+      const errors = [
+        ["directory", Type.bitstring("dir/ż"), "eperm"],
+        [
+          "path that doesn't exist",
+          Type.bitstring("dir/nonexistent"),
+          "enoent",
+        ],
+        ["path under a file", Type.bitstring("dir/b.txt/new"), "enotdir"],
+        ["empty path", Type.bitstring(""), "enoent"],
+        ["empty list path", Type.list(), "enoent"],
+        [
+          "binary with a null character",
+          Type.bitstring("dir/b.txt\0"),
+          "badarg",
+        ],
+        ["term that can't be a path", Type.integer(1), "badarg"],
+      ];
+
+      for (const [label, path, reason] of errors) {
+        it(label, async () => {
+          assert.deepStrictEqual(await remove(path), error(reason));
+        });
+      }
+
+      // Client-only, with no Elixir consistency twin - a server has no such place.
+      it("path that can't be changed", async () => {
+        const result = await remove(Type.bitstring("/$hologram/files"));
+
+        assert.deepStrictEqual(result, error("erofs"));
+      });
+    });
+  }
+
+  describe("delete/2, options", () => {
+    const remove = Erlang_File["delete/2"];
+    const path = Type.bitstring("dir/b.txt");
+    const raw = Type.atom("raw");
+
+    it("raw option", async () => {
+      const result = await remove(path, Type.list([raw]));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertMissing(path);
+    });
+
+    it("unknown option", async () => {
+      const result = await remove(path, Type.list([Type.integer(1)]));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertMissing(path);
+    });
+
+    it("error tuple in the options", async () => {
+      const result = await remove(path, Type.list([raw, error("my_reason")]));
+
+      assert.deepStrictEqual(result, error("my_reason"));
+      await assertExists(path);
+    });
+
+    it("error tuple in the options, before a term that can't be a path", async () => {
+      const result = await remove(
+        Type.integer(1),
+        Type.list([error("my_reason")]),
+      );
+
+      assert.deepStrictEqual(result, error("my_reason"));
+    });
+
+    it("error tuple in an improper list of options", async () => {
+      const result = await remove(
+        path,
+        Type.improperList([error("my_reason"), raw]),
+      );
+
+      assert.deepStrictEqual(result, error("my_reason"));
+    });
+
+    it("term that can't be a path, raw option", async () => {
+      const result = await remove(Type.integer(1), Type.list([raw]));
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    it("options that aren't a list, before a term that can't be a path", () => {
+      const wrongPath = Type.integer(1);
+
+      assertBoxedError(
+        () => remove(wrongPath, raw),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":file.delete/2", [wrongPath, raw]),
+      );
+    });
+
+    it("improper list of options, before a term that can't be a path", () => {
+      const tail = Type.integer(1);
+
+      assertBoxedError(
+        () => remove(Type.integer(1), Type.improperList([raw, tail])),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":file.check_args/1", [tail]),
+      );
+    });
+  });
+
   describe("get_cwd/0", () => {
     it("working directory", () => {
       const result = Erlang_File["get_cwd/0"]();
@@ -814,6 +992,56 @@ describe("Erlang_File", () => {
       });
     });
   }
+
+  describe("make_dir/1", () => {
+    const make_dir = Erlang_File["make_dir/1"];
+
+    it("new directory", async () => {
+      const path = Type.bitstring("dir/new");
+
+      assert.deepStrictEqual(await make_dir(path), Type.atom("ok"));
+
+      assert.deepStrictEqual(
+        await Erlang_File["list_dir/1"](path),
+        ok(Type.list()),
+      );
+    });
+
+    it("charlist path", async () => {
+      const path = Type.charlist("dir/new");
+
+      assert.deepStrictEqual(await make_dir(path), Type.atom("ok"));
+      await assertExists(path);
+    });
+
+    const errors = [
+      ["directory", Type.bitstring("dir"), "eexist"],
+      ["file", Type.bitstring("dir/b.txt"), "eexist"],
+      [
+        "path in a directory that doesn't exist",
+        Type.bitstring("dir/nonexistent/new"),
+        "enoent",
+      ],
+      ["path under a file", Type.bitstring("dir/b.txt/new"), "enotdir"],
+      ["empty path", Type.bitstring(""), "enoent"],
+      ["empty list path", Type.list(), "enoent"],
+      ["binary with a null character", Type.bitstring("dir/new\0"), "badarg"],
+      ["term that can't be a path", Type.integer(1), "badarg"],
+    ];
+
+    for (const [label, path, reason] of errors) {
+      it(label, async () => {
+        assert.deepStrictEqual(await make_dir(path), error(reason));
+      });
+    }
+
+    // Client-only, with no Elixir consistency twin - a server has no such place.
+    it("path that can't be changed", async () => {
+      const result = await make_dir(Type.bitstring("/$hologram/drops/new"));
+
+      assert.deepStrictEqual(result, error("erofs"));
+    });
+  });
 
   describe("native_name_encoding/0", () => {
     it("returns utf8", () => {
@@ -1228,7 +1456,9 @@ describe("Erlang_File", () => {
     // The runtime wraps each function, so that it has a frame.
     beforeEach(() => {
       for (const key of [
+        "_check_args/1",
         "_read_info/3",
+        "delete/2",
         "read_file/2",
         "read_file_info/2",
         "read_link_info/2",
@@ -1259,6 +1489,7 @@ describe("Erlang_File", () => {
     });
 
     const cases = [
+      ["delete/2", "raw", "file:check_args", "file:delete"],
       ["read_file/2", "raw", "file:check_args", "file:read_file"],
       ["read_file_info/2", "a", "lists:member", "file:read_file_info"],
       [
@@ -1607,12 +1838,6 @@ describe("Erlang_File", () => {
       assert.deepStrictEqual(
         await Erlang_File["read_file/1"](writtenPath),
         ok(Bitstring.fromBytes(bytes)),
-      );
-
-    const assertMissing = async (missingPath) =>
-      assert.deepStrictEqual(
-        await Erlang_File["read_file/1"](missingPath),
-        error("enoent"),
       );
 
     // The modes, then the content of an existing file afterwards, which was <<98, 0, 255>>.

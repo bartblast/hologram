@@ -174,6 +174,190 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
     end
   end
 
+  describe "del_dir/1" do
+    test "empty directory", %{dir: dir} do
+      path = dir <> "/ż"
+
+      assert :file.del_dir(path) == :ok
+      refute File.exists?(path)
+    end
+
+    test "charlist path", %{dir: dir} do
+      path = dir <> "/ż"
+      charlist = String.to_charlist(path)
+
+      assert :file.del_dir(charlist) == :ok
+      refute File.exists?(path)
+    end
+
+    test "directory with entries", %{dir: dir} do
+      assert :file.del_dir(dir) == {:error, :eexist}
+    end
+
+    test "file", %{path: path} do
+      assert :file.del_dir(path) == {:error, :enotdir}
+    end
+
+    test "path that doesn't exist", %{dir: dir} do
+      assert :file.del_dir(dir <> "/nonexistent") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.del_dir(path <> "/new") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.del_dir("") == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.del_dir([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{dir: dir} do
+      assert :file.del_dir(dir <> "/ż\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.del_dir(1) == {:error, :badarg}
+    end
+  end
+
+  describe "delete/1" do
+    test "file", %{path: path} do
+      assert :file.delete(path) == :ok
+      refute File.exists?(path)
+    end
+
+    test "charlist path", %{path: path} do
+      charlist = String.to_charlist(path)
+
+      assert :file.delete(charlist) == :ok
+      refute File.exists?(path)
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.delete(dir <> "/ż") == {:error, :eperm}
+    end
+
+    test "path that doesn't exist", %{dir: dir} do
+      assert :file.delete(dir <> "/nonexistent") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.delete(path <> "/new") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.delete("") == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.delete([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{path: path} do
+      assert :file.delete(path <> "\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.delete(1) == {:error, :badarg}
+    end
+  end
+
+  describe "delete/2" do
+    test "file", %{path: path} do
+      assert :file.delete(path, []) == :ok
+      refute File.exists?(path)
+    end
+
+    test "charlist path", %{path: path} do
+      charlist = String.to_charlist(path)
+
+      assert :file.delete(charlist, []) == :ok
+      refute File.exists?(path)
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.delete(dir <> "/ż", []) == {:error, :eperm}
+    end
+
+    test "path that doesn't exist", %{dir: dir} do
+      assert :file.delete(dir <> "/nonexistent", []) == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.delete(path <> "/new", []) == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.delete("", []) == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.delete([], []) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{path: path} do
+      assert :file.delete(path <> "\0", []) == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.delete(1, []) == {:error, :badarg}
+    end
+  end
+
+  describe "delete/2, options" do
+    test "raw option", %{path: path} do
+      assert :file.delete(path, [:raw]) == :ok
+      refute File.exists?(path)
+    end
+
+    test "unknown option", %{path: path} do
+      assert :file.delete(path, [1]) == :ok
+      refute File.exists?(path)
+    end
+
+    test "error tuple in the options", %{path: path} do
+      assert :file.delete(path, [:raw, {:error, :my_reason}]) == {:error, :my_reason}
+      assert File.exists?(path)
+    end
+
+    test "error tuple in the options, before a term that can't be a path" do
+      assert :file.delete(1, [{:error, :my_reason}]) == {:error, :my_reason}
+    end
+
+    test "error tuple in an improper list of options", %{path: path} do
+      assert :file.delete(path, [{:error, :my_reason} | :raw]) == {:error, :my_reason}
+    end
+
+    test "term that can't be a path, raw option" do
+      assert :file.delete(1, [:raw]) == {:error, :badarg}
+    end
+
+    test "options that aren't a list, before a term that can't be a path" do
+      expected_msg = build_function_clause_error_msg(":file.delete/2", [1, :raw])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.delete(1, :raw)
+      end
+    end
+
+    test "improper list of options, before a term that can't be a path" do
+      expected_msg = build_function_clause_error_msg(":file.check_args/1", [1])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.delete(1, [:raw | 1])
+      end
+    end
+  end
+
   describe "get_cwd/0" do
     # The client starts at "/$hologram/files", whereas the server gives its own working directory.
     test "working directory" do
@@ -285,6 +469,57 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
     test "term that can't be a path" do
       assert :file.list_dir_all(1) == {:error, :badarg}
+    end
+  end
+
+  describe "make_dir/1" do
+    test "new directory", %{dir: dir} do
+      path = dir <> "/new"
+
+      assert :file.make_dir(path) == :ok
+      assert File.ls!(path) == []
+    end
+
+    test "charlist path", %{dir: dir} do
+      path = dir <> "/new"
+      charlist = String.to_charlist(path)
+
+      assert :file.make_dir(charlist) == :ok
+      assert File.exists?(path)
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.make_dir(dir) == {:error, :eexist}
+    end
+
+    test "file", %{path: path} do
+      assert :file.make_dir(path) == {:error, :eexist}
+    end
+
+    test "path in a directory that doesn't exist", %{dir: dir} do
+      assert :file.make_dir(dir <> "/nonexistent/new") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.make_dir(path <> "/new") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.make_dir("") == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.make_dir([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{dir: dir} do
+      assert :file.make_dir(dir <> "/new\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.make_dir(1) == {:error, :badarg}
     end
   end
 
@@ -879,6 +1114,8 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
       assert :file.write_file(dir <> "/nonexistent/new.txt", "x") == {:error, :enoent}
     end
 
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
     test "path under a file", %{path: path} do
       assert :file.write_file(path <> "/new.txt", "x") == {:error, :enotdir}
     end
