@@ -235,6 +235,18 @@ defmodule Hologram.ExJsConsistency.Erlang.LoggerTest do
       assert translate(report) =~ "terminating\n** (stop) %{__exception__: true}\n"
     end
 
+    # The client shows U+FFFD for the invalid bytes.
+    test "crash whose message isn't valid UTF-8", %{frame_line: frame_line} do
+      report = terminate_report(%{reason: {%ArgumentError{message: <<97, 255>>}, [@frame]}})
+
+      {:ok, iodata, _metadata} =
+        Logger.Translator.translate(:debug, :error, :report, {:logger, report})
+
+      # Not translate/1, which raises for invalid UTF-8.
+      assert IO.iodata_to_binary(iodata) =~
+               "terminating\n** (ArgumentError) " <> <<97, 255>> <> "\n#{frame_line}\n"
+    end
+
     test "bad return value" do
       report = terminate_report(%{reason: {{:bad_return_value, :oops}, [@frame]}})
 

@@ -2270,12 +2270,14 @@ export default class Interpreter {
     }
   }
 
-  // Derives the error message through the transpiled Exception.message/1 -
-  // the same code the server runs - so exceptions with derived messages
-  // (message/1 callbacks) produce identical text on both sides.
+  // Returns the text to show for the exception's message, always a JS string. The
+  // message is derived through the transpiled Exception.message/1 - the same code
+  // the server runs - so exceptions with derived messages (message/1 callbacks)
+  // produce identical text on both sides. Only a message that isn't valid UTF-8
+  // differs: it has U+FFFD for each invalid sequence, which the server keeps.
   // Deps: [Exception.message/1]
   static resolveErrorMessage(struct) {
-    return Bitstring.toText(Elixir_Exception["message/1"](struct));
+    return Bitstring.toDisplayText(Elixir_Exception["message/1"](struct));
   }
 
   // Sets the lambda and the name of a compiled fun made before its code was known, like a restored

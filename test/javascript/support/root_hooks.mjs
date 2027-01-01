@@ -21,6 +21,8 @@ const SEEDED_ATOMS = [
   "day",
   "month",
   "year",
+  "original",
+  "reason",
 ];
 
 for (const name of SEEDED_ATOMS) {
