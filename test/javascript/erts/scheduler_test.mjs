@@ -4174,6 +4174,7 @@ describe("Scheduler", () => {
     ["erl_signal_server", true],
     ["global_name_server", true],
     ["kernel_sup", true],
+    ["logger", true],
   ]) {
     describe(`${nameText}, started on demand`, () => {
       const deviceNames = StandardDevices.registeredNames();
@@ -4373,6 +4374,7 @@ describe("Scheduler", () => {
       "erl_signal_server",
       "global_name_server",
       "kernel_sup",
+      "logger",
     ];
 
     for (const nameText of names) {

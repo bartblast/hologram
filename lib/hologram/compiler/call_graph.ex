@@ -408,10 +408,11 @@ defmodule Hologram.Compiler.CallGraph do
   # message. DynamicSupervisor.handle_call/3 names it too, with its args in a variable, so
   # a page with a plain DynamicSupervisor also gets the code of tasks (see
   # Hologram.Compiler.OtpChildren).
-  # The client starts elixir_config on demand, and its start function is listed on the
-  # functions that call the server. Naming it isn't enough, as for the other servers
-  # started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
-  # elixir_config is also the key of the settings other functions read without it.
+  # The client starts elixir_config and logger on demand, and their start functions are
+  # listed on the functions that call the servers. Naming one isn't enough, as for the
+  # other servers started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
+  # elixir_config is also the key of the settings other functions read without it, and
+  # logger is also the name of OTP's module, its table and an app's env.
   @otp_server_edges [
     {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -470,6 +471,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :start_erl_signal_server, 0}, {:gen_event, :init_it, 6}},
     {{:hologram_kernel, :start_global_name_server, 0}, {:hologram_global_name_server, :run, 0}},
     {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
+    {{:hologram_kernel, :start_logger, 0}, {:gen_server, :enter_loop, 4}},
+    {{:hologram_kernel, :start_logger, 0}, {:logger_server, :handle_call, 3}},
+    {{:hologram_kernel, :start_logger, 0}, {:logger_server, :handle_cast, 2}},
+    {{:hologram_kernel, :start_logger, 0}, {:logger_server, :handle_info, 2}},
+    {{:hologram_kernel, :start_logger, 0}, {:logger_server, :terminate, 2}},
+    {{:logger_server, :call, 1}, {:hologram_kernel, :start_logger, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},

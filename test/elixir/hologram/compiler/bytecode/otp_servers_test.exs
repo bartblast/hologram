@@ -54,6 +54,14 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
   });
   """
 
+  # Keeps what's written to the standard devices with the lines printed to the browser console, each text
+  # as {device, text}.
+  @terminal_js """
+  ERTS.standardDevices.terminal = {
+    write: (text, device) => printed.push([device, text]),
+  };
+  """
+
   @moduletag :tmp_dir
 
   # OTP's own modules run compiled, with the hand ports of their functions, as in a build. Only in
@@ -638,17 +646,11 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
 
     test "a formatter that fails on every message doesn't loop", %{tmp_dir: tmp_dir} do
-      setup_js = """
-      ERTS.standardDevices.terminal = {
-        write: (text, device) => printed.push([device, text]),
-      };
-      """
-
       {results, printed} =
         @failing_source
         |> compile_erlang()
         |> run_js_with_console([other_formatter: []], tmp_dir,
-          setup_js: log_level_js("debug") <> setup_js
+          setup_js: log_level_js("debug") <> @terminal_js
         )
 
       assert results == [ok: :ok]
@@ -940,6 +942,146 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
       assert [error: "[error] FORMATTER CRASH: {report,\#{a => 1}}", debug: debug_text] = printed
       assert debug_text =~ ~r/reason: \{:error, %.*Hologram\.MisuseError/
+    end
+  end
+
+  # The expected results are written out, since only the client has a default handler of its own. What both
+  # sides have is compared in Differential.LoggerServerTest.
+  describe "logger settings" do
+    @settings_modules [:hologram_kernel, :queue]
+
+    test "of the default handler are changed and read", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_default_handler_settings).
+      -export([f/0, printed/0, stop/2]).
+      printed() -> bytecode_runner_js:printed().
+      stop(_Event, _Arg) -> stop.
+      f() ->
+        Ids = logger:get_handler_ids(),
+        Initial = logger:get_handler_config(default),
+        ok = logger:set_handler_config(default, level, error),
+        logger:warning("below the level"),
+        logger:error("at the level"),
+        ok = logger:update_handler_config(default, #{level => all, my_key => 1}),
+        ok = logger:update_formatter_config(default, my_option, 2),
+        Updated = logger:get_handler_config(default),
+        logger:warning("below the old level"),
+        Filter = {fun otp_servers_test_default_handler_settings:stop/2, my_arg},
+        ok = logger:add_handler_filter(default, my_filter, Filter),
+        Exists = logger:add_handler_filter(default, my_filter, Filter),
+        logger:error("filtered out"),
+        ok = logger:remove_handler_filter(default, my_filter),
+        logger:error("let through"),
+        NewId = logger:set_handler_config(default, id, other),
+        ok = logger:set_handler_config(default, #{formatter => {hologram_logger, #{}}}),
+        {Ids, Initial, Updated, Exists, NewId, logger:get_handler_config(default)}.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir, otp_modules: @settings_modules)
+
+      config = %{
+        filter_default: :log,
+        filters: [],
+        formatter: {:hologram_logger, %{}},
+        id: :default,
+        level: :all,
+        module: :hologram_logger
+      }
+
+      updated_config =
+        Map.merge(config, %{formatter: {:hologram_logger, %{my_option: 2}}, my_key: 1})
+
+      assert results == [
+               ok:
+                 {[:default], {:ok, config}, {:ok, updated_config},
+                  {:error, {:already_exist, :my_filter}},
+                  {:error, {:illegal_config_change, %{id: :default}, %{id: :other}}},
+                  {:ok, config}}
+             ]
+
+      assert printed == [
+               error: "[error] at the level",
+               warn: "[warning] below the old level",
+               error: "[error] let through"
+             ]
+    end
+
+    test "lose a primary filter that fails", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_failing_filter).
+      -export([bad_value/2, f/1, printed/0, raises/2]).
+      printed() -> bytecode_runner_js:printed().
+      raises(_Event, _Arg) -> error(my_error).
+      bad_value(_Event, _Arg) -> my_value.
+      f(Name) ->
+        ok = logger:set_primary_config(level, notice),
+        ok = logger:add_primary_filter(Name, {fun otp_servers_test_failing_filter:Name/2, my_arg}),
+        Before = has_filter(Name),
+        ok = logger:error("first"),
+        After = has_filter(Name),
+        ok = logger:error("second"),
+        {Before, After}.
+      has_filter(Name) ->
+        #{filters := Filters} = logger:get_primary_config(),
+        lists:keymember(Name, 1, Filters).
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: [:raises], f: [:bad_value]], tmp_dir,
+          otp_modules: @settings_modules,
+          setup_js: @terminal_js
+        )
+
+      assert results == [ok: {true, false}, ok: {true, false}]
+
+      # OTP prints the first two of each, without the log handlers.
+      assert printed == [
+               standard_error: "Logger - error: ",
+               user: "{removed_failing_filter,raises}\n",
+               error: "[error] first",
+               error: "[error] second",
+               standard_error: "Logger - error: ",
+               user: "{removed_failing_filter,bad_value}\n",
+               error: "[error] first",
+               error: "[error] second"
+             ]
+    end
+
+    test "stay when the server ends, and a new one starts", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_logger_killed).
+      -export([f/0]).
+      f() ->
+        Before = lists:member(logger, registered()),
+        ok = logger:set_primary_config(level, error),
+        ok = logger:set_module_level(my_module, debug),
+        Pid = whereis(logger),
+        exit(Pid, kill),
+        Registered = lists:member(logger, registered()),
+        #{level := Level} = logger:get_primary_config(),
+        ModuleLevels = logger:get_module_level(),
+        Set = logger:set_primary_config(level, info),
+        #{level := NewLevel} = logger:get_primary_config(),
+        {Before, Registered, Level, ModuleLevels, Set, NewLevel, whereis(logger) =:= Pid}.
+      """
+
+      results =
+        source
+        |> compile_erlang()
+        |> run_js_with_otp([f: []], tmp_dir, otp_modules: @settings_modules)
+
+      assert results == [ok: {false, false, :error, [my_module: :debug], :ok, :info, false}]
+    end
+
+    test "exit signals don't end their server", %{tmp_dir: tmp_dir} do
+      ask = "ok = logger:set_primary_config(level, notice)"
+
+      assert_outlives_exit_signals(:logger, ask, tmp_dir, @settings_modules)
     end
   end
 

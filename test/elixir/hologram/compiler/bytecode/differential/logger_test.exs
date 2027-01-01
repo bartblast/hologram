@@ -2,9 +2,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.LoggerTest do
   # No generated calls: they would print to the log of the test VM or change its settings.
   #
   # Functions whose message can't have the domain that both sides leave out, like error/1, would print.
-  # Also left out are the functions that talk to the logger server, which the client doesn't have, and the
-  # ones that return settings, which aren't the test VM's. For the same reason allow/1,2 get no invalid
-  # level: the error holds the primary level. OtpServersTest covers what's printed.
+  # Also left out are the calls that reach the logger server, which would change the test VM's settings,
+  # and the ones that return settings, which aren't the test VM's. For the same reason allow/1,2 get no
+  # invalid level: the error holds the primary level. LoggerServerTest compares the settings on a node of
+  # its own, and OtpServersTest covers what's printed.
   use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.Differential
@@ -32,6 +33,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.LoggerTest do
     :logger,
     :logger_backend,
     :logger_config,
+    :logger_server,
     :maps
   ]
 
@@ -100,13 +102,23 @@ defmodule Hologram.Compiler.Bytecode.Differential.LoggerTest do
         [1]
       ],
       {:format_report, 1} => [[%{a: 1}], [[a: 1]], [[{:a, 1}, :b]], [~c"abc"], [[]], [1]],
+      {:get_handler_config, 1} => [[:my_handler]],
       {:get_process_metadata, 0} => [[]],
       {:log, 3} => for(level <- @levels, args <- meta_args, do: [level | args]),
       {:log, 4} => for(level <- [:error, :debug], args <- format_meta_args, do: [level | args]),
       {:macro_log, 4} => for(args <- meta_args, do: [%{line: 1}, :error | args]),
       {:macro_log, 5} => for(args <- format_meta_args, do: [%{line: 1}, :error | args]),
+      {:set_handler_config, 2} => [[:my_handler, :my_config]],
+      {:set_handler_config, 3} => [[:my_handler, :level, :my_level]],
+      {:set_module_level, 2} => [[[1], :debug], [:my_module, :my_level]],
+      {:set_primary_config, 1} => [[:my_config], [%{level: :my_level}]],
+      {:set_primary_config, 2} => [[:level, :my_level], [:my_key, 1]],
       {:set_process_metadata, 1} => [[%{a: 1}], [:abc]],
+      {:unset_module_level, 1} => [[[1]]],
       {:unset_process_metadata, 0} => [[]],
+      {:update_formatter_config, 2} => [[:my_handler, :my_config]],
+      {:update_handler_config, 2} => [[:my_handler, :my_config]],
+      {:update_primary_config, 1} => [[:my_config], [%{filter_default: :my_default}]],
       {:update_process_metadata, 1} => [[%{b: 1}], [:abc]]
     }
 

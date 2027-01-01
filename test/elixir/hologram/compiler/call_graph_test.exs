@@ -2103,6 +2103,11 @@ defmodule Hologram.Compiler.CallGraphTest do
         for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
             do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 0}}
 
+      # logger_server has its init/1 left out, since the client does what it does in start_logger/0.
+      logger_edges =
+        for {name, arity} <- Keyword.delete(callbacks, :init),
+            do: {{:hologram_kernel, :start_logger, 0}, {:logger_server, name, arity}}
+
       elixir_edges = [
         {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
         {{Supervisor, :start_link, 2}, {Supervisor.Default, :init, 1}},
@@ -2126,6 +2131,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:hologram_kernel, :start_global_name_server, 0},
          {:hologram_global_name_server, :run, 0}},
         {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_logger, 0}, {:gen_server, :enter_loop, 4}},
+        {{:logger_server, :call, 1}, {:hologram_kernel, :start_logger, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
@@ -2138,6 +2145,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           gen_event_edges ++
           bridge_edges ++
           elixir_config_edges ++
+          logger_edges ++
           elixir_edges ++
           other_edges
 
@@ -2240,6 +2248,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                :gen_statem,
                :hologram_kernel,
                :io,
+               :logger_server,
                :net_kernel,
                :supervisor,
                :supervisor_bridge,
@@ -9085,6 +9094,32 @@ defmodule Hologram.Compiler.CallGraphTest do
             {:logger, :update_handler_config, 3}
           ] do
         assert {mfa, list_gated.([mfa])} == {mfa, gated_mfas}
+      end
+    end
+
+    test "includes the logger server only when the page can change the logger's settings", %{
+      ir_plt: ir_plt
+    } do
+      starter = {:hologram_kernel, :start_logger, 0}
+
+      for mfa <- [
+            {:gen_server, :start, 3},
+            {:logger, :error, 1},
+            {:logger, :get_primary_config, 0}
+          ] do
+        result = otp_page_mfas([mfa], ir_plt)
+        assert {mfa, starter in result} == {mfa, false}
+      end
+
+      for mfa <- [
+            {:logger, :add_handler, 3},
+            {:logger, :set_module_level, 2},
+            {:logger, :set_primary_config, 2},
+            {:logger, :unset_module_level, 0}
+          ] do
+        result = otp_page_mfas([mfa], ir_plt)
+        assert {mfa, starter in result} == {mfa, true}
+        assert {mfa, {:logger_server, :handle_call, 3} in result} == {mfa, true}
       end
     end
 

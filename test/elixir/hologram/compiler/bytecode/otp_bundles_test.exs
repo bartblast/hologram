@@ -269,7 +269,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
   end
 
-  # Logging reads the settings of the logger and never starts its server. Only the needed gated calls
+  # Logging reads the settings of the logger and never asks its server. Only the needed gated calls
   # are followed, like in a build. A message that can't be formatted has its error logged by a function
   # of the server's module, which runs without the server.
   test "a page that only logs has the log handler without the code of the logger's server" do
@@ -293,7 +293,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     assert needed_mfas -- reached_mfas == []
 
-    server_modules = [:gen_server, :logger_olp, :logger_proxy, :logger_server]
+    server_modules = [:gen_server, :hologram_kernel, :logger_olp, :logger_proxy, :logger_server]
 
     server_mfas = Enum.filter(reached_mfas, &(elem(&1, 0) in server_modules))
 

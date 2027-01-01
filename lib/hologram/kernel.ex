@@ -8,7 +8,8 @@ defmodule :hologram_kernel do
   # in its mailbox (see Scheduler.lookupName()). That's why none is started with a function like
   # :supervisor.start_link/3, which registers the name itself and fails when the name is taken. Each
   # server has its own start function, so a page ships only the ones it can reach (see
-  # Hologram.Compiler.Bytecode.OnDemandServers and, for elixir_config, Hologram.Compiler.CallGraph).
+  # Hologram.Compiler.Bytecode.OnDemandServers and, for elixir_config and logger,
+  # Hologram.Compiler.CallGraph).
   #
   # kernel_sup is OTP's top supervisor of the kernel application. erl_signal_server is the event
   # manager that tells its handlers about Unix signals. It has none at first, not even OTP's
@@ -19,6 +20,8 @@ defmodule :hologram_kernel do
   # it under kernel_sup too, the client on its own.
   # elixir_config is Elixir's server that runs changes of its settings one at a time, and the functions
   # that trap signals. Elixir runs it under a supervisor of its own, the client without one.
+  # logger is OTP's server that changes the settings of the log. Logging reads them from a table without
+  # it. On the BEAM it starts with the node, under no supervisor.
   #
   # Each server is its own parent, as OTP makes a process that is started without a link. A server of
   # OTP's ends when its parent sends it an exit signal, even a normal one, so no process of the page can
@@ -95,5 +98,22 @@ defmodule :hologram_kernel do
   @spec start_kernel_sup() :: no_return
   def start_kernel_sup do
     :proc_lib.init_p(self(), [], :hologram_kernel, :run, [])
+  end
+
+  @doc """
+  The first function of the logger process: runs the server of OTP's logger as a process that proc_lib
+  started, with itself as its parent.
+  """
+  @spec start_logger() :: no_return
+  def start_logger do
+    # This and the state are what :logger_server.init/1 gives, which also makes the table with the
+    # settings. Here the table is there before the server, and keeps them when the server ends. The
+    # scheduler has set the trap_exit flag. With the mark, a function of :logger that runs in the server
+    # returns an error instead of calling it, which would never return.
+    Process.put(:"$logger_cb_process", true)
+    state = {:state, :ets.whereis(:logger), :undefined, :queue.new(), :undefined}
+    args = [:logger_server, [], state, {:local, :logger}]
+
+    :proc_lib.init_p(self(), [], :gen_server, :enter_loop, args)
   end
 end
