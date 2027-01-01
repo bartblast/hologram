@@ -12037,7 +12037,7 @@ describe("Interpreter", () => {
               Type.list(),
               Type.atom("trace"),
             ),
-          () => Erlang["system_info/1"](Type.atom("my_item")),
+          () => Erlang["system_info/1"](Type.atom("snifs")),
           () => Erlang["term_to_binary/1"]({entity: "MyEntity"}),
           () => Elixir_Exception["format_stacktrace/1"](Type.nil()),
           () =>
@@ -12711,8 +12711,8 @@ describe("Interpreter", () => {
             "Function :erlang.process_info/2 is not yet ported for the :memory item.",
           ],
           [
-            () => Erlang["system_info/1"](Type.atom("my_item")),
-            "the :my_item system info item is not yet implemented in Hologram",
+            () => Erlang["system_info/1"](Type.atom("snifs")),
+            "the :snifs system info item is not yet implemented in Hologram",
           ],
         ];
 
@@ -15032,6 +15032,50 @@ describe("Interpreter", () => {
       Interpreter.markTailCall("my_module.erl", 22);
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+  });
+
+  describe("loadedModuleNames()", () => {
+    afterEach(() => {
+      delete globalThis.Erlang_Loaded_Names_Test;
+      delete globalThis.loadedNamesTest;
+    });
+
+    it("gives the names of the modules whose proxies are globals", () => {
+      globalThis.Erlang_Loaded_Names_Test = {
+        __exModule__: Type.atom("loaded_names_test"),
+      };
+
+      assert.includeMembers(Interpreter.loadedModuleNames(), [
+        "erlang",
+        "lists",
+        "Elixir.String.Chars",
+        "loaded_names_test",
+      ]);
+    });
+
+    it("leaves out a global named like a module that isn't one", () => {
+      const names = Interpreter.loadedModuleNames();
+      globalThis.Erlang_Loaded_Names_Test = {};
+
+      assert.deepStrictEqual(Interpreter.loadedModuleNames(), names);
+    });
+
+    it("doesn't read the globals that aren't named like a module", () => {
+      let isRead = false;
+
+      Object.defineProperty(globalThis, "loadedNamesTest", {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          isRead = true;
+          return null;
+        },
+      });
+
+      Interpreter.loadedModuleNames();
+
+      assert.isFalse(isRead);
     });
   });
 

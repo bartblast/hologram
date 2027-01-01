@@ -3,10 +3,10 @@
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
-// The page runs the code that ships, except for a few functions (see defineAllocatorInfo(),
-// defineApplicationControl(), defineFileCompiler(), defineInternalState(), defineMemoryInfo(),
-// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(),
-// defineTimetrapScaleFactor(), defineTraceSessions() and the replacements in start()).
+// The page runs the code that ships, except for a few functions (see defineApplicationControl(),
+// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
+// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and the replacements in
+// start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
@@ -102,38 +102,6 @@ function isConfig(value, callbackName) {
       (callbackName !== "init_per_suite" ||
         Type.tupleToArray(item).length === 2),
   );
-}
-
-// Replaces the two functions timer_bif_SUITE reads the memory of the BEAM's timers with, which only OTP's
-// tests use, so they aren't ported. They answer as a BEAM that runs without its fix_alloc allocator,
-// which the client doesn't have either, so the cases skip only their checks of the memory. On the BEAM
-// each thread but one of those the first function counts sends the caller its part of the answer, so with
-// 2 there is one message. Any other item goes to the function that ships.
-function defineAllocatorInfo() {
-  const allocators = Type.list([Type.atom("fix_alloc")]);
-
-  replaceFunction("erts_internal", "no_aux_work_threads", 0, () =>
-    Type.integer(2),
-  );
-
-  replaceSomeCalls("erlang", "system_info", 1, (item) => {
-    if (
-      !Type.isRecordTuple(item, "memory_internal", 3) ||
-      !Interpreter.isStrictlyEqual(Type.tupleGet(item, 2), allocators)
-    ) {
-      return null;
-    }
-
-    const answer = Type.tuple([
-      Type.tupleGet(item, 1),
-      Type.integer(0),
-      Type.list([Type.tuple([Type.atom("fix_alloc"), Type.boolean(false)])]),
-    ]);
-
-    Scheduler.send(Scheduler.current().pid, answer);
-
-    return Type.boolean(true);
-  });
 }
 
 // Replaces application:start/1 and application:stop/1 with ones that answer as the BEAM does for an app
@@ -244,16 +212,12 @@ function defineInternalState() {
   );
 }
 
-// Replaces the two functions ets_SUITE reads the memory of the BEAM's tables with, which the client
-// doesn't have. They answer as a BEAM that runs without its own allocators, so the cases compare only
-// what ets:info/2 tells about the tables.
+// Replaces the function ets_SUITE reads the sizes of the BEAM's memory blocks with, which only OTP's tests
+// use, so it isn't ported. It answers as a BEAM that runs without its own allocators, as the client does,
+// so the cases compare only what ets:info/2 tells about the tables.
 function defineMemoryInfo() {
   replaceFunction("erts_debug", "alloc_blocks_size", 1, (_allocator) =>
     Type.atom("undefined"),
-  );
-
-  replaceFunction("erlang", "memory", 1, (type) =>
-    Interpreter.raiseBifError("notsup", "erlang", "memory", [type], null),
   );
 }
 
@@ -381,15 +345,6 @@ function defineTimeZoneCommand() {
     Intl.DateTimeFormat().resolvedOptions().timeZone === TIME_ZONE
       ? Type.charlist("CET\n")
       : null,
-  );
-}
-
-// Replaces test_server:timetrap_scale_factor/0 with one that answers as on a regular build of the BEAM.
-// The compiled one asks the VM whether it's a debug build or runs under a tool that slows it down, which
-// the client can't answer. The cases use the factor only to scale their work or their time limits.
-function defineTimetrapScaleFactor() {
-  replaceFunction("test_server", "timetrap_scale_factor", 0, () =>
-    Type.integer(1),
   );
 }
 
@@ -851,7 +806,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   );
 
   // These come last, so that they replace the compiled functions.
-  defineAllocatorInfo();
   defineApplicationControl();
   defineFileCompiler();
   defineInternalState();
@@ -859,6 +813,5 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimeZoneCommand();
-  defineTimetrapScaleFactor();
   defineTraceSessions();
 }

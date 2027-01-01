@@ -574,6 +574,51 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("processCount()", () => {
+    it("counts the root process and the standard output devices", () => {
+      const deviceCount = StandardDevices.registeredNames().length;
+
+      assert.strictEqual(Scheduler.processCount(), deviceCount + 1);
+
+      // The root process and the devices are made by now.
+      Scheduler.current();
+      Scheduler.registeredNames();
+      assert.strictEqual(Scheduler.processCount(), deviceCount + 1);
+    });
+
+    it("counts the spawned processes until they end", () => {
+      const count = Scheduler.processCount();
+      const waitingProcess = Scheduler.spawn(pauser, []);
+      Scheduler.spawn(identity, []);
+      assert.strictEqual(Scheduler.processCount(), count + 2);
+
+      Scheduler.run();
+      assert.strictEqual(Scheduler.processCount(), count + 1);
+
+      Scheduler.resume(waitingProcess);
+      Scheduler.run();
+      assert.strictEqual(Scheduler.processCount(), count);
+    });
+  });
+
+  describe("processes()", () => {
+    it("gives the root process, the standard output devices and the live spawned processes", () => {
+      const waitingProcess = Scheduler.spawn(pauser, []);
+      Scheduler.spawn(identity, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(
+        Scheduler.processes().map((process) => process.pid),
+        [
+          ERTS.INIT_PID,
+          StandardDevices.userPid,
+          StandardDevices.standardErrorPid,
+          waitingProcess.pid,
+        ],
+      );
+    });
+  });
+
   describe("processes", () => {
     it("gives spawned processes PIDs made from a counter that starts at 3", () => {
       const process1 = Scheduler.spawn(identity, []);

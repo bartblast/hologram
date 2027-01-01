@@ -1615,6 +1615,18 @@ export default class Interpreter {
     return new LiteralSet(build);
   }
 
+  // The names of the modules whose proxies are globals, so the ones that have current code.
+  static loadedModuleNames() {
+    return (
+      Object.keys(globalThis)
+        // Reading some of the browser's own globals logs a warning.
+        .filter((jsName) => /^(Elixir|Erlang)([_$]|$)/.test(jsName))
+        .map((jsName) => globalThis[jsName]?.__exModule__)
+        .filter((module) => module !== undefined)
+        .map((module) => Type.atomToString(module))
+    );
+  }
+
   // context.vars.__matched__ keeps track of already pattern matched variables,
   // which enables to fail pattern matching if the variables with the same name
   // are being pattern matched to different values

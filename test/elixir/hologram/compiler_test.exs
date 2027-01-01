@@ -15999,6 +15999,7 @@ defmodule Hologram.CompilerTest do
                {:code, :is_loaded, 1},
                {:code, :which, 1},
                {:code_server, :is_loaded, 1},
+               {:erlang, :_system_info_report, 1},
                {:erlang, :module_loaded, 1}
              ]) == []
     end
@@ -16010,6 +16011,7 @@ defmodule Hologram.CompilerTest do
         {{:code, :which, 1}, :code_table},
         {{:code_server, :call, 1}, :code_loader},
         {{:code_server, :is_loaded, 1}, :code_table},
+        {{:erlang, :_system_info_report, 1}, :code_table},
         {{:erts_internal, :request_system_task, 3}, :code_table}
       ]
 
