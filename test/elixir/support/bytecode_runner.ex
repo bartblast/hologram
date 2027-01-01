@@ -934,7 +934,7 @@ defmodule Hologram.Test.BytecodeRunner do
   def ported_functions_js do
     ported_functions =
       Compiler.render_ported_functions(
-        Compiler.list_runtime_ported_mfas() ++ CallGraph.error_manually_ported_elixir_mfas(),
+        Compiler.list_runtime_ported_mfas([]) ++ CallGraph.error_manually_ported_elixir_mfas(),
         import_url("assets/js")
       )
 

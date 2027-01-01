@@ -360,7 +360,7 @@ export default class WorkerRuntime {
 
     globalThis.Hologram.assetManifest = assetManifest;
 
-    // Before the data layer's functions, which include the struct functions of the model's entity types.
+    // Before the data layer's set-up, which defines the struct functions of the model's entity types.
     // The runtime of a build without a data layer sets the constants to null itself.
     if (globalThis.Hologram.sync === undefined) {
       $.#importScripts([assetManifest["hologram/data-model.js"]]);
@@ -369,7 +369,7 @@ export default class WorkerRuntime {
 
     // Before the scripts, so that a script's own functions replace them, as on the page.
     PortedFunctions.define();
-    $.dataLayer?.defineManuallyPortedFunctions();
+    $.dataLayer?.prepareRuntime();
 
     // There are none in an app without a data layer.
     sharedState.rules.forEach((frame) => $.dataLayer.enforceRules(frame));

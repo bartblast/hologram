@@ -3732,7 +3732,7 @@ defmodule Hologram.CompilerTest do
       setup_js = """
       const {default: DataLayer} = await import("#{data_layer_url}");
       #{build_sync_constants_js(sync_constants)}
-      DataLayer.defineManuallyPortedFunctions();
+      DataLayer.prepareRuntime();
       """
 
       caller =
@@ -10304,7 +10304,11 @@ defmodule Hologram.CompilerTest do
         |> build_runtime_js(ir_plt, @mfa_sets, [], opts)
         |> normalize_newlines()
 
-      ported_functions = render_ported_functions(list_runtime_ported_mfas(), @js_dir)
+      ported_functions =
+        []
+        |> list_runtime_ported_mfas()
+        |> render_ported_functions(@js_dir)
+
       entries_statement = "\nPortedFunctions.entries = #{ported_functions.entries};\n"
 
       # The imports come after the runtime's own.
@@ -10315,6 +10319,23 @@ defmodule Hologram.CompilerTest do
 
       assert [_before_entries, after_entries] = String.split(js, entries_statement)
       assert after_entries =~ "Hologram.run("
+    end
+
+    test "gives the runtime the data layer's manually ported functions only when the build ships the data layer",
+         %{ir_plt: ir_plt} do
+      opts = [erlang_info_plt: PLT.start(), js_dir: @js_dir]
+      entry = ~s'["Hologram.DB", "create/1", "public", PortedElixirHologramDB["create/1"]]'
+
+      import_statement =
+        ~s'import * as PortedElixirHologramDB from "#{@js_dir}/elixir/hologram/db.mjs";'
+
+      js_with = build_runtime_js([], ir_plt, @mfa_sets, [], [{:subsystems, [:data_layer]} | opts])
+      js_without = build_runtime_js([], ir_plt, @mfa_sets, [], [{:subsystems, []} | opts])
+
+      assert js_with =~ entry
+      assert js_with =~ import_statement
+
+      refute js_without =~ "PortedElixirHologramDB"
     end
 
     test "renders reachable function defs", %{
@@ -16533,14 +16554,33 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  test "list_runtime_ported_mfas/0 leaves out the error bundle's and the data layer's functions" do
-    result = list_runtime_ported_mfas()
+  describe "list_runtime_ported_mfas/1" do
+    test "leaves out the error bundle's functions and the ones of a subsystem that isn't given" do
+      result = list_runtime_ported_mfas([])
 
-    assert {String, :replace, 3} in result
-    assert result -- CallGraph.manually_ported_elixir_mfas() == []
+      assert {String, :replace, 3} in result
+      assert result -- CallGraph.manually_ported_elixir_mfas() == []
 
-    refute {FunctionClauseError, :message, 1} in result
-    refute {Hologram.DB, :create, 1} in result
+      refute {FunctionClauseError, :message, 1} in result
+      refute {Hologram.DB, :create, 1} in result
+    end
+
+    test "has the functions of a given subsystem" do
+      subsystem = Keyword.fetch!(optional_runtime_subsystems(), :data_layer)
+
+      result = list_runtime_ported_mfas([subsystem])
+      added_mfas = result -- list_runtime_ported_mfas([])
+
+      expected_mfas =
+        Enum.filter(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
+          module in subsystem.ported_modules
+        end)
+
+      assert Enum.sort(added_mfas) == Enum.sort(expected_mfas)
+      assert {Hologram.DB, :create, 1} in added_mfas
+
+      refute {FunctionClauseError, :message, 1} in result
+    end
   end
 
   describe "list_shared_regex_scripts/3" do

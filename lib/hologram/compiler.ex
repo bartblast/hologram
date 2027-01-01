@@ -177,9 +177,9 @@ defmodule Hologram.Compiler do
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
-  # the Elixir modules whose manually ported functions it defines and the struct types it builds
-  # itself (see @runtime_struct_modules). The handle is a public static of its owner, null when the
-  # module is not shipped: the runtime reads the data layer's, the dev tools', the threads' and the
+  # the Elixir modules whose manually ported functions ship only with it and the struct types it
+  # builds itself (see @runtime_struct_modules). The handle is a public static of its owner, null when
+  # the module is not shipped: the runtime reads the data layer's, the dev tools', the threads' and the
   # worker pool's through `?.` or a null check, and gets the scheduler's from
   # Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so a
   # module no other runtime module imports is left out of a bundle whose entry file does not import
@@ -713,7 +713,7 @@ defmodule Hologram.Compiler do
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
   static the runtime reads it through, the runtime class that owns the static, the Elixir modules
-  whose manually ported functions it defines and the struct types it builds itself.
+  whose manually ported functions ship only with it and the struct types it builds itself.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
@@ -1888,9 +1888,9 @@ defmodule Hologram.Compiler do
       it; the modules it does not hold are read from the loaded modules (default: none).
     * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
       `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
-      through, the clause heads of the functions it ports and the field names of the struct types it
-      builds itself (required). Raises `ArgumentError` for a key that is not an optional runtime
-      subsystem.
+      through, the manually ported functions that ship with it, their clause heads and the field
+      names of the struct types it builds itself (required). Raises `ArgumentError` for a key that is
+      not an optional runtime subsystem.
   """
   @spec build_runtime_js(
           list(mfa),
@@ -1937,7 +1937,10 @@ defmodule Hologram.Compiler do
       |> render_js_import_statements()
       |> render_block()
 
-    ported_functions = render_ported_functions(list_runtime_ported_mfas(), js_dir)
+    ported_functions =
+      subsystems
+      |> list_runtime_ported_mfas()
+      |> render_ported_functions(js_dir)
 
     # A module bundled into the runtime script registers its JS bindings here, because
     # remove_runtime_mfas!/2 takes its MFAs out of every page graph, so no page bundle
@@ -3526,15 +3529,13 @@ defmodule Hologram.Compiler do
   @doc """
   Lists the manually ported Elixir functions that the runtime defines from generated entries (see
   `render_ported_functions/2`): all of them but the ones that the error bundle defines and the ones
-  that an optional runtime subsystem defines itself.
+  that ship only with an optional runtime subsystem which isn't among the given ones.
   """
-  @spec list_runtime_ported_mfas() :: [mfa]
-  def list_runtime_ported_mfas do
-    subsystem_modules = list_subsystem_ported_modules()
-
-    Enum.reject(
+  @spec list_runtime_ported_mfas([map]) :: [mfa]
+  def list_runtime_ported_mfas(subsystems) do
+    reject_unshipped_subsystem_ports(
       CallGraph.manually_ported_elixir_mfas() -- CallGraph.error_manually_ported_elixir_mfas(),
-      fn {module, _function, _arity} -> module in subsystem_modules end
+      subsystems
     )
   end
 
@@ -4335,22 +4336,16 @@ defmodule Hologram.Compiler do
   Renders the clause heads of the manually ported Elixir functions, from the IR of the functions the
   ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
   no attempted clauses to report. The heads of the private functions that ports raise errors for are
-  rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
-  when it's among the given ones, since without it those ports are never defined. The heads of
-  `String.Unicode` are left out, because they are big and its callers never give it a wrong argument.
-  With client stacktraces off the errors report no attempted clauses, so nothing is rendered.
+  rendered for the same reason. The heads of the ports that ship only with an optional subsystem are
+  rendered only when it's among the given ones, since without it those ports are never defined. The
+  heads of `String.Unicode` are left out, because they are big and its callers never give it a wrong
+  argument. With client stacktraces off the errors report no attempted clauses, so nothing is rendered.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
     if Hologram.client_stacktraces?() do
-      shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
-
-      optional_modules = list_subsystem_ported_modules()
-
       manually_ported_mfas_with_clause_heads()
-      |> Enum.reject(fn {module, _function, _arity} ->
-        module in optional_modules and module not in shipped_modules
-      end)
+      |> reject_unshipped_subsystem_ports(subsystems)
       |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
       |> Enum.concat(
         Enum.map(@clause_error_private_functions, fn {module, function} ->
@@ -6803,14 +6798,6 @@ defmodule Hologram.Compiler do
     |> Enum.group_by(fn {type, _script} -> type end, fn {_type, script} -> script end)
   end
 
-  # The modules whose manually ported functions an optional runtime subsystem defines, whether the
-  # build ships it or not.
-  defp list_subsystem_ported_modules do
-    Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
-      subsystem.ported_modules
-    end)
-  end
-
   # Every type and exception callback of the signatures whose chunk's MFAs the given function returns
   # true for, sorted.
   defp list_types_with_chunks(mfas_by_signature, matches?) do
@@ -7410,6 +7397,21 @@ defmodule Hologram.Compiler do
       {:ok, ast} -> collect_property_names(ast, :ucp in opts or ucp_start_option?(ast), [])
       :error -> []
     end
+  end
+
+  # Leaves out the functions of the modules that ship only with an optional runtime subsystem which isn't
+  # among the given ones.
+  defp reject_unshipped_subsystem_ports(mfas, shipped_subsystems) do
+    shipped_modules = Enum.flat_map(shipped_subsystems, & &1.ported_modules)
+
+    optional_modules =
+      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
+        subsystem.ported_modules
+      end)
+
+    unshipped_modules = optional_modules -- shipped_modules
+
+    Enum.reject(mfas, fn {module, _function, _arity} -> module in unshipped_modules end)
   end
 
   # The call that puts the literal refs a page renders in the runtime's element ref registry, with

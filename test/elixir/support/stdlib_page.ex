@@ -240,7 +240,7 @@ defmodule Hologram.Test.StdlibPage do
     # The page holds all the functions, so there is no error bundle to define its ports.
     ported_functions =
       Compiler.render_ported_functions(
-        Compiler.list_runtime_ported_mfas() ++ CallGraph.error_manually_ported_elixir_mfas(),
+        Compiler.list_runtime_ported_mfas([]) ++ CallGraph.error_manually_ported_elixir_mfas(),
         @js_dir
       )
 

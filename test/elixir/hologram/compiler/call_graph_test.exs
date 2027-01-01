@@ -11783,43 +11783,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Registering an MFA here takes the transpiled original OUT of every bundle. The data layer's file
-  # puts the replacements of its modules in by hand, while the other ones are generated from the list
-  # (see Compiler.render_ported_functions/2). Miss that half and the function is simply gone: the
-  # browser answers a call to it with UndefinedFunctionError, which no Elixir test and no JavaScript
-  # test of the port itself can see, because both call the port directly rather than through the
-  # interpreter's registry.
-  #
-  # Matched over ANY whitespace between the two arguments rather than over the newline and indent
-  # the formatter happens to write: a Windows checkout reads that file with CRLF, and a run there
-  # found every one of them missing.
-  test "every manually ported Elixir MFA of the data layer's modules is defined by the data layer" do
-    subsystem = Keyword.fetch!(Compiler.optional_runtime_subsystems(), :data_layer)
-
-    data_layer_js =
-      [Reflection.root_dir(), "assets", "js", subsystem.file]
-      |> Path.join()
-      |> File.read!()
-
-    data_layer_mfas =
-      Enum.filter(manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
-        module in subsystem.ported_modules
-      end)
-
-    unregistered =
-      Enum.reject(data_layer_mfas, fn {module, function, arity} ->
-        module_name = Regex.escape(Reflection.module_name(module))
-        function_name = Regex.escape("#{function}/#{arity}")
-
-        registration = ~r/"#{module_name}",\s*"#{function_name}",/
-
-        Regex.match?(registration, data_layer_js)
-      end)
-
-    assert data_layer_mfas != []
-    assert unregistered == []
-  end
-
   # A port is read by the name its file exports, so a function that is listed but not exported would be
   # undefined on the client, and esbuild only warns about it. The exports are read with node, since a
   # file can write them in more than one way.
@@ -11845,27 +11808,17 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert exporting_paths == listed_paths
   end
 
-  test "every module the data layer defines ports for is a ported module of its subsystem, and the reverse" do
-    subsystem = Keyword.fetch!(Compiler.optional_runtime_subsystems(), :data_layer)
+  test "every ported module of an optional runtime subsystem has a manually ported function" do
+    subsystem_modules =
+      Enum.flat_map(Compiler.optional_runtime_subsystems(), fn {_key, subsystem} ->
+        subsystem.ported_modules
+      end)
 
-    data_layer_js =
-      [Reflection.root_dir(), "assets", "js", subsystem.file]
-      |> Path.join()
-      |> File.read!()
+    modules_with_ports =
+      Enum.map(manually_ported_elixir_mfas(), fn {module, _function, _arity} -> module end)
 
-    defined_module_names =
-      ~r/defineManuallyPortedFunction\(\s*"([^"]+)"/
-      |> Regex.scan(data_layer_js, capture: :all_but_first)
-      |> List.flatten()
-      |> Enum.uniq()
-      |> Enum.sort()
-
-    ported_module_names =
-      subsystem.ported_modules
-      |> Enum.map(&Reflection.module_name/1)
-      |> Enum.sort()
-
-    assert defined_module_names == ported_module_names
+    assert subsystem_modules != []
+    assert subsystem_modules -- modules_with_ports == []
   end
 
   describe "async_manually_ported_elixir_mfas/0" do

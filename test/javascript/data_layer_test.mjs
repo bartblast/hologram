@@ -29,14 +29,9 @@ import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Inspector from "../../assets/js/inspector.mjs";
-import Interpreter from "../../assets/js/interpreter.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
-import * as ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
-import * as ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
-import * as ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/entity.mjs";
 import {entityFieldNames} from "../../assets/js/elixir/hologram/entity.mjs";
-import * as ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
 import * as ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import {structFromTerm} from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
@@ -2306,204 +2301,6 @@ describe("DataLayer", () => {
     sinon.assert.calledOnceWithExactly(stub, frame);
   });
 
-  describe("defineManuallyPortedFunctions()", () => {
-    // Global module proxies, so each is put back the way it was found: a proxy left behind here
-    // would answer for its module in every file that runs after this one.
-    const MODULES = [
-      "Elixir_Hologram_Auth",
-      "Elixir_Hologram_DB",
-      "Elixir_Hologram_Entity",
-      "Elixir_Hologram_Job",
-      "Elixir_Hologram_Query_Stage",
-    ];
-
-    let originals;
-    let originalEntityFieldNames;
-    let originalStructFromQueryTerm;
-
-    beforeEach(() => {
-      originals = Object.fromEntries(
-        MODULES.map((name) => [name, globalThis[name]]),
-      );
-
-      originalStructFromQueryTerm = Inspector.structFromQueryTerm;
-      Inspector.structFromQueryTerm = null;
-
-      originalEntityFieldNames = ERTS.entityFieldNames;
-      ERTS.entityFieldNames = null;
-
-      MODULES.forEach((name) => delete globalThis[name]);
-    });
-
-    afterEach(() => {
-      MODULES.forEach((name) => {
-        if (originals[name] === undefined) {
-          delete globalThis[name];
-        } else {
-          globalThis[name] = originals[name];
-        }
-      });
-
-      ERTS.entityFieldNames = originalEntityFieldNames;
-      Inspector.structFromQueryTerm = originalStructFromQueryTerm;
-    });
-
-    it("gives ERTS the field names of the entity types", () => {
-      DataLayer.defineManuallyPortedFunctions();
-
-      assert.strictEqual(ERTS.entityFieldNames, entityFieldNames);
-    });
-
-    it("gives the inspector the conversion of query terms", () => {
-      DataLayer.defineManuallyPortedFunctions();
-
-      assert.strictEqual(Inspector.structFromQueryTerm, structFromTerm);
-    });
-
-    it("defines the struct functions of the model's entity types", () => {
-      const sync = globalThis.Hologram.sync;
-
-      globalThis.Hologram.sync = {model: {"MyApp.StructDefined": {}}};
-
-      try {
-        DataLayer.defineManuallyPortedFunctions();
-
-        assert.isTrue(
-          globalThis.Elixir_MyApp_StructDefined.__exports__.has("__struct__/0"),
-        );
-
-        assert.isTrue(
-          globalThis.Elixir_MyApp_StructDefined.__exports__.has("__struct__/1"),
-        );
-      } finally {
-        globalThis.Hologram.sync = sync;
-        delete globalThis.Elixir_MyApp_StructDefined;
-      }
-    });
-
-    it("defines the hand-written Auth, DB, Entity, Job and Query.Stage functions as public functions of their modules", () => {
-      DataLayer.defineManuallyPortedFunctions();
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Hologram_Auth.__exports__,
-        new Set([
-          "can?/3",
-          "can?/4",
-          "grant_role/2",
-          "grant_role/3",
-          "grant_role/4",
-          "has_role?/2",
-          "has_role?/3",
-          "revoke_role/2",
-          "revoke_role/3",
-          "revoke_role/4",
-        ]),
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Hologram_DB.__exports__,
-        new Set([
-          "create!/1",
-          "create/1",
-          "delete!/1",
-          "delete!/2",
-          "delete/1",
-          "delete/2",
-          "read/1",
-          "read/2",
-          "rollback/1",
-          "transaction/1",
-          "transaction/2",
-          "update!/1",
-          "update!/3",
-          "update/1",
-          "update/3",
-        ]),
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Hologram_Entity.__exports__,
-        new Set([
-          "generate_id/0",
-          "new/1",
-          "new/2",
-          "validate/1",
-          "validate/2",
-        ]),
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Hologram_Job.__exports__,
-        new Set([
-          "cancel/1",
-          "cancel/2",
-          "create!/1",
-          "create!/2",
-          "create!/3",
-          "create/1",
-          "create/2",
-          "create/3",
-          "framework_field_names/0",
-        ]),
-      );
-
-      assert.deepStrictEqual(
-        globalThis.Elixir_Hologram_Query_Stage.__exports__,
-        new Set([
-          "add_relationship/3",
-          "count/1",
-          "decrement/3",
-          "delete_relationship/3",
-          "filter/2",
-          "filter/3",
-          "include/2",
-          "include/3",
-          "increment/3",
-          "normalize/1",
-          "one/1",
-          "pinned_value/1",
-          "put_attribute/2",
-          "put_attribute/3",
-          "skip/2",
-          "sort/2",
-          "sort/3",
-          "take/2",
-          "trust/1",
-        ]),
-      );
-    });
-
-    // Compares what each definition is given, so that one pointing at another port function, or at a
-    // key the port doesn't have, fails.
-    it("defines each function as its own hand-written version", () => {
-      const ports = {
-        "Hologram.Auth": ManuallyPortedElixirHologramAuth,
-        "Hologram.DB": ManuallyPortedElixirHologramDB,
-        "Hologram.Entity": ManuallyPortedElixirHologramEntity,
-        "Hologram.Job": ManuallyPortedElixirHologramJob,
-        "Hologram.Query.Stage": ManuallyPortedElixirHologramQueryStage,
-      };
-
-      const defining = sinon.spy(Interpreter, "defineManuallyPortedFunction");
-
-      DataLayer.defineManuallyPortedFunctions();
-
-      // The struct functions of the entity types are defined the same way.
-      const defined = defining.args.filter(([moduleName]) =>
-        Object.hasOwn(ports, moduleName),
-      );
-
-      // The port files export helpers too, whose names have no arity.
-      const expected = Object.entries(ports).flatMap(([moduleName, port]) =>
-        Object.keys(port)
-          .filter((key) => key.includes("/"))
-          .map((key) => [moduleName, key, "public", port[key]]),
-      );
-
-      assert.sameDeepMembers(defined, expected);
-    });
-  });
-
   describe("discardBatch()", () => {
     it("drops the action's batch", () => {
       const discarding = sinon.stub(Batches, "discard");
@@ -2522,6 +2319,57 @@ describe("DataLayer", () => {
       DataLayer.flush();
 
       sinon.assert.calledOnceWithExactly(flushing);
+    });
+  });
+
+  describe("prepareRuntime()", () => {
+    let originalEntityFieldNames;
+    let originalStructFromQueryTerm;
+
+    beforeEach(() => {
+      originalStructFromQueryTerm = Inspector.structFromQueryTerm;
+      Inspector.structFromQueryTerm = null;
+
+      originalEntityFieldNames = ERTS.entityFieldNames;
+      ERTS.entityFieldNames = null;
+    });
+
+    afterEach(() => {
+      ERTS.entityFieldNames = originalEntityFieldNames;
+      Inspector.structFromQueryTerm = originalStructFromQueryTerm;
+    });
+
+    it("gives ERTS the field names of the entity types", () => {
+      DataLayer.prepareRuntime();
+
+      assert.strictEqual(ERTS.entityFieldNames, entityFieldNames);
+    });
+
+    it("gives the inspector the conversion of query terms", () => {
+      DataLayer.prepareRuntime();
+
+      assert.strictEqual(Inspector.structFromQueryTerm, structFromTerm);
+    });
+
+    it("defines the struct functions of the model's entity types", () => {
+      const sync = globalThis.Hologram.sync;
+
+      globalThis.Hologram.sync = {model: {"MyApp.StructDefined": {}}};
+
+      try {
+        DataLayer.prepareRuntime();
+
+        assert.isTrue(
+          globalThis.Elixir_MyApp_StructDefined.__exports__.has("__struct__/0"),
+        );
+
+        assert.isTrue(
+          globalThis.Elixir_MyApp_StructDefined.__exports__.has("__struct__/1"),
+        );
+      } finally {
+        globalThis.Hologram.sync = sync;
+        delete globalThis.Elixir_MyApp_StructDefined;
+      }
     });
   });
 
