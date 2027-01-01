@@ -11781,6 +11781,22 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(process.result, Type.integer(3));
     });
 
+    it("starts the process here with the worker pool when no other slot is set", () => {
+      const originalScheduler = ERTS.scheduler;
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+
+      try {
+        const pid = Scheduler.spawnDescribed(entry);
+
+        assert.deepStrictEqual(pid, clientPid(3));
+        assert.strictEqual(Scheduler.lookup(pid).status, "runnable");
+      } finally {
+        ERTS.scheduler = originalScheduler;
+        ERTS.threads = null;
+      }
+    });
+
     it("gives the process the group leader and the origin of its parent", () => {
       const origin = {epoch: 1, actorKeyChanges: 0};
       ERTS.pageOrigin = () => origin;

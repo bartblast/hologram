@@ -31,7 +31,7 @@
 // returns, ends with an error or makes a tail call, so a process runs the version when its stack has
 // the marker, or when it goes on at the marker after a yield. install() puts this into the scheduler,
 // and the loader puts it into a version's functions (see buildVersionInterpreter() in
-// code_loader.mjs). Scheduler.spawnDescribed() puts the marker on the stack of a process that starts
+// code_loader.mjs). Scheduler.startDescribed() puts the marker on the stack of a process that starts
 // with a fun of the version, and asks the loader for it. The runtime's own code knows nothing else of
 // it. A function that can't pause has no marker, since no process waits in it. A tail call of one takes
 // the caller's marker away only in code compiled with the :drops_frames? option of

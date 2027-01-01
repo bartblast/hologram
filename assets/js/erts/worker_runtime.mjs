@@ -35,6 +35,7 @@ import Utils from "../utils.mjs";
 //       * slot - the new state of a slot
 //       * rules - the rules a server enforces in place of the bundle's
 //       * atoms, env, appEnv and persistentTerm - see SharedState
+//   * spawn - a process to start, see RemoteProcesses
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
 // as text and the digests of the scripts it was loading, none when the error came before them. It

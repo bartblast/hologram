@@ -193,8 +193,9 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // The spawn functions of erlang go through spawnDescribed(), which is given what the process runs as data
 // instead of a block, so that it can be sent to another thread: {type: "fun", fun} for a fun without args,
-// or {type: "apply", module, name, args} for erlang:apply/3, all terms. Blocks of the runtime's own are
-// spawned with spawn().
+// or {type: "apply", module, name, args} for erlang:apply/3, all terms. One sent to another slot (see
+// erts/remote_processes.mjs) gets its PID here, but is only in the process table of the slot's thread, once
+// the spawn has arrived there. Blocks of the runtime's own are spawned with spawn(), always here.
 //
 // Each process has a group leader, the PID its output goes to. A spawned process takes the one its
 // parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
@@ -730,11 +731,12 @@ function canPause() {
 }
 
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. The rest is what
-// its parent gives it, by default the current process.
+// its parent gives it, by default the current process. Without a number, it gets the next one of the acting
+// slot.
 function createProcess(
   entry,
   args,
-  {number, flags, groupLeader, origin} = spawnFields(),
+  {number = nextLocalNumber(), flags, groupLeader, origin} = spawnFields(),
 ) {
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
   process.flags = flags;
@@ -1313,6 +1315,13 @@ function handleReceiveTimeout(process) {
   Scheduler.resume(process);
 }
 
+// Returns the number of the next process that the acting slot starts on itself.
+function nextLocalNumber() {
+  const slot = ERTS.threads?.actingSlot ?? 0;
+
+  return ProcessNumber.next(slot, slot);
+}
+
 // The reason the BEAM gives for a throw nobody caught.
 function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
@@ -1564,13 +1573,10 @@ function signalEndReason({from, process, reason, kind}) {
   return reason;
 }
 
-// What a process gets from the current one when that spawns it now, for createProcess(). Takes the next
-// process number. The flags are the defaults that the system flags give at this moment.
+// What a process gets from the current one when that spawns it now, for createProcess(). The flags are the
+// defaults that the system flags give at this moment.
 function spawnFields() {
-  const slot = ERTS.threads?.actingSlot ?? 0;
-
   return {
-    number: ProcessNumber.next(slot, slot),
     flags: ERTS.systemFlags.changedProcessFlags(),
     groupLeader: Scheduler.current().groupLeader,
     origin: Scheduler.originForSpawn(),
@@ -2554,6 +2560,9 @@ export default class Scheduler {
   // - monitor: null, or {ref, options} for a monitor of the parent's, with the options of monitor().
   //
   // The link and the monitor are in place before the process runs.
+  //
+  // With the worker pool, the process runs on the slot that Threads.takeSpawnSlot() gives, or here when the
+  // entry can't be written for another thread.
   static spawnDescribed(
     entry,
     {flags = null, link = null, monitor = null} = {},
@@ -2565,17 +2574,26 @@ export default class Scheduler {
       fields.flags = new Map([...(fields.flags ?? []), ...flags]);
     }
 
-    const process = createProcess(describedBlock(entry), [], fields);
+    const threads = ERTS.threads;
 
-    // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
-    // later, so one that starts with a fun of a loaded version runs the version's code from the start.
-    const marker = ERTS.codeLoader?.startMarker(entry);
+    if (threads !== null) {
+      const slot = threads.takeSpawnSlot();
 
-    if (marker !== undefined) {
-      process.stack.push(marker);
+      const remotePid =
+        slot === threads.actingSlot
+          ? null
+          : threads.remoteProcesses.spawn(slot, entry, {
+              ...fields,
+              link: link,
+              monitor: monitor,
+            });
+
+      if (remotePid !== null) {
+        return remotePid;
+      }
     }
 
-    enqueue(process);
+    const process = Scheduler.startDescribed(entry, fields);
 
     if (link !== null) {
       Scheduler.link(parent, process, link.isPriority);
@@ -2644,6 +2662,24 @@ export default class Scheduler {
     return process.exitReason === null
       ? ended.then(() => processOutcome(process))
       : processOutcome(process);
+  }
+
+  // Starts a process that runs the described entry (see spawnDescribed()), with the given fields (see
+  // createProcess()), and returns it. Here for the processes that other threads spawn on this one too.
+  static startDescribed(entry, fields) {
+    const process = createProcess(describedBlock(entry), [], fields);
+
+    // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
+    // later, so one that starts with a fun of a loaded version runs the version's code from the start.
+    const marker = ERTS.codeLoader?.startMarker(entry);
+
+    if (marker !== undefined) {
+      process.stack.push(marker);
+    }
+
+    enqueue(process);
+
+    return process;
   }
 
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the

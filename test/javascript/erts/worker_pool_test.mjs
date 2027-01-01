@@ -927,6 +927,75 @@ describe("WorkerPool", () => {
     });
   });
 
+  describe("a spawn from the page", () => {
+    const entry = {
+      type: "apply",
+      module: Type.atom("erlang"),
+      name: Type.atom("self"),
+      args: Type.list(),
+    };
+
+    beforeEach(() => {
+      Threads.handlers = {spawn: Threads.remoteProcesses.handleSpawn};
+      Threads.nextSpawnSlot = 2;
+    });
+
+    it("starts an unstarted slot, whose worker gets the process", async () => {
+      Scheduler.spawnDescribed(entry);
+
+      assert.deepStrictEqual(slotStates(), {2: "starting"});
+
+      created[0].getReady();
+      const [body] = await receiveWork(created[0], 1);
+
+      assert.strictEqual(body.type, "spawn");
+    });
+
+    it("runs on the page when the slot is adopted", async () => {
+      const pid = Scheduler.spawnDescribed(entry);
+      created[0].raiseError();
+
+      const startDescribed = sinon.spy(Scheduler, "startDescribed");
+      await waitUntil(() => startDescribed.called);
+      const process = startDescribed.firstCall.returnValue;
+      await waitUntil(() => process.status === "done");
+
+      assert.deepStrictEqual(process.result, pid);
+    });
+  });
+
+  it("a spawn from an adopted slot can go to an unstarted one", async () => {
+    Threads.handlers = {spawn: Threads.remoteProcesses.handleSpawn};
+    startWorkers(1)[0].raiseError();
+
+    const entry = {
+      type: "apply",
+      module: Type.atom("erlang"),
+      name: Type.atom("self"),
+      args: Type.list(),
+    };
+
+    let pid;
+
+    Threads.handlers.message = () => {
+      Threads.nextSpawnSlot = 2;
+      pid = Scheduler.spawnDescribed(entry);
+    };
+
+    const startDescribed = sinon.spy(Scheduler, "startDescribed");
+    Threads.post(1, {type: "message"});
+    await waitUntil(() => startDescribed.called);
+
+    // The failed worker keeps others from starting, so the page stands in for the slot too.
+    assert.deepStrictEqual(slotStates(), {1: "adopted", 2: "adopted"});
+    assert.deepStrictEqual(startDescribed.firstCall.returnValue.pid, pid);
+
+    assert.strictEqual(
+      startDescribed.firstCall.returnValue.id,
+      ProcessNumber.encode(1, 2, 3),
+    );
+  });
+
   describe("channels", () => {
     it("go from a ready worker to every other slot, also to an unstarted one", () => {
       const [worker] = startReadyWorkers(1);

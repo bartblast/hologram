@@ -4,6 +4,7 @@
 
 import ERTS from "../erts.mjs";
 import ProcessNumber from "./process_number.mjs";
+import RemoteProcesses from "./remote_processes.mjs";
 
 // After how many entries of a worker the page confirms them, when it may have nothing else to post to it.
 const CONFIRM_INTERVAL = 256;
@@ -16,8 +17,9 @@ const CONFIRM_INTERVAL = 256;
 // What goes over a channel is an envelope, {body, clock, knows, lastNow, now, pageNow}:
 //
 // - body: a plain object with a type, whose handler is in Threads.handlers. Three types mean something
-//   here too: a "spawn" starts a process on the slot it's sent to, an "entry" is a change to the state the
-//   threads share, see makeEntry(), and a "confirm" has no handler and only brings what the page knows.
+//   here too: a "spawn" starts a process on the slot it's sent to, see RemoteProcesses, an "entry" is a
+//   change to the state the threads share, see makeEntry(), and a "confirm" has no handler and only brings
+//   what the page knows.
 // - clock: the sender's clock, see tick().
 // - knows: how many entries and spawns the sender had seen when it made the body, as {entries, spawns}.
 //   The entries are [origin, count] pairs, with the own slot of the thread that made them, and the spawns
@@ -50,10 +52,17 @@ export default class Threads {
 
   // The functions that handle what arrives, by the type of the body. Each takes the body and the slot it
   // came from, and runs with the slot it was sent to as the acting one.
-  static handlers = {};
+  static handlers = {spawn: RemoteProcesses.handleSpawn};
+
+  // The slot that the next spawn of Scheduler.spawnDescribed() goes to, whichever process makes it, or null
+  // for the acting one. Set by JS code of the runtime.
+  static nextSpawnSlot = null;
 
   // The slot this thread was made for: 0 in the page.
   static ownSlot = 0;
+
+  // Here for the scheduler, which reaches the channels and what goes over them only through ERTS.threads.
+  static remoteProcesses = RemoteProcesses;
 
   // The states of the slots that aren't unstarted any more: "starting" until the worker has loaded the
   // scripts it was started with, "ready" from then on, "retired" once a script failed to load in it
@@ -150,9 +159,11 @@ export default class Threads {
     return {...fields, type: "entry", origin: $.ownSlot, number: number};
   }
 
-  // Sends the body from the acting slot to the peer one. Terms in it must be serialized. When it can't be
+  // Sends the body to the peer slot from the given one, which must be a slot of this thread. What is sent
+  // for a process has to go from its home, or it could overtake what the process itself sent. That isn't the
+  // acting slot when the process is switched out. Terms in the body must be serialized. When it can't be
   // copied, this raises, and it's as if nothing was sent. But an entry is counted when it's made.
-  static post(peerSlot, body) {
+  static post(peerSlot, body, slot = $.actingSlot) {
     $.beforePost?.();
 
     if ($.#isUnheardOf(peerSlot)) {
@@ -160,7 +171,7 @@ export default class Threads {
       $.#postKeptEntries(peerSlot);
     }
 
-    $.#send(peerSlot, body);
+    $.#send(peerSlot, body, slot);
   }
 
   // Makes an entry with the given fields, see makeEntry(), and posts it to every other thread. A slot that
@@ -190,6 +201,20 @@ export default class Threads {
       .forEach((slot) => $.#send(slot, entry));
   }
 
+  // Makes the page start the slot, unless this thread knows that it's started already. The slot can be posted
+  // to from then on.
+  static requestStart(slot) {
+    if ($.slotStates.has(slot) || slot === 0) {
+      return;
+    }
+
+    if ($.actingSlot === 0) {
+      ERTS.workerPool.startSlot(slot);
+    } else {
+      $.post(0, {type: "start", slot: slot});
+    }
+  }
+
   // Closes the ports and forgets everything but the handlers and the hook.
   static reset() {
     for (const {port} of $.#channels.values()) {
@@ -203,6 +228,7 @@ export default class Threads {
     $.#entryCounts.clear();
     $.#spawnCounts.clear();
     $.clock = 0;
+    $.nextSpawnSlot = null;
     $.ownSlot = 0;
     $.slotStates = new Map();
   }
@@ -240,6 +266,14 @@ export default class Threads {
       slotStates: new Map($.slotStates),
       spawnCounts: new Map($.#spawnCounts),
     };
+  }
+
+  // Returns the slot that the process being spawned goes to, and sets nextSpawnSlot back.
+  static takeSpawnSlot() {
+    const slot = $.nextSpawnSlot ?? $.actingSlot;
+    $.nextSpawnSlot = null;
+
+    return slot;
   }
 
   // Returns the next value of the clock, a whole number. It's the monotonic time in microseconds, or one
@@ -410,8 +444,7 @@ export default class Threads {
     );
   }
 
-  static #send(peerSlot, body) {
-    const slot = $.actingSlot;
+  static #send(peerSlot, body, slot = $.actingSlot) {
     const channel = $.#channels.get(ProcessNumber.slotPair(peerSlot, slot));
     const {changedEntries, changedSpawns} = channel;
 

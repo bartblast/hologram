@@ -1458,6 +1458,9 @@ defmodule Hologram.Compiler.CallGraph do
     page_prefetch_class: [
       {:maps, :get, 2}
     ],
+    remote_processes_class: [
+      {:erlang, :error, 1}
+    ],
     renderer_class: [
       {String.Chars, :to_string, 1},
       {:erlang, :binary_to_atom, 2},
