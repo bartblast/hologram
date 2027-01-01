@@ -9829,18 +9829,16 @@ There's no such report for a thrown value that isn't an object, like a string, w
 You can dispatch Hologram actions directly from JavaScript code using `Hologram.dispatchAction()`. This is useful for integrating third-party JS libraries or handling events outside of Hologram's template system.
 
 ```javascript
-Hologram.dispatchAction("my_action", "page", { amount: 42, label: "test" });
+Hologram.dispatchAction("page", "my_action", { amount: 42, label: "test" });
 ```
 
 **Parameters:**
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `target` | string | `"page"` for page actions, `"layout"` for layout actions, or a component CID for component actions |
+| `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `params` | object | (Optional) A plain JS object. Keys become atom keys in the `params` map. A key can have up to 255 characters, like any atom, and a longer one raises `SystemLimitError` |
-
-The Elixir function `Hologram.dispatch_action/3`, which runs an action from a process in the browser, takes these arguments in another order, with the target first and the action name second. See the Actions documentation.
 
 **Corresponding action in your page, layout, or component:**
 
@@ -9861,7 +9859,7 @@ end
 ```elixir
 ~HOLO"""
 <script>
-  Hologram.dispatchAction("init_from_js", "page", \{value: 99\});
+  Hologram.dispatchAction("page", "init_from_js", \{value: 99\});
 </script>
 """
 ```
@@ -9872,7 +9870,7 @@ Note: Escape curly braces with backslashes (`\{`, `\}`) inside `~HOLO` templates
 ~HOLO"""
 <script>
   {%raw}
-    Hologram.dispatchAction("init_from_js", "page", {value: 99});
+    Hologram.dispatchAction("page", "init_from_js", {value: 99});
   {/raw}
 </script>
 """
@@ -9967,7 +9965,7 @@ In Hologram, use `Hologram.dispatchAction()` - no hook boilerplate needed:
 
 ```javascript
 // Anywhere in your JavaScript
-Hologram.dispatchAction("chart_clicked", "page", { point: 42 });
+Hologram.dispatchAction("page", "chart_clicked", { point: 42 });
 ```
 
 ```elixir

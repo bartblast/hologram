@@ -2548,6 +2548,131 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("addNote()", () => {
+    const struct = Type.errorStruct("MyType", "my message");
+
+    it("adds the note to the text and to a report that is already built", () => {
+      const error = new HologramBoxedError(struct);
+      assert.isTrue(Object.hasOwn(error, "message"));
+
+      error.addNote("My note.");
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.text, "my message\n\nMy note.");
+
+      assert.deepStrictEqual(
+        Object.getOwnPropertyDescriptor(error, "message"),
+        {
+          value:
+            "\n\n** (MyType) my message\n\nMy note.\nJavaScript stacktrace:",
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        },
+      );
+    });
+
+    it("puts the note between the text and the stacktrace", () => {
+      CallStack.push(myModuleFrame);
+
+      const error = new HologramBoxedError(struct);
+      error.addNote("My note.");
+
+      assert.equal(
+        error.message,
+        "\n\n** (MyType) my message\n\nMy note.\n    lib/my_module.ex:11: MyModule.my_fun/1\n\nJavaScript stacktrace:",
+      );
+    });
+
+    it("keeps the newline at the end of a text that has one", () => {
+      const error = new HologramBoxedError(
+        Type.errorStruct("MyType", "my message:\n\n    my arg\n"),
+      );
+
+      error.addNote("My note.");
+
+      assert.equal(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        error.text,
+        "my message:\n\n    my arg\n\nMy note.\n",
+      );
+    });
+
+    it("keeps the notes added before", () => {
+      const error = new HologramBoxedError(struct);
+      error.addNote("My note 1.");
+      error.addNote("My note 2.");
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.text, "my message\n\nMy note 1.\n\nMy note 2.");
+    });
+
+    it("doesn't change the value, the structs and the type", () => {
+      const readParts = (error) =>
+        ["value", "struct", "blamedStruct", "type"].map((name) => error[name]);
+
+      const error = new HologramBoxedError(Type.atom("badarg"));
+      const parts = readParts(error);
+
+      error.addNote("My note.");
+
+      assert.deepStrictEqual(readParts(error), parts);
+
+      assert.equal(
+        Interpreter.resolveErrorMessage(error.blamedStruct),
+        "argument error",
+      );
+    });
+
+    it("leaves the report of a deferred error to settle()", () => {
+      HologramBoxedError.deferring = true;
+
+      try {
+        const error = new HologramBoxedError(struct);
+        error.addNote("My note.");
+        assert.isFalse(Object.hasOwn(error, "message"));
+
+        HologramBoxedError.settle(error, false);
+        assert.isTrue(Object.hasOwn(error, "message"));
+        assert.include(error.message, "my message\n\nMy note.");
+      } finally {
+        HologramBoxedError.deferring = false;
+      }
+    });
+
+    it("has settle() build a report that was already built again when the note is added while deferring", () => {
+      const error = new HologramBoxedError(struct);
+      HologramBoxedError.deferring = true;
+
+      try {
+        error.addNote("My note.");
+        HologramBoxedError.settle(error, false);
+
+        assert.include(error.message, "my message\n\nMy note.");
+      } finally {
+        HologramBoxedError.deferring = false;
+      }
+    });
+
+    it("keeps the note when rederived", () => {
+      const error = new HologramBoxedError(struct);
+      error.addNote("My note.");
+      error.rederive();
+
+      assert.include(error.message, "my message\n\nMy note.");
+    });
+
+    it("leaves the message in the preview that the browser's debugger gives", () => {
+      const error = new HologramBoxedError(struct);
+      error.addNote("My note.");
+
+      const names = previewedProperties(error);
+
+      assert.isAtMost(names.length, 5);
+      assert.include(names, "message");
+    });
+  });
+
   describe("deferring", () => {
     const badarg = Type.atom("badarg");
     const errorKind = Type.atom("error");
