@@ -2733,6 +2733,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "processes_next/1" do
+    defp remaining_pids(index) do
+      case :erts_internal.processes_next(index) do
+        {next_index, pids} -> pids ++ remaining_pids(next_index)
+        :none -> []
+      end
+    end
+
+    # The first indexes of the BEAM's process table belong to processes of the runtime, and a chunk can
+    # have none of the test's own.
+    test "returns the next index and PIDs for the first index" do
+      assert {index, [pid | _pids]} = :erts_internal.processes_next(0)
+      assert is_integer(index)
+      assert is_pid(pid)
+    end
+
+    test "gives each live process once until none is left" do
+      spawned = for _index <- 1..3, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+      pids = remaining_pids(0)
+
+      for pid <- [self() | spawned] do
+        assert Enum.count(pids, &(&1 == pid)) == 1
+      end
+    end
+
+    test "returns none for the process limit" do
+      limit = :erlang.system_info(:process_limit)
+
+      assert :erts_internal.processes_next(limit) == :none
+    end
+
+    test "raises ArgumentError if the index is out of range" do
+      limit = :erlang.system_info(:process_limit)
+
+      for index <- [-1, limit + 1, 2 ** 70, -(2 ** 70)] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :processes_next, [index]}
+      end
+    end
+
+    test "raises ArgumentError if the index is not an integer" do
+      for index <- [1.0, :a, :none] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :processes_next, [index]}
+      end
+    end
+  end
+
   describe "purge_module/2" do
     test "raises ErlangError, since the caller isn't the code purger" do
       assert_error ErlangError,
