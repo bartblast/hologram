@@ -65,8 +65,10 @@ defmodule Hologram.Test.StdlibCase do
   ## Options
 
     * `:called` - the modules the suite calls by a name known only at run time, whose exported
-      functions all go on the page. For a Common Test suite the ones beside the suite or in its data
-      dir get compiled too, like the helpers it calls (default: none)
+      functions all go on the page. For a Common Test suite the ones beside the suite, in its data
+      dir or in the `property_test` dir beside it get compiled too, like the helpers it calls. A
+      suite of property tests needs `:proper` here, since `ct_property_test` calls it that way
+      (default: none)
     * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
       module, may run, in ms (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list

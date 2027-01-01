@@ -53,7 +53,6 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
      [
        "base64_property_test_SUITE",
        "binary_property_test_SUITE",
-       "calendar_prop_SUITE",
        "ets_property_test_SUITE",
        "gb_sets_property_test_SUITE",
        "lists_property_test_SUITE",

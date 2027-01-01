@@ -676,6 +676,56 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "runs property tests with PropEr, with the same numbers in each run", %{tmp_dir: tmp_dir} do
+      suite =
+        @fixtures_dir
+        |> Path.join("stdlib/property_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"), [:proper])
+
+      [first_run, second_run] =
+        for _run <- 1..2, do: run_suite(suite, tmp_dir, own_process: true)
+
+      assert [
+               gets_tool: :passed,
+               passes: :passed,
+               fails: {:failed, "returned {:fail, false}"},
+               draws_atoms: :passed,
+               draws_numbers: {:failed, "returned {:fail, " <> numbers},
+               draws_other_numbers: {:failed, "returned {:fail, " <> other_numbers},
+               decodes_other_terms: :passed
+             ] = first_run
+
+      assert second_run == first_run
+
+      # Each of the two checks in each of the two cases has other numbers. The text of a case ends with
+      # the brace of its {:fail, _} tuple.
+      drawn =
+        Enum.flat_map([numbers, other_numbers], fn text ->
+          {checks, _bindings} =
+            text
+            |> String.replace_suffix("}", "")
+            |> Code.eval_string()
+
+          Tuple.to_list(checks)
+        end)
+
+      assert [5, 5, 5, 5] = Enum.map(drawn, &length/1)
+      assert Enum.uniq(drawn) == drawn
+    end
+
+    test "keeps the atom table's functions on a page without ct_proper_ext", %{tmp_dir: tmp_dir} do
+      # With PropEr on the page and without it.
+      for called <- [[], [:proper]] do
+        statuses =
+          @fixtures_dir
+          |> Path.join("stdlib/atom_table_SUITE.erl")
+          |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"), called)
+          |> run_suite(tmp_dir, [])
+
+        assert statuses == [counts_atoms: :passed, doesnt_decode_index: :passed]
+      end
+    end
+
     test "runs an ExUnit file, each test in a process shared with its setup", %{tmp_dir: tmp_dir} do
       results =
         @fixtures_dir
