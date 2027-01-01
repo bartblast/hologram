@@ -26,6 +26,7 @@ import Batches from "../../assets/js/batches.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import * as Elixir_Task from "../../assets/js/elixir/task.mjs";
@@ -269,6 +270,7 @@ describe("ActionRunner", () => {
         clock = sinon.useFakeTimers();
         callNamedFunctionStub.restore();
 
+        ComponentProcesses.reset();
         Scheduler.reset();
         ERTS.scheduler = Scheduler;
 
@@ -351,6 +353,7 @@ describe("ActionRunner", () => {
       afterEach(() => {
         PendingActions.lists.delete(PageEpochs.domEpoch);
         clock.restore();
+        ComponentProcesses.reset();
         Scheduler.reset();
         ERTS.scheduler = null;
         globalThis.Hologram.config.stacktraces = false;
@@ -403,6 +406,61 @@ describe("ActionRunner", () => {
           });
         });
       }
+
+      describe("when the component's process was suspended, so that the action starts later", () => {
+        // Runs the action, calls the function before the action starts, and returns the action's error.
+        const lateErrorOf = async (action, beforeStart = () => {}) => {
+          const root = Scheduler.current();
+
+          const process = ComponentProcesses.take(
+            PageEpochs.registryEpoch,
+            Type.bitstring("search"),
+            Type.alias(moduleExName),
+          );
+
+          Scheduler.suspend(root, process);
+
+          const promise = ActionRunner.execute(action);
+          assert.instanceOf(promise, Promise);
+
+          beforeStart();
+          Scheduler.unsuspend(root, process);
+          Scheduler.run();
+
+          const error = await promise.then(
+            () => assert.fail("nothing was raised"),
+            (reason) => reason,
+          );
+
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          assert.equal(error.type, "FunctionClauseError");
+
+          return error;
+        };
+
+        it("says it", async () => {
+          const error = await lateErrorOf(dispatched("search", "page"));
+
+          assert.include(error.message, hint);
+        });
+
+        it("says it when the page changed to one without the component before the action failed", async () => {
+          const error = await lateErrorOf(dispatched("search", "page"), () =>
+            ComponentRegistry.clear(),
+          );
+
+          assert.include(error.message, hint);
+        });
+
+        it("doesn't say it when only the page it changed to has a component with the name as its cid", async () => {
+          const error = await lateErrorOf(dispatched("search", "other"), () => {
+            ComponentRegistry.clear();
+            registeredAs("other", moduleExName);
+          });
+
+          assert.notInclude(error.message, "look swapped");
+        });
+      });
 
       it("says it when the action handed over to another module's action/3", () => {
         registeredAs("handing_over", moduleExName);
@@ -1159,10 +1217,10 @@ describe("ActionRunner", () => {
         assert.isFalse(Overlay.names("MyApp.Task", "t1"));
       });
 
-      // Each action runs in a process of its own, which can pause anywhere, and the data layer has one
+      // Each action runs in its component's process, which can pause anywhere, and the data layer has one
       // slot for the batch of the code that runs. The slot follows the process, so each action's writes
       // stay in its own batch whatever else runs while it waits. Issue #1862 lists the cases.
-      describe("in a process of its own", () => {
+      describe("in its component's process", () => {
         let actionFuns, starts;
 
         const write = (id) =>
@@ -1278,6 +1336,7 @@ describe("ActionRunner", () => {
 
         beforeEach(() => {
           globalThis.Elixir_Task = {...Elixir_Task};
+          ComponentProcesses.reset();
           Scheduler.reset();
           ERTS.scheduler = Scheduler;
 
@@ -1299,6 +1358,7 @@ describe("ActionRunner", () => {
         });
 
         afterEach(() => {
+          ComponentProcesses.reset();
           Scheduler.reset();
           ERTS.scheduler = null;
           delete globalThis.Elixir_Task;
@@ -1366,7 +1426,7 @@ describe("ActionRunner", () => {
               assert.deepStrictEqual(origin, {epoch: 7, actorKeyChanges: 5});
             });
 
-            it("has a PID of its own on each run", () => {
+            it("has the PID of the component's earlier action", () => {
               const pids = [];
 
               actionFuns.a = build(() => {
@@ -1380,8 +1440,24 @@ describe("ActionRunner", () => {
 
               assert.equal(pids.length, 2);
               assert.notDeepEqual(pids[0], ERTS.INIT_PID);
+              assert.deepStrictEqual(pids[0], pids[1]);
+              assert.isNotNull(Scheduler.lookup(pids[0]));
+            });
+
+            it("has another PID than another component's action", () => {
+              const pids = [];
+
+              actionFuns.a = build(() => {
+                pids.push(Scheduler.current().pid);
+
+                return result();
+              });
+
+              ActionRunner.execute(actionNamed("a", cid1));
+              ActionRunner.execute(actionNamed("a", cid2));
+
+              assert.equal(pids.length, 2);
               assert.notDeepEqual(pids[0], pids[1]);
-              assert.isNull(Scheduler.lookup(pids[0]));
             });
 
             it("can write with a DB verb", () => {
@@ -1415,6 +1491,102 @@ describe("ActionRunner", () => {
             });
           });
         }
+
+        it("gives each action of a component an origin and a batch of its own", async () => {
+          const {settle, task} = pendingTask();
+          sinon.stub(PageUser, "actorKeyChanges").returns(5);
+          const origins = [];
+          const processes = [];
+
+          actionFuns.a = pausable(function* () {
+            origins.push(Scheduler.current().origin);
+            processes.push(Scheduler.current());
+            write("a1");
+            yield awaiting(task);
+            write("a2");
+
+            return result();
+          });
+
+          actionFuns.b = () => {
+            origins.push(Scheduler.current().origin);
+            processes.push(Scheduler.current());
+            write("b1");
+
+            return result();
+          };
+
+          const promise = ActionRunner.execute(actionNamed("a", cid1), 0);
+          settle("done");
+          await promise;
+
+          // The page is restored under another epoch, and its components keep their processes.
+          PendingActions.restore(1, PendingActions.list(0));
+
+          try {
+            ActionRunner.execute(actionNamed("b", cid1), 1);
+          } finally {
+            PendingActions.lists.delete(1);
+          }
+
+          assert.strictEqual(processes[1], processes[0]);
+
+          // The first origin stays as it was, since a process the action spawned can hold it.
+          assert.deepStrictEqual(origins, [
+            {epoch: 0, actorKeyChanges: 5},
+            {epoch: 1, actorKeyChanges: 5},
+          ]);
+
+          assert.deepStrictEqual(pending(), [
+            [cid1, ["a1", "a2"]],
+            [cid1, ["b1"]],
+          ]);
+        });
+
+        it("runs the action after a crash in a new process, with the state from before the crash", () => {
+          const processes = [];
+          const states = [];
+          const state = Type.map([[Type.atom("count"), Type.integer(1)]]);
+
+          // The fixture's module declares no state.
+          sinon.stub(Renderer, "validateDeclaredState");
+
+          const noting = (body) => () => {
+            processes.push(Scheduler.current());
+
+            states.push(
+              Type.mapGet(
+                ComponentRegistry.getComponentStruct(cid1),
+                Type.atom("state"),
+              ),
+            );
+
+            return body();
+          };
+
+          actionFuns.a = noting(() => Type.componentStruct({state}));
+
+          actionFuns.b = noting(() => {
+            throw new Error("boom");
+          });
+
+          actionFuns.c = noting(result);
+
+          ActionRunner.execute(actionNamed("a", cid1));
+
+          assert.throws(
+            () => ActionRunner.execute(actionNamed("b", cid1)),
+            "boom",
+          );
+
+          ActionRunner.execute(actionNamed("c", cid1));
+
+          assert.strictEqual(processes[1], processes[0]);
+          assert.isNotNull(processes[0].exitReason);
+          assert.notStrictEqual(processes[2], processes[0]);
+          assert.isNull(processes[2].exitReason);
+          assert.deepStrictEqual(states.slice(1), [state, state]);
+        });
 
         it("leaves no batch behind when the component's module has no action/3", () => {
           Interpreter.namedFunction.callsFake((module, name, args) =>

@@ -11,6 +11,7 @@ import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import Client from "./client.mjs";
+import ComponentProcesses from "./component_processes.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import ErrorCode from "./error_code.mjs";
 import GlobalRegistry from "./global_registry.mjs";
@@ -271,6 +272,10 @@ export default class PageMount {
     const mountData = $.#takeState(isPageModuleRegistered);
 
     PageUser.noteMount(epoch, changesBefore);
+
+    // Once the page's state is in, which can change the user and the code the left pages' snapshots are
+    // checked against.
+    ComponentProcesses.retireLeftPages(epoch);
 
     if (!isPageModuleRegistered) {
       PageCode.registerPageModule(MountedPage.module());

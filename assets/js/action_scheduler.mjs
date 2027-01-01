@@ -62,11 +62,11 @@ export default class ActionScheduler {
   // page's snapshots hold, with no timer, since the restore sets one (see queuePendingActions). With
   // no snapshot the page could be restored from, it's dropped.
   //
-  // The process works for the user of its start, so once the logged-in user changed, its actions are
-  // dropped. The count of changes only grows, so that lasts. A page no snapshot could restore can
-  // become one that a snapshot can, as when a rollback of a deploy makes the tab hold the page's earlier
-  // bundle again. So each action is checked afresh, and only the warning is given once (see
-  // ActionRunner.warnLeft).
+  // The process works for the user in its origin, so once the logged-in user changed, the actions it
+  // dispatches with that origin are dropped. The count of changes only grows, so that lasts. A page no
+  // snapshot could restore can become one that a snapshot can, as when a rollback of a deploy makes the
+  // tab hold the page's earlier bundle again. So each action is checked afresh, and only the warning is
+  // given once (see ActionRunner.warnLeft).
   static dispatchFromProcess(action, origin) {
     const {actorKeyChanges} = origin;
 

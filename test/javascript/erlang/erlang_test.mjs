@@ -37605,6 +37605,15 @@ describe("Erlang", () => {
         assertInfo(spawnWaiting().pid, "status", Type.atom("waiting"));
       });
 
+      // Client-only: only the client has resident processes.
+      it("a resident process between turns", () => {
+        assertInfo(
+          Scheduler.createResident(() => {}).pid,
+          "status",
+          Type.atom("waiting"),
+        );
+      });
+
       it("a process that is ready to run", () => {
         const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
 

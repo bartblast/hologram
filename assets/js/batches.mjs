@@ -40,8 +40,8 @@ const HAND_OVER_PAUSE_MS = 10;
 // that one, and its close would seal it. The slot is emptied where an action stops running and put
 // back when it resumes (see suspend and resume) - so a write, a close and a discard all reach the
 // batch of the action that asked for them, whatever else began meanwhile. That rests on each action
-// running in a process of its own, which the scheduler switches out only when the action pauses, like
-// at Task.await/1, or ends (see ActionRunner.#callAction): no other action runs until then.
+// running in its component's process, which the scheduler switches out only when the action pauses,
+// like at Task.await/1, or ends (see ActionRunner.#callAction): no other action runs until then.
 export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];

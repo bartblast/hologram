@@ -10,6 +10,7 @@ import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
+import ComponentProcesses from "../../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
@@ -1307,6 +1308,7 @@ export function runInProcess(callable) {
   const previousScheduler = ERTS.scheduler;
   let outcome = null;
 
+  ComponentProcesses.reset();
   Scheduler.reset();
   ERTS.scheduler = Scheduler;
 
@@ -1323,6 +1325,7 @@ export function runInProcess(callable) {
 
     Scheduler.run();
   } finally {
+    ComponentProcesses.reset();
     Scheduler.reset();
     ERTS.scheduler = previousScheduler;
   }
@@ -1332,6 +1335,23 @@ export function runInProcess(callable) {
   }
 
   return outcome.result;
+}
+
+// Starts a turn of the resident process that waits for a message and then returns :finished. Returns
+// the promise of its result.
+export function runWaitingTurn(process) {
+  const entry = () =>
+    Scheduler.waitForMessage((stack) => {
+      Scheduler.removeMessage();
+      Scheduler.state.x[0] = Type.atom("finished");
+
+      return stack.pop();
+    });
+
+  const fun = () => Scheduler.callEntry(entry, []);
+  fun.entry = entry;
+
+  return Scheduler.runIn(process, fun, []);
 }
 
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.

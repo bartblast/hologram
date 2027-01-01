@@ -12,8 +12,8 @@ defmodule HologramFeatureTests.ProcessesPage do
 
   js_import from: "./javascript_interop/helpers.mjs", as: :helpers
 
-  # The spawned processes leave their results here, and a later action reads them. A process of its own
-  # owns the table, since each action is a process and the tables it makes go when it ends.
+  # The spawned processes leave their results here, and a later action reads them. The page's process
+  # owns the table, so it stays after the action that makes it.
   @table :processes_page_results
 
   route "/processes"
@@ -110,13 +110,19 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   def action(:catch_linked_crash, _params, component) do
-    Process.flag(:trap_exit, true)
+    # The flag would stay on for the page's later actions.
+    previous_flag = Process.flag(:trap_exit, true)
     pid = spawn_link(fn -> raise "my linked crash" end)
 
-    receive do
-      {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
-        put_state(component, :result, {:trapped, message, is_list(stacktrace)})
-    end
+    result =
+      receive do
+        {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
+          {:trapped, message, is_list(stacktrace)}
+      end
+
+    Process.flag(:trap_exit, previous_flag)
+
+    put_state(component, :result, result)
   end
 
   def action(:click_button_in_process, _params, component) do
@@ -503,13 +509,6 @@ defmodule HologramFeatureTests.ProcessesPage do
     end
   end
 
-  defp own_table(creator) do
-    :ets.new(@table, [:named_table, :public])
-    send(creator, :table_created)
-
-    Process.sleep(:infinity)
-  end
-
   defp puts_to_own_device do
     owner = self()
     device = spawn(fn -> serve_output(owner) end)
@@ -523,13 +522,7 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   defp run_in_process(fun) do
-    creator = self()
-    spawn(fn -> own_table(creator) end)
-
-    receive do
-      :table_created -> :ok
-    end
-
+    :ets.new(@table, [:named_table, :public])
     spawn(fn -> :ets.insert(@table, {:result, fun.()}) end)
   end
 
