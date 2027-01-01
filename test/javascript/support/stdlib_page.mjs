@@ -56,17 +56,18 @@ const TIME_ZONE = "Europe/Warsaw";
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears what that
-// process would leave, like its dictionary, its mailbox, its tables and its global names. The tables
-// are dropped without giving them to their heirs, since an heir can be the root process itself.
+// process would leave, like its dictionary, its mailbox, its tables, its global names and its global
+// locks. The tables are dropped without giving them to their heirs, since an heir can be the root
+// process itself.
 //
 // With pausable execution on it also ends every other process, with its tables and its names.
 // The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
 // fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
 // it out of the suite's cases).
 //
-// With it off there is nothing but the dictionary, the tables and the global names to clear, since the
-// functions that would leave anything else raise without a scheduler, and the root process is the only
-// one.
+// With it off there is nothing but the dictionary, the tables, the global names and the global locks to
+// clear, since the functions that would leave anything else raise without a scheduler, and the root
+// process is the only one.
 //
 // The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
 // so there a case that changes one changes it for the cases after it.

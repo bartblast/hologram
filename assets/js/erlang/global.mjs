@@ -1,5 +1,6 @@
 "use strict";
 
+import Erlang_Lists from "./lists.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -12,6 +13,13 @@ import Type from "../type.mjs";
 // its own (see ERTS.globalNames). So these functions are hand-ported, not compiled: OTP's versions
 // send the process a request or read its ETS tables. The process would also add 70 KB gzipped to
 // each page with a GenServer, since gen_server calls global for a name of the form {global, Name}.
+//
+// The process keeps the global locks too, so the two functions that ask it to take and to free one are
+// hand-ported as well, with the locks in the same registry. They never wait: the functions that retry
+// until a lock is free, like set_lock/3 and trans/4, are compiled and call them. The client is the only
+// node that can answer, so a lock on other nodes alone keeps nobody out. Unlike on the BEAM, the
+// functions that register and unregister names don't wait while other code holds a lock on the resource
+// global, which OTP's docs of set_lock/3 say not to use.
 const Erlang_Global = {
   // Raises for the public port with the given name (a JS string) when its args are invalid. The
   // resolver itself is never called: it picks one of two processes that took the name on different
@@ -39,6 +47,72 @@ const Erlang_Global = {
   },
   // End _check_args/4
   // Deps: []
+
+  // Gives the lock ID's parts and the running process's PID to the action (a JS function) for each time
+  // the client's node is in the list, and skips the other nodes. It acts on a node before it looks at
+  // the next item, as the BEAM sends its requests one by one, so the nodes before an invalid item have
+  // got theirs when this raises. It raises for the public port with the given name (a JS string), while
+  // on the BEAM the trace starts at gen_server:mc_send/6.
+  // Start _for_client_node/4
+  "_for_client_node/4": (functionName, id, nodes, action) => {
+    const [resourceId, requesterId] = Type.tupleToArray(id);
+    const pid = ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
+
+    let headsLeft = Type.listLength(nodes) - (Type.isProperList(nodes) ? 0 : 1);
+
+    for (const node of Type.listItems(nodes)) {
+      if (headsLeft-- === 0 || !Type.isAtom(node)) {
+        Interpreter.raiseBifError(
+          "badarg",
+          "global",
+          functionName,
+          [id, nodes],
+          null,
+        );
+      }
+
+      if (Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE) {
+        action(resourceId, requesterId, pid);
+      }
+    }
+  },
+  // End _for_client_node/4
+  // Deps: []
+
+  // Start del_lock/2
+  "del_lock/2": (id, nodes) => {
+    if (!Type.isTuple(id) || Type.tupleSize(id) !== 2) {
+      Interpreter.raiseFunctionClauseError("global", "del_lock", 2, [
+        id,
+        nodes,
+      ]);
+    }
+
+    if (!Type.isList(nodes)) {
+      Interpreter.raiseFunctionClauseError(
+        "gen_server",
+        "multi_call",
+        3,
+        [
+          nodes,
+          Type.atom("global_name_server"),
+          Type.tuple([Type.atom("del_lock"), id]),
+        ],
+        {function: "del_lock", arityOrArgs: 2},
+      );
+    }
+
+    Erlang_Global["_for_client_node/4"](
+      "del_lock",
+      id,
+      nodes,
+      ERTS.globalNames.unlock,
+    );
+
+    return Type.boolean(true);
+  },
+  // End del_lock/2
+  // Deps: [:global._for_client_node/4]
 
   // Start re_register_name/3
   "re_register_name/3": (name, pid, resolver) => {
@@ -119,6 +193,34 @@ const Erlang_Global = {
   "registered_names/0": () => Type.list(ERTS.globalNames.names()),
   // End registered_names/0
   // Deps: []
+
+  // Private in OTP. Its only caller that the client reaches is set_lock/4, which checks that the ID is a
+  // pair. When lists:member/2 raises, the trace lacks the frame of OTP's private local_lock_check/2,
+  // which calls it on the BEAM.
+  // Start set_lock_on_nodes/2
+  "set_lock_on_nodes/2": (id, nodes) => {
+    const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    // A lock that is taken gives false before the other items are looked at, as on the BEAM, so an
+    // invalid one doesn't raise then.
+    if (
+      Type.isTrue(Erlang_Lists["member/2"](clientNode, nodes)) &&
+      !ERTS.globalNames.isLockable(...Type.tupleToArray(id))
+    ) {
+      return Type.boolean(false);
+    }
+
+    Erlang_Global["_for_client_node/4"](
+      "set_lock_on_nodes",
+      id,
+      nodes,
+      ERTS.globalNames.lock,
+    );
+
+    return Type.boolean(true);
+  },
+  // End set_lock_on_nodes/2
+  // Deps: [:global._for_client_node/4, :lists.member/2]
 
   // Start unregister_name/1
   "unregister_name/1": (name) => {

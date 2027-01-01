@@ -24,6 +24,13 @@ defmodule HologramFeatureTests.OtpTest do
     |> assert_text(css("#result"), "{:ok, 3, true, :ok, :undefined}")
   end
 
+  feature "global lock", %{session: session} do
+    session
+    |> visit(OtpPage)
+    |> click(button("Use global lock"))
+    |> assert_text(css("#result"), "{:aborted, true}")
+  end
+
   feature "Supervisor restarts a killed child", %{session: session} do
     session
     |> visit(OtpPage)
