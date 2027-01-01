@@ -1437,6 +1437,145 @@ defmodule Hologram.Query.WindowTest do
     end
   end
 
+  describe "embed/2 - what a derived set a value reads includes" do
+    defmodule CountedAuthor do
+      use Hologram.Entity
+
+      attribute :name, :string
+    end
+
+    defmodule CountedPost do
+      use Hologram.Entity, sync_mode: :lazy
+    end
+
+    defmodule CountedTag do
+      use Hologram.Entity
+
+      attribute :color, :string
+
+      relationship :author, CountedAuthor, optional: true
+      relationship :posts, [CountedPost]
+      relationship :room, Hologram.Query.WindowTest.CountedRoom, optional: true
+    end
+
+    defmodule CountedRoom do
+      use Hologram.Entity
+
+      relationship :tags, [CountedTag], inverse: room
+
+      derived :authored_red_tag_count, :integer, fn red_tags ->
+        red_tags
+        |> filter(author.name == "a")
+        |> count()
+      end
+
+      derived :matched_tag_count, :integer, fn tags ->
+        tags
+        |> filter(any(tag <- room.red_tags, tag.color == "red"))
+        |> count()
+      end
+
+      derived :nested_tag_count, :integer, fn nested_tags -> count(nested_tags) end
+
+      derived :nested_tags, [CountedTag], fn red_tags -> include(red_tags, posts) end
+
+      derived :red_tag_count, :integer, fn red_tags -> count(red_tags) end
+
+      derived :red_tag_level, :string, fn red_tag_count ->
+        query(if red_tag_count > 3, do: "high", else: "low")
+      end
+
+      derived :red_tags, [CountedTag], fn tags ->
+        tags
+        |> filter(color == "red")
+        |> include(posts)
+      end
+    end
+
+    setup do
+      put_derived_definitions([CountedRoom])
+    end
+
+    defp counted_tags(include \\ %{}) do
+      %Query{entity: CountedTag, filter: [{:color, :==, "red"}], include: include}
+    end
+
+    test "embeds the set's rows without what they include" do
+      for name <- [:red_tag_count, :red_tag_level] do
+        term = %Query{entity: CountedRoom, include: %{name => nil}}
+
+        assert embed(term, false).include == %{name => nil, :tags => counted_tags()}
+      end
+    end
+
+    test "embeds the set's rows without what they include for a filter and a sort" do
+      filtered =
+        CountedRoom
+        |> filter(red_tag_count > 1)
+        |> Stage.normalize()
+
+      sorted =
+        CountedRoom
+        |> sort(red_tag_count)
+        |> Stage.normalize()
+
+      assert embed(filtered, false).include == %{tags: counted_tags()}
+      assert embed(sorted, false).include == %{tags: counted_tags()}
+    end
+
+    test "embeds the rows of a set read through another one without what either includes" do
+      term = %Query{entity: CountedRoom, include: %{nested_tag_count: nil}}
+
+      assert embed(term, false).include == %{nested_tag_count: nil, tags: counted_tags()}
+    end
+
+    test "embeds the rows of a set a quantifier in the value's filter reads without what they include" do
+      term = %Query{entity: CountedRoom, include: %{matched_tag_count: nil}}
+
+      assert embed(term, false).include == %{
+               matched_tag_count: nil,
+               tags: %Query{
+                 entity: CountedTag,
+                 include: %{
+                   room: %Query{entity: CountedRoom, include: %{tags: counted_tags()}}
+                 }
+               }
+             }
+    end
+
+    test "embeds the related rows the value's filter reads" do
+      term = %Query{entity: CountedRoom, include: %{authored_red_tag_count: nil}}
+
+      assert embed(term, false).include == %{
+               authored_red_tag_count: nil,
+               tags: counted_tags(%{author: %Query{entity: CountedAuthor}})
+             }
+    end
+
+    test "embeds what the set's rows include when the query includes the set" do
+      posts = %{posts: %Query{entity: CountedPost}}
+
+      set_only =
+        CountedRoom
+        |> include(red_tags)
+        |> Stage.normalize()
+
+      with_count =
+        CountedRoom
+        |> include([red_tag_count, red_tags])
+        |> Stage.normalize()
+
+      assert embed(set_only, false).include.tags == counted_tags(posts)
+      assert embed(with_count, false).include.tags == counted_tags(posts)
+    end
+
+    test "embeds the same rows for a client computing by its own definitions" do
+      term = %Query{entity: CountedRoom, include: %{red_tag_count: nil}}
+
+      assert embed_rows(term, false) == embed(term, false)
+    end
+  end
+
   describe "embed/2 - what a stated value reads through to-one relationships" do
     defmodule LinkHall do
       use Hologram.Entity
@@ -1568,6 +1707,18 @@ defmodule Hologram.Query.WindowTest do
 
       derived :room_owned_tagged, :integer, fn pinned, room ->
         query(if room.active == true, do: count(room.owned_tags), else: count(pinned))
+      end
+
+      derived :room_posted_owned_tagged, :integer, fn room ->
+        room.owned_tags
+        |> filter(post_count > 1)
+        |> count()
+      end
+
+      derived :room_posted_red_tagged, :integer, fn room ->
+        room.tags
+        |> filter(color == "red" and post_count > 1)
+        |> count()
       end
 
       derived :room_red_tagged, :integer, fn pinned, room ->
@@ -1785,6 +1936,7 @@ defmodule Hologram.Query.WindowTest do
       for {inline, named} <- [
             {:hot_inline_count, :hot_count},
             {:owned, :labelled},
+            {:room_posted_red_tagged, :room_posted_owned_tagged},
             {:room_tagged, :room_tag_counted},
             {:shown, :shown_own},
             {:switched_inline_count, :switched_count}
@@ -1890,12 +2042,16 @@ defmodule Hologram.Query.WindowTest do
   end
 
   describe "entity_types/1" do
+    alias Hologram.Query.WindowTest.CountedPost
+    alias Hologram.Query.WindowTest.CountedRoom
+    alias Hologram.Query.WindowTest.CountedTag
     alias Hologram.Query.WindowTest.WindowMarker
     alias Hologram.Query.WindowTest.WindowPost
     alias Hologram.Query.WindowTest.WindowRoom
 
     setup do
       put_derived_definitions([
+        CountedRoom,
         Module32,
         Module33,
         Module37,
@@ -1974,6 +2130,21 @@ defmodule Hologram.Query.WindowTest do
         |> embed(false)
 
       assert entity_types(term) == [WindowMarker, WindowPost, WindowRoom]
+    end
+
+    test "reads the types a derived set includes only for the set itself, not for a value reading it" do
+      for name <- [:nested_tag_count, :red_tag_count] do
+        term = %Query{entity: CountedRoom, include: %{name => nil}}
+
+        assert entity_types(term) == [CountedRoom, CountedTag]
+      end
+
+      term =
+        CountedRoom
+        |> include([red_tag_count, red_tags])
+        |> Stage.normalize()
+
+      assert entity_types(term) == [CountedPost, CountedRoom, CountedTag]
     end
   end
 end
