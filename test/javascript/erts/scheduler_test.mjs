@@ -482,6 +482,24 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("processes()", () => {
+    it("gives the root process, the standard output devices and the live spawned processes", () => {
+      const waitingProcess = Scheduler.spawn(pauser, []);
+      Scheduler.spawn(identity, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(
+        Scheduler.processes().map((process) => process.pid),
+        [
+          ERTS.INIT_PID,
+          StandardDevices.userPid,
+          StandardDevices.standardErrorPid,
+          waitingProcess.pid,
+        ],
+      );
+    });
+  });
+
   describe("processes", () => {
     it("gives spawned processes PIDs made from a counter that starts at 3", () => {
       const process1 = Scheduler.spawn(identity, []);

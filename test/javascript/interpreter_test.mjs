@@ -13592,6 +13592,50 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("loadedModuleNames()", () => {
+    afterEach(() => {
+      delete globalThis.Erlang_Loaded_Names_Test;
+      delete globalThis.loadedNamesTest;
+    });
+
+    it("gives the names of the modules whose proxies are globals", () => {
+      globalThis.Erlang_Loaded_Names_Test = {
+        __exModule__: Type.atom("loaded_names_test"),
+      };
+
+      assert.includeMembers(Interpreter.loadedModuleNames(), [
+        "erlang",
+        "lists",
+        "Elixir.String.Chars",
+        "loaded_names_test",
+      ]);
+    });
+
+    it("leaves out a global named like a module that isn't one", () => {
+      const names = Interpreter.loadedModuleNames();
+      globalThis.Erlang_Loaded_Names_Test = {};
+
+      assert.deepStrictEqual(Interpreter.loadedModuleNames(), names);
+    });
+
+    it("doesn't read the globals that aren't named like a module", () => {
+      let isRead = false;
+
+      Object.defineProperty(globalThis, "loadedNamesTest", {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          isRead = true;
+          return null;
+        },
+      });
+
+      Interpreter.loadedModuleNames();
+
+      assert.isFalse(isRead);
+    });
+  });
+
   // IMPORTANT!
   // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/match_operator_test.exs
   // Always update both together.

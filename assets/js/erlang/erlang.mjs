@@ -3521,6 +3521,160 @@ const Erlang = {
   // End _stop_or_read_timer/3
   // Deps: []
 
+  // The text that system_info/1 gives for the dist, info, loaded and procs items, in the BEAM's format.
+  // The reports are for people to read, so they don't have all of the BEAM's lines: info has only the
+  // atom, module and registered name tables, and procs only the state, name, message queue length, link
+  // list and reductions of each process.
+  //
+  // It doesn't need the code table, whose script would come with each page that reaches system_info/1,
+  // so it names only the modules with current code when the page has no table.
+  // Start _system_info_report/1
+  "_system_info_report/1": (name) => {
+    const {codeTable, erlangTermPrinter, scheduler, standardDevices} = ERTS;
+
+    const moduleNames = () =>
+      codeTable?.loadedNames() ?? Interpreter.loadedModuleNames();
+
+    const reports = {
+      dist: () => [
+        `=node:${erlangTermPrinter.printNativeAtom(ERTS.nodeTable.CLIENT_NODE)}`,
+        "=no_distribution",
+      ],
+
+      info: () => {
+        const hashTable = (table, count) => [
+          `=hash_table:${table}`,
+          `size: ${count}`,
+          `used: ${count}`,
+          `objs: ${count}`,
+          "depth: 1",
+        ];
+
+        const indexedTable = (table, count, limit) => [
+          ...hashTable(table, count),
+          `=index_table:${table}`,
+          `size: ${count}`,
+          `limit: ${limit}`,
+          `entries: ${count}`,
+        ];
+
+        return [
+          ...indexedTable("atom_tab", Type.atomCount(), 1_048_576),
+          ...indexedTable("module_code", moduleNames().length, 65_536),
+          ...hashTable(
+            "process_reg",
+            (scheduler ?? standardDevices).registeredNames().length,
+          ),
+        ];
+      },
+
+      // The client can't measure any code, so each size is 0.
+      loaded: () => [
+        "Current code: 0",
+        "Old code: 0",
+        ...moduleNames().map(
+          (moduleName) =>
+            `${erlangTermPrinter.printNativeAtom(moduleName)} 0` +
+            (codeTable?.hasOldCode(moduleName) ? " (0 old)" : ""),
+        ),
+      ],
+
+      procs: () => {
+        // What a monitor watches is a PID, a {name, node} tuple or the name of a clock.
+        const itemText = (item) => {
+          if (Type.isTuple(item)) {
+            return `{${Type.tupleToArray(item).map(itemText).join(",")}}`;
+          }
+
+          return Type.isAtom(item)
+            ? erlangTermPrinter.printNativeAtom(Type.atomToString(item))
+            : erlangTermPrinter.print(item);
+        };
+
+        const monitorText = (direction, item, ref) =>
+          `{${direction},${itemText(item)},${itemText(ref)}}`;
+
+        const stateText = (process) => {
+          if (process === scheduler.current()) return "Running";
+          if (process.suspendedBy !== null) return "Suspended";
+
+          return process.status === "runnable" ? "Scheduled" : "Waiting";
+        };
+
+        // links is null for a process whose entry has no list of them.
+        const processLines = (
+          pid,
+          state,
+          registeredName,
+          messageCount,
+          links,
+        ) => [
+          `=proc:${itemText(pid)}`,
+          `State: ${state}`,
+          ...(registeredName === null
+            ? []
+            : [`Name: ${itemText(registeredName)}`]),
+          `Message queue length: ${messageCount}`,
+          ...(links === null ? [] : [`Link list: [${links.join(", ")}]`]),
+          "Reductions: 0",
+        ];
+
+        // Without a scheduler there are only the root process, which runs, and the standard output
+        // devices.
+        if (scheduler === null) {
+          const deviceLines = (pid, deviceName) =>
+            processLines(pid, "Waiting", Type.atom(deviceName), 0, null);
+
+          return [
+            ...processLines(ERTS.INIT_PID, "Running", null, 0, null),
+            ...deviceLines(standardDevices.userPid, "user"),
+            ...deviceLines(standardDevices.standardErrorPid, "standard_error"),
+          ];
+        }
+
+        return scheduler.processes().flatMap((process) => {
+          const links = [
+            ...[...(process.links?.values() ?? [])].map(({pid}) =>
+              itemText(pid),
+            ),
+            ...[...(process.monitors?.values() ?? [])].map(({item, ref}) =>
+              monitorText("to", item, ref),
+            ),
+            ...[...(process.monitoredBy ?? [])].map(({owner, ref}) =>
+              monitorText("from", owner.pid, ref),
+            ),
+          ];
+
+          // The BEAM keeps aliases, suspends and the monitor_nodes flag with the monitors. It doesn't
+          // print them, but a process that has only those gets an empty list. The flag's counters stay
+          // at 0 when it's turned off.
+          const hasLinkList =
+            links.length > 0 ||
+            process.aliases?.size > 0 ||
+            process.suspending?.size > 0 ||
+            process.suspendedBy !== null ||
+            [...(process.flags ?? [])].some(
+              ([flagName, value]) =>
+                flagName.startsWith("monitor_nodes") &&
+                Type.integerToBigInt(value) > 0n,
+            );
+
+          return processLines(
+            process.pid,
+            stateText(process),
+            process.registeredName,
+            process.mailbox.length,
+            hasLinkList ? links : null,
+          );
+        });
+      },
+    };
+
+    return Type.bitstring(reports[name]().join("\n") + "\n");
+  },
+  // End _system_info_report/1
+  // Deps: []
+
   // Converts the text of a float, given as a Uint8Array, to a boxed float, or gives JS null if it isn't the text of
   // a finite float.
   // Start _text_to_float/1
@@ -10479,7 +10633,6 @@ const Erlang = {
   // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2, :erlang.format_cpu_topology/1, :erlang.self/0, :erlang.set_cpu_topology/1]
 
   // Start system_info/1
-  // TODO: support the remaining system info items.
   "system_info/1": (item) => {
     const {systemFlags} = ERTS;
 
@@ -10899,16 +11052,18 @@ const Erlang = {
         case "wordsize":
           return Type.integer(8);
 
+        case "dist":
+        case "info":
+        case "loaded":
+        case "procs":
+          return Erlang["_system_info_report/1"](name);
+
         // The items that the BEAM has and the client doesn't yet
         case "beam_jump_table":
         case "compile_info":
-        case "dist":
         case "emu_args":
         case "ethread_used_tse":
-        case "info":
         case "literal_test":
-        case "loaded":
-        case "procs":
         case "snifs":
         case "thread_progress":
           raiseNotImplemented(`:${name}`);
@@ -11040,7 +11195,7 @@ const Erlang = {
     Interpreter.raiseBifError("badarg", "erlang", "system_info", [item]);
   },
   // End system_info/1
-  // Deps: [:erlang._alloc_util_allocators/0, :erlang._allocator_info/2, :erlang._heap_sizes/0, :erlang.self/0]
+  // Deps: [:erlang._alloc_util_allocators/0, :erlang._allocator_info/2, :erlang._heap_sizes/0, :erlang._system_info_report/1, :erlang.self/0]
 
   // Start system_time/0
   // See: docs/erlang_time_functions_porting_strategy.md

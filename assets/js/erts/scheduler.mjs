@@ -2172,6 +2172,16 @@ export default class Scheduler {
     return processTable.size + 1;
   }
 
+  // The live processes, as an array ordered by their numbers: the root process, the standard output
+  // devices and the spawned ones. The process table can have the devices after a spawned one.
+  static processes() {
+    installDevices();
+
+    return [getRootProcess(), ...processTable.values()].sort(
+      (process1, process2) => process1.id - process2.id,
+    );
+  }
+
   // The whole milliseconds the message timer with the given reference has left, or null when the
   // reference has no active timer. 0 when its time has passed and its message isn't sent yet. The time
   // of a paused timer stands still.

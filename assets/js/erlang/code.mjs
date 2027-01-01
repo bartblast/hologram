@@ -63,15 +63,10 @@ const Erlang_Code = {
   // Start all_available/0
   "all_available/0": () => {
     const loadedModules = () =>
-      Object.keys(globalThis)
-        // Reading some of the browser's own globals logs a warning.
-        .filter((jsName) => /^(Elixir|Erlang)([_$]|$)/.test(jsName))
-        .map((jsName) => globalThis[jsName]?.__exModule__)
-        .filter((module) => module !== undefined)
-        .map((module) => [
-          Type.atomToString(module),
-          Erlang_Code["which/1"](module),
-        ]);
+      Interpreter.loadedModuleNames().map((name) => [
+        name,
+        Erlang_Code["which/1"](Type.atom(name)),
+      ]);
 
     const items = (ERTS.codeTable?.serverFiles() ?? loadedModules()).map(
       ([name, file]) =>

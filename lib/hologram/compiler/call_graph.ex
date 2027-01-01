@@ -820,6 +820,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :system_info, 1}, {:erlang, :_alloc_util_allocators, 0}},
     {{:erlang, :system_info, 1}, {:erlang, :_allocator_info, 2}},
     {{:erlang, :system_info, 1}, {:erlang, :_heap_sizes, 0}},
+    {{:erlang, :system_info, 1}, {:erlang, :_system_info_report, 1}},
     {{:erlang, :system_info, 1}, {:erlang, :self, 0}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},

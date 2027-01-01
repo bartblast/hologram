@@ -44781,6 +44781,234 @@ describe("Erlang", () => {
       }
     });
 
+    describe("text reports", () => {
+      const report = (name) => Bitstring.toText(system_info(Type.atom(name)));
+
+      const load = (name) =>
+        loadVersion(name, () =>
+          Interpreter.defineErlangFunction(name, "f", 0, () => atomA),
+        );
+
+      // Runs the function without the code table, as on a page whose code can't reach it.
+      const withoutCodeTable = (fun) => {
+        const codeTable = ERTS.codeTable;
+        ERTS.codeTable = undefined;
+
+        try {
+          return fun();
+        } finally {
+          ERTS.codeTable = codeTable;
+        }
+      };
+
+      const root = "<0.0.0>";
+      const pidText = (pid) => `<0.${pid.segments[0]}.${pid.segments[1]}>`;
+
+      const refText = (ref) => `#Ref<0.${ref.idWords.toReversed().join(".")}>`;
+
+      const deviceEntries =
+        "=proc:<0.1.0>\nState: Waiting\nName: user\nMessage queue length: 0\nReductions: 0\n" +
+        "=proc:<0.2.0>\nState: Waiting\nName: standard_error\nMessage queue length: 0\nReductions: 0\n";
+
+      afterEach(() => {
+        CodeTable.reset();
+      });
+
+      it("returns the distribution report", () => {
+        assert.strictEqual(
+          report("dist"),
+          "=node:hologram_client\n=no_distribution\n",
+        );
+      });
+
+      it("returns the sizes of the tables", () => {
+        const text = report("info");
+        const atoms = Type.atomCount();
+        const modules = CodeTable.loadedNames().length;
+
+        assert.strictEqual(
+          text,
+          `=hash_table:atom_tab\nsize: ${atoms}\nused: ${atoms}\nobjs: ${atoms}\ndepth: 1\n` +
+            `=index_table:atom_tab\nsize: ${atoms}\nlimit: 1048576\nentries: ${atoms}\n` +
+            `=hash_table:module_code\nsize: ${modules}\nused: ${modules}\nobjs: ${modules}\ndepth: 1\n` +
+            `=index_table:module_code\nsize: ${modules}\nlimit: 65536\nentries: ${modules}\n` +
+            "=hash_table:process_reg\nsize: 2\nused: 2\nobjs: 2\ndepth: 1\n",
+        );
+      });
+
+      // Client-only
+      it("counts the names of the spawned processes", () => {
+        withScheduler(() => {
+          const process = Scheduler.spawn(() => null, []);
+          Scheduler.register(atomA, process);
+
+          assert.include(
+            report("info"),
+            "=hash_table:process_reg\nsize: 3\nused: 3\nobjs: 3\ndepth: 1\n",
+          );
+        });
+      });
+
+      it("returns the loaded modules", () => {
+        load("erlang_test_report");
+        load("erlang test report");
+
+        const text = report("loaded");
+
+        assert.isTrue(text.startsWith("Current code: 0\nOld code: 0\n"));
+        assert.isTrue(text.endsWith(" 0\n"));
+
+        assert.includeMembers(text.split("\n"), [
+          "erlang 0",
+          "'Elixir.String.Chars' 0",
+          "erlang_test_report 0",
+          "'erlang test report' 0",
+        ]);
+      });
+
+      it("marks the modules with old code", () => {
+        load("erlang_test_report");
+        load("erlang_test_report");
+
+        assert.include(
+          report("loaded").split("\n"),
+          "erlang_test_report 0 (0 old)",
+        );
+      });
+
+      // Client-only
+      it("returns the loaded modules and their count without the code table", () => {
+        const names = Interpreter.loadedModuleNames();
+
+        const [loadedText, infoText] = withoutCodeTable(() => [
+          report("loaded"),
+          report("info"),
+        ]);
+
+        const lines = loadedText.split("\n");
+
+        // The two lines at the start, and the empty text after the last line break
+        assert.strictEqual(lines.length, names.length + 3);
+        assert.include(lines, "erlang 0");
+
+        assert.include(
+          infoText,
+          `=index_table:module_code\nsize: ${names.length}\n`,
+        );
+      });
+
+      // Client-only
+      it("returns the root process and the devices without a scheduler", () => {
+        assert.strictEqual(
+          report("procs"),
+          `=proc:${root}\nState: Running\nMessage queue length: 0\nReductions: 0\n` +
+            deviceEntries,
+        );
+      });
+
+      it("returns the processes, with their states, names and messages", () => {
+        withScheduler(() => {
+          const runnable = Scheduler.spawn(() => null, []);
+          const suspended = Scheduler.spawn(() => null, []);
+
+          Scheduler.register(Type.atom("my name"), runnable);
+          Scheduler.send(runnable.pid, atomA);
+          Scheduler.send(runnable.pid, atomB);
+          Scheduler.suspend(Scheduler.current(), suspended);
+
+          assert.strictEqual(
+            report("procs"),
+            `=proc:${root}\nState: Running\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
+              deviceEntries +
+              `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nMessage queue length: 2\nReductions: 0\n` +
+              `=proc:${pidText(suspended.pid)}\nState: Suspended\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
+          );
+        });
+      });
+
+      // Client-only
+      it("returns the root process as waiting while another process runs", () => {
+        withScheduler(() => {
+          let text = null;
+
+          const process = Scheduler.spawn(() => {
+            text = report("procs");
+            return Scheduler.state.stack.pop();
+          }, []);
+
+          Scheduler.run();
+
+          assert.include(text, `=proc:${root}\nState: Waiting\n`);
+
+          assert.include(
+            text,
+            `=proc:${pidText(process.pid)}\nState: Running\n`,
+          );
+        });
+      });
+
+      it("returns an empty link list for a process with only an alias", () => {
+        withScheduler(() => {
+          const hasLinkList = () => report("procs").includes("Link list: []");
+
+          const alias = Erlang["alias/1"](Type.list());
+          assert.isTrue(hasLinkList());
+
+          Erlang["unalias/1"](alias);
+          assert.isFalse(hasLinkList());
+        });
+      });
+
+      it("returns an empty link list for a process with only the monitor_nodes flag", () => {
+        withScheduler(() => {
+          const hasLinkList = () => report("procs").includes("Link list: []");
+
+          const flags = [
+            Type.atom("monitor_nodes"),
+            Type.tuple([
+              Type.atom("monitor_nodes"),
+              Type.map([[Type.atom("nodedown_reason"), Type.boolean(true)]]),
+            ]),
+          ];
+
+          for (const flag of flags) {
+            Erlang["process_flag/2"](flag, Type.boolean(true));
+            assert.isTrue(hasLinkList());
+
+            Erlang["process_flag/2"](flag, Type.boolean(false));
+            assert.isFalse(hasLinkList());
+          }
+        });
+      });
+
+      it("returns the links and the monitors of the processes", () => {
+        withScheduler(() => {
+          const process = Scheduler.spawn(() => null, []);
+          const pid = pidText(process.pid);
+
+          Scheduler.register(Type.atom("my name"), process);
+          Erlang["link/1"](process.pid);
+
+          const monitor = (type, item) =>
+            refText(Erlang["monitor/2"](Type.atom(type), item));
+
+          const ref1 = monitor("process", process.pid);
+          const ref2 = monitor("process", Type.atom("my name"));
+          const ref3 = monitor("time_offset", Type.atom("clock_service"));
+
+          const lines = report("procs").split("\n");
+
+          assert.deepStrictEqual(
+            lines.filter((line) => line.startsWith("Link list:")),
+            [
+              `Link list: [${pid}, {to,${pid},${ref1}}, {to,{'my name',hologram_client},${ref2}}, {to,clock_service,${ref3}}]`,
+              `Link list: [${root}, {from,${root},${ref1}}, {from,${root},${ref2}}]`,
+            ],
+          );
+        });
+      });
+    });
+
     // Client-only
     it("throws on an item that the client doesn't have yet", () => {
       const items = [

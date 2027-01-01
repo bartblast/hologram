@@ -25208,6 +25208,167 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    # The client's node has another name, which needs no quotes.
+    test "returns the distribution report" do
+      assert :erlang.system_info(:dist) =~ ~r/\A=node:\S+\n=no_distribution\n/
+    end
+
+    # The BEAM has more tables.
+    test "returns the sizes of the tables" do
+      report = :erlang.system_info(:info)
+
+      for {table, limit} <- [{"atom_tab", 1_048_576}, {"module_code", 65_536}] do
+        assert report =~
+                 ~r/=hash_table:#{table}\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
+
+        assert report =~ ~r/=index_table:#{table}\nsize: \d+\nlimit: #{limit}\nentries: \d+\n/
+      end
+
+      assert report =~
+               ~r/=hash_table:process_reg\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
+    end
+
+    # The client can't measure any code.
+    test "returns the loaded modules" do
+      report = :erlang.system_info(:loaded)
+
+      assert report =~ ~r/\ACurrent code: \d+\nOld code: \d+\n/
+      assert report =~ ~r/^erlang \d+$/m
+      assert report =~ ~r/^'Elixir\.Enum' \d+$/m
+    end
+
+    test "marks the modules with old code" do
+      load_module(:erlang_test_report)
+      load_module(:erlang_test_report)
+
+      assert :erlang.system_info(:loaded) =~ ~r/^erlang_test_report \d+ \(\d+ old\)$/m
+    end
+
+    # The BEAM gives more lines for each process.
+    test "returns the processes" do
+      pid =
+        spawn_link(fn ->
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      Process.register(pid, :"system info report")
+      ref = Process.monitor(pid)
+      send(pid, :unknown)
+
+      wait_until(fn -> Process.info(pid, :status) == {:status, :waiting} end)
+
+      report = :erlang.system_info(:procs)
+
+      entry = fn pid ->
+        [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+        rest
+        |> String.split("\n=")
+        |> hd()
+        |> String.split("\n")
+      end
+
+      own_entry = entry.(self())
+      pid_entry = entry.(pid)
+
+      send(pid, :stop)
+
+      assert "State: Running" in own_entry
+      assert "State: Waiting" in pid_entry
+      assert "Name: 'system info report'" in pid_entry
+      assert "Message queue length: 1" in pid_entry
+      assert Enum.any?(pid_entry, &(&1 =~ ~r/^Reductions: \d+$/))
+
+      links = Enum.find(own_entry, &String.starts_with?(&1, "Link list: ["))
+      assert links =~ "#{:erlang.pid_to_list(pid)}"
+      assert links =~ "{to,#{:erlang.pid_to_list(pid)},#{:erlang.ref_to_list(ref)}}"
+
+      pid_links = Enum.find(pid_entry, &String.starts_with?(&1, "Link list: ["))
+      assert pid_links =~ "{from,#{:erlang.pid_to_list(self())},#{:erlang.ref_to_list(ref)}}"
+    end
+
+    test "returns an empty link list for a process with only an alias" do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          alias_ref = :erlang.alias()
+          send(test_pid, :aliased)
+
+          receive do
+            :unalias -> :erlang.unalias(alias_ref)
+          end
+
+          send(test_pid, :unaliased)
+
+          receive do
+            :stop -> :ok
+          end
+        end)
+
+      has_link_list? = fn ->
+        report = :erlang.system_info(:procs)
+        [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+        rest
+        |> String.split("\n=")
+        |> hd()
+        |> String.contains?("\nLink list: []\n")
+      end
+
+      assert_receive :aliased
+      assert has_link_list?.()
+
+      send(pid, :unalias)
+      assert_receive :unaliased
+      refute has_link_list?.()
+
+      send(pid, :stop)
+    end
+
+    test "returns an empty link list for a process with only the monitor_nodes flag" do
+      test_pid = self()
+
+      for flag <- [:monitor_nodes, {:monitor_nodes, %{nodedown_reason: true}}] do
+        pid =
+          spawn(fn ->
+            :erlang.process_flag(flag, true)
+            send(test_pid, :flag_on)
+
+            receive do
+              :turn_off -> :erlang.process_flag(flag, false)
+            end
+
+            send(test_pid, :flag_off)
+
+            receive do
+              :stop -> :ok
+            end
+          end)
+
+        has_link_list? = fn ->
+          report = :erlang.system_info(:procs)
+          [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+          rest
+          |> String.split("\n=")
+          |> hd()
+          |> String.contains?("\nLink list: []\n")
+        end
+
+        assert_receive :flag_on
+        assert has_link_list?.()
+
+        send(pid, :turn_off)
+        assert_receive :flag_off
+        refute has_link_list?.()
+
+        send(pid, :stop)
+      end
+    end
+
     # The error is about the item with a new reference that the BEAM asks itself for, so only the message is
     # compared.
     test "raises ArgumentError on invalid allocators" do
