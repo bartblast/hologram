@@ -3,12 +3,42 @@ defmodule Hologram.ExJsConsistency.Elixir.String.UnicodeTest do
   IMPORTANT!
   Each Elixir consistency test has a related JavaScript test in test/javascript/elixir/string/unicode_test.mjs
   Always update both together. The tests here call String.downcase/2 and String.upcase/2, since
-  String.Unicode is a private module.
+  String.Unicode is a private module. Only the tests of a given list and of a wrong first arg call it
+  directly.
   """
 
   use Hologram.Test.BasicCase, async: true
 
   @moduletag :consistency
+
+  # Compares the message without the attempted clauses, which the JavaScript twin doesn't have.
+  defp assert_no_clause(fun_name, fun) do
+    error =
+      try do
+        :abc
+        |> wrap_term()
+        |> fun.()
+      rescue
+        error in FunctionClauseError ->
+          {blamed_error, _stacktrace} = Exception.blame(:error, error, __STACKTRACE__)
+          blamed_error
+      end
+
+    assert Exception.message(%{error | clauses: nil}) ==
+             build_function_clause_error_msg(fun_name, [:abc, [], :default])
+  end
+
+  describe "downcase/3" do
+    test "puts the reversed list in front of the result" do
+      result = String.Unicode.downcase("AΣ", ["X", ?Y], :default)
+
+      assert result == "YXaσ"
+    end
+
+    test "raises FunctionClauseError if the first arg is not a binary" do
+      assert_no_clause("String.Unicode.downcase/3", &String.Unicode.downcase(&1, [], :default))
+    end
+  end
 
   describe "downcase/3, default mode" do
     test "ASCII string" do
@@ -132,6 +162,18 @@ defmodule Hologram.ExJsConsistency.Elixir.String.UnicodeTest do
 
     test "invalid byte between text" do
       assert String.downcase(<<73, 255, 73>>, :turkic) == <<0xC4, 0xB1, 255, 0xC4, 0xB1>>
+    end
+  end
+
+  describe "upcase/3" do
+    test "puts the reversed list in front of the result" do
+      result = String.Unicode.upcase("ab", ["X", ?Y], :default)
+
+      assert result == "YXAB"
+    end
+
+    test "raises FunctionClauseError if the first arg is not a binary" do
+      assert_no_clause("String.Unicode.upcase/3", &String.Unicode.upcase(&1, [], :default))
     end
   end
 

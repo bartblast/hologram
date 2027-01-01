@@ -836,13 +836,15 @@ export function hideFormProperties(form) {
 }
 
 // A pid, a port and a reference of the client.
+// Keep these terms in sync with identifier_fixtures/0 in test/elixir/support/helpers.ex.
 export function identifierFixtures() {
   const {CLIENT_NODE, clientCreation} = NodeTable;
 
   return {
     pid: Type.pid(CLIENT_NODE, [11, 222, clientCreation]),
     port: Type.port(CLIENT_NODE, [11, clientCreation]),
-    reference: Type.reference(CLIENT_NODE, clientCreation, [3, 2, 1]),
+    // The second ID word is the scheduler's number, and the server takes only the numbers it has.
+    reference: Type.reference(CLIENT_NODE, clientCreation, [3, 1, 1]),
   };
 }
 

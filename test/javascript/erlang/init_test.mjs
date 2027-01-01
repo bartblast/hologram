@@ -48,7 +48,8 @@ describe("Erlang_Init", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it(":nocookie and :no_epmd flags", () => {
+    // Client-only: the BEAM that runs the tests isn't started with these flags.
+    it(":nocookie and :no_epmd flags, given at the start", () => {
       const expected = Type.tuple([Type.atom("ok"), Type.list([Type.list()])]);
 
       for (const flag of ["nocookie", "no_epmd"]) {

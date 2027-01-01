@@ -58,7 +58,6 @@ function assertSameBits(bitstring, expected) {
 describe("Bitstring", () => {
   describe("build()", () => {
     const atomA = Type.atom("a");
-    const atomB = Type.atom("b");
 
     const integer = (index, value, size, unit = 1, little = false) => [
       "integer",
@@ -139,10 +138,6 @@ describe("Bitstring", () => {
     });
 
     describe("encoding", () => {
-      it("no segments", () => {
-        assertBuilds([], Type.bitstring(""));
-      });
-
       it("integer, big-endian", () => {
         assertBuildsBytes(
           [integer(1, Type.integer(0xabc), Type.integer(12))],
@@ -220,13 +215,6 @@ describe("Bitstring", () => {
         assertBuildsBytes(
           [float(1, Type.float(1.5), Type.integer(2), 32)],
           [0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
-        );
-      });
-
-      it("integer in a float segment", () => {
-        assertBuildsBytes(
-          [float(1, Type.integer(1), Type.integer(64))],
-          [0x3f, 0xf0, 0, 0, 0, 0, 0, 0],
         );
       });
 
@@ -364,14 +352,6 @@ describe("Bitstring", () => {
     describe("errors", () => {
       const bits3 = Bitstring.fromBytes(new Uint8Array([0x20]), 3);
 
-      it("<<A:8, B/binary>>, A = a, B = b", () => {
-        assertBuildError(
-          [integer(1, atomA, Type.integer(8)), binary(2, atomB)],
-          "badarg",
-          [2, "binary", "type", atomB],
-        );
-      });
-
       it("<<1, X:2/binary, 1:a>>, X = <<1>>", () => {
         assertBuildError(
           [
@@ -411,28 +391,6 @@ describe("Bitstring", () => {
           "invalid",
           Type.integer(24),
         ]);
-      });
-
-      it("<<A:8, 1.0:N/float>>, A = a, N = 24", () => {
-        assertBuildError(
-          [
-            integer(1, atomA, Type.integer(8)),
-            float(2, Type.float(1.0), Type.integer(24)),
-          ],
-          "badarg",
-          [1, "integer", "type", atomA],
-        );
-      });
-
-      it("<<a:8, V/utf16>>, V = a", () => {
-        assertBuildError(
-          [
-            integer(1, atomA, Type.integer(8)),
-            ["utf16", 2, 1, false, atomA, null],
-          ],
-          "badarg",
-          [1, "integer", "type", atomA],
-        );
       });
 
       it("<<16#D800/utf16, a/utf8>>", () => {
@@ -530,14 +488,6 @@ describe("Bitstring", () => {
         );
       });
 
-      it("negative size", () => {
-        assertBuildError(
-          [integer(1, Type.integer(1), Type.integer(-1))],
-          "badarg",
-          [1, "integer", "size", Type.integer(-1)],
-        );
-      });
-
       it("float size", () => {
         assertBuildError(
           [integer(1, Type.integer(1), Type.float(8.0))],
@@ -552,34 +502,6 @@ describe("Bitstring", () => {
           "binary",
           "size",
           atomA,
-        ]);
-      });
-
-      it("integer segment with a non-integer value", () => {
-        assertBuildError(
-          [integer(1, Type.float(1.0), Type.integer(8))],
-          "badarg",
-          [1, "integer", "type", Type.float(1.0)],
-        );
-      });
-
-      it("float segment with a non-number value", () => {
-        assertBuildError([float(1, atomA, Type.integer(64))], "badarg", [
-          1,
-          "float",
-          "type",
-          atomA,
-        ]);
-      });
-
-      it("float segment with an integer too large for a double", () => {
-        const value = Type.integer(2n ** 1100n);
-
-        assertBuildError([float(1, value, Type.integer(64))], "badarg", [
-          1,
-          "float",
-          "no_float",
-          value,
         ]);
       });
 
@@ -599,14 +521,6 @@ describe("Bitstring", () => {
           "type",
           atomA,
         ]);
-      });
-
-      it("whole binary type comes before an earlier segment's value type", () => {
-        assertBuildError(
-          [integer(1, atomA, Type.integer(8)), binary(2, atomB)],
-          "badarg",
-          [2, "binary", "type", atomB],
-        );
       });
 
       it("whole binary with bits not a multiple of the unit", () => {
@@ -3425,44 +3339,6 @@ describe("Bitstring", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
-    });
-
-    describe("float type modifier", () => {
-      const buildFromIntegerValue = (value, size) =>
-        Bitstring.fromSegments([
-          Type.bitstringSegment(Type.integer(value), {
-            type: "float",
-            size: Type.integer(size),
-          }),
-        ]);
-
-      it("with integer variable value, 64-bit size", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(1, 64),
-          Bitstring.fromBytes([63, 240, 0, 0, 0, 0, 0, 0]),
-        );
-      });
-
-      it("with integer variable value, 32-bit size", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(1, 32),
-          Bitstring.fromBytes([63, 128, 0, 0]),
-        );
-      });
-
-      it("with integer variable value, 16-bit size", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(1, 16),
-          Bitstring.fromBytes([60, 0]),
-        );
-      });
-
-      it("with negative integer variable value", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(-3, 64),
-          Bitstring.fromBytes([192, 8, 0, 0, 0, 0, 0, 0]),
-        );
-      });
     });
 
     it("creates a bitstring from a single integer-valued segment", () => {

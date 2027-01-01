@@ -1,7 +1,7 @@
 defmodule Hologram.ExJsConsistency.BitstringTest do
   @moduledoc """
   IMPORTANT!
-  Each Elixir consistency test has a related JavaScript test in test/javascript/bitstring_test.mjs
+  Each Elixir consistency test has a related JavaScript test in test/javascript/ex_js_consistency/bitstring_test.mjs
   Always update both together.
   """
 
@@ -64,7 +64,7 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
   end
 
   defp build_from_value_with_unsigned_signedness_modifier(value) do
-    <<wrap_term(value)::signed>>
+    <<wrap_term(value)::unsigned>>
   end
 
   defp build_from_value_with_utf8_type_modifier(value) do
@@ -92,6 +92,7 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
       assert to_bit_list(<<1::1, 1::1>>) == [1, 1]
     end
 
+    @tag server_only: "the Elixir compiler flattens nested segments"
     test "nested segments are flattened" do
       assert to_bit_list(<<0b11::2, <<0b10::2, 0b1::1, 0b10::2>>, 0b11::2>>) ==
                [1, 1, 1, 0, 1, 1, 0, 1, 1]

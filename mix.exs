@@ -54,6 +54,7 @@ defmodule Hologram.MixProject do
   def cli do
     [
       preferred_envs: [
+        "holo.check.consistency_tests": :test,
         t: :test,
         "test.js": :test
       ]

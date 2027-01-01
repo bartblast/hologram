@@ -132,10 +132,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
           assert_data_error(start <> blocks <> checksum, @fun)
         end
       end
-
-      # The client-only tests "doubles the output's buffer when it grows, also for a large output" and
-      # "raises SystemLimitError if the engine can't allocate" have no counterparts here, and neither
-      # has "doesn't change a JavaScript error thrown while the iodata is read" of uncompress/1.
     end
   end
 
@@ -182,56 +178,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
                        {:zlib, @fun, [term]}
         end
       end
-
-      # The client-only tests "has no frame of a private port in the trace of an ArgumentError",
-      # "has the same stream as _deflate/2 at level 6", "Node.js unpacks it", "doesn't keep a longer
-      # buffer" and "raises SystemLimitError if the engine can't allocate" have no counterparts here.
     end
   end
 
-  describe "compress/1, header and checksum" do
-    test "header and checksum of long data" do
-      data = random_bytes(65_669)
-      packed = :zlib.compress(data)
-      checksum = :erlang.adler32(data)
+  test "compress/1, header and checksum of long data" do
+    data = random_bytes(65_669)
+    packed = :zlib.compress(data)
+    checksum = :erlang.adler32(data)
 
-      assert checksum > 0x7FFFFFFF
-      assert <<0x78, 0x9C, _rest::binary>> = packed
-      assert binary_part(packed, byte_size(packed), -4) == <<checksum::32>>
-    end
+    assert checksum > 0x7FFFFFFF
+    assert <<0x78, 0x9C, _rest::binary>> = packed
+    assert binary_part(packed, byte_size(packed), -4) == <<checksum::32>>
   end
 
-  describe "gzip/1, header, checksum and size" do
-    test "header, checksum and size of long data" do
-      data = random_bytes(65_669)
-      packed = :zlib.gzip(data)
-      checksum = :erlang.crc32(data)
+  test "gzip/1, header, checksum and size of long data" do
+    data = random_bytes(65_669)
+    packed = :zlib.gzip(data)
+    checksum = :erlang.crc32(data)
 
-      assert checksum > 0x7FFFFFFF
+    assert checksum > 0x7FFFFFFF
 
-      # The last byte is the operating system, which depends on the zlib.
-      assert <<0x1F, 0x8B, 8, 0, 0::32, 0, _os, _rest::binary>> = packed
+    # The last byte is the operating system, which depends on the zlib.
+    assert <<0x1F, 0x8B, 8, 0, 0::32, 0, _os, _rest::binary>> = packed
 
-      assert binary_part(packed, byte_size(packed), -8) ==
-               <<checksum::little-32, byte_size(data)::little-32>>
-    end
+    assert binary_part(packed, byte_size(packed), -8) ==
+             <<checksum::little-32, byte_size(data)::little-32>>
   end
 
   describe "gunzip/1, gzip headers, trailers and joined streams" do
     setup do
-      extra = <<3, 0, 1, 0, 2>>
-
       [
         plain: gzip(0, "", "abc"),
         empty: gzip(0, "", ""),
-        extra: extra,
-        with_all_fields: gzip(0x1F, extra <> "name\0comment\0", "def")
+        with_all_fields: gzip(0x1F, <<3, 0, 1, 0, 2, "name\0comment\0">>, "def")
       ]
     end
 
-    test "joined streams", %{plain: plain, empty: empty} do
+    test "joined streams", %{plain: plain} do
       assert :zlib.gunzip(plain <> gzip(0, "", "def")) == "abcdef"
+    end
+
+    test "empty streams", %{plain: plain, empty: empty} do
       assert :zlib.gunzip(empty <> plain <> empty <> empty) == "abc"
+    end
+
+    test "only empty streams", %{empty: empty} do
       assert :zlib.gunzip(empty <> empty) == ""
     end
 
@@ -247,54 +238,72 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
       assert :zlib.gunzip([plain, [start] | rest]) == "abcdef"
     end
 
-    test "optional header fields", context do
-      for {flags, fields} <- [
-            {1, ""},
-            {2, ""},
-            {4, context.extra},
-            {4, <<0, 0>>},
-            {8, "name\0"},
-            {16, "comment\0"}
-          ] do
-        stream = gzip(flags, fields, "abc")
+    for {title, flags, fields} <- [
+          {"text flag", 1, ""},
+          {"header checksum", 2, ""},
+          {"extra field", 4, <<3, 0, 1, 0, 2>>},
+          {"empty extra field", 4, <<0, 0>>},
+          {"file name", 8, "name\0"},
+          {"comment", 16, "comment\0"}
+        ] do
+      @flags flags
+      @fields fields
+
+      test title do
+        stream = gzip(@flags, @fields, "abc")
 
         assert :zlib.gunzip(stream) == "abc"
       end
-
-      assert :zlib.gunzip(context.plain <> context.with_all_fields) == "abcdef"
     end
 
-    test "raises ErlangError if the data is of another kind or damaged", context do
-      plain = context.plain
-      size = byte_size(plain)
+    test "all fields, second stream", %{plain: plain, with_all_fields: with_all_fields} do
+      assert :zlib.gunzip(plain <> with_all_fields) == "abcdef"
+    end
 
-      for data <- [
-            # Wrong magic bytes
-            with_byte(plain, 0, 0),
-            with_byte(plain, 1, 0),
-            # Unknown method
-            with_byte(plain, 2, 7),
-            # Reserved flags
-            with_byte(plain, 3, 0x20),
-            with_byte(plain, 3, 0x40),
-            with_byte(plain, 3, 0x80),
-            # Wrong header checksum: the time isn't used, so only the checksum can tell.
-            with_byte(context.with_all_fields, 4, 1),
-            # Wrong checksum
-            with_byte(plain, size - 8, 0),
-            # Wrong size
-            with_byte(plain, size - 4, 4),
-            # Zero byte after the stream
-            plain <> <<0>>,
-            :zlib.compress("abc"),
-            # Match of 3 bytes at distance 1, which reaches into the stream before, with the checksum
-            # and size of "ccc"
-            plain <>
-              binary_part(plain, 0, 10) <>
-              <<3, 2, 0, :erlang.crc32("ccc")::little-32, 3::little-32>>
-          ] do
-        assert_data_error(data, :gunzip)
+    # A negative index counts from the end.
+    for {title, stream, index, byte} <- [
+          {"wrong first magic byte", :plain, 0, 0},
+          {"wrong second magic byte", :plain, 1, 0},
+          {"unknown method", :plain, 2, 7},
+          {"reserved flag 0x20", :plain, 3, 0x20},
+          {"reserved flag 0x40", :plain, 3, 0x40},
+          {"reserved flag 0x80", :plain, 3, 0x80},
+          # The time isn't used, so only the checksum of the header can tell.
+          {"wrong header checksum", :with_all_fields, 4, 1},
+          {"wrong checksum", :plain, -8, 0},
+          {"wrong size", :plain, -4, 4}
+        ] do
+      @stream stream
+      @index index
+      @byte byte
+
+      test "raises ErlangError: #{title}", context do
+        stream = context[@stream]
+        index = Integer.mod(@index, byte_size(stream))
+
+        stream
+        |> with_byte(index, @byte)
+        |> assert_data_error(:gunzip)
       end
+    end
+
+    test "raises ErlangError: zero byte after the stream", %{plain: plain} do
+      assert_data_error(plain <> <<0>>, :gunzip)
+    end
+
+    test "raises ErlangError: zlib stream" do
+      "abc"
+      |> :zlib.compress()
+      |> assert_data_error(:gunzip)
+    end
+
+    test "raises ErlangError: match that reaches into the stream before", %{plain: plain} do
+      # A match of 3 bytes at distance 1, with the checksum and size of "ccc"
+      second =
+        binary_part(plain, 0, 10) <>
+          <<3, 2, 0, :erlang.crc32("ccc")::little-32, 3::little-32>>
+
+      assert_data_error(plain <> second, :gunzip)
     end
 
     test "raises ErlangError if a stream with all fields is truncated anywhere", context do
@@ -337,26 +346,33 @@ defmodule Hologram.ExJsConsistency.Erlang.ZlibTest do
     end
   end
 
-  test "uncompress/1 raises ArgumentError if the argument is not iodata" do
+  test "uncompress/1, raises ArgumentError if the argument is not iodata" do
     for term <- @invalid_terms do
       assert_error ArgumentError, "argument error", {:zlib, :uncompress, [term]}
     end
   end
 
-  test "gunzip/1 and unzip/1 raise ArgumentError if the argument is not iodata" do
-    for fun <- [:gunzip, :unzip], term <- @invalid_terms do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not an iodata term"),
-                   {:zlib, fun, [term]}
+  for fun <- [:gunzip, :unzip] do
+    @fun fun
+
+    test "#{fun}/1, raises ArgumentError if the argument is not iodata" do
+      for term <- @invalid_terms do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an iodata term"),
+                     {:zlib, @fun, [term]}
+      end
     end
   end
 
-  test "uncompress/1 and unzip/1 ignore bytes after the stream, also a second stream" do
-    for {fun, window_bits} <- [uncompress: 15, unzip: -15] do
-      stream = pack("Hologram", window_bits)
+  for {fun, window_bits} <- [uncompress: 15, unzip: -15] do
+    @fun fun
+    @window_bits window_bits
+
+    test "#{fun}/1, ignores bytes after the stream, also a second stream" do
+      stream = pack("Hologram", @window_bits)
 
       for rest <- [<<0>>, "abc", stream] do
-        assert apply(:zlib, fun, [stream <> rest]) == "Hologram"
+        assert apply(:zlib, @fun, [stream <> rest]) == "Hologram"
       end
     end
   end

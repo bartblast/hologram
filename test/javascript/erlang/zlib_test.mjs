@@ -21,8 +21,8 @@ import Type from "../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 // IMPORTANT!
-// Each JavaScript test of a public function has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/zlib_test.exs
-// Always update both together. The other ports tested here are private, so they have none.
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/zlib_test.exs
+// Always update both together.
 
 describe("Erlang_Zlib", () => {
   const adler32 = Erlang_Zlib["_adler32/2"];
@@ -44,6 +44,7 @@ describe("Erlang_Zlib", () => {
     });
   };
 
+  // Client-only: a private function of the port.
   describe("_adler32/2", () => {
     it("no bytes", () => {
       assert.equal(adler32(new Uint8Array(), 1), 1);
@@ -67,6 +68,7 @@ describe("Erlang_Zlib", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_deflate/2", () => {
     // Words of a small vocabulary, the first ones more often.
     const textLikeBytes = (size) => {
@@ -425,6 +427,7 @@ describe("Erlang_Zlib", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_deflate_blocks/4", () => {
     const levels = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
@@ -529,6 +532,7 @@ describe("Erlang_Zlib", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_huffman_code_lengths/2", () => {
     const codeLengths = (frequencies, maxLength) =>
       Array.from(huffmanCodeLengths(frequencies, maxLength));
@@ -565,6 +569,7 @@ describe("Erlang_Zlib", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_inflate/2", () => {
     const HEADER = [120, 156];
     const END_OF_FIXED_BLOCK = "0000000";
@@ -1074,6 +1079,7 @@ describe("Erlang_Zlib", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_inflate_blocks/5", () => {
     const hello = textBytes("hello hello hello");
     const text = textBytes("abcdefgh".repeat(500));
@@ -1647,80 +1653,82 @@ describe("Erlang_Zlib", () => {
 
     testDecompression("gunzip/1", nodeZlib.gzipSync, 8);
 
-    for (const [title, bytes, expected] of [
-      ["joined streams", [...plain, ...gzip(0, [], "def")], "abcdef"],
-      ["empty streams", [...empty, ...plain, ...empty, ...empty], "abc"],
-      ["only empty streams", [...empty, ...empty], ""],
-      ["text flag", gzip(1, [], "abc"), "abc"],
-      ["header checksum", gzip(2, [], "abc"), "abc"],
-      ["extra field", gzip(4, extra, "abc"), "abc"],
-      ["empty extra field", gzip(4, [0, 0], "abc"), "abc"],
-      ["file name", gzip(8, name, "abc"), "abc"],
-      ["comment", gzip(16, comment, "abc"), "abc"],
-      ["all fields, second stream", [...plain, ...withAllFields], "abcdef"],
-    ]) {
-      it(title, () => {
+    describe("gzip headers, trailers and joined streams", () => {
+      for (const [title, bytes, expected] of [
+        ["joined streams", [...plain, ...gzip(0, [], "def")], "abcdef"],
+        ["empty streams", [...empty, ...plain, ...empty, ...empty], "abc"],
+        ["only empty streams", [...empty, ...empty], ""],
+        ["text flag", gzip(1, [], "abc"), "abc"],
+        ["header checksum", gzip(2, [], "abc"), "abc"],
+        ["extra field", gzip(4, extra, "abc"), "abc"],
+        ["empty extra field", gzip(4, [0, 0], "abc"), "abc"],
+        ["file name", gzip(8, name, "abc"), "abc"],
+        ["comment", gzip(16, comment, "abc"), "abc"],
+        ["all fields, second stream", [...plain, ...withAllFields], "abcdef"],
+      ]) {
+        it(title, () => {
+          const result = gunzip(Bitstring.fromBytes(bytes));
+
+          assert.equal(Bitstring.toText(result), expected);
+        });
+      }
+
+      it("joined streams with output much larger than the input", () => {
+        const text = "a".repeat(100_000);
+        const bytes = [...plain, ...gzip(0, [], text), ...plain];
         const result = gunzip(Bitstring.fromBytes(bytes));
 
-        assert.equal(Bitstring.toText(result), expected);
+        assert.isTrue(Bitstring.toText(result) === `abc${text}abc`);
       });
-    }
 
-    it("joined streams with output much larger than the input", () => {
-      const text = "a".repeat(100_000);
-      const bytes = [...plain, ...gzip(0, [], text), ...plain];
-      const result = gunzip(Bitstring.fromBytes(bytes));
+      it("joined streams in an iolist", () => {
+        const data = Type.improperList([
+          Bitstring.fromBytes(plain),
+          Type.list([Bitstring.fromBytes(withAllFields.slice(0, 5))]),
+          Bitstring.fromBytes(withAllFields.slice(5)),
+        ]);
 
-      assert.isTrue(Bitstring.toText(result) === `abc${text}abc`);
-    });
+        assert.equal(Bitstring.toText(gunzip(data)), "abcdef");
+      });
 
-    it("joined streams in an iolist", () => {
-      const data = Type.improperList([
-        Bitstring.fromBytes(plain),
-        Type.list([Bitstring.fromBytes(withAllFields.slice(0, 5))]),
-        Bitstring.fromBytes(withAllFields.slice(5)),
-      ]);
-
-      assert.equal(Bitstring.toText(gunzip(data)), "abcdef");
-    });
-
-    for (const [title, bytes] of [
-      ["wrong first magic byte", plain.with(0, 0)],
-      ["wrong second magic byte", plain.with(1, 0)],
-      ["unknown method", plain.with(2, 7)],
-      ["reserved flag 0x20", plain.with(3, 0x20)],
-      ["reserved flag 0x40", plain.with(3, 0x40)],
-      ["reserved flag 0x80", plain.with(3, 0x80)],
-      // The time isn't used, so only the checksum of the header can tell.
-      ["wrong header checksum", withAllFields.with(4, 1)],
-      ["wrong checksum", plain.with(plain.length - 8, 0)],
-      ["wrong size", plain.with(plain.length - 4, 4)],
-      ["zero byte after the stream", [...plain, 0]],
-      ["zlib stream", nodeZlib.deflateSync("abc")],
-      [
-        "match that reaches into the stream before",
-        // A match of 3 bytes at distance 1, with the checksum and size of "ccc"
+      for (const [title, bytes] of [
+        ["wrong first magic byte", plain.with(0, 0)],
+        ["wrong second magic byte", plain.with(1, 0)],
+        ["unknown method", plain.with(2, 7)],
+        ["reserved flag 0x20", plain.with(3, 0x20)],
+        ["reserved flag 0x40", plain.with(3, 0x40)],
+        ["reserved flag 0x80", plain.with(3, 0x80)],
+        // The time isn't used, so only the checksum of the header can tell.
+        ["wrong header checksum", withAllFields.with(4, 1)],
+        ["wrong checksum", plain.with(plain.length - 8, 0)],
+        ["wrong size", plain.with(plain.length - 4, 4)],
+        ["zero byte after the stream", [...plain, 0]],
+        ["zlib stream", nodeZlib.deflateSync("abc")],
         [
-          ...plain,
-          ...plain.slice(0, 10),
-          ...[3, 2, 0],
-          ...intBytes(nodeZlib.crc32("ccc"), 4),
-          ...intBytes(3, 4),
+          "match that reaches into the stream before",
+          // A match of 3 bytes at distance 1, with the checksum and size of "ccc"
+          [
+            ...plain,
+            ...plain.slice(0, 10),
+            ...[3, 2, 0],
+            ...intBytes(nodeZlib.crc32("ccc"), 4),
+            ...intBytes(3, 4),
+          ],
         ],
-      ],
-    ]) {
-      it(`raises ErlangError: ${title}`, () => {
-        assertDataError(bytes);
-      });
-    }
-
-    it("raises ErlangError if a stream with all fields is truncated anywhere", () => {
-      for (let size = 1; size < withAllFields.length; ++size) {
-        const cut = withAllFields.slice(0, size);
-
-        assertDataError(cut);
-        assertDataError([...plain, ...cut]);
+      ]) {
+        it(`raises ErlangError: ${title}`, () => {
+          assertDataError(bytes);
+        });
       }
+
+      it("raises ErlangError if a stream with all fields is truncated anywhere", () => {
+        for (let size = 1; size < withAllFields.length; ++size) {
+          const cut = withAllFields.slice(0, size);
+
+          assertDataError(cut);
+          assertDataError([...plain, ...cut]);
+        }
+      });
     });
   });
 
@@ -1758,49 +1766,51 @@ describe("Erlang_Zlib", () => {
 
     testDecompression("uncompress/1", nodeZlib.deflateSync, 4);
 
-    it("smaller window", () => {
-      const stream = nodeZlib.deflateSync("Hologram", {windowBits: 9});
-      const result = uncompress(Bitstring.fromBytes(stream));
+    describe("zlib header and checksum", () => {
+      it("smaller window", () => {
+        const stream = nodeZlib.deflateSync("Hologram", {windowBits: 9});
+        const result = uncompress(Bitstring.fromBytes(stream));
 
-      assert.equal(stream[0], 0x18);
-      assert.equal(Bitstring.toText(result), "Hologram");
-    });
-
-    for (const [title, bytes, reason] of [
-      ["under 8 bytes", [120, 32, 0, 0, 0, 5, 0], ":data_error"],
-      ["wrong check bits", [120, 157, 3, 0, 0, 0, 0, 1], ":data_error"],
-      ["unknown method", [119, 9, 3, 0, 0, 0, 0, 1], ":data_error"],
-      ["too big window", [136, 28, 3, 0, 0, 0, 0, 1], ":data_error"],
-      ["wrong checksum", [120, 156, 3, 0, 0, 0, 0, 2], ":data_error"],
-      [
-        "preset dictionary with a small id",
-        [120, 32, 0, 0, 0, 5, 0, 0],
-        "{:need_dictionary, 5}",
-      ],
-      [
-        "preset dictionary with a high id",
-        [120, 32, 255, 2, 3, 4, 0, 0],
-        "{:need_dictionary, 4278321924}",
-      ],
-      [
-        "preset dictionary and too big window",
-        [136, 60, 0, 0, 0, 5, 0, 0],
-        ":data_error",
-      ],
-      [
-        "preset dictionary and wrong check bits",
-        [120, 33, 0, 0, 0, 5, 0, 0],
-        ":data_error",
-      ],
-    ]) {
-      it(`raises ErlangError: ${title}`, () => {
-        assertBoxedError(
-          () => uncompress(Bitstring.fromBytes(bytes)),
-          "ErlangError",
-          buildErlangErrorMsg(reason),
-        );
+        assert.equal(stream[0], 0x18);
+        assert.equal(Bitstring.toText(result), "Hologram");
       });
-    }
+
+      for (const [title, bytes, reason] of [
+        ["under 8 bytes", [120, 32, 0, 0, 0, 5, 0], ":data_error"],
+        ["wrong check bits", [120, 157, 3, 0, 0, 0, 0, 1], ":data_error"],
+        ["unknown method", [119, 9, 3, 0, 0, 0, 0, 1], ":data_error"],
+        ["too big window", [136, 28, 3, 0, 0, 0, 0, 1], ":data_error"],
+        ["wrong checksum", [120, 156, 3, 0, 0, 0, 0, 2], ":data_error"],
+        [
+          "preset dictionary with a small id",
+          [120, 32, 0, 0, 0, 5, 0, 0],
+          "{:need_dictionary, 5}",
+        ],
+        [
+          "preset dictionary with a high id",
+          [120, 32, 255, 2, 3, 4, 0, 0],
+          "{:need_dictionary, 4278321924}",
+        ],
+        [
+          "preset dictionary and too big window",
+          [136, 60, 0, 0, 0, 5, 0, 0],
+          ":data_error",
+        ],
+        [
+          "preset dictionary and wrong check bits",
+          [120, 33, 0, 0, 0, 5, 0, 0],
+          ":data_error",
+        ],
+      ]) {
+        it(`raises ErlangError: ${title}`, () => {
+          assertBoxedError(
+            () => uncompress(Bitstring.fromBytes(bytes)),
+            "ErlangError",
+            buildErlangErrorMsg(reason),
+          );
+        });
+      }
+    });
 
     it("raises ArgumentError if the argument is not iodata", () => {
       for (const term of invalidTerms) {
@@ -1845,7 +1855,7 @@ describe("Erlang_Zlib", () => {
     ["uncompress/1", nodeZlib.deflateSync],
     ["unzip/1", nodeZlib.deflateRawSync],
   ]) {
-    it(`${name} ignores bytes after the stream, also a second stream`, () => {
+    it(`${name}, ignores bytes after the stream, also a second stream`, () => {
       const stream = compress("Hologram");
 
       for (const rest of [[0], textBytes("abc"), stream]) {
@@ -1858,7 +1868,7 @@ describe("Erlang_Zlib", () => {
   }
 
   for (const name of ["gunzip/1", "unzip/1"]) {
-    it(`${name} raises ArgumentError if the argument is not iodata`, () => {
+    it(`${name}, raises ArgumentError if the argument is not iodata`, () => {
       for (const term of invalidTerms) {
         assertBoxedError(
           () => Erlang_Zlib[name](term),

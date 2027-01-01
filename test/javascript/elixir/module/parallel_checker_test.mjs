@@ -58,7 +58,7 @@ describe("Elixir_Module_ParallelChecker", () => {
       );
     });
 
-    // Client-only, so this one has no consistency twin.
+    // Client-only: nothing on the server waits like this.
     it("raises when the function waits, when it can't wait for it", () => {
       const fun = waitingFunFixture([]);
 

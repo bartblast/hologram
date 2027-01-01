@@ -330,6 +330,7 @@ describe("Erlang_Unicode", () => {
       assertBoxedStrictEqual(characters_to_binary(input, latin1), str("Ã©é"));
     });
 
+    // Client-only: the compiled characters_to_binary_int/2 is stubbed.
     it("encoding other than latin1, unicode or utf8", () => {
       const input = str("x");
       const encoding = Type.atom("utf16");
@@ -612,6 +613,7 @@ describe("Erlang_Unicode", () => {
       );
     });
 
+    // Client-only: the compiled characters_to_list_int/2 is stubbed.
     it("encoding other than latin1, unicode or utf8", () => {
       const input = str("x");
       const encoding = Type.atom("utf16");
@@ -1047,7 +1049,7 @@ describe("Erlang_Unicode", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "unicode",
@@ -1948,7 +1950,7 @@ describe("Erlang_Unicode", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "unicode",
@@ -2320,7 +2322,7 @@ describe("Erlang_Unicode", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "unicode",
@@ -2748,7 +2750,7 @@ describe("Erlang_Unicode", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "unicode",

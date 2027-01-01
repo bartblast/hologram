@@ -2931,7 +2931,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
         }
       });
 
-      // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+      // Client-only: OTP raises a FunctionClauseError here.
       it("add: arity instead of args", () => {
         assertTexts(atomicsStacktrace("add", Type.integer(3)), {});
       });
@@ -3117,7 +3117,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
         });
       });
 
-      // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+      // Client-only: OTP raises a FunctionClauseError here.
       it("add: arity instead of args", () => {
         assertTexts(countersStacktrace("add", Type.integer(3)), {});
       });
@@ -3271,8 +3271,8 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
-    // On the server format_error/2 raises for it, and the error message has no details
-    it("erlang binary_part/2: start out of range", () => {
+    // Client-only: on the server format_error/2 raises for it, and the error message has no details.
+    it("erlang binary_part/2: start out of range, no details", () => {
       const stacktrace = erlangStacktrace(
         "binary_part",
         Type.list([
@@ -4981,7 +4981,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    // Client-only: OTP raises a FunctionClauseError here.
     it("erlang nodes/2: improper list of valid types", () => {
       const stacktrace = erlangStacktrace(
         "nodes",
@@ -4996,7 +4996,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    // Client-only: OTP raises a FunctionClauseError here.
     it("erlang nodes/2: improper list with an invalid tail", () => {
       const stacktrace = erlangStacktrace(
         "nodes",
@@ -5011,7 +5011,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    // Client-only: OTP raises a FunctionClauseError here.
     it("erlang nodes/2: improper list of valid types, options not a map", () => {
       const stacktrace = erlangStacktrace(
         "nodes",
@@ -5382,7 +5382,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises here.
+    // Client-only: OTP raises here.
     it("erlang open_port: improper list of options without args", () => {
       const stacktrace = erlangStacktrace(
         "open_port",
@@ -5400,7 +5400,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises here.
+    // Client-only: OTP raises here.
     it("erlang open_port: options are not a list", () => {
       const stacktrace = erlangStacktrace(
         "open_port",
@@ -5415,7 +5415,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises here.
+    // Client-only: OTP raises here.
     it("erlang open_port: name is not a tuple", () => {
       const stacktrace = erlangStacktrace(
         "open_port",
@@ -7130,7 +7130,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
-    // On the server it's the local node's name, so the "local node" test there covers it
+    // Client-only: on the server it's the local node's name, which the "local node" test covers.
     it("erlang set_cookie/2: nonode@nohost", () => {
       const stacktrace = erlangStacktrace(
         "set_cookie",
@@ -8622,7 +8622,7 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - OTP raises a FunctionClauseError here.
+    // Client-only: OTP raises a FunctionClauseError here.
     it("persistent_term put_new: no formatter clause", () => {
       const stacktrace = persistentTermStacktrace(
         "put_new",

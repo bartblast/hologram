@@ -80,6 +80,7 @@ describe("Erlang_Elixir_Erl_Pass", () => {
       });
     }
 
+    // Client-only: the server's processes wait without JavaScript promises.
     describe("client-only behaviour", () => {
       it("raises Hologram.MisuseError if the function waits", () => {
         Interpreter.defineErlangFunction(
