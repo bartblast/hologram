@@ -129,6 +129,7 @@ import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import Erlang_Ets from "../../assets/js/erlang/ets.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
@@ -8847,6 +8848,51 @@ describe("Renderer", () => {
         renderWithRegistered(module4);
 
         assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      it("different module under the same cid can take the name of the process's ETS table in init/2", () => {
+        const tableName = Type.atom("my_table");
+
+        const createTable = () =>
+          Erlang_Ets["new/2"](tableName, Type.list([Type.atom("named_table")]));
+
+        ComponentRegistry.putEntry(
+          cid,
+          componentRegistryEntryFixture({
+            module: module4,
+            state: registeredState,
+          }),
+        );
+
+        process = ComponentProcesses.take(epoch, cid, module4);
+        Scheduler.runIn(process, createTable, []);
+
+        const moduleProxy =
+          globalThis.Elixir_Hologram_Test_Fixtures_Template_Renderer_Module3;
+
+        const originalInit = moduleProxy["init/2"];
+        let createdTable;
+
+        const stub = sinon
+          .stub(moduleProxy, "init/2")
+          .callsFake((props, component) => {
+            createdTable = createTable();
+            return originalInit(props, component);
+          });
+
+        try {
+          Renderer.renderDom(
+            componentNode(module3),
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+        } finally {
+          stub.restore();
+        }
+
+        assert.deepStrictEqual(createdTable, tableName);
       });
 
       it("same module under the same cid keeps the process", () => {

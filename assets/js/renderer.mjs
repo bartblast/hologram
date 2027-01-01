@@ -3730,6 +3730,13 @@ export default class Renderer {
     let derived = null;
 
     if (componentState === null) {
+      // Comes before init/2, which can claim a name that the process holds, like one of an ETS table.
+      // The served state's render puts its entries in a registry that is thrown away, so the mounted
+      // component stays (see isServedStateRender).
+      if (!$.isServedStateRender) {
+        ComponentProcesses.retire(PageEpochs.componentsEpoch, cid);
+      }
+
       // The declared defaults are in place before init/2 runs, so init/2 sees them and can override
       // them.
       //
@@ -3823,12 +3830,6 @@ export default class Renderer {
           [Type.atom("struct"), componentStruct],
         ]),
       );
-
-      // The served state's render puts its entries in a registry that is thrown away, so the mounted
-      // component stays (see isServedStateRender).
-      if (!$.isServedStateRender) {
-        ComponentProcesses.retire(PageEpochs.componentsEpoch, cid);
-      }
 
       componentState = Erlang_Maps["get/2"](
         Type.atom("state"),
