@@ -13,6 +13,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
 
   @moduletag :tmp_dir
 
+  # The full version of OTP, like [28, 5, 0, 5].
+  @otp_version [:code.root_dir(), "releases", System.otp_release(), "OTP_VERSION"]
+               |> Path.join()
+               |> File.read!()
+               |> String.trim()
+               |> String.split(".")
+               |> Enum.map(&String.to_integer/1)
+
   # How many random calls each function gets.
   @calls_per_function 30
 
@@ -263,6 +271,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     persistent_term: [erase: 1, put: 2]
   }
 
+  # OTP 28.4 and later look up the table before they go on, in :ets and :dets functions that take one.
+  @missing_for_ets if @otp_version >= [28, 4],
+                     do: [{:dets_server, :get_pid, 1}, {:disk_log_server, :open, 1}],
+                     else: [{:disk_log_server, :open, 1}, {:qlc, :table, 2}]
+
   # The functions that the calls of each test reach and the client lacks, so their messages weren't
   # compared. One that the client gets has to be taken off the list.
   @missing %{
@@ -285,7 +298,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
       {:erlang, :trace_delivered, 1},
       {:erlang, :trace_info, 2}
     ],
-    ets: [{:dets_server, :get_pid, 1}, {:disk_log_server, :open, 1}],
+    ets: @missing_for_ets,
     re: [{:re, :internal_run, 4}]
   }
 
@@ -526,8 +539,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
   end
 
   defp chosen_calls(:persistent_term) do
-    # The first call stores the value, so the second one, with another value, fails.
-    for value <- [1, 2], do: [:persistent_term, :put_new, [@persistent_key, value]]
+    # The first call stores the value, so the second one, with another value, fails. OTP before 28.4
+    # doesn't have the function.
+    for value <- [1, 2],
+        {:put_new, 2} in exports(:persistent_term),
+        do: [:persistent_term, :put_new, [@persistent_key, value]]
   end
 
   defp chosen_calls(_module), do: []
