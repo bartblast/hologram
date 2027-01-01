@@ -51,6 +51,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
   alias Hologram.Test.Fixtures.Entity.Module70
   alias Hologram.Test.Fixtures.Entity.Module71
+  alias Hologram.Test.Fixtures.Entity.Module72
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyVault
@@ -108,6 +109,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module218
   alias Hologram.Test.Fixtures.Template.Renderer.Module220
   alias Hologram.Test.Fixtures.Template.Renderer.Module227
+  alias Hologram.Test.Fixtures.Template.Renderer.Module228
   alias Hologram.WriteBatch.Record
 
   use_module_stub :asset_manifest_cache
@@ -1558,8 +1560,12 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   describe "the values a page hands its client" do
     setup do
-      put_derived_definitions([Module70])
-      setup_page_rendering([{Module227, :dummy_module_227_digest}])
+      put_derived_definitions([Module70, Module72])
+
+      setup_page_rendering([
+        {Module227, :dummy_module_227_digest},
+        {Module228, :dummy_module_228_digest}
+      ])
 
       {:ok, box} = create(Module70.new(name: "full"))
       {:ok, _item} = create(Module71.new(box_id: box.id))
@@ -1586,6 +1592,57 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       assert length(lazy_keys) == 3
       assert boot_data["syncLazyValues"] == Map.new(lazy_keys, &{&1, values})
+    end
+
+    test "carries none of the rows a value is computed from", %{box: box} do
+      boot_data =
+        Module228
+        |> render_page_html()
+        |> boot_data()
+
+      assert %{"Hologram.Test.Fixtures.Entity.Module70" => [%{"id" => box_id}]} =
+               carried = boot_data["syncRows"]["put_entity"]
+
+      assert box_id == box.id
+      assert Map.keys(carried) == ["Hologram.Test.Fixtures.Entity.Module70"]
+    end
+
+    # The client needs the box's value for a label it creates itself.
+    test "carries the value a value is read from on a related row, without the rows behind it", %{
+      box: box
+    } do
+      {:ok, label} = create(Module72.new(box_id: box.id))
+
+      boot_data =
+        Module228
+        |> render_page_html()
+        |> boot_data()
+
+      values = %{
+        "Hologram.Test.Fixtures.Entity.Module70" => %{box.id => %{"item_count" => 2}},
+        "Hologram.Test.Fixtures.Entity.Module72" => %{label.id => %{"box_item_count" => 2}}
+      }
+
+      assert values in Map.values(boot_data["syncLazyValues"])
+
+      assert Map.keys(boot_data["syncRows"]["put_entity"]) == [
+               "Hologram.Test.Fixtures.Entity.Module70",
+               "Hologram.Test.Fixtures.Entity.Module72"
+             ]
+    end
+
+    test "hands the template no related row a value is read from", %{box: box} do
+      {:ok, _label} = create(Module72.new(box_id: box.id))
+
+      html = render_page_html(Module228)
+
+      not_included =
+        %NotIncluded{__meta__: %{field: :box}}
+        |> inspect()
+        |> String.replace("\"", "&quot;")
+
+      assert String.contains?(html, "label boxes = #{not_included}")
+      assert String.contains?(html, "label counts = 2")
     end
 
     test "hands the template a value only when its query included it", %{html: html} do

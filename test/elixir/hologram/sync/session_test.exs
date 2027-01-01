@@ -10306,6 +10306,25 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_query, {:ready, _key, ^ids, ^changed, nil}}, 1_000
     end
 
+    test "come without the rows they are computed from" do
+      box = create_box()
+      create_item(box)
+      session = ask_counts(Box, "counted")
+
+      ids = [box.id]
+      before = counts(Box, box, 1)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^before, nil}}, 1_000
+      assert Held.ids(:sys.get_state(session).pot.held, BoxItem) == []
+
+      box
+      |> create_item()
+      |> route_item()
+
+      changed = counts(Box, box, 2)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^changed, nil}}, 1_000
+      assert Held.ids(:sys.get_state(session).pot.held, BoxItem) == []
+    end
+
     # The tab computes the field by its own definition, over the rows.
     test "aren't told to a tab served through a lens, which gets the rows" do
       box = create_box()

@@ -1205,7 +1205,7 @@ defmodule Hologram.Sync.Session do
       args = Request.decode_args(encoded_args)
 
       with {:ok, term} <- Subscription.rebuild(key, module, field, args, opts),
-           read_term = servable_term(Subscription.read_term(term), lens),
+           read_term = servable_term(Subscription.read_term(term, lens), lens),
            {:ok, result, read_seq} <- read.(read_term, on_connection) do
         {:ok, term, read_term, result, read_seq}
       end
@@ -2110,11 +2110,7 @@ defmodule Hologram.Sync.Session do
 
   defp servable_term(read_term, nil), do: read_term
 
-  # The tab computes its derived fields by its own definitions, which can differ from the current
-  # ones, so it's told no values of them.
-  defp servable_term(read_term, lens) do
-    Lens.Term.withhold(lens, Window.without_stated_values(read_term))
-  end
+  defp servable_term(read_term, lens), do: Lens.Term.withhold(lens, read_term)
 
   defp translate(nil, message), do: message
 

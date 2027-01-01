@@ -21,10 +21,9 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  # Stays 1 until the data layer's first release, whatever changes in the messages before it. After
-  # the release, it goes up with each change that makes old and new messages incompatible. It is
-  # sent only on a tab's greeting, and part of the name of its bundle's database, so going up
-  # reloads every tab and refills every browser.
+  # Goes up with each change that makes old and new messages incompatible, 1 being the data layer's
+  # first release. It is sent only on a tab's greeting, and part of the name of its bundle's database,
+  # so going up reloads every tab and refills every browser.
   #
   # Queued writes carry no version: a browser sends them long after the bundle that made them, so
   # the server keeps reading every released shape of them (see `Hologram.Migration.History.build/3`
@@ -33,7 +32,7 @@ defmodule Hologram.Sync.Frame do
   # format version to each queued write, stored with it when queued, and a write without one is
   # from before that change. The cluster tests replay what every release recorded, and
   # test/cluster/recordings/README.md says what to do when a change breaks one of its shapes.
-  @protocol_version 1
+  @protocol_version 2
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}

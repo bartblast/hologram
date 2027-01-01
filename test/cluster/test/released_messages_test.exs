@@ -9,6 +9,7 @@ defmodule HologramClusterTests.ReleasedMessagesTest do
   import HologramClusterTests.RecordingHelpers
   import HologramClusterTests.ReplayHelpers
 
+  alias Hologram.Sync.Frame
   alias Hologram.Test.SyncClient
   alias HologramClusterTests.RecordingHelpers
   alias HologramClusterTests.RecordingPage
@@ -41,6 +42,14 @@ defmodule HologramClusterTests.ReleasedMessagesTest do
            ]
   end
 
+  # A tab of a release speaking the current version of the sync protocol is served. Any other is told
+  # to reload, and the page it loads then sends the writes the tab had queued.
+  defp assert_answered(client, recording) do
+    if recorded_protocol_version(recording) == Frame.protocol_version(),
+      do: assert_synced(client),
+      else: assert_told_to_reload(client)
+  end
+
   # A tab told to reload gets no session, so it never gets the frame that says it holds everything.
   defp assert_synced(client) do
     {frame, client} = SyncClient.await_frame(client, "synced")
@@ -50,6 +59,12 @@ defmodule HologramClusterTests.ReleasedMessagesTest do
     else
       assert_synced(client)
     end
+  end
+
+  defp assert_told_to_reload(client) do
+    {frame, _client} = SyncClient.await_frame(client, "sync_reload")
+
+    assert Jason.decode!(frame["data"])["reason"] == "protocol_version"
   end
 
   defp first_batch(recording) do
@@ -87,6 +102,15 @@ defmodule HologramClusterTests.ReleasedMessagesTest do
 
       {batch["replica_id"], batch["seq"]}
     end
+  end
+
+  defp recorded_protocol_version(recording) do
+    %URI{query: query} = URI.parse(recording["requests"]["stream"]["url"])
+
+    query
+    |> URI.decode_query()
+    |> Map.fetch!("protocol_version")
+    |> String.to_integer()
   end
 
   defp read_recording(path) do
@@ -168,7 +192,7 @@ defmodule HologramClusterTests.ReleasedMessagesTest do
 
       base_url
       |> open_recorded_stream(recording, handshake_id)
-      |> assert_synced()
+      |> assert_answered(recording)
     end
   end
 end

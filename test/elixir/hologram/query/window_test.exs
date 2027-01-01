@@ -1274,11 +1274,17 @@ defmodule Hologram.Query.WindowTest do
       relationship :markers, [Hologram.Query.WindowTest.WindowMarker], inverse: room
       relationship :posts, [Hologram.Query.WindowTest.WindowPost], inverse: room
 
+      derived :busy_markers, [Hologram.Query.WindowTest.WindowMarker], fn markers ->
+        filter(markers, room_post_count > 1)
+      end
+
       derived :marked_count, :integer, fn markers ->
         markers
         |> filter(room_post_count > 1)
         |> count()
       end
+
+      derived :marker_count, :integer, fn markers -> count(markers) end
 
       derived :post_count, :integer, fn posts -> count(posts) end
 
@@ -1315,7 +1321,7 @@ defmodule Hologram.Query.WindowTest do
         |> filter(post_count > 1)
         |> Stage.normalize()
 
-      assert embed(term, false).include == %{post_count: nil, posts: %Query{entity: WindowPost}}
+      assert embed(term, false).include == %{post_count: nil}
     end
 
     test "embeds the value a filter's path ends at, on the row it is declared on" do
@@ -1325,10 +1331,7 @@ defmodule Hologram.Query.WindowTest do
         |> Stage.normalize()
 
       assert embed(term, false).include == %{
-               room: %Query{
-                 entity: WindowRoom,
-                 include: %{post_count: nil, posts: %Query{entity: WindowPost}}
-               }
+               room: %Query{entity: WindowRoom, include: %{post_count: nil}}
              }
     end
 
@@ -1338,7 +1341,7 @@ defmodule Hologram.Query.WindowTest do
         |> sort(post_count: :desc)
         |> Stage.normalize()
 
-      assert embed(term, false).include == %{post_count: nil, posts: %Query{entity: WindowPost}}
+      assert embed(term, false).include == %{post_count: nil}
     end
 
     test "embeds the value a quantifier's condition compares, on the set's rows" do
@@ -1348,47 +1351,29 @@ defmodule Hologram.Query.WindowTest do
         |> Stage.normalize()
 
       assert embed(term, false).include == %{
-               posts: %Query{
-                 entity: WindowPost,
-                 include: %{replies: %Query{entity: WindowPost}, reply_count: nil}
-               }
+               posts: %Query{entity: WindowPost, include: %{reply_count: nil}}
              }
     end
 
-    test "embeds the value a field reads through a path beside the field's own" do
+    test "embeds the value a value is read from on a related row beside it" do
       term =
         WindowMarker
         |> include(room_post_count)
         |> Stage.normalize()
 
       assert embed(term, false).include == %{
-               room: %Query{
-                 entity: WindowRoom,
-                 include: %{post_count: nil, posts: %Query{entity: WindowPost}}
-               },
+               room: %Query{entity: WindowRoom, include: %{post_count: nil}},
                room_post_count: nil
              }
     end
 
-    test "embeds the values a count's filter compares, on the rows it counts" do
+    test "embeds no value a count's filter compares on the rows it counts" do
       term =
         WindowRoom
         |> include(marked_count)
         |> Stage.normalize()
 
-      assert embed(term, false).include == %{
-               marked_count: nil,
-               markers: %Query{
-                 entity: WindowMarker,
-                 include: %{
-                   room: %Query{
-                     entity: WindowRoom,
-                     include: %{post_count: nil, posts: %Query{entity: WindowPost}}
-                   },
-                   room_post_count: nil
-                 }
-               }
-             }
+      assert embed(term, false).include == %{marked_count: nil}
     end
 
     test "embeds the value an include of a derived set names, on the rows the set is computed from" do
@@ -1398,10 +1383,7 @@ defmodule Hologram.Query.WindowTest do
         |> Stage.normalize()
 
       assert embed(term, false).include == %{
-               posts: %Query{
-                 entity: WindowPost,
-                 include: %{replies: %Query{entity: WindowPost}, reply_count: nil}
-               },
+               posts: %Query{entity: WindowPost, include: %{reply_count: nil}},
                recent_posts: term.include.recent_posts
              }
     end
@@ -1412,16 +1394,516 @@ defmodule Hologram.Query.WindowTest do
         |> include(posts.reply_count)
         |> Stage.normalize()
 
-      assert embed(term, false).include.posts.include == %{
-               replies: %Query{entity: WindowPost},
-               reply_count: nil
+      assert embed(term, false).include.posts.include == %{reply_count: nil}
+    end
+
+    test "embeds the value an authored include asks for, without the rows it is computed from" do
+      term =
+        WindowPost
+        |> include(reply_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{reply_count: nil}
+    end
+
+    test "embeds the value a derived set's filter compares, on the rows the set is computed from" do
+      term =
+        WindowRoom
+        |> include(busy_markers)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               busy_markers: term.include.busy_markers,
+               markers: %Query{
+                 entity: WindowMarker,
+                 include: %{
+                   room: %Query{entity: WindowRoom, include: %{post_count: nil}},
+                   room_post_count: nil
+                 }
+               }
+             }
+    end
+
+    test "embeds the rows a count of eager rows is computed from" do
+      term =
+        WindowRoom
+        |> include(marker_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               marker_count: nil,
+               markers: %Query{entity: WindowMarker}
              }
     end
   end
 
-  describe "entity_types/1" do
+  describe "embed/2 - what a stated value reads through to-one relationships" do
+    defmodule LinkHall do
+      use Hologram.Entity
+
+      attribute :active, :boolean
+    end
+
+    defmodule LinkOwner do
+      use Hologram.Entity
+
+      attribute :name, :string
+    end
+
+    defmodule LinkPost do
+      use Hologram.Entity, sync_mode: :lazy
+
+      attribute :position, :integer
+
+      relationship :replies, [Hologram.Query.WindowTest.LinkPost]
+      relationship :room, Hologram.Query.WindowTest.LinkRoom, optional: true
+
+      derived :reply_count, :integer, fn replies -> count(replies) end
+    end
+
+    defmodule LinkTag do
+      use Hologram.Entity
+
+      attribute :color, :string
+
+      relationship :posts, [LinkPost]
+      relationship :room, Hologram.Query.WindowTest.LinkRoom, optional: true
+
+      derived :post_count, :integer, fn posts -> count(posts) end
+    end
+
+    defmodule LinkRoom do
+      use Hologram.Entity, sync_mode: :lazy
+
+      attribute :active, :boolean
+      attribute :name, :string
+
+      relationship :owner, LinkOwner, optional: true
+      relationship :posts, [LinkPost], inverse: room
+      relationship :tags, [LinkTag], inverse: room
+
+      derived :owner_name, :string, fn owner -> owner.name end
+
+      derived :post_count, :integer, fn posts -> count(posts) end
+
+      derived :shown_count, :integer, fn owner, post_count ->
+        query(if owner.name == "a", do: post_count, else: 0)
+      end
+
+      derived :owned_tags, [LinkTag], fn tags ->
+        tags
+        |> filter(color == "red")
+        |> include(posts)
+      end
+
+      derived :tag_count, :integer, fn tags -> count(tags) end
+    end
+
+    defmodule LinkMarker do
+      use Hologram.Entity
+
+      relationship :hall, LinkHall, optional: true
+      relationship :labels, [LinkTag]
+      relationship :peer, Hologram.Query.WindowTest.LinkMarker, optional: true
+      relationship :pinned, [LinkPost]
+      relationship :room, LinkRoom, optional: true
+
+      derived :busy, :boolean, fn pinned_count -> query(pinned_count > 3) end
+
+      derived :hall_shown, :integer, fn hall, pinned_count ->
+        query(if hall.active == true, do: pinned_count, else: 0)
+      end
+
+      derived :hot_count, :integer, fn hot_posts -> count(hot_posts) end
+
+      derived :hot_inline_count, :integer, fn pinned, room ->
+        pinned
+        |> filter(position < ^room.post_count)
+        |> count()
+      end
+
+      derived :hot_posts, [LinkPost], fn pinned, room ->
+        filter(pinned, position < ^room.post_count)
+      end
+
+      derived :inline_post_count, :integer, fn room -> count(room.posts) end
+
+      derived :label_or_pinned_count, :integer, fn labels, pinned, room ->
+        query(if room.active == true, do: count(labels), else: count(pinned))
+      end
+
+      derived :labelled, :integer, fn pinned_count, room ->
+        query(if room.owner_name == "a", do: pinned_count, else: 0)
+      end
+
+      derived :owned, :integer, fn pinned_count, room ->
+        query(if room.owner.name == "a", do: pinned_count, else: 0)
+      end
+
+      derived :outnumbered_tag_count, :integer, fn room ->
+        room.tags
+        |> filter(post_count < ^room.tag_count)
+        |> count()
+      end
+
+      derived :peer_post_count, :integer, fn peer -> peer.room.post_count end
+
+      derived :pinned_count, :integer, fn pinned -> count(pinned) end
+
+      derived :posted_tag_count, :integer, fn room ->
+        room.tags
+        |> filter(post_count > 1)
+        |> count()
+      end
+
+      derived :replied_count, :integer, fn pinned ->
+        pinned
+        |> filter(reply_count > 1)
+        |> count()
+      end
+
+      derived :room_active, :boolean, fn room -> room.active end
+
+      derived :room_post_count, :integer, fn room -> room.post_count end
+
+      derived :room_owned_tagged, :integer, fn pinned, room ->
+        query(if room.active == true, do: count(room.owned_tags), else: count(pinned))
+      end
+
+      derived :room_red_tagged, :integer, fn pinned, room ->
+        query(
+          if room.active == true,
+            do: count(filter(room.tags, color == "red")),
+            else: count(pinned)
+        )
+      end
+
+      derived :room_red_or_blue_tagged, :integer, fn pinned_count, room ->
+        query(
+          if pinned_count > 3,
+            do: count(filter(room.tags, color == "red")),
+            else: count(filter(room.tags, color == "blue"))
+        )
+      end
+
+      derived :room_shown_count, :integer, fn room -> room.shown_count end
+
+      derived :room_tag_counted, :integer, fn pinned, room ->
+        query(if room.active == true, do: room.tag_count, else: count(pinned))
+      end
+
+      derived :room_tagged, :integer, fn pinned, room ->
+        query(if room.active == true, do: count(room.tags), else: count(pinned))
+      end
+
+      derived :shown, :integer, fn pinned_count, room ->
+        query(if room.active == true, do: pinned_count, else: 0)
+      end
+
+      derived :shown_own, :integer, fn pinned_count, room_active ->
+        query(if room_active == true, do: pinned_count, else: 0)
+      end
+
+      derived :size, :string, fn pinned_count ->
+        query(if pinned_count > 3, do: "big", else: "small")
+      end
+
+      derived :switched_count, :integer, fn switched_posts -> count(switched_posts) end
+
+      derived :switched_inline_count, :integer, fn pinned, room ->
+        query(if room.active == true, do: count(pinned), else: count(take(pinned, 1)))
+      end
+
+      derived :switched_posts, [LinkPost], fn pinned, room ->
+        query(if room.active == true, do: pinned, else: take(pinned, 1))
+      end
+
+      derived :tag_post_count, :integer, fn room -> count(room.tags.posts) end
+
+      derived :tagged_or_posted_count, :integer, fn room ->
+        query(
+          if room.active == true,
+            do: count(room.tags),
+            else: count(filter(room.tags, post_count > 1))
+        )
+      end
+
+      derived :titled, :string, fn room, size -> query(room.name <> size) end
+    end
+
     setup do
-      put_derived_definitions([Module32, Module33, Module37, Module38])
+      put_derived_definitions([LinkMarker, LinkPost, LinkRoom, LinkTag])
+    end
+
+    # What is embedded beside the value of the given field, which has to be there itself.
+    defp embedded(name, permission_checking? \\ false) do
+      term = embed(%Query{entity: LinkMarker, include: %{name => nil}}, permission_checking?)
+
+      assert {nil, beside} = Map.pop!(term.include, name)
+
+      beside
+    end
+
+    test "embeds the related row an attribute is read on" do
+      assert embedded(:shown) == %{room: %Query{entity: LinkRoom}}
+    end
+
+    test "embeds every related row on the way to an attribute" do
+      assert embedded(:owned) == %{
+               room: %Query{entity: LinkRoom, include: %{owner: %Query{entity: LinkOwner}}}
+             }
+    end
+
+    test "embeds an eager related row an attribute is read on" do
+      assert embedded(:hall_shown) == %{hall: %Query{entity: LinkHall}}
+    end
+
+    test "embeds the related row an attribute is joined from" do
+      assert embedded(:titled) == %{room: %Query{entity: LinkRoom}}
+    end
+
+    test "embeds the related row's value a value is read from" do
+      assert embedded(:room_post_count) == %{
+               room: %Query{entity: LinkRoom, include: %{post_count: nil}}
+             }
+    end
+
+    test "embeds the related row's value alone, without what that one is computed from" do
+      assert embedded(:room_shown_count) == %{
+               room: %Query{entity: LinkRoom, include: %{shown_count: nil}}
+             }
+    end
+
+    test "embeds the values several relationships away, on their row" do
+      assert embedded(:peer_post_count) == %{
+               peer: %Query{
+                 entity: LinkMarker,
+                 include: %{room: %Query{entity: LinkRoom, include: %{post_count: nil}}}
+               }
+             }
+    end
+
+    test "embeds the rows a related row's value the client computes is read from" do
+      assert embedded(:labelled) == %{
+               room: %Query{entity: LinkRoom, include: %{owner: %Query{entity: LinkOwner}}}
+             }
+    end
+
+    test "embeds an eager set of a related row" do
+      assert embedded(:room_tagged) == %{
+               room: %Query{entity: LinkRoom, include: %{tags: %Query{entity: LinkTag}}}
+             }
+    end
+
+    test "embeds an eager set of a related row narrowed by its condition" do
+      assert embedded(:room_red_tagged) == %{
+               room: %Query{
+                 entity: LinkRoom,
+                 include: %{tags: %Query{entity: LinkTag, filter: [{:color, :==, "red"}]}}
+               }
+             }
+    end
+
+    test "embeds none of the row's own sets, neither eager nor lazy ones" do
+      assert embedded(:pinned_count) == %{}
+      assert embedded(:label_or_pinned_count) == %{room: %Query{entity: LinkRoom}}
+    end
+
+    test "embeds no value read on the row itself" do
+      assert embedded(:busy) == %{}
+    end
+
+    test "embeds no lazy set of a related row, only the row it is read on" do
+      assert embedded(:inline_post_count) == %{room: %Query{entity: LinkRoom}}
+      assert embedded(:tag_post_count) == %{room: %Query{entity: LinkRoom}}
+    end
+
+    test "embeds no set of a related row whose condition compares a value the server states" do
+      assert embedded(:posted_tag_count) == %{room: %Query{entity: LinkRoom}}
+    end
+
+    test "embeds an eager set of a related row that another read of it goes past to a lazy type" do
+      tags = %Query{entity: LinkTag}
+
+      assert embedded(:outnumbered_tag_count) == %{
+               room: %Query{entity: LinkRoom, include: %{tags: tags}}
+             }
+
+      assert embedded(:tagged_or_posted_count) == %{
+               room: %Query{entity: LinkRoom, include: %{tags: tags}}
+             }
+    end
+
+    test "embeds an eager set of a related row without what its rows include" do
+      expected = %{
+        room: %Query{
+          entity: LinkRoom,
+          include: %{tags: %Query{entity: LinkTag, filter: [{:color, :==, "red"}]}}
+        }
+      }
+
+      assert embedded(:room_owned_tagged) == expected
+      assert embedded(:room_owned_tagged, true) == expected
+    end
+
+    test "embeds an eager set of a related row for every condition it is read with" do
+      assert embedded(:room_red_or_blue_tagged) == %{
+               room: %Query{
+                 entity: LinkRoom,
+                 include: %{
+                   tags: %Query{
+                     entity: LinkTag,
+                     filter: [{:or, [[{:color, :==, "blue"}], [{:color, :==, "red"}]]}]
+                   }
+                 }
+               }
+             }
+    end
+
+    test "leaves what the query includes itself as written" do
+      term =
+        LinkMarker
+        |> include([shown, room.tags.posts])
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{room: term.include.room, shown: nil}
+    end
+
+    test "embeds no value the condition of a count compares on the counted rows" do
+      assert embedded(:replied_count) == %{}
+    end
+
+    test "embeds what a derived set's definition reads on a related row, without the set" do
+      assert embedded(:hot_count) == %{
+               room: %Query{entity: LinkRoom, include: %{post_count: nil}}
+             }
+
+      assert embedded(:switched_count) == %{room: %Query{entity: LinkRoom}}
+    end
+
+    test "embeds the same for a read written in a field of its own" do
+      for {inline, named} <- [
+            {:hot_inline_count, :hot_count},
+            {:owned, :labelled},
+            {:room_tagged, :room_tag_counted},
+            {:shown, :shown_own},
+            {:switched_inline_count, :switched_count}
+          ] do
+        assert embedded(named) == embedded(inline)
+      end
+    end
+
+    test "embeds the rows and no values for a client computing by its own definitions" do
+      term = %Query{entity: LinkMarker, include: %{hot_count: nil}}
+
+      assert embed_rows(term, false).include == %{
+               pinned: %Query{entity: LinkPost},
+               room: %Query{entity: LinkRoom, include: %{posts: %Query{entity: LinkPost}}}
+             }
+    end
+  end
+
+  describe "embed_rows/2" do
+    alias Hologram.Query.WindowTest.WindowMarker
+    alias Hologram.Query.WindowTest.WindowPost
+    alias Hologram.Query.WindowTest.WindowRoom
+
+    setup do
+      put_derived_definitions([Module32, WindowMarker, WindowPost, WindowRoom])
+    end
+
+    test "embeds the rows a value a filter compares is computed from" do
+      term =
+        WindowRoom
+        |> filter(post_count > 1)
+        |> Stage.normalize()
+
+      assert embed_rows(term, false) == %{term | include: %{posts: %Query{entity: WindowPost}}}
+    end
+
+    test "embeds the rows a value the query includes is computed from, in its place" do
+      term =
+        WindowRoom
+        |> include(post_count)
+        |> Stage.normalize()
+
+      assert embed_rows(term, false).include == %{posts: %Query{entity: WindowPost}}
+    end
+
+    test "embeds the rows a value under an include is computed from, in its place" do
+      term =
+        WindowRoom
+        |> include(posts.reply_count)
+        |> Stage.normalize()
+
+      assert embed_rows(term, false).include.posts.include == %{
+               replies: %Query{entity: WindowPost}
+             }
+    end
+
+    test "embeds the rows a value under a derived set's rows is computed from, in its place" do
+      term =
+        WindowRoom
+        |> include(recent_posts.reply_count)
+        |> Stage.normalize()
+
+      assert embed_rows(term, false).include.posts.include == %{
+               replies: %Query{entity: WindowPost}
+             }
+
+      assert embed_rows(term, false).include.recent_posts.include == %{}
+    end
+
+    test "embeds a field computed from eager rows as embed/2 does" do
+      term =
+        Module32
+        |> include(message_count)
+        |> Stage.normalize()
+
+      assert embed_rows(term, false) == embed(term, false)
+    end
+
+    test "embeds the rows a value reading another one through a path is computed from" do
+      term =
+        WindowMarker
+        |> include(room_post_count)
+        |> Stage.normalize()
+
+      assert embed_rows(term, false).include == %{
+               room: %Query{
+                 entity: WindowRoom,
+                 include: %{posts: %Query{entity: WindowPost}}
+               }
+             }
+    end
+
+    test "embeds the same rows for a term embed/2 returned" do
+      term =
+        WindowMarker
+        |> filter(room_post_count > 1)
+        |> Stage.normalize()
+
+      embedded = embed(term, false)
+
+      assert embed_rows(embedded, false) == embed_rows(term, false)
+    end
+  end
+
+  describe "entity_types/1" do
+    alias Hologram.Query.WindowTest.WindowMarker
+    alias Hologram.Query.WindowTest.WindowPost
+    alias Hologram.Query.WindowTest.WindowRoom
+
+    setup do
+      put_derived_definitions([
+        Module32,
+        Module33,
+        Module37,
+        Module38,
+        WindowMarker,
+        WindowPost,
+        WindowRoom
+      ])
     end
 
     test "reads its own type" do
@@ -1474,76 +1956,24 @@ defmodule Hologram.Query.WindowTest do
 
       assert entity_types(term) == [Module32, Module33]
     end
-  end
 
-  describe "without_stated_values/1" do
-    alias Hologram.Query.WindowTest.WindowMarker
-    alias Hologram.Query.WindowTest.WindowPost
-    alias Hologram.Query.WindowTest.WindowRoom
-
-    setup do
-      put_derived_definitions([Module32, WindowMarker, WindowPost, WindowRoom])
-    end
-
-    test "takes out a value embedded for a filter, and keeps the rows it is computed from" do
+    test "reads the types a value the server states is computed from" do
       term =
-        WindowRoom
-        |> filter(post_count > 1)
+        WindowMarker
+        |> include(room_post_count)
         |> Stage.normalize()
 
-      stripped =
-        term
+      assert entity_types(term) == [WindowMarker, WindowPost, WindowRoom]
+    end
+
+    test "reads the same types off a term embedded with the values the server states" do
+      term =
+        WindowMarker
+        |> filter(room_post_count > 1)
+        |> Stage.normalize()
         |> embed(false)
-        |> without_stated_values()
 
-      assert stripped == %{term | include: %{posts: %Query{entity: WindowPost}}}
-    end
-
-    test "takes out a value the query includes" do
-      term =
-        WindowRoom
-        |> include(post_count)
-        |> Stage.normalize()
-
-      assert without_stated_values(term).include == %{}
-    end
-
-    test "takes out the values under an include" do
-      term =
-        WindowRoom
-        |> include(posts.reply_count)
-        |> Stage.normalize()
-
-      stripped =
-        term
-        |> embed(false)
-        |> without_stated_values()
-
-      assert stripped.include.posts.include == %{replies: %Query{entity: WindowPost}}
-    end
-
-    test "takes out the values under an included derived field's rows" do
-      term =
-        WindowRoom
-        |> include(recent_posts.reply_count)
-        |> Stage.normalize()
-
-      stripped =
-        term
-        |> embed(false)
-        |> without_stated_values()
-
-      assert stripped.include.posts.include == %{replies: %Query{entity: WindowPost}}
-      assert stripped.include.recent_posts.include == %{}
-    end
-
-    test "keeps a value computed from eager types" do
-      term =
-        Module32
-        |> include(message_count)
-        |> Stage.normalize()
-
-      assert without_stated_values(term) == term
+      assert entity_types(term) == [WindowMarker, WindowPost, WindowRoom]
     end
   end
 end
