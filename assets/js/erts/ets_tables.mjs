@@ -312,20 +312,37 @@ export default class EtsTables {
 
   // Makes the live process, one of the scheduler's, the table's owner. The new owner gets a message
   // about it with the data (a term), unless the data is null. Raises, with the table left as it is, when
-  // the data can't be written for the slot of the new owner.
+  // the data can't be written for the slot of the new owner. Writing it can run code of the app. When that
+  // code deleted the table, renamed a named one, changed its owner or ended the process, this returns false
+  // and does nothing, and otherwise it returns true.
   static giveAway(table, process, data) {
-    // First, since it can raise.
-    if (data !== null) {
-      const oldOwner = table.owner;
+    if (data === null) {
+      changeOwner(table, process.pid);
+      return true;
+    }
 
-      ERTS.scheduler.sendFor(
-        oldOwner,
-        process,
-        transferMessage(table, oldOwner, data),
-      );
+    const {id, owner: oldOwner} = table;
+
+    const send = ERTS.scheduler.prepareSendFor(
+      oldOwner,
+      process,
+      transferMessage(table, oldOwner, data),
+    );
+
+    // No code of the app runs from here on.
+    if (
+      byReference.get(Type.encodeMapKey(table.reference)) !== table ||
+      !Interpreter.isStrictlyEqual(table.id, id) ||
+      table.owner !== oldOwner ||
+      !ERTS.scheduler.isLive(process)
+    ) {
+      return false;
     }
 
     changeOwner(table, process.pid);
+    send();
+
+    return true;
   }
 
   // Returns whether the current process owns the table.

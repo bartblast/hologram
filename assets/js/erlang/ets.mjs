@@ -3064,29 +3064,46 @@ const Erlang_Ets = {
         cause,
       );
 
-    const table = ERTS.etsTables.find(tableId, "write");
+    // Returns the table and the PID of its new owner, or raises when the table can't be given away.
+    const check = () => {
+      const table = ERTS.etsTables.find(tableId, "write");
 
-    if (typeof table === "string") {
-      raiseBadarg(table);
+      if (typeof table === "string") {
+        raiseBadarg(table);
+      }
+
+      const newOwner = ERTS.etsTables.livePid(pid);
+
+      if (newOwner === null) {
+        raiseBadarg();
+      }
+
+      // Another process gets here with a public table.
+      if (!ERTS.etsTables.isOwned(table)) {
+        raiseBadarg("not_owner");
+      }
+
+      if (newOwner === table.owner) {
+        raiseBadarg("owner");
+      }
+
+      return [table, newOwner];
+    };
+
+    let isGiven = false;
+
+    // Code of the app that runs while the data is written can change what was checked. Then the call starts
+    // over, as if it was made after the change.
+    while (!isGiven) {
+      const [table, newOwner] = check();
+
+      // The root process can't give a table to itself, so without the scheduler nothing gets here.
+      isGiven = ERTS.etsTables.giveAway(
+        table,
+        ERTS.scheduler.lookup(newOwner),
+        giftData,
+      );
     }
-
-    const newOwner = ERTS.etsTables.livePid(pid);
-
-    if (newOwner === null) {
-      raiseBadarg();
-    }
-
-    // Another process gets here with a public table.
-    if (!ERTS.etsTables.isOwned(table)) {
-      raiseBadarg("not_owner");
-    }
-
-    if (newOwner === table.owner) {
-      raiseBadarg("owner");
-    }
-
-    // The root process can't give a table to itself, so without the scheduler nothing gets here.
-    ERTS.etsTables.giveAway(table, ERTS.scheduler.lookup(newOwner), giftData);
 
     return Type.boolean(true);
   },

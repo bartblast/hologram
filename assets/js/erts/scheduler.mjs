@@ -18,7 +18,7 @@ import Type from "../type.mjs";
 import Utils from "../utils.mjs";
 import WaitingCall from "./waiting_call.mjs";
 
-// Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
+// Runs the processes of its thread with a trampoline: compiled code is split into blocks at its
 // call sites, and the loop in run() calls one block after another, so a process's calls live on its
 // own stack instead of the JS stack.
 //
@@ -1116,7 +1116,12 @@ function handleDeviceMessage(devicePid, message) {
 
   try {
     sendReply(from, Type.tuple([Type.atom("io_reply"), replyAs, reply]));
-  } catch {
+  } catch (error) {
+    // Code of the app that ran while the reply was written has ended the running process.
+    if (ProcessExit.is(error)) {
+      throw error;
+    }
+
     // The reply can't be written for another slot. The request was carried out, so its sender goes on.
   }
 }
@@ -3024,7 +3029,6 @@ export default class Scheduler {
     return Scheduler.current().mailbox.peek();
   }
 
-  // Made public to make tests easier
   // The PID of the process with the given number.
   static pidFor(number) {
     const id = number % ProcessNumber.ID_LIMIT;
@@ -3051,6 +3055,18 @@ export default class Scheduler {
 
       return Scheduler.awaitTerm(promise, stack.pop());
     };
+  }
+
+  // Returns the function that sends the message to the live process, one of this thread, for the process of this
+  // thread with the PID sender, from the slot of that process. Raises when the message can't be written for
+  // another slot. Writing it can run code of the app, which can end the process, so check that it's still live
+  // before calling the returned function.
+  static prepareSendFor(sender, process, message) {
+    const slot = slotOfPid(sender, ownSlot());
+
+    return slotOfProcess(process) === slot
+      ? () => deliver(process, message)
+      : ERTS.threads.remoteProcesses.prepareSend(process.id, message, slot);
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the
@@ -3308,8 +3324,10 @@ export default class Scheduler {
     sendFrom(ownSlot(), pid, message, isPriority);
   }
 
-  // Sends like sendFor() the message that wrap() makes of the term, for code that can't raise. When the message
-  // can't be written for another slot, a text goes in place of the term (see RemoteProcesses.sendAnyway()).
+  // Sends the message that wrap() makes of the term to the live process, one of this thread, for the process of
+  // this thread with the PID sender, which can have ended. So it goes from the slot of that process, after what
+  // the process sent itself. It's for code that can't raise: when the message can't be written for another
+  // slot, a text goes in place of the term (see RemoteProcesses.sendAnyway()).
   static sendAnywayFor(sender, process, term, wrap) {
     const slot = slotOfPid(sender, ownSlot());
 
@@ -3318,13 +3336,6 @@ export default class Scheduler {
     } else {
       ERTS.threads.remoteProcesses.sendAnyway(process.id, term, wrap, slot);
     }
-  }
-
-  // Sends the message to the live process, one of this thread, for the process of this thread with the PID
-  // sender, which can have ended. So it goes from the slot of that process, after what the process sent
-  // itself. Raises when the message can't be written for another slot.
-  static sendFor(sender, process, message) {
-    sendToProcessFrom(slotOfPid(sender, ownSlot()), process, message);
   }
 
   // Sends the message to the process with the alias ref, and takes a reply alias away, or a

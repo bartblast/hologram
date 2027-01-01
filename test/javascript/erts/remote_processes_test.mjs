@@ -12,6 +12,7 @@ import {
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -270,13 +271,13 @@ describe("RemoteProcesses", () => {
     );
   };
 
-  const createTable = (heirSetting) =>
+  const createTable = (heirSetting, isNamed = false) =>
     EtsTables.create({
       hasDecentralizedCounters: false,
       hasReadConcurrency: false,
       heir: heirSetting,
       isCompressed: false,
-      isNamed: false,
+      isNamed: isNamed,
       keypos: 1,
       name: Type.atom("my_table"),
       protection: "protected",
@@ -286,6 +287,17 @@ describe("RemoteProcesses", () => {
 
   // No thread can send another one a plain JS function.
   const unwritableFun = () => compiledFun([() => null]);
+
+  // Calls fun each time it's written for another thread.
+  const termRunning = (fun) =>
+    compiledFun([
+      {
+        toJSON: () => {
+          fun();
+          return null;
+        },
+      },
+    ]);
 
   beforeEach(() => {
     ports = [];
@@ -438,6 +450,23 @@ describe("RemoteProcesses", () => {
         assert.lengthOf(received, 1);
       });
     }
+
+    it("starts nothing when writing the entry ends the running process", async () => {
+      const received = connectWorker(1);
+      const startDescribed = sinon.spy(Scheduler, "startDescribed");
+      let hasGoneOn = false;
+
+      const process = startOn(0, () => {
+        const fun = termRunning(() => kill(Scheduler.current()));
+        spawnOn(1, {type: "fun", fun: fun});
+        hasGoneOn = true;
+      });
+
+      assert.isFalse(hasGoneOn);
+      assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      sinon.assert.notCalled(startDescribed);
+      assert.deepStrictEqual(await bodiesSoFar(received), []);
+    });
 
     it("links and monitors a process that starts here because it can't be written", () => {
       connectWorker(1);
@@ -1140,6 +1169,34 @@ describe("RemoteProcesses", () => {
         ]);
       });
 
+      it("ends the running process when writing the data sends the signal, and the others hear", async () => {
+        let hasGoneOn = false;
+        const data = termRunning(() => kill(Scheduler.current()));
+
+        const ownerOfData = startOn(1, () => {
+          createTable({pid: heir.pid, data: data});
+        });
+
+        Scheduler.link(ownerOfData, third);
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.link(Scheduler.current(), third);
+          kill(ownerOfData);
+          hasGoneOn = true;
+        });
+
+        await settle(1, 0);
+
+        assert.isFalse(hasGoneOn);
+        assert.deepStrictEqual(runningProcess.exitReason, killed);
+        assert.strictEqual(heir.mailbox.toArray().length, 1);
+
+        assert.deepStrictEqual(third.mailbox.toArray(), [
+          exitMessage(ownerOfData),
+          exitMessage(runningProcess),
+        ]);
+      });
+
       it("stops the root process's code when that is the running one", () => {
         const root = Scheduler.current();
         let hasInspected = false;
@@ -1441,6 +1498,96 @@ describe("RemoteProcesses", () => {
       assert.strictEqual(table.owner, owner.pid);
       assert.isTrue(EtsTables.owned.get(owner.pid).has(table));
     });
+
+    describe("as a gift, when the code that writes the data", () => {
+      // Gives the heir a table of a process on slot 1, and calls fun with the table while the data is written.
+      const giveWhile = (fun, isNamed = false) => {
+        let error, table;
+
+        const owner = startOn(1, () => {
+          table = createTable(null, isNamed);
+
+          try {
+            Erlang_Ets["give_away/3"](
+              table.reference,
+              heir.pid,
+              termRunning(() => fun(table)),
+            );
+          } catch (caught) {
+            error = caught;
+          }
+        });
+
+        return {error, owner, table};
+      };
+
+      const assertBadarg = (error) =>
+        assert.deepStrictEqual(error?.value, Type.atom("badarg"));
+
+      it("changes nothing, gives the table and sends the message", async () => {
+        const {error, owner, table} = giveWhile(() => {});
+        await settle(1, 0);
+
+        assert.isUndefined(error);
+        assert.strictEqual(table.owner, heir.pid);
+        assert.isFalse(EtsTables.owned.has(owner.pid));
+        assert.strictEqual(heir.mailbox.toArray().length, 1);
+      });
+
+      it("ends the new owner, raises and leaves the table to its owner", () => {
+        const {error, owner, table} = giveWhile(() => kill(heir));
+
+        assertBadarg(error);
+        assert.strictEqual(table.owner, owner.pid);
+        assert.isTrue(EtsTables.owned.get(owner.pid).has(table));
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+      });
+
+      it("deletes the table, raises and sends nothing", async () => {
+        const {error} = giveWhile((table) => EtsTables.delete(table));
+        await settle(1, 0);
+
+        assertBadarg(error);
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+        assert.deepStrictEqual(heir.mailbox.toArray(), []);
+      });
+
+      it("gives the table to another process, raises and leaves it there", async () => {
+        const other = startOn(1);
+
+        const {error, table} = giveWhile((table) =>
+          EtsTables.giveAway(table, other, null),
+        );
+
+        await settle(1, 0);
+
+        assertBadarg(error);
+        assert.strictEqual(table.owner, other.pid);
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+        assert.deepStrictEqual(heir.mailbox.toArray(), []);
+      });
+
+      it("renames the table, gives it with its new name", async () => {
+        const {error, owner, table} = giveWhile(
+          (table) => EtsTables.rename(table, b),
+          true,
+        );
+
+        await settle(1, 0);
+
+        assert.isUndefined(error);
+        assert.strictEqual(table.owner, heir.pid);
+
+        const messages = heir.mailbox.toArray();
+        assert.strictEqual(messages.length, 1);
+
+        assert.deepStrictEqual(messages[0].slice(0, 3), [
+          Type.atom("ETS-TRANSFER"),
+          b,
+          owner.pid,
+        ]);
+      });
+    });
   });
 
   describe("sendAnyway()", () => {
@@ -1644,6 +1791,40 @@ describe("RemoteProcesses", () => {
 
       await waitForEventLoop();
       assert.lengthOf(received, 0);
+    } finally {
+      StandardDevices.reset();
+    }
+  });
+
+  it("a device's reply ends the process that sends the request when writing it does", async () => {
+    const received = connectWorker(1);
+    let hasGoneOn = false;
+
+    StandardDevices.reset();
+    StandardDevices.terminal = {write: () => {}};
+
+    try {
+      const process = startOn(0, () => {
+        Scheduler.send(
+          StandardDevices.userPid,
+          Type.tuple([
+            Type.atom("io_request"),
+            remotePid(1),
+            termRunning(() => kill(Scheduler.current())),
+            Type.tuple([
+              Type.atom("put_chars"),
+              Type.atom("unicode"),
+              Type.bitstring("my_text"),
+            ]),
+          ]),
+        );
+
+        hasGoneOn = true;
+      });
+
+      assert.isFalse(hasGoneOn);
+      assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      assert.deepStrictEqual(await bodiesSoFar(received), []);
     } finally {
       StandardDevices.reset();
     }
@@ -2419,7 +2600,7 @@ describe("RemoteProcesses", () => {
             ),
           );
 
-          Scheduler.sendFor(target.pid, target, c);
+          Scheduler.prepareSendFor(target.pid, target, c)();
 
           runIn(process, () =>
             Erlang["exit/3"](ref, a, Type.list([Type.atom("priority")])),

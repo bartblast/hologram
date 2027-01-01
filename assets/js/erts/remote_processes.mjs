@@ -6,6 +6,7 @@ import Deserializer from "../deserializer.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
+import ProcessExit from "../errors/process_exit.mjs";
 import ProcessNumber from "./process_number.mjs";
 import Serializer from "../serializer.mjs";
 import Type from "../type.mjs";
@@ -176,6 +177,16 @@ export default class RemoteProcesses {
   // another slot.
   static monitor(number, from, key) {
     $.#postPairBody({type: "monitor", number: number, from: from, key: key});
+  }
+
+  // Returns the function that sends the message from the given slot to the process with the number, which
+  // lives on another slot of this thread. Raises when the message can't be written.
+  static prepareSend(number, message, slot) {
+    const homeSlot = ProcessNumber.homeSlot(number);
+    const serializedMessage = serialize(message);
+
+    return () =>
+      $.#postMessage(homeSlot, number, serializedMessage, false, slot);
   }
 
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops
@@ -472,7 +483,9 @@ export default class RemoteProcesses {
   // Returns what wrap() makes of the term, serialized. When that can't be written, the term's inspected text, or
   // a fixed one, takes its place. The whole is written at once, since a term that can be written alone may
   // not be inside another one. Any error counts, as the serializer runs the toJSON() of the app's objects.
-  // Never raises, as long as wrap() adds nothing that can't be written.
+  // Never raises, as long as wrap() adds nothing that can't be written. No ProcessExit gets here, since an exit
+  // signal that the app's code sends during the delivery of signals joins their list (see
+  // Scheduler.exitSignal()).
   static #serializeAnyway(term, wrap) {
     const whole = wrap(term);
 
@@ -488,13 +501,18 @@ export default class RemoteProcesses {
     return $.#serializeAnyway(reason, (term) => term);
   }
 
-  // Returns null when the entry can't be written, for example because a plain JS function is in it.
+  // Returns null when the entry can't be written, for example because a plain JS function is in it. Throws the
+  // ProcessExit when code of the app that runs meanwhile, like a toJSON(), ends the running process.
   static #serializeEntry({type, fun, module, name, args}) {
     try {
       return serialize(
         Type.tuple(type === "fun" ? [fun] : [module, name, args]),
       );
-    } catch {
+    } catch (error) {
+      if (ProcessExit.is(error)) {
+        throw error;
+      }
+
       return null;
     }
   }

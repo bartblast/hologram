@@ -10275,7 +10275,8 @@ const Erlang = {
       return value;
     }
 
-    // All Elixir code runs on the main thread, so the counts can only be set to the 1 they already are.
+    // The runtime places every process on the main thread until #3249, so the counts can only be set to the 1
+    // they already are.
     if (
       name === "dirty_cpu_schedulers_online" ||
       name === "schedulers_online"
@@ -10503,7 +10504,7 @@ const Erlang = {
         case "scheduler_bindings":
           return Type.tuple([Type.atom("unbound")]);
 
-        // All Elixir code runs on the main thread.
+        // The runtime places every process on the main thread until #3249.
         case "dirty_cpu_schedulers_online":
         case "schedulers":
         case "schedulers_online":
