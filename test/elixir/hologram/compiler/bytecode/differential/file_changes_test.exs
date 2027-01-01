@@ -156,7 +156,9 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
         {:run, [dir, List.wrap(case_calls)]}
       end
 
-    create_files!(root, length(cases))
+    archive = Path.join(tmp_dir, "changes.tar")
+    pack_files!(archive, length(cases))
+    unpack_files!(archive, root)
 
     expected =
       binary
@@ -164,7 +166,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
       |> Enum.map(&unzip/1)
 
     for pausable <- [:all, :listed] do
-      create_files!(root, length(cases))
+      unpack_files!(archive, root)
       opts = [pausable: pausable, setup_js: files_js(root)] ++ opts
 
       results =
@@ -184,18 +186,26 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
     Enum.map(expected, fn {:ok, result} -> result end)
   end
 
-  # Makes the directories of the cases, each with the same files.
-  defp create_files!(root, count) do
-    File.rm_rf!(root)
+  # Packs the directories of the cases, each with the same files, for unpack_files!/2.
+  defp pack_files!(archive, count) do
+    entries =
+      for index <- 0..(count - 1)//1, {name, content} <- @files do
+        {~c"#{index}/#{name}", content}
+      end
 
-    for index <- 0..(count - 1)//1, {name, content} <- @files do
-      path = "#{root}/#{index}/#{name}"
+    :ok = :erl_tar.create(archive, entries)
+  end
 
-      path
-      |> Path.dirname()
-      |> File.mkdir_p!()
-
-      File.write!(path, content)
+  # Makes the directories of the cases again. It runs system commands, since the functions of File send
+  # each step to the one file server of the VM. The tests that run at the same time keep that one busy,
+  # and with hundreds of cases the wait took most of a test's time.
+  defp unpack_files!(archive, root) do
+    for {command, args} <- [
+          {"rm", ["-rf", root]},
+          {"mkdir", ["-p", root]},
+          {"tar", ["-xf", archive, "-C", root]}
+        ] do
+      assert {_output, 0} = System.cmd(command, args, stderr_to_stdout: true)
     end
   end
 
