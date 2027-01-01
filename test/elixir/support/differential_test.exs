@@ -6,6 +6,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   import Hologram.Test.Differential
 
+  alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Test.MadeFun
@@ -482,7 +483,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "compilable/2 skips C functions and keeps their callers" do
     {:lists, binary, _file} = :code.get_object_code(:lists)
 
-    {kept, skipped} = compilable(BeamFile.read(binary), families())
+    {kept, skipped} = compilable(BeamFile.read(binary), Bytecode.families())
 
     assert skipped[{:keysearch, 3}] == :c_function
     assert skipped[{:reverse, 2}] == :c_function
@@ -562,7 +563,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "compilable/2 skips NIFs and keeps their callers" do
     {:crypto, binary, _file} = :code.get_object_code(:crypto)
 
-    {kept, skipped} = compilable(BeamFile.read(binary), families())
+    {kept, skipped} = compilable(BeamFile.read(binary), Bytecode.families())
 
     assert skipped[{:hash_nif, 2}] == :c_function
     refute Map.has_key?(skipped, {:hash, 2})
@@ -650,7 +651,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run raises on hand-picked args of another arity for a skipped function", %{
     tmp_dir: tmp_dir
   } do
-    families = families() -- [Instructions.Collections]
+    families = Bytecode.families() -- [Instructions.Collections]
 
     assert_raise ArgumentError, "the :args of pair/1 hold [], which isn't 1 args", fn ->
       run_module(run_binary(), tmp_dir,
@@ -662,7 +663,7 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   test "a module run skips a function it can't compile", %{tmp_dir: tmp_dir} do
-    families = families() -- [Instructions.Collections]
+    families = Bytecode.families() -- [Instructions.Collections]
     run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:pair, 1}], families: families)
 
     assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
@@ -672,7 +673,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run counts a dynamic call to an export it can't compile as missing", %{
     tmp_dir: tmp_dir
   } do
-    families = families() -- [Instructions.Collections]
+    families = Bytecode.families() -- [Instructions.Collections]
     run = run_module(run_binary(), tmp_dir, only: [{:pair, 1}, {:dyn, 1}], families: families)
 
     assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
@@ -808,7 +809,7 @@ defmodule Hologram.Test.DifferentialTest do
         run_module(run_binary(), tmp_dir,
           only: [id: 1, pair: 1],
           # So pair/1 can't compile.
-          families: families() -- [Instructions.Collections],
+          families: Bytecode.families() -- [Instructions.Collections],
           ported: [{:differential_test_run, :pair, 1}],
           setup_js: ported_setup_js("[x, x]")
         )
@@ -877,7 +878,7 @@ defmodule Hologram.Test.DifferentialTest do
 
       # So neither pair/1 can compile, and run/1 is skipped too unless the main module's one counts as
       # ported.
-      families = families() -- [Instructions.Collections]
+      families = Bytecode.families() -- [Instructions.Collections]
       other_modules = [run_binary()]
       ported = [{:differential_test_ported_both, :pair, 1}, {:differential_test_run, :pair, 1}]
 

@@ -2,6 +2,7 @@ defmodule Hologram.FrameworkTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Framework
 
+  alias Hologram.Commons.PLT
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Digraph
@@ -1052,6 +1053,38 @@ defmodule Hologram.FrameworkTest do
     end
   end
 
+  describe "elixir_stdlib_refused_deps/1" do
+    test "lists the refused functions that each function reaches" do
+      erlang_info_plt =
+        PLT.start(
+          items: [
+            {Enumerable.GenEvent.Stream, %{skipped: MapSet.new(next: 2)}},
+            {Task, %{skipped: MapSet.new(await: 1, shutdown: 2)}}
+          ]
+        )
+
+      call_graph =
+        [erlang_info_plt: erlang_info_plt]
+        |> CallGraph.start()
+        |> CallGraph.add_edge({Task, :yield, 2}, {Task, :shutdown, 2})
+        |> CallGraph.add_edge({Task, :yield_many, 2}, {Task, :await, 1})
+        |> CallGraph.add_edge({Enum, :map, 2}, {Enumerable, :reduce, 3})
+        |> CallGraph.add_edge({Enumerable, :reduce, 3}, {Enumerable.GenEvent.Stream, :next, 2})
+        |> CallGraph.add_edge({Kernel, :hd, 1}, {:erlang, :hd, 1})
+
+      # A hand-ported function is skipped too, but it runs on the client.
+      assert {Task, :await, 1} in CallGraph.manually_ported_elixir_mfas()
+
+      # A refused function depends on itself. Enumerable.reduce/3 stands for a protocol's dispatch.
+      assert elixir_stdlib_refused_deps(call_graph) == %{
+               {Enum, :map, 2} => [{Enumerable.GenEvent.Stream, :next, 2}],
+               {Enumerable, :reduce, 3} => [{Enumerable.GenEvent.Stream, :next, 2}],
+               {Task, :shutdown, 2} => [{Task, :shutdown, 2}],
+               {Task, :yield, 2} => [{Task, :shutdown, 2}]
+             }
+    end
+  end
+
   describe "elixir_stdlib_module_groups/0" do
     test "returns list of {group_name, modules} with correct types" do
       groups = elixir_stdlib_module_groups()
@@ -1107,6 +1140,17 @@ defmodule Hologram.FrameworkTest do
       erlang_funs_availability: availability
     } do
       assert availability[{:elixir_aliases, :concat, 1}] == :available
+    end
+
+    test "has what OTP runs for a server or a handler, but not the vertices that stand for it", %{
+      erlang_funs_availability: availability
+    } do
+      mfas = Map.keys(availability)
+
+      assert Enum.filter(mfas, &CallGraph.otp_vertex?/1) == []
+
+      # Only prim_tty names this module, in a call that adds it as a handler to a gen_event.
+      assert {:prim_tty_sighandler, :handle_event, 2} in mfas
     end
 
     test "function that is neither hand-ported nor compiled is missing", %{

@@ -18,10 +18,8 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
-  alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
-  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module11
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
@@ -730,7 +728,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       js =
         source
         |> read_source()
-        |> compile(Enum.uniq([Receives | families()]),
+        |> compile(families(),
           pausable_mfas: mfas,
           stacktraces?: false
         )
@@ -1113,13 +1111,11 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     @location_marks ["Interpreter.setFrameLocation(", "Interpreter.markTailCall(", ".erl"]
 
-    # Compiled with every family, since a send needs the one builds use only with pausable
-    # execution on.
     defp compile_locations(opts) do
       @source
       |> compile_erlang()
       |> BeamFile.read()
-      |> compile(BytecodeRunner.families(), opts)
+      |> compile(families(), opts)
     end
 
     defp location_marks(js), do: Enum.filter(@location_marks, &String.contains?(js, &1))

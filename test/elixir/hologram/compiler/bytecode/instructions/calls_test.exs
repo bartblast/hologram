@@ -93,7 +93,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     pausable_mfas = MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
 
     js =
-      Bytecode.compile(beam_file, families(), pausable_mfas: pausable_mfas, stacktraces?: false)
+      Bytecode.compile(beam_file, Bytecode.families(),
+        pausable_mfas: pausable_mfas,
+        stacktraces?: false
+      )
 
     grouped =
       ~r/definePausableFunction\(m, "([^"]+)", (\d+), \(S\) => f\d+g\(/

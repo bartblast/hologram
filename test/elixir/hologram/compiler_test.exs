@@ -747,7 +747,6 @@ defmodule Hologram.CompilerTest do
   defp setup_bundle_inputs_test(test_subdir) do
     on_exit(fn ->
       Application.delete_env(:hologram, :client_stacktraces)
-      Application.delete_env(:hologram, :pausable_execution)
       Application.delete_env(:hologram, :share_page_code)
     end)
 
@@ -1882,13 +1881,6 @@ defmodule Hologram.CompilerTest do
 
       Application.put_env(:hologram, :client_stacktraces, false)
       assert build_bundle_inputs(opts).client_stacktraces? == false
-    end
-
-    test "names the pausable execution setting", %{opts: opts} do
-      assert build_bundle_inputs(opts).pausable_execution? == true
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      assert build_bundle_inputs(opts).pausable_execution? == false
     end
 
     test "names the page code sharing setting", %{opts: opts} do
@@ -18864,25 +18856,13 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "put_file_system_chunk/1" do
-    setup do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-    end
-
     test "puts the chunk with no MFAs among the others" do
-      Application.put_env(:hologram, :pausable_execution, true)
       mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
 
       assert put_file_system_chunk(mfas_by_signature) == %{
                MapSet.new([Date]) => [{Module18, :my_fun, 0}],
                MapSet.new([:file_system]) => []
              }
-    end
-
-    test "puts no chunk when pausable execution is off" do
-      Application.put_env(:hologram, :pausable_execution, false)
-      mfas_by_signature = %{MapSet.new([Date]) => [{:file, :read_file, 1}]}
-
-      assert put_file_system_chunk(mfas_by_signature) == mfas_by_signature
     end
   end
 

@@ -1,5 +1,5 @@
 defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
-  # Not async, since the pausable execution setting is global.
+  # Not async, since the tests of warnings take the name of the VM's standard_error process.
   use Hologram.Test.BasicCase, async: false
   import Hologram.Compiler.Bytecode
 
@@ -16,12 +16,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode.BeamFile
-  alias Hologram.Compiler.Bytecode.Instructions.Receives
-  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.PausableFunctions
-  alias Hologram.Framework
   alias Hologram.MisuseError
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module10
@@ -36,15 +33,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   f(Pid) -> Pid ! go, receive X -> lists:reverse(X) end.
   g(X) -> {X}.
   """
-
-  setup do
-    Application.put_env(:hologram, :pausable_execution, false)
-    on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-  end
-
-  defp enable_pausable_execution do
-    Application.put_env(:hologram, :pausable_execution, true)
-  end
 
   defp beam_file do
     @source
@@ -103,36 +91,15 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     ]
   end
 
-  describe "families/0" do
-    test "leaves out the receive family when pausable execution is off" do
-      refute Receives in families()
-    end
-
-    test "adds the receive family when pausable execution is on" do
-      off_families = families()
-      enable_pausable_execution()
-
-      assert families() == [Receives | off_families]
-    end
-  end
-
   describe "compile/3" do
-    test "raises for a function with a receive when pausable execution is off" do
-      beam_file = beam_file()
-
-      assert_raise UnsupportedError, fn -> compile(beam_file) end
-    end
-
-    test "compiles a function with a receive when pausable execution is on" do
-      enable_pausable_execution()
+    test "compiles a function with a receive" do
       js = compile(beam_file())
 
       assert js =~ ~s'Erlang["send/2"](x0, x1)'
       assert js =~ "Interpreter.receivePeek()"
     end
 
-    test "compiles a pausable function with a receive when pausable execution is on" do
-      enable_pausable_execution()
+    test "compiles a pausable function with a receive" do
       js = compile(beam_file(), families(), pausable_mfas: MapSet.new([{@module, :f, 1}]))
 
       assert js =~ "return $.waitForMessage("
@@ -141,15 +108,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   end
 
   describe "list_calls/2" do
-    test "gives :unsupported for a function with a receive when pausable execution is off" do
-      calls = list_calls(beam_file())
-
-      assert calls[{:f, 1}] == :unsupported
-      assert calls[{:g, 1}] == MapSet.new()
-    end
-
-    test "gives the calls of a function with a receive when pausable execution is on" do
-      enable_pausable_execution()
+    test "gives the calls of a function with a receive" do
       calls = list_calls(beam_file())
 
       assert calls[{:f, 1}] == MapSet.new([{:erlang, :send, 2}, {:lists, :reverse, 1}])
@@ -176,10 +135,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       [beam_file: beam_file]
     end
 
-    test "calls the function that starts it when pausable execution is on", %{
-      beam_file: beam_file
-    } do
-      enable_pausable_execution()
+    test "calls the function that starts it", %{beam_file: beam_file} do
       calls = list_calls(beam_file)
       starter = {:hologram_kernel, :start_kernel_sup, 0}
 
@@ -190,16 +146,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
                MapSet.new([{:hologram_kernel, :start_erl_signal_server, 0}])
 
       assert calls[{:neither, 0}] == MapSet.new()
-    end
-
-    test "doesn't call the function that starts it when pausable execution is off", %{
-      beam_file: beam_file
-    } do
-      calls = list_calls(beam_file)
-
-      assert calls[{:operand, 0}] == MapSet.new([{:supervisor, :which_children, 1}])
-      assert calls[{:literal, 0}] == MapSet.new()
-      assert calls[{:other_server, 0}] == MapSet.new()
     end
   end
 
@@ -220,21 +166,13 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       [beam_file: beam_file]
     end
 
-    test "calls what OTP runs when pausable execution is on", %{beam_file: beam_file} do
-      enable_pausable_execution()
+    test "calls what OTP runs", %{beam_file: beam_file} do
       calls = list_calls(beam_file)
 
       assert calls[{:start_link, 0}] ==
                MapSet.new([{:gen_server, :start_link, 4}, {:otp, @module}])
 
       assert calls[{:init, 1}] == MapSet.new([{:my_child, :start_link, 1}])
-    end
-
-    test "doesn't call what OTP runs when pausable execution is off", %{beam_file: beam_file} do
-      calls = list_calls(beam_file)
-
-      assert calls[{:start_link, 0}] == MapSet.new([{:gen_server, :start_link, 4}])
-      assert calls[{:init, 1}] == MapSet.new()
     end
   end
 
@@ -254,15 +192,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       [beam_file: beam_file]
     end
 
-    test "has a sign of the handler when pausable execution is on", %{beam_file: beam_file} do
-      enable_pausable_execution()
-
+    test "has a sign of the handler", %{beam_file: beam_file} do
       assert list_calls(beam_file)[{:f, 0}] ==
                MapSet.new([{:erlang, :process_flag, 2}, {:error_handler, :my_handler}])
-    end
-
-    test "has no sign of the handler when pausable execution is off", %{beam_file: beam_file} do
-      assert list_calls(beam_file)[{:f, 0}] == MapSet.new([{:erlang, :process_flag, 2}])
     end
   end
 
@@ -300,7 +232,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       |> Map.reject(fn {_name, arities} -> arities == [] end)
     end
 
-    test "calls the function whether pausable execution is on or off", %{beam_file: beam_file} do
+    test "calls the function", %{beam_file: beam_file} do
       expected = %{
         agent_start: [1],
         agent_update: [2],
@@ -312,9 +244,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       }
 
       assert named_arities(beam_file) == expected
-
-      enable_pausable_execution()
-      assert named_arities(beam_file) == expected
     end
   end
 
@@ -325,87 +254,23 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       write_beam(tmp_dir)
     end
 
-    test "digest/4 changes with the setting", %{tmp_dir: tmp_dir} do
-      off_digest = CompiledErlang.digest(@module, [], tmp_dir)
-      enable_pausable_execution()
-      on_digest = CompiledErlang.digest(@module, [], tmp_dir)
+    test "info/2 compiles a function with a receive", %{tmp_dir: tmp_dir} do
+      info = CompiledErlang.info(@module, tmp_dir)
 
-      assert is_binary(off_digest)
-      assert is_binary(on_digest)
-      assert on_digest != off_digest
+      assert info.skipped == MapSet.new()
+      assert CompiledErlang.compiled?(info, {:f, 1})
     end
 
-    test "info/2 compiles a function with a receive only when pausable execution is on", %{
-      tmp_dir: tmp_dir
-    } do
-      off_info = CompiledErlang.info(@module, tmp_dir)
-      enable_pausable_execution()
-      on_info = CompiledErlang.info(@module, tmp_dir)
+    test "info/2 compiles erlang:hibernate/0", %{tmp_dir: tmp_dir} do
+      info = CompiledErlang.info(:erlang, tmp_dir)
 
-      assert off_info.skipped == MapSet.new(f: 1)
-      refute CompiledErlang.compiled?(off_info, {:f, 1})
-
-      assert on_info.skipped == MapSet.new()
-      assert CompiledErlang.compiled?(on_info, {:f, 1})
-    end
-
-    test "info/2 compiles erlang:hibernate/0 only when pausable execution is on", %{
-      tmp_dir: tmp_dir
-    } do
-      off_info = CompiledErlang.info(:erlang, tmp_dir)
-      enable_pausable_execution()
-      on_info = CompiledErlang.info(:erlang, tmp_dir)
-
-      assert {:hibernate, 0} in off_info.skipped
-      refute CompiledErlang.compiled?(off_info, {:hibernate, 0})
-
-      refute {:hibernate, 0} in on_info.skipped
-      assert on_info.compiled[{:hibernate, 0}] == MapSet.new()
-      assert on_info.pause_targets[{:hibernate, 0}] == :pauses
+      refute {:hibernate, 0} in info.skipped
+      assert info.compiled[{:hibernate, 0}] == MapSet.new()
+      assert info.pause_targets[{:hibernate, 0}] == :pauses
     end
   end
 
-  describe "Framework" do
-    # The build takes seconds, and far longer on a busy machine.
-    @tag timeout: 300_000
-    test "erlang_funs_availability/1 with pausable execution on" do
-      enable_pausable_execution()
-
-      mfas =
-        @erlang_js_dir
-        |> Framework.erlang_funs_availability()
-        |> Map.keys()
-
-      assert Enum.filter(mfas, &CallGraph.otp_vertex?/1) == []
-
-      # Only prim_tty names this module, in a call that adds it as a handler to a gen_event.
-      assert {:prim_tty_sighandler, :handle_event, 2} in mfas
-    end
-
-    # With pausable execution on, the bytecode compiler refuses none of the functions, so the rules
-    # show only without it. One test, as each call builds the call graph.
-    @tag timeout: 300_000
-    test "elixir_stdlib_refused_deps/0 with pausable execution off" do
-      result = Framework.elixir_stdlib_refused_deps()
-
-      # A refused function depends on itself, and so does a function that calls it.
-      assert result[{Task, :shutdown, 2}] == [{Task, :shutdown, 2}]
-      assert {Task, :yield_receive, 3} in result[{Task, :yield, 2}]
-
-      refute Map.has_key?(result, {Kernel, :hd, 1})
-
-      # The bytecode compiler skips a hand-ported function too, but it runs on the client.
-      assert {Task, :await, 1} in CallGraph.manually_ported_elixir_mfas()
-      refute Map.has_key?(result, {Task, :await, 1})
-
-      # What a protocol can dispatch to counts: the implementation of Enumerable for
-      # GenEvent.Stream uses receive.
-      assert {Enumerable.GenEvent.Stream, :next, 2} in result[{Enum, :map, 2}]
-    end
-  end
-
-  # The hand port of io:execute_request/3 can't wait for the reply of a process, so it's used only
-  # without pausable execution.
+  # Compiled from its BEAM file, since it waits for the reply of a process.
   describe "io:execute_request/3" do
     @execute_request {:io, :execute_request, 3}
 
@@ -428,28 +293,10 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       {js, pausable_mfas}
     end
 
-    test "is ported when pausable execution is off" do
+    test "is compiled and can pause" do
       info = CompiledErlang.info(:io, @erlang_js_dir)
       {js, pausable_mfas} = build_io()
 
-      assert {:execute_request, 3} in CompiledErlang.hand_ported_functions(:io, @erlang_js_dir)
-      assert {:execute_request, 3} in info.skipped
-      refute CompiledErlang.compiled?(info, {:execute_request, 3})
-
-      refute @execute_request in pausable_mfas
-      assert js =~ "ERTS.standardDevices.request("
-      refute js =~ ~s'definePausableFunction(m, "execute_request", 3,'
-    end
-
-    test "is compiled when pausable execution is on" do
-      off_ports = CompiledErlang.hand_ported_functions(:io, @erlang_js_dir)
-      enable_pausable_execution()
-      on_ports = CompiledErlang.hand_ported_functions(:io, @erlang_js_dir)
-
-      info = CompiledErlang.info(:io, @erlang_js_dir)
-      {js, pausable_mfas} = build_io()
-
-      assert MapSet.difference(off_ports, on_ports) == MapSet.new(execute_request: 3)
       refute {:execute_request, 3} in info.skipped
       assert CompiledErlang.compiled?(info, {:execute_request, 3})
       assert info.pause_targets[{:execute_request, 3}] == :pauses
@@ -461,7 +308,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       end
 
       assert js =~ ~s'definePausableFunction(m, "execute_request", 3,'
-      refute js =~ "ERTS.standardDevices.request("
     end
   end
 
@@ -1295,9 +1141,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     id(X) -> X.
     """
 
-    # With pausable execution on, as only then io:execute_request/3 is compiled, and waits.
     defp devices_opts(extra_opts) do
-      enable_pausable_execution()
       hand_port_opts([:erlang, :io, :lists, :unicode], string_chars_modules(), extra_opts)
     end
 
@@ -1619,7 +1463,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     """
 
     defp warnings_opts(extra_opts) do
-      enable_pausable_execution()
       hand_port_opts([:erlang, :io, :lists, :unicode], string_chars_modules(), extra_opts)
     end
 
@@ -1756,7 +1599,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       end
 
       # The other modules make the error of a term with no String.Chars implementation.
-      enable_pausable_execution()
       elixir_modules = [Enum, Kernel, Protocol.UndefinedError | string_chars_modules()]
       erlang_modules = [:erlang, :io, :lists, :unicode]
       opts = hand_port_opts(erlang_modules, elixir_modules, stacktraces: true)

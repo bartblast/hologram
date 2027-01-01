@@ -2,6 +2,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
@@ -594,7 +595,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         f() -> {bytecode_runner_test_ending:f(7)}.
         """)
 
-      opts = [families: [Ending | families()], other_modules: [other_beam_file]]
+      opts = [families: [Ending | Bytecode.families()], other_modules: [other_beam_file]]
 
       # Only the other module has an instruction of this family, and no test running at the same time
       # uses the family.
@@ -688,7 +689,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert Enum.map(opts[:other_modules], &:beam_lib.info(&1)[:module]) == [:io, :lists]
     assert {:lists, :keyfind, 3} in opts[:ported]
-    refute {:io, :execute_request, 3} in opts[:ported]
   end
 
   describe "the :ported option" do

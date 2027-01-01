@@ -224,6 +224,7 @@ defmodule Hologram.Compiler.Bytecode do
     Instructions.Binaries,
     Instructions.Exceptions,
     Instructions.Funs,
+    Instructions.Receives,
     Instructions.Records
   ]
 
@@ -316,15 +317,10 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   @doc """
-  Returns the instruction families used by default. The family of sends and receives is one of them
-  only when pausable execution is on (see `Hologram.pausable_execution?/0`), read on each call.
+  Returns the instruction families used by default.
   """
   @spec families() :: [module]
-  def families do
-    if Hologram.pausable_execution?(),
-      do: [Instructions.Receives | @families],
-      else: @families
-  end
+  def families, do: @families
 
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
@@ -339,9 +335,8 @@ defmodule Hologram.Compiler.Bytecode do
   `module_info/0` or `module_info/1`, which brings the info into the bundle (see
   `Hologram.Compiler.Bytecode.ModuleInfoCalls`). `module_info/0,1` themselves also call the functions
   that the attributes they give on the client hold captures of, and `:re.import/1` when one holds a
-  regex with the `E` modifier. A function that can need the
-  code only some option values need has a sign of it among its calls (see
-  `Hologram.Compiler.Bytecode.OptionCalls`). With pausable execution on, a function that names a
+  regex with the `E` modifier. A function that can need the code only some option values need has a
+  sign of it among its calls (see `Hologram.Compiler.Bytecode.OptionCalls`). A function that names a
   server the client starts on demand, like `kernel_sup`, also calls the function that starts it (see
   `Hologram.Compiler.Bytecode.OnDemandServers`), and one that starts a server, makes a running one
   switch to another module, hands `:sys` a system message or holds child specs also calls what OTP
@@ -586,32 +581,23 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # Without pausable execution there's no scheduler to start the servers.
+  # The functions that start the servers this function names, which the client starts on demand.
   defp server_starters(function) do
-    if Hologram.pausable_execution?() do
-      function.body
-      |> OnDemandServers.starters()
-      |> MapSet.new()
-    else
-      MapSet.new()
-    end
+    function.body
+    |> OnDemandServers.starters()
+    |> MapSet.new()
   end
 
-  # Without pausable execution no server can run.
+  # What OTP runs for the servers and the child specs of this function.
   defp otp_targets(function) do
-    if Hologram.pausable_execution?() do
-      function.body
-      |> OtpTargets.list()
-      |> MapSet.new()
-    else
-      MapSet.new()
-    end
+    function.body
+    |> OtpTargets.list()
+    |> MapSet.new()
   end
 
-  # Without pausable execution there's no process that could have an error handler.
+  # The signs of the modules this function sets as the error handler of its process.
   defp error_handlers(function, context) do
-    if Hologram.pausable_execution?() and
-         MapSet.member?(context.calls, ErrorHandlers.setter()) do
+    if MapSet.member?(context.calls, ErrorHandlers.setter()) do
       function.body
       |> ErrorHandlers.list()
       |> MapSet.new()

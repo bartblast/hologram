@@ -1,5 +1,5 @@
 defmodule Hologram.Test.OtpModulesTest do
-  # Not async, since the pausable execution setting is global.
+  # Not async, since count_calls/2 counts the calls that every process makes.
   use Hologram.Test.BasicCase, async: false
 
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_js: 4]
@@ -183,15 +183,6 @@ defmodule Hologram.Test.OtpModulesTest do
 
       assert {new_stat.mtime, new_stat.size} == {stat.mtime, stat.size}
       assert changed_functions() == [:f, :h]
-    end
-
-    test "raises when pausable execution is off" do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, false)
-
-      assert_raise ArgumentError, "pausable execution is off", fn ->
-        reached_modules([{:queue, :peek, 1}])
-      end
     end
   end
 end

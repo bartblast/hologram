@@ -11,10 +11,6 @@ defmodule Hologram.Test.StdlibPageTest do
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.StdlibSuite
 
-  # JS that runs before the calls, for the page with pausable execution on, where the steps run in
-  # processes, and off, where they run in the root process.
-  @page_modes ["", "ERTS.scheduler = null;"]
-
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
@@ -315,19 +311,13 @@ defmodule Hologram.Test.StdlibPageTest do
 
       calls = [["openScope", "my_group"], ["runCase", "my_case"], ["closeScope", "my_group"]]
 
-      for scheduler_js <- @page_modes do
-        assert run_calls(
-                 tmp_dir,
-                 calls,
-                 [init_per_group: 2, end_per_group: 2],
-                 functions_js,
-                 helpers_js: scheduler_js <> helpers_js
-               ) == [
-                 %{},
-                 %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
-                 %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
-               ]
-      end
+      callbacks = [init_per_group: 2, end_per_group: 2]
+
+      assert run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js: helpers_js) == [
+               %{},
+               %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
+               %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
+             ]
     end
   end
 
@@ -484,15 +474,8 @@ defmodule Hologram.Test.StdlibPageTest do
         "end" => {:ok, {:fail, {1, 2, 1}}}
       }
 
-      for scheduler_js <- @page_modes do
-        assert run_cases(
-                 tmp_dir,
-                 [:my_case, :my_case],
-                 callbacks,
-                 functions_js,
-                 scheduler_js <> helpers_js
-               ) == [answer, answer]
-      end
+      assert run_cases(tmp_dir, [:my_case, :my_case], callbacks, functions_js, helpers_js) ==
+               [answer, answer]
     end
 
     test "gives an ExUnit test the path of an empty folder for its tmp_dir tag", %{

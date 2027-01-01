@@ -227,7 +227,7 @@ function hideStubsFromFunctionExported(stubbedKeys) {
 // Calls the function in the current process and returns {returned: value} or {thrown: error}, both as
 // they are. A pausable function runs to its end there too, so it can't wait for a message. A promise
 // the function returns is the value.
-export function callRaw(moduleProxy, name, args) {
+function callRaw(moduleProxy, name, args) {
   try {
     const result = moduleProxy[`${name}/${args.length}`](...args);
 

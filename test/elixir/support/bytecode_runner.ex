@@ -14,7 +14,6 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
-  alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
@@ -102,24 +101,6 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @type js_result_with_stacktrace ::
           result_with_stacktrace | {:crash, String.t()} | {:missing, mfa}
-
-  @families [
-    Instructions.Moves,
-    Instructions.Calls,
-    Instructions.Collections,
-    Instructions.Binaries,
-    Instructions.Exceptions,
-    Instructions.Funs,
-    Instructions.Receives,
-    Instructions.Records
-  ]
-
-  @doc """
-  Returns the instruction families the bytecode compiler has, also the one builds use only with
-  pausable execution on (see `Hologram.Compiler.Bytecode.families/0`).
-  """
-  @spec families() :: [module]
-  def families, do: @families
 
   @doc """
   Whether the given script, minified by esbuild, defines the given function from its bytecode with the
@@ -238,8 +219,8 @@ defmodule Hologram.Test.BytecodeRunner do
   the timeout kills node and raises. Each call starts with an empty mailbox and an empty process
   dictionary. Options:
 
-    * `:families` - the instruction families to compile with (default: `families/0`, which
-      has every family)
+    * `:families` - the instruction families to compile with (default:
+      `Hologram.Compiler.Bytecode.families/0`)
     * `:functions`, `:skip` - the options of `Hologram.Compiler.Bytecode.compile/3` for the main
       module (default: compile all functions, skip none). A function returning a promise, like one
       of `:setup_js`, crashes its call
@@ -406,7 +387,7 @@ defmodule Hologram.Test.BytecodeRunner do
   # calls another one's function by it. As in a build, one block declares the names the modules share.
   # It's in braces with the modules, since a run can hold the code of more than one pass.
   defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
-    families = Keyword.get(opts, :families, @families)
+    families = Keyword.get(opts, :families, Bytecode.families())
     prepared = opts[:prepared_other_modules]
     ported = if prepared, do: prepared.ported, else: Keyword.get(opts, :ported, [])
 
@@ -440,7 +421,7 @@ defmodule Hologram.Test.BytecodeRunner do
     made_fun_js =
       Enum.map(
         made_fun_beam_files,
-        &Bytecode.compile(&1, @families, other_opts)
+        &Bytecode.compile(&1, Bytecode.families(), other_opts)
       )
 
     main_js = Bytecode.compile(beam_file, families, main_opts)
@@ -545,7 +526,7 @@ defmodule Hologram.Test.BytecodeRunner do
       |> :erlang.md5()
 
     {__MODULE__, :other_module_js, beam_file.module, beam_file.md5, beam_file_hash, families,
-     skip, Enum.sort(opts), Hologram.pausable_execution?()}
+     skip, Enum.sort(opts)}
   end
 
   # The functions of the pausable set that the module defines or refers to, the only ones its JS
@@ -603,7 +584,7 @@ defmodule Hologram.Test.BytecodeRunner do
   option of several runs with the same modules. Options:
 
     * `:families` - the instruction families to compile with, the same as the runs' (default:
-      `families/0`)
+      `Hologram.Compiler.Bytecode.families/0`)
     * `:main` - the main module of the runs, as a BEAM binary or a read BEAM file. Which functions can
       pause depends on it too, so `:listed` needs it. The pausable set is worked out once, over it, the
       module of made-up funs and the other modules, and the runs use it as it is (default: none)
@@ -619,7 +600,7 @@ defmodule Hologram.Test.BytecodeRunner do
   def prepare_other_modules(beam_files, opts \\ []) do
     opts =
       Keyword.validate!(opts,
-        families: @families,
+        families: Bytecode.families(),
         main: nil,
         pausable: :listed,
         ported: [],
@@ -798,7 +779,7 @@ defmodule Hologram.Test.BytecodeRunner do
   defp pausable_info(beam_file, skipped) do
     calls =
       beam_file
-      |> Bytecode.list_calls(@families)
+      |> Bytecode.list_calls()
       |> Map.reject(fn {_function, calls} -> calls == :unsupported end)
 
     not_compiled =
@@ -831,8 +812,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Returns the options that make `run_js/4` run the given OTP modules compiled from their BEAM files,
-  with their hand ports, as in a build with pausable execution on, which compiles
-  `io:execute_request/3` instead of using its port.
+  with their hand ports.
   """
   @spec otp_module_opts([module]) :: keyword
   def otp_module_opts(modules) do
@@ -845,10 +825,7 @@ defmodule Hologram.Test.BytecodeRunner do
     ported =
       for module <- modules,
           {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir),
-          mfa = {module, name, arity},
-          mfa != {:io, :execute_request, 3} do
-        mfa
-      end
+          do: {module, name, arity}
 
     [other_modules: other_modules, ported: ported]
   end
@@ -940,7 +917,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     {js, names} =
       beam_file
-      |> Bytecode.compile(@families,
+      |> Bytecode.compile(Bytecode.families(),
         drops_frames?: true,
         pausable_mfas: MapSet.union(own_mfas, outside_mfas),
         stacktraces?: Keyword.get(opts, :stacktraces?, true)

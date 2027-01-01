@@ -491,32 +491,6 @@ defmodule HologramTest do
     end
   end
 
-  describe "pausable_execution?/0" do
-    setup do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-
-      :ok
-    end
-
-    test "defaults to true when the config key is not set" do
-      Application.delete_env(:hologram, :pausable_execution)
-
-      assert pausable_execution?()
-    end
-
-    test "is true when the config key is set to true" do
-      Application.put_env(:hologram, :pausable_execution, true)
-
-      assert pausable_execution?()
-    end
-
-    test "is false when the config key is set to false" do
-      Application.put_env(:hologram, :pausable_execution, false)
-
-      refute pausable_execution?()
-    end
-  end
-
   test "schedule_action/1" do
     assert schedule_action(%Action{name: :my_action, target: "my_cid"}) == :ok
   end

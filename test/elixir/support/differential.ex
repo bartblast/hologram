@@ -494,7 +494,7 @@ defmodule Hologram.Test.Differential do
       |> Keyword.validate!(
         calls: @default_calls,
         seed: @default_seed,
-        families: BytecodeRunner.families(),
+        families: Bytecode.families(),
         only: nil,
         args: %{},
         known: %{},
@@ -732,7 +732,7 @@ defmodule Hologram.Test.Differential do
   """
   @spec prepare_other_modules([module | binary], keyword) :: prepared_other_modules
   def prepare_other_modules(modules, opts) do
-    opts = Keyword.validate!(opts, [:main, families: BytecodeRunner.families(), ported: []])
+    opts = Keyword.validate!(opts, [:main, families: Bytecode.families(), ported: []])
     families = opts[:families]
     ported = opts[:ported]
 

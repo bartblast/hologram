@@ -290,9 +290,9 @@ defmodule Hologram.Compiler do
 
   @typedoc """
   The sets of functions that aren't compiled as plain code: `pausable_mfas`, the compiled functions
-  that run as blocks of the scheduler loop (see `PausableFunctions.list/1`), none when pausable
-  execution is off, and `server_only_mfas`, the functions that only the server can run, whose calls
-  raise (see `CallGraph.server_only_mfas/1`).
+  that run as blocks of the scheduler loop (see `PausableFunctions.list/1`), and
+  `server_only_mfas`, the functions that only the server can run, whose calls raise (see
+  `CallGraph.server_only_mfas/1`).
   """
   @type mfa_sets :: %{
           pausable_mfas: MapSet.t(PausableFunctions.pausable()),
@@ -541,20 +541,18 @@ defmodule Hologram.Compiler do
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
   modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
-  register module metadata and app versions), the pausable execution setting (the runtime bundle
-  ships the scheduler only with it on), the page code sharing setting (with it on, the code several
-  pages reach goes into files they share), the version of esbuild, the version of PCRE2 (the runtime
-  bundle carries it), the preloaded and the other sticky modules (the code table's script lists them),
-  the MD5 of `:unicode_util` (the runtime bundle carries its answers about graphemes), and the mtime
-  and size of each of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them into
-  every bundle).
+  register module metadata and app versions), the page code sharing setting (with it on, the code
+  several pages reach goes into files they share), the version of esbuild, the version of PCRE2 (the
+  runtime bundle carries it), the preloaded and the other sticky modules (the code table's script lists
+  them), the MD5 of `:unicode_util` (the runtime bundle carries its answers about graphemes), and the
+  mtime and size of each of Hologram's JavaScript sources under the `:js_dir` opt (esbuild copies them
+  into every bundle).
 
   The JavaScript sources are compared by mtime and size rather than by content: they belong to a
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
   """
   @spec build_bundle_inputs(T.opts()) :: %{
           client_stacktraces?: boolean,
-          pausable_execution?: boolean,
           esbuild_version: String.t(),
           js_sources: [{String.t(), integer, non_neg_integer}],
           pcre2: String.t(),
@@ -566,7 +564,6 @@ defmodule Hologram.Compiler do
   def build_bundle_inputs(opts) do
     %{
       client_stacktraces?: Hologram.client_stacktraces?(),
-      pausable_execution?: Hologram.pausable_execution?(),
       esbuild_version: Esbuild.version(),
       js_sources: list_js_sources(opts[:js_dir]),
       pcre2: :re.version(),
@@ -590,7 +587,6 @@ defmodule Hologram.Compiler do
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
           client_stacktraces?: boolean,
-          pausable_execution?: boolean,
           esbuild_version: String.t(),
           hologram_modules: [{module, integer}],
           js_sources: [{String.t(), integer, non_neg_integer}],
@@ -4175,18 +4171,14 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Puts the file system's chunk among the given folded chunks (see `fold_chunks/4`), unless pausable
-  execution is off (see `Hologram.pausable_execution?/0`), since the functions that use the file
-  system only raise then. The chunk's signature holds `:file_system` in place of a struct type, and
-  it has no MFAs (see `build_file_system_js/1`). Like the regex chunks, it's never folded with
-  another.
+  Puts the file system's chunk among the given folded chunks (see `fold_chunks/4`). Its
+  signature holds `:file_system` in place of a struct type, and it has no MFAs (see
+  `build_file_system_js/1`). Like the regex chunks, it's never folded with another.
   """
   @spec put_file_system_chunk(%{CallGraph.chunk_signature() => [mfa]}) ::
           %{CallGraph.chunk_signature() => [mfa]}
   def put_file_system_chunk(mfas_by_signature) do
-    if Hologram.pausable_execution?(),
-      do: Map.put_new(mfas_by_signature, MapSet.new([:file_system]), []),
-      else: mfas_by_signature
+    Map.put_new(mfas_by_signature, MapSet.new([:file_system]), [])
   end
 
   @doc """

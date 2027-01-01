@@ -6,7 +6,6 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.JsCode
-  alias Hologram.Test.BytecodeRunner
 
   # The JS with the short names, and the declarations of the names it uses.
   defp extract_with_declarations(js) do
@@ -188,7 +187,7 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
       for opts <- [[], [pausable_mfas: MapSet.new(pausable_mfas)]] do
         code =
           beam_file
-          |> Bytecode.compile(BytecodeRunner.families(), opts)
+          |> Bytecode.compile(Bytecode.families(), opts)
           |> code_outside_strings()
 
         assert {module, Regex.run(~r{["'`]|/[^ ]|[^ ]/}, code)} == {module, nil}
