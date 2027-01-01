@@ -1758,6 +1758,49 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              run_js_with_stacktrace(compile_erlang(source), [{:f, []}, {:exported, []}], tmp_dir)
   end
 
+  test "an import a plain module object and the BEAM lack runs the error handler the process sets",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    source = """
+    -module(bytecode_runner_test_handler).
+    -export([direct/0, tail/0, undefined_function/3]).
+    direct() -> set(), R = lists:bytecode_runner_test_nowhere(1), {R}.
+    tail() -> set(), lists:bytecode_runner_test_nowhere(1).
+    set() -> process_flag(error_handler, bytecode_runner_test_handler).
+    undefined_function(M, F, Args) ->
+      self() ! {answered, M, F, Args},
+      receive {answered, _, _, _} = Message -> Message end.
+    """
+
+    beam_file = compile_erlang(source)
+    calls = [{:direct, []}, {:tail, []}]
+    answer = {:answered, :lists, :bytecode_runner_test_nowhere, [1]}
+
+    assert run_js(beam_file, calls, tmp_dir, pausable: :listed) == [
+             {:ok, {answer}},
+             {:ok, answer}
+           ]
+  end
+
+  test "an import a plain module object and the BEAM lack runs an error handler in plain code", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(bytecode_runner_test_plain_handler).
+    -export([f/0, undefined_function/3]).
+    f() ->
+      process_flag(error_handler, bytecode_runner_test_plain_handler),
+      R = lists:bytecode_runner_test_nowhere(1),
+      {R}.
+    undefined_function(M, F, Args) -> {answered, M, F, Args}.
+    """
+
+    assert run_js(compile_erlang(source), [{:f, []}], tmp_dir) == [
+             {:ok, {{:answered, :lists, :bytecode_runner_test_nowhere, [1]}}}
+           ]
+  end
+
   test "an import of a module the BEAM lacks leaves code:ensure_loaded/1 not finding the module",
        %{
          tmp_dir: tmp_dir
