@@ -765,6 +765,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   # PartitionSupervisor keeps its table in a registry, which it starts under elixir_sup.
   # A build finds that registry's child_spec/1 in the code that lists the child (see
   # Hologram.Compiler.OtpChildren). The walk reads only BEAM files, so it's given here.
+  # Before Elixir 1.20 PartitionSupervisor's own count_children/1 and stop/1 take only an atom.
   test "PartitionSupervisor with a via name", %{tmp_dir: tmp_dir} do
     source = """
     -module(otp_bundles_test_partition_supervisor).
@@ -783,24 +784,24 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {{State, Agent1}, 1} = Call(1),
       {{State, Agent2}, 2} = Call(2),
       Partitions = 'Elixir.PartitionSupervisor':partitions(Name),
-      Count = 'Elixir.PartitionSupervisor':count_children(Name),
-      Stopped = 'Elixir.PartitionSupervisor':stop(Name),
+      Count = 'Elixir.Supervisor':count_children(Name),
+      Stopped = 'Elixir.Supervisor':stop(Name),
       {State, Agent0 =:= Agent2, Agent0 =:= Agent1, Partitions, Count, Stopped, is_process_alive(Pid)}.
     """
 
     mfas = [
       {Agent, :child_spec, 1},
       {Agent, :start_link, 1},
-      {PartitionSupervisor, :count_children, 1},
       {PartitionSupervisor, :partitions, 1},
       {PartitionSupervisor, :start_link, 1},
-      {PartitionSupervisor, :stop, 1},
       {PartitionSupervisor, :whereis_name, 1},
       {Registry, :child_spec, 1},
       {Registry, :register_name, 2},
       {Registry, :start_link, 1},
       {Registry, :unregister_name, 1},
       {Registry, :whereis_name, 1},
+      {Supervisor, :count_children, 1},
+      {Supervisor, :stop, 1},
       {:gen_server, :call, 2}
     ]
 
