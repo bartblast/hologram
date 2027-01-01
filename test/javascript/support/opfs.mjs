@@ -17,7 +17,8 @@ const CHUNK_SIZE = 65_536;
 // path, so it finds what is there when it's used.
 //
 // A File from getFile() can't be read any more once the file was replaced. With readReplacedFiles, such a
-// read gives the new content cut to the old size, as in Safari. With allowBackslash, a name can have a
+// read gives the new content cut to the old size, as in Safari. The File's modification time is then, as
+// there too, the one the file has now, in whole seconds. With allowBackslash, a name can have a
 // backslash, as in Firefox and Safari.
 export function installOpfs({
   allowBackslash = false,
@@ -141,6 +142,18 @@ export function installOpfs({
         text: async () => new TextDecoder().decode(await read()),
       });
     };
+
+    if (readReplacedFiles) {
+      Object.defineProperty(file, "lastModified", {
+        get: () => {
+          const entry = entriesAt(directoryPath).get(name);
+          const isFile = entry !== undefined && !(entry instanceof Map);
+          const {lastModified} = isFile ? fileAt(directoryPath, name) : stored;
+
+          return Math.floor(lastModified / 1000) * 1000;
+        },
+      });
+    }
 
     return guard(file, stored, 0, stored.size);
   };

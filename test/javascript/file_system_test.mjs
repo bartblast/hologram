@@ -36,6 +36,23 @@ describe("FileSystem", () => {
       value: storage,
     });
 
+  // Makes the files of OPFS the ones that the function gives for a handle of the stand-in.
+  const wrapFiles = (wrap) => {
+    const wrapDirectory = (directory) => ({
+      ...directory,
+      getDirectoryHandle: async (...args) =>
+        wrapDirectory(await directory.getDirectoryHandle(...args)),
+      getFileHandle: async (...args) =>
+        wrap(await directory.getFileHandle(...args)),
+    });
+
+    const {storage} = navigator;
+
+    setStorage({
+      getDirectory: async () => wrapDirectory(await storage.getDirectory()),
+    });
+  };
+
   beforeEach(() => {
     originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
     opfs = installOpfs();
@@ -248,6 +265,101 @@ describe("FileSystem", () => {
           error("enoent"),
         );
       }
+    });
+  });
+
+  describe("an entry that changes its kind while it's looked up", () => {
+    // Calls the function after each lookup in the directory of the app's files that found the other kind,
+    // with the number of such lookups.
+    const afterMismatch = (change) => {
+      const {storage} = navigator;
+      let count = 0;
+
+      setStorage({
+        getDirectory: async () => {
+          const root = await storage.getDirectory();
+          const files = await root.getDirectoryHandle("hologram_files");
+
+          const lookUp =
+            (method) =>
+            async (...args) => {
+              try {
+                return await files[method](...args);
+              } catch (error) {
+                if (error.name === "TypeMismatchError") {
+                  count += 1;
+                  change(count);
+                }
+
+                throw error;
+              }
+            };
+
+          return {
+            getDirectoryHandle: async () => ({
+              ...files,
+              getDirectoryHandle: lookUp("getDirectoryHandle"),
+              getFileHandle: lookUp("getFileHandle"),
+            }),
+          };
+        },
+      });
+    };
+
+    const files = () => opfs.files.get("hologram_files");
+
+    it("is found by readFile()", async () => {
+      afterMismatch((count) => {
+        if (count === 1) {
+          files().set("dir", "new");
+        }
+      });
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("dir"),
+        ok(Bitstring.fromBytes(new TextEncoder().encode("new"))),
+      );
+    });
+
+    it("is found by info()", async () => {
+      afterMismatch((count) => {
+        if (count === 1) {
+          files().set("dir", "new");
+        }
+      });
+
+      const [, info] = Type.tupleToArray(await FileSystem.info("dir"));
+
+      assert.deepStrictEqual(Type.tupleGet(info, 2), Type.atom("regular"));
+    });
+
+    it("is found as a directory, when it changes back", async () => {
+      afterMismatch((count) => {
+        if (count <= 2) {
+          files().set("dir", count === 1 ? "new" : new Map());
+        }
+      });
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory("dir"),
+        ok(Type.list()),
+      );
+    });
+
+    it("is looked up only twice", async () => {
+      let lookups;
+
+      afterMismatch((count) => {
+        lookups = count;
+        files().set("dir", count % 2 === 1 ? "new" : new Map());
+      });
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("dir"),
+        error("enotdir"),
+      );
+
+      assert.equal(lookups, 4);
     });
   });
 
@@ -918,6 +1030,386 @@ describe("FileSystem", () => {
     });
   });
 
+  describe("readFile()", () => {
+    const content = (text) =>
+      ok(Bitstring.fromBytes(new TextEncoder().encode(text)));
+
+    const files = () => opfs.files.get("hologram_files");
+
+    const put = (text, lastModified) =>
+      files().set("a.txt", new File([text], "a.txt", {lastModified}));
+
+    // Calls the function once, before or after the first read of a file, and gives the number of reads.
+    const aroundFirstRead = (moment, change) => {
+      const reads = {count: 0};
+
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: async () => {
+          const file = await handle.getFile();
+          const read = file.arrayBuffer;
+
+          file.arrayBuffer = async () => {
+            reads.count += 1;
+
+            const isFirst = reads.count === 1;
+
+            if (isFirst && moment === "before") {
+              await change();
+            }
+
+            const buffer = await read();
+
+            if (isFirst && moment === "after") {
+              await change();
+            }
+
+            return buffer;
+          };
+
+          return file;
+        },
+      }));
+
+      return reads;
+    };
+
+    const spyOnLocks = () => {
+      const original = Object.getOwnPropertyDescriptor(navigator, "locks");
+      const {locks} = navigator;
+      const requests = [];
+
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: (name, options, operation) => {
+            requests.push([name, options]);
+
+            return locks.request(name, options, operation);
+          },
+        },
+      });
+
+      restoreLocks = () =>
+        original
+          ? Object.defineProperty(navigator, "locks", original)
+          : delete navigator.locks;
+
+      return requests;
+    };
+
+    let restoreLocks;
+
+    beforeEach(() => {
+      restoreLocks = () => {};
+      put("old", 1000);
+    });
+
+    afterEach(() => restoreLocks());
+
+    it("reads an undisturbed file once, without the lock", async () => {
+      const requests = spyOnLocks();
+      const reads = aroundFirstRead("before", () => {});
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        content("old"),
+      );
+
+      assert.equal(reads.count, 1);
+      assert.deepStrictEqual(requests, []);
+    });
+
+    it("doesn't wait for a change of another file", async () => {
+      const {promise, resolve: release} = Promise.withResolvers();
+      const otherTab = navigator.locks.request("hologram_files", () => promise);
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        content("old"),
+      );
+
+      release();
+      await otherTab;
+    });
+
+    for (const [browser, opts] of [
+      ["Chrome", {}],
+      ["Safari", {readReplacedFiles: true}],
+    ]) {
+      describe(`a file that changes during the read, as in ${browser}`, () => {
+        beforeEach(() => {
+          opfs = installOpfs(opts);
+          opfs.files.set("hologram_files", new Map());
+          put("old", 1000);
+        });
+
+        for (const moment of ["before", "after"]) {
+          for (const [label, text, lastModified] of [
+            ["a longer one", "longer", 2000],
+            ["a shorter one", "n", 2000],
+            ["one of the same size", "new", 2000],
+            ["a longer one of the same time", "longer", 1000],
+            ["an empty one", "", 2000],
+          ]) {
+            it(`replaced with ${label}, ${moment} its content is read`, async () => {
+              const requests = spyOnLocks();
+
+              const reads = aroundFirstRead(moment, () =>
+                put(text, lastModified),
+              );
+
+              assert.deepStrictEqual(
+                await FileSystem.readFile("a.txt"),
+                content(text),
+              );
+
+              assert.equal(reads.count, 2);
+
+              assert.deepStrictEqual(requests, [
+                ["hologram_files", {mode: "shared"}],
+              ]);
+            });
+          }
+
+          it(`removed, ${moment} its content is read`, async () => {
+            aroundFirstRead(moment, () => files().delete("a.txt"));
+
+            assert.deepStrictEqual(
+              await FileSystem.readFile("a.txt"),
+              error("enoent"),
+            );
+          });
+
+          it(`replaced with a directory, ${moment} its content is read`, async () => {
+            aroundFirstRead(moment, () => files().set("a.txt", new Map()));
+
+            assert.deepStrictEqual(
+              await FileSystem.readFile("a.txt"),
+              error("eisdir"),
+            );
+          });
+        }
+      });
+    }
+
+    describe("a file that could change without a trace", () => {
+      const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
+
+      let originalNow;
+
+      beforeEach(() => {
+        originalNow = Date.now;
+        Date.now = () => NOW;
+      });
+
+      afterEach(() => {
+        Date.now = originalNow;
+      });
+
+      for (const [label, text, lastModified, isLocked] of [
+        ["a whole second, now", "old", NOW, true],
+        ["a whole second, 1 second ago", "old", NOW - 1000, true],
+        ["a whole second, 2 seconds ago", "old", NOW - 2000, false],
+        ["a whole second, in the future", "old", NOW + 1000, true],
+        ["milliseconds, 1 ago", "old", NOW - 1, false],
+        ["an empty file", "", 1, true],
+      ]) {
+        it(`${label}, is read once, ${isLocked ? "with" : "without"} the lock`, async () => {
+          put(text, lastModified);
+
+          const requests = spyOnLocks();
+          const reads = aroundFirstRead("before", () => {});
+
+          assert.deepStrictEqual(
+            await FileSystem.readFile("a.txt"),
+            content(text),
+          );
+
+          assert.equal(reads.count, 1);
+
+          assert.deepStrictEqual(
+            requests,
+            isLocked ? [["hologram_files", {mode: "shared"}]] : [],
+          );
+        });
+      }
+
+      it("waits for the changes of one second in Safari", async () => {
+        opfs = installOpfs({readReplacedFiles: true});
+        opfs.files.set("hologram_files", new Map());
+        put("old", NOW);
+
+        const {promise, resolve: release} = Promise.withResolvers();
+
+        const otherTab = navigator.locks.request("hologram_files", async () => {
+          await promise;
+          put("longer", NOW);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          put("new", NOW);
+        });
+
+        const result = FileSystem.readFile("a.txt");
+
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        release();
+        await otherTab;
+
+        assert.deepStrictEqual(await result, content("new"));
+      });
+    });
+
+    describe("a new file whose first write isn't done", () => {
+      let write, result;
+
+      beforeEach(async () => {
+        opfs = installOpfs({holdCommits: true});
+
+        write = FileSystem.writeFile(
+          "new.txt",
+          new TextEncoder().encode("new"),
+        );
+
+        while (opfs.heldCommits.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve));
+        }
+
+        result = FileSystem.readFile("new.txt");
+
+        // Time for the read to get to the empty file, if it doesn't wait.
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+
+      it("gives its content when the write works", async () => {
+        opfs.heldCommits.shift().succeed();
+        await write;
+
+        assert.deepStrictEqual(await result, content("new"));
+      });
+
+      it("isn't there when the write fails", async () => {
+        opfs.heldCommits.shift().fail();
+        await write.catch(() => {});
+
+        assert.deepStrictEqual(await result, error("enoent"));
+      });
+    });
+
+    it("removed between finding and opening it", async () => {
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: () => {
+          files().delete("a.txt");
+
+          return handle.getFile();
+        },
+      }));
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        error("enoent"),
+      );
+    });
+
+    it("removed between finding and opening it, where the browser gives an empty File, as Safari does", async () => {
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: async () => {
+          files().delete("a.txt");
+
+          return new File([], "a.txt", {lastModified: 1});
+        },
+      }));
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        error("enoent"),
+      );
+    });
+
+    it("the second read waits for a change that runs", async () => {
+      const {promise, resolve: release} = Promise.withResolvers();
+      let otherTab;
+
+      aroundFirstRead("before", () => {
+        put("half", 2000);
+
+        otherTab = navigator.locks.request("hologram_files", async () => {
+          await promise;
+          put("whole", 3000);
+        });
+      });
+
+      const result = FileSystem.readFile("a.txt");
+
+      // Time for the second read to get to the file, if it doesn't wait.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      release();
+      await otherTab;
+
+      assert.deepStrictEqual(await result, content("whole"));
+    });
+
+    it("the second read starts at the working directory of the call's time", async () => {
+      aroundFirstRead("before", () => {
+        ERTS.workingDirectory = "/";
+        put("new", 2000);
+      });
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        content("new"),
+      );
+    });
+
+    it("the second read works without locks", async () => {
+      spyOnLocks();
+
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: undefined,
+      });
+
+      aroundFirstRead("before", () => put("new", 2000));
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        content("new"),
+      );
+    });
+
+    it("gives the error of a file that can't be read at all", async () => {
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: () => Promise.reject(new DOMException("", "NotAllowedError")),
+      }));
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        error("eacces"),
+      );
+    });
+
+    it("throws an error that isn't the browser's, without a second read", async () => {
+      const bug = new TypeError("my bug");
+
+      const reads = aroundFirstRead("before", () => {
+        throw bug;
+      });
+
+      let thrown;
+
+      try {
+        await FileSystem.readFile("a.txt");
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.equal(thrown, bug);
+      assert.equal(reads.count, 1);
+    });
+  });
+
   describe("setWorkingDirectory()", () => {
     it("removes the parts that lead nowhere from the path", async () => {
       const result = await FileSystem.setWorkingDirectory("dir//./sub/../sub/");
@@ -1416,23 +1908,6 @@ describe("FileSystem", () => {
     });
 
     describe("a write that fails", () => {
-      // Makes the files of OPFS the ones that the function gives for a handle of the stand-in.
-      const wrapFiles = (wrap) => {
-        const wrapDirectory = (directory) => ({
-          ...directory,
-          getDirectoryHandle: async (...args) =>
-            wrapDirectory(await directory.getDirectoryHandle(...args)),
-          getFileHandle: async (...args) =>
-            wrap(await directory.getFileHandle(...args)),
-        });
-
-        const {storage} = navigator;
-
-        setStorage({
-          getDirectory: async () => wrapDirectory(await storage.getDirectory()),
-        });
-      };
-
       const fail = (name) => () => Promise.reject(new DOMException("", name));
 
       // Makes the methods of each writable fail, with the name of an exception for each.

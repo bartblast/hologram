@@ -411,6 +411,17 @@ describe("installOpfs()", () => {
       assert.equal(await new Response(file.stream()).text(), "vwx");
     });
 
+    it("gives the time the file has now, in whole seconds, with readReplacedFiles", async () => {
+      await install({readReplacedFiles: true});
+      opfs.files.set("a", new File(["a"], "a", {lastModified: 1999}));
+
+      const file = await fileOf("a");
+      assert.equal(file.lastModified, 1000);
+
+      opfs.files.set("a", new File(["b"], "a", {lastModified: 3001}));
+      assert.equal(file.lastModified, 3000);
+    });
+
     it("gives a stream that fails when the file is replaced between two chunks", async () => {
       opfs.files.set("a", new Uint8Array(100_000));
 

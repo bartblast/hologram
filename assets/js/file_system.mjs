@@ -26,7 +26,8 @@ let Type = null;
 // The functions give a promise of {ok, Value} or {error, Reason} terms, like the file module. Where that
 // one gives only ok, the value is nil, and the port leaves it out.
 //
-// The functions that change files run one at a time, in all the tabs of the origin (see #change()).
+// The functions that change files run one at a time, in all the tabs of the origin (see #change()). The ones
+// that read don't wait for them (see readFile()).
 export default class FileSystem {
   // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
   // AbortError for a file, and Chrome a NotFoundError.
@@ -38,7 +39,12 @@ export default class FileSystem {
   // The directory in /$hologram with the app's files.
   static #FILES_NAME = "files";
 
-  // The lock that a change of the app's files holds, the same one in all the tabs of the origin.
+  // How long the time of a file that is in whole seconds can't show a further change, in milliseconds. It's
+  // one second, and one more for a clock that is a bit off.
+  static #FRESH_TIME = 2_000;
+
+  // The lock that a change of the app's files holds, the same one in all the tabs of the origin. A read
+  // that a change could have got in the way of shares it with other reads.
   static #LOCK_NAME = "hologram_files";
 
   // The most bytes a name can have, as on the usual file systems of an OS. Chrome and Firefox take longer
@@ -140,20 +146,24 @@ export default class FileSystem {
     ({Bitstring, DroppedFileRegistry, ERTS, Type} = deps);
   }
 
+  // Gives the content of a file as a whole, never a part of an old and a part of a new one. A read doesn't
+  // wait for the changes of files, unless it couldn't notice one (see #readUnchanged()). When one changed
+  // the file in the meantime, the file is read once more, from the start of its path, while no change runs.
   static readFile(path) {
+    const absolutePath = $.#absolutePath(path);
+
     return $.#attempt(async () => {
-      const {file, handle, names} = await $.#locate(path);
-
-      if (!file) {
-        throw $.#error("eisdir");
-      }
-
-      const content = await handle.getFile();
+      const {handle, names} = await $.#locateFile(absolutePath);
 
       const buffer =
         names[1] === $.#DROPS_NAME
-          ? await $.#readDroppedFile(content)
-          : await content.arrayBuffer();
+          ? await $.#readDroppedFile(await handle.getFile())
+          : ((await $.#readUnchanged(handle)) ??
+            (await $.#withLock("shared", async () => {
+              const {handle: currentHandle} = await $.#locateFile(absolutePath);
+
+              return (await currentHandle.getFile()).arrayBuffer();
+            })));
 
       return Bitstring.fromBytes(new Uint8Array(buffer));
     });
@@ -238,17 +248,11 @@ export default class FileSystem {
   // change it in one step, so the operation holds a lock, and no other change, of this tab or another
   // one, runs in the meantime. The changes of a tab run in the order of the calls. An operation must not
   // ask for the lock again, as it would wait for itself.
-  //
-  // Without OPFS or locks nothing can be changed, but the operation still runs, as it finds the error to
-  // give (see #checkWritable() and #filesHandle()).
   static #change(paths, operation) {
     const absolutePaths = paths.map((path) => $.#absolutePath(path));
-    const run = () => operation(...absolutePaths);
 
     return $.#attempt(() =>
-      navigator.storage?.getDirectory && navigator.locks
-        ? navigator.locks.request($.#LOCK_NAME, run)
-        : run(),
+      $.#withLock("exclusive", () => operation(...absolutePaths)),
     );
   }
 
@@ -544,23 +548,16 @@ export default class FileSystem {
 
       const directory = await $.#open(handles.at(-1) ?? $.#rootHandle());
 
-      let handle;
-
       if (index === components.length - 1) {
-        try {
-          handle = await $.#handle(directory, "getFileHandle", name);
-          file = true;
-        } catch (error) {
-          if (error.name !== "TypeMismatchError") {
-            throw error;
-          }
-        }
+        const entry = await $.#lookUp(directory, name);
+
+        file = entry.file;
+        handles.push(entry.handle);
+      } else {
+        // The error for a file here is the one of "enotdir".
+        handles.push(await $.#handle(directory, "getDirectoryHandle", name));
       }
 
-      // The error for a file that isn't the last component is the one of "enotdir".
-      handles.push(
-        handle ?? (await $.#handle(directory, "getDirectoryHandle", name)),
-      );
       names.push(name);
     }
 
@@ -597,6 +594,43 @@ export default class FileSystem {
     await handle.checkFolder?.();
 
     return {directory: handle, name, names: [...names, name], trailingSlash};
+  }
+
+  // Does the same as #locate(), for a path that has to lead to a file.
+  static async #locateFile(path) {
+    const location = await $.#locate(path);
+
+    if (!location.file) {
+      throw $.#error("eisdir");
+    }
+
+    return location;
+  }
+
+  // Gives the handle of an entry that can be a file or a directory, and whether it's a file.
+  static async #lookUp(directory, name, {isRepeated = false} = {}) {
+    try {
+      const handle = await $.#handle(directory, "getFileHandle", name);
+
+      return {file: true, handle};
+    } catch (error) {
+      if (error.name !== "TypeMismatchError") {
+        throw error;
+      }
+    }
+
+    try {
+      const handle = await $.#handle(directory, "getDirectoryHandle", name);
+
+      return {file: false, handle};
+    } catch (error) {
+      // The directory was replaced with a file between the two lookups.
+      if (error.name === "TypeMismatchError" && !isRepeated) {
+        return $.#lookUp(directory, name, {isRepeated: true});
+      }
+
+      throw error;
+    }
   }
 
   // Gives the handle of a directory held in memory, from a map of the handles of its entries.
@@ -650,6 +684,42 @@ export default class FileSystem {
     }
   }
 
+  // Gives the content of a file of OPFS, or null when the file changed before the read was done, or a
+  // change could go unnoticed.
+  static async #readUnchanged(handle) {
+    try {
+      const file = await handle.getFile();
+      // Taken before the read, as the time of a File in Safari is always the one the file has now.
+      const {lastModified, size} = file;
+
+      // Safari gives the time in whole seconds, so another change in the same second wouldn't show.
+      const isFresh =
+        lastModified % 1000 === 0 && Date.now() - lastModified < $.#FRESH_TIME;
+
+      // A new file is empty until its first write is done.
+      if (isFresh || size === 0) {
+        return null;
+      }
+
+      const buffer = await file.arrayBuffer();
+
+      // Chrome and Firefox fail to read a file that was replaced, but Safari gives the new content, cut to
+      // the old size.
+      const current = await handle.getFile();
+
+      return current.lastModified === lastModified && current.size === size
+        ? buffer
+        : null;
+    } catch (error) {
+      if (!(error instanceof DOMException)) {
+        throw error;
+      }
+
+      // When the file didn't change, the next read fails too, and gives the error.
+      return null;
+    }
+  }
+
   // Gives the handle of "/".
   static #rootHandle() {
     const top = $.#memoryHandle(
@@ -660,6 +730,16 @@ export default class FileSystem {
     );
 
     return $.#memoryHandle(new Map([[$.#TOP_NAME, top]]));
+  }
+
+  // Runs an operation with the lock of the app's files, in the "exclusive" or the "shared" mode.
+  //
+  // Without OPFS or locks nothing can be changed, but the operation still runs, as it finds the error to
+  // give (see #checkWritable() and #filesHandle()), and a file can be read without locks.
+  static #withLock(mode, operation) {
+    return navigator.storage?.getDirectory && navigator.locks
+      ? navigator.locks.request($.#LOCK_NAME, {mode}, operation)
+      : operation();
   }
 
   // Writes the bytes to a writable of OPFS.
