@@ -2010,7 +2010,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       # elixir_config starts with the first call of one of these.
       elixir_config_edges =
         for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
-            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 1}}
+            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 0}}
 
       elixir_edges = [
         {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
@@ -2028,11 +2028,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
-        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
-        {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
-        {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
-        {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_call, 3}},
+        {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_cast, 2}},
+        {{:hologram_kernel, :start_elixir_config, 0}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_kernel, :start_erl_signal_server, 0}, {:gen_event, :init_it, 6}},
+        {{:hologram_kernel, :start_global_name_server, 0},
+         {:hologram_global_name_server, :run, 0}},
+        {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 

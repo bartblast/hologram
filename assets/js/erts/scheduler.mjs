@@ -222,11 +222,13 @@ import WaitingCall from "./waiting_call.mjs";
 // Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
 // for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
 // page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
-// of them starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server
-// that's because the BEAM stops the whole node then, which a page can't do. For elixir_config it's
-// because its supervisor on the BEAM starts a new one. While a server lives without its name, nothing
-// starts another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't
-// go to the asker's group leader either.
+// of them starts it. When it ends, the next ask starts a new one. For kernel_sup, erl_signal_server
+// and global_name_server that's because the BEAM stops the whole node then, which a page can't do. For
+// elixir_config it's because its supervisor on the BEAM starts a new one. While a server lives without
+// its name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM
+// its output doesn't go to the asker's group leader either. All of them but elixir_config trap exits
+// from the start, not only once their code sets the flag, since on the BEAM they have set it before any
+// code of the app runs. So an exit signal sent before the first run becomes a message too.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -322,12 +324,19 @@ import WaitingCall from "./waiting_call.mjs";
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
 
-// The servers that start when something asks for their name (see the header): the key of the
-// function in the hologram_kernel module that starts each, by the name's string.
+// The servers that start when something asks for their name (see the header), by the name's string: the
+// key of the function in the hologram_kernel module that starts each, and whether it traps exits.
 const ON_DEMAND_SERVERS = new Map([
-  ["elixir_config", "start_elixir_config/1"],
-  ["erl_signal_server", "start_erl_signal_server/1"],
-  ["kernel_sup", "start_kernel_sup/1"],
+  ["elixir_config", {startKey: "start_elixir_config/0", trapExit: false}],
+  [
+    "erl_signal_server",
+    {startKey: "start_erl_signal_server/0", trapExit: true},
+  ],
+  [
+    "global_name_server",
+    {startKey: "start_global_name_server/0", trapExit: true},
+  ],
+  ["kernel_sup", {startKey: "start_kernel_sup/0", trapExit: true}],
 ]);
 
 // The call stack frame of Scheduler.formatFileError, as Interpreter.definePausableFunction() makes one.
@@ -1618,14 +1627,15 @@ function signalEndReason({from, process, reason, kind}) {
 }
 
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
-// what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
-// such server or the page doesn't have its code. The key has to be the module's own, since a module
-// gives a stub for a function it doesn't have. Returns null too when the last one still lives, so when
-// unregister() took its name.
+// what's sent to it before it runs waits in its mailbox. Its trap_exit flag is set from the start too, so
+// that goes for exit signals as well. Returns its process, or null when there's no such server or the
+// page doesn't have its code. The key has to be the module's own, since a module gives a stub for a
+// function it doesn't have. Returns null too when the last one still lives, so when unregister() took
+// its name.
 function startOnDemand(nameText) {
-  const startKey = ON_DEMAND_SERVERS.get(nameText);
+  const server = ON_DEMAND_SERVERS.get(nameText);
 
-  if (startKey === undefined) {
+  if (server === undefined) {
     return null;
   }
 
@@ -1635,11 +1645,12 @@ function startOnDemand(nameText) {
 
   const module = Interpreter.moduleProxy("hologram_kernel");
 
-  if (module === undefined || !Object.hasOwn(module, startKey)) {
+  if (module === undefined || !Object.hasOwn(module, server.startKey)) {
     return null;
   }
 
-  const process = Scheduler.spawn(module[startKey].entry, [ERTS.INIT_PID]);
+  const process = Scheduler.spawn(module[server.startKey].entry, []);
+  process.trapExit = server.trapExit;
   process.groupLeader = ERTS.standardDevices.userPid;
   process.origin = null;
   Scheduler.register(Type.atom(nameText), process);
