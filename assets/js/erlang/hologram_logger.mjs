@@ -124,12 +124,13 @@ const Erlang_Hologram_Logger = {
   // End _format_gen_server_reason/1
   // Deps: [Exception.format_exit/1]
 
-  // The text (a JS string) Elixir's Logger gives, at the debug level, for the report of a gen_server
-  // that ended. Mirrors report_gen_server_terminate/2 in Logger.Translator. A value that can't be
-  // inspected leaves the rest of the report as it is, and a client's stacktrace that can't be formatted
-  // is left out.
-  // Start _format_gen_server_terminate/1
-  "_format_gen_server_terminate/1": (report) => {
+  // The text (a JS string) Elixir's Logger gives for the report of a gen_server that ended, when the
+  // primary level is the given one. Mirrors report_gen_server_terminate/2 in Logger.Translator: only
+  // the debug level shows the state and whether the client is alive. A value that can't be inspected
+  // leaves the rest of the report as it is, and a client's stacktrace that can't be formatted is left
+  // out.
+  // Start _format_gen_server_terminate/2
+  "_format_gen_server_terminate/2": (report, primaryLevel) => {
     const get = (key) => Type.mapGet(report, Type.atom(key));
 
     const isAtomNamed = (term, name) =>
@@ -148,6 +149,7 @@ const Erlang_Hologram_Logger = {
       );
     }
 
+    const isDebug = isAtomNamed(primaryLevel, "debug");
     const client = get("client_info");
     let clientLine = null;
     let sender = "";
@@ -164,7 +166,7 @@ const Erlang_Hologram_Logger = {
         sender = ` (from ${inspectedName})`;
         clientLine = `Client ${inspectedName} is alive`;
 
-        if (!Type.isEmptyList(stacktrace)) {
+        if (isDebug && !Type.isEmptyList(stacktrace)) {
           try {
             const stacktraceText = Bitstring.toText(
               Elixir_Exception["format_stacktrace/1"](stacktrace),
@@ -185,21 +187,24 @@ const Erlang_Hologram_Logger = {
 
     lines.push(
       `Last message${sender}: ${HologramBoxedError.safeInspect(get("last_message"))}`,
-      `State: ${HologramBoxedError.safeInspect(get("state"))}`,
     );
 
-    if (clientLine !== null) {
-      lines.push(clientLine);
+    if (isDebug) {
+      lines.push(`State: ${HologramBoxedError.safeInspect(get("state"))}`);
+
+      if (clientLine !== null) {
+        lines.push(clientLine);
+      }
     }
 
     return lines.join("\n");
   },
-  // End _format_gen_server_terminate/1
+  // End _format_gen_server_terminate/2
   // Deps: [:hologram_logger._format_gen_server_reason/1, Exception.format_stacktrace/1]
 
   // The text of the report of a gen_server that ended, as a binary.
-  // Start format_gen_server_terminate/1
-  "format_gen_server_terminate/1": (report) => {
+  // Start format_gen_server_terminate/2
+  "format_gen_server_terminate/2": (report, primaryLevel) => {
     const previous = HologramBoxedError.deferring;
 
     // Nobody reads the report of an error raised while the text is worked out, and only a ProcessExit,
@@ -208,7 +213,10 @@ const Erlang_Hologram_Logger = {
 
     try {
       return Type.bitstring(
-        Erlang_Hologram_Logger["_format_gen_server_terminate/1"](report),
+        Erlang_Hologram_Logger["_format_gen_server_terminate/2"](
+          report,
+          primaryLevel,
+        ),
       );
     } catch (error) {
       if (Interpreter.isProcessExit(error)) throw error;
@@ -219,8 +227,8 @@ const Erlang_Hologram_Logger = {
       HologramBoxedError.deferring = previous;
     }
   },
-  // End format_gen_server_terminate/1
-  // Deps: [:hologram_logger._format_gen_server_terminate/1]
+  // End format_gen_server_terminate/2
+  // Deps: [:hologram_logger._format_gen_server_terminate/2]
 
   // Prints the text, a binary with valid UTF-8, with the console method for the level.
   // Start print/2

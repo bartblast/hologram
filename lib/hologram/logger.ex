@@ -33,10 +33,11 @@ defmodule :hologram_logger do
   end
 
   @doc """
-  Returns the text of the report of a gen_server that ended. Implemented in JavaScript.
+  Returns the text of the report of a gen_server that ended. The server's state and whether its client is
+  alive are in it only when the given primary level is `:debug`. Implemented in JavaScript.
   """
-  @spec format_gen_server_terminate(map) :: String.t()
-  def format_gen_server_terminate(_report), do: :erlang.nif_error(:client_only)
+  @spec format_gen_server_terminate(map, :logger.level() | :all | :none) :: String.t()
+  def format_gen_server_terminate(_report, _primary_level), do: :erlang.nif_error(:client_only)
 
   @doc """
   Prints the message to the browser console, with the text the config's formatter gives. Catches the
@@ -114,7 +115,10 @@ defmodule :hologram_logger do
           } = report},
          _meta
        ) do
-    format_gen_server_terminate(report)
+    # The level Logger's translator takes too, which can differ from the one set for a module.
+    %{level: primary_level} = :logger.get_primary_config()
+
+    format_gen_server_terminate(report, primary_level)
   end
 
   defp format_message({:report, report}, %{report_cb: callback} = meta) do

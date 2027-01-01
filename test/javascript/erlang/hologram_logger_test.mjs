@@ -58,10 +58,13 @@ function terminateReport(entries = {}) {
 // test/elixir/hologram/compiler/bytecode/hologram_logger_test.exs.
 
 describe("Erlang_Hologram_Logger", () => {
-  describe("format_gen_server_terminate/1", () => {
-    const format = (report) =>
+  describe("format_gen_server_terminate/2", () => {
+    const format = (report, primaryLevel = "debug") =>
       Bitstring.toText(
-        Erlang_Hologram_Logger["format_gen_server_terminate/1"](report),
+        Erlang_Hologram_Logger["format_gen_server_terminate/2"](
+          report,
+          atom(primaryLevel),
+        ),
       );
 
     it("inspects a report with values that gen_server never puts in it", () => {
@@ -256,6 +259,32 @@ describe("Erlang_Hologram_Logger", () => {
             `\nLast message (from ${pidText}): :my_message\nState: 123\n` +
               `Client ${pidText} is dead`,
           ),
+        );
+      });
+
+      for (const level of ["all", "info", "warning"]) {
+        it(`live client, at the ${level} level`, () => {
+          const client_info = tuple([
+            Type.pid("client", [0, 11, 0], "client"),
+            tuple([atom("my_client"), Type.list([frame])]),
+          ]);
+
+          assert.equal(
+            format(terminateReport({client_info}), level),
+            `GenServer :my_server terminating\n${banner}\n${frameLine}\n` +
+              "Last message (from :my_client): :my_message",
+          );
+        });
+      }
+
+      it("dead client, at another level than debug", () => {
+        const pid = Type.pid("client", [0, 11, 0], "client");
+        const client_info = tuple([pid, atom("dead")]);
+
+        assert.equal(
+          format(terminateReport({client_info}), "warning"),
+          `GenServer :my_server terminating\n${banner}\n${frameLine}\n` +
+            `Last message (from ${Interpreter.inspect(pid)}): :my_message`,
         );
       });
     });

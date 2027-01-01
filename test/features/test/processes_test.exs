@@ -229,7 +229,9 @@ defmodule HologramFeatureTests.ProcessesTest do
   end
 
   # The GenServer logs its crash itself too, so the message of its error has its own PID.
-  feature "a GenServer whose state can't be inspected logs its crash", %{session: session} do
+  feature "a GenServer whose last message can't be inspected logs its crash", %{
+    session: session
+  } do
     session =
       session
       |> visit(ProcessesPage)
@@ -244,11 +246,10 @@ defmodule HologramFeatureTests.ProcessesTest do
     assert report =~
              "[error] GenServer #PID#{pid} terminating\n** (HologramFeatureTests.SelfExceptionFixture) raised in #PID#{pid}\n"
 
-    assert report =~ ~s'\nLast message: {:"$gen_cast", :crash}\n'
-
+    # The state isn't there, since the app logs at the warning level.
     assert String.ends_with?(
              report,
-             "\nState: %{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1} (message derivation failed: ** (throw) :my_failure)"
+             ~s'\nLast message: {:"$gen_cast", {:crash, %{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1}}} (message derivation failed: ** (throw) :my_failure)'
            )
   end
 

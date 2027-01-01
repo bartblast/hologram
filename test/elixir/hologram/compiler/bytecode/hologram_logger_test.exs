@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
 
   @source ~S"""
   -module(hologram_logger_test_callbacks).
-  -export([check_config/1, format/2, format_with_client/3, format_with_inspect_fun/2, log/2, log_with_throwing_inspect/2, printed/0, process_level/2, translate/2]).
+  -export([check_config/1, format/2, format_at_level/2, format_with_client/4, format_with_inspect_fun/2, log/2, log_with_throwing_inspect/2, printed/0, process_level/2, translate/2]).
   -export([raises/1, returns_atom/1]).
   -export([returns_format/1, returns_invalid/2, returns_text/2, waits/1]).
   check_config(Config) -> hologram_logger:check_config(Config).
@@ -53,8 +53,13 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
   format(Level, {Msg, Meta}) ->
     Event = #{level => Level, msg => Msg, meta => Meta},
     unicode:characters_to_binary(hologram_logger:format(Event, #{})).
-  format_with_client(Name, Stacktrace, Report) ->
-    format(error, {{report, Report#{client_info := {self(), {Name, Stacktrace}}}}, #{}}).
+  format_at_level(PrimaryLevel, Message) ->
+    [{Key, Config}] = ets:lookup(logger, '$primary_config$'),
+    ets:insert(logger, {Key, Config#{level := PrimaryLevel}}),
+    format(error, Message).
+  format_with_client(PrimaryLevel, Name, Stacktrace, Report) ->
+    Client = {self(), {Name, Stacktrace}},
+    format_at_level(PrimaryLevel, {{report, Report#{client_info := Client}}, #{}}).
   format_with_inspect_fun(Level, Message) ->
     'Elixir.Inspect.Opts':default_inspect_fun(fun(_Term, _Opts) -> <<"custom">> end),
     format(Level, Message).
@@ -254,21 +259,34 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
 
       # Its own callback isn't used.
       meta = %{report_cb: callback(:raises, 1)}
-      calls = for report <- reports, do: {:format, [:error, {{:report, report}, meta}]}
 
-      # A PID can't be given to the client, so the callback puts the client in the report.
-      client_calls = [format_with_client: [:my_client, [@frame], report]]
-      client_report = %{report | client_info: {self(), {:my_client, [@frame]}}}
+      # The text has the state and whether the client is alive only at the debug level.
+      levels = [:debug, :info, :warning]
 
-      expected =
-        for report <- Enum.concat(reports, [client_report]) do
-          {:ok, chardata, _metadata} =
-            Logger.Translator.translate(:debug, :error, :report, {:logger, report})
-
-          {:ok, "[error] " <> IO.chardata_to_string(chardata)}
+      calls =
+        for level <- levels, report <- reports do
+          {:format_at_level, [level, {{:report, report}, meta}]}
         end
 
-      assert run(calls ++ client_calls, tmp_dir) == expected
+      # A PID can't be given to the client, so the callback puts the client in the report.
+      client_calls =
+        for level <- levels do
+          {:format_with_client, [level, :my_client, [@frame], report]}
+        end
+
+      client_report = %{report | client_info: {self(), {:my_client, [@frame]}}}
+
+      server_text = fn level, report ->
+        {:ok, chardata, _metadata} =
+          Logger.Translator.translate(level, :error, :report, {:logger, report})
+
+        {:ok, "[error] " <> IO.chardata_to_string(chardata)}
+      end
+
+      expected = for level <- levels, report <- reports, do: server_text.(level, report)
+      client_expected = for level <- levels, do: server_text.(level, client_report)
+
+      assert run(calls ++ client_calls, tmp_dir) == expected ++ client_expected
     end
 
     test "a report with the label of a gen_server that ended, but without its keys", %{
