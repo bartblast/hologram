@@ -126,6 +126,7 @@ describe("FileSystem", () => {
   afterEach(() => {
     DroppedFileRegistry.entries = new Map();
     ERTS.workingDirectory = FILES;
+    ERTS.workingDirectoryChangeHook = null;
 
     if (originalStorage) {
       Object.defineProperty(navigator, "storage", originalStorage);
@@ -2684,6 +2685,40 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(result, error("enotdir"));
       assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+    });
+
+    it("calls the hook with the new path before each change, and not after an error", async () => {
+      const calls = [];
+
+      ERTS.workingDirectoryChangeHook = (path) =>
+        calls.push([path, ERTS.workingDirectory]);
+
+      await FileSystem.setWorkingDirectory("dir/./sub/");
+      await FileSystem.setWorkingDirectory("missing");
+      await FileSystem.setWorkingDirectory("c.txt");
+      await FileSystem.setWorkingDirectory("..");
+
+      assert.deepStrictEqual(calls, [
+        [`${FILES}/dir/sub`, FILES],
+        [`${FILES}/dir`, `${FILES}/dir/sub`],
+      ]);
+    });
+
+    it("keeps the old one when the hook raises", async () => {
+      ERTS.workingDirectoryChangeHook = () => {
+        throw new Error("my_error");
+      };
+
+      let raised = null;
+
+      try {
+        await FileSystem.setWorkingDirectory("dir");
+      } catch (error) {
+        raised = error;
+      }
+
+      assert.equal(raised?.message, "my_error");
+      assert.equal(ERTS.workingDirectory, FILES);
     });
   });
 

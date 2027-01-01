@@ -1,0 +1,521 @@
+/* eslint-disable hologram/no-term-field-access -- the bodies and the described entries, not terms */
+
+"use strict";
+
+import Deserializer from "../deserializer.mjs";
+import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
+import Interpreter from "../interpreter.mjs";
+import ProcessExit from "../errors/process_exit.mjs";
+import ProcessNumber from "./process_number.mjs";
+import Serializer from "../serializer.mjs";
+import Type from "../type.mjs";
+
+// What goes in place of a term that can be neither written nor inspected.
+const UNINSPECTABLE_TEXT = "a term that can't be inspected";
+
+const serialize = (term) => Serializer.serialize(term, "client");
+
+// What processes on different slots do to each other, over the channels between the threads. Threads hands
+// this class to the scheduler and gives it the bodies that arrive.
+//
+// A "spawn" body starts a process on the slot it's sent to. It has these fields:
+//
+// - number: the number of the process (see ProcessNumber), which the spawning slot picks. So the spawner has
+//   the PID at once.
+// - entryType and entry: what the process runs (see Scheduler.spawnDescribed()), as the type and the
+//   serialized tuple of the type's terms: {fun} or {module, name, args}.
+// - flags: the flags the process starts with, as [name, serialized value] pairs, or null for none. They have
+//   the defaults that the spawner's thread changed. The process's own thread adds none.
+// - groupLeader: the PID of its group leader, serialized.
+// - origin: the page and the user it works for (see Process), or null for none.
+// - parentNumber and isLinked: the number of the spawner, and whether the two are linked from the start.
+// - monitorKey: the key of the monitor that the spawner has on the process from the start, or null for none.
+//
+// The other bodies name a process by its number, a timer by its key on the slot that set it, a monitor by its
+// key on the slot of its owner, and have terms serialized:
+//
+// - "message": a message for a process, as number, message and isPriority.
+// - "aliasMessage": a message for an alias, as ref, message and isPriority. The slot in the reference has
+//   the alias, and does what Scheduler.deliverToAlias() does.
+// - "watchTimer": the sending slot has set a message timer, key, that sends to the process with the number.
+//   Once the process has ended, which can be before this arrives, its slot answers with a "timerEvent".
+// - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
+// - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
+//   "paused" when it was suspended, or "resumed".
+//
+// These are about links, monitors and exit signals (see the header of Scheduler). number is the process
+// they're for, and from the number of the one that they come from:
+//
+// - "link": the process from has linked itself to the other. When that has ended, its slot answers with a
+//   "linkExit" with the reason noproc.
+// - "unlink": the process from has taken the link away, and waits for the "unlinkAnswer" with the same id.
+// - "unlinkAnswer": the slot of the process from has taken its side of the link away, or had none.
+// - "linkExit": the process from has ended for the reason, and was linked to the other.
+// - "monitor": the process from has made the monitor with the key on the other. When that has ended, its slot
+//   answers with a "down" with the reason noproc.
+// - "demonitor": the process from has taken that monitor away, or has ended.
+// - "down": the process from has ended for the reason, and the other had the monitor with the key on it.
+// - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
+// - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
+export default class RemoteProcesses {
+  // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
+  // its process, since a handler acts for its thread's own slot, and Scheduler.send() would post a message
+  // for a process of an adopted slot back to that slot.
+  static handlers = {
+    aliasExit: ({from, isPriority, reason, ref}) => {
+      const [refTerm] = $.#read(ref);
+
+      ERTS.scheduler.handleAliasExit(
+        refTerm,
+        from,
+        $.#readReason(reason),
+        isPriority,
+      );
+    },
+
+    aliasMessage: ({isPriority, message, ref}) => {
+      const [refTerm, messageTerm] = $.#read(ref, message);
+      ERTS.scheduler.deliverToAlias(refTerm, messageTerm, isPriority);
+    },
+
+    demonitor: ({key, number}) => ERTS.scheduler.handleDemonitor(number, key),
+
+    down: ({from, key, number, reason}) =>
+      ERTS.scheduler.handleDown(number, from, key, $.#readReason(reason)),
+
+    exit: ({from, kind, number, reason}) =>
+      ERTS.scheduler.handleExit(number, from, $.#readReason(reason), kind),
+
+    link: ({from, number}) => ERTS.scheduler.handleLink(number, from),
+
+    linkExit: ({from, number, reason}) =>
+      ERTS.scheduler.handleLinkExit(number, from, $.#readReason(reason)),
+
+    message: ({isPriority, message, number}) => {
+      const [term] = $.#read(message);
+      ERTS.scheduler.deliverTo(ERTS.scheduler.pidFor(number), term, isPriority);
+    },
+
+    monitor: ({from, key, number}) =>
+      ERTS.scheduler.handleMonitor(number, from, key),
+
+    spawn: RemoteProcesses.handleSpawn,
+
+    timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
+
+    unlink: ({from, id, number}) =>
+      ERTS.scheduler.handleUnlink(number, from, id),
+
+    unlinkAnswer: ({from, id, number}) =>
+      ERTS.scheduler.handleUnlinkAnswer(number, from, id),
+
+    unwatchTimer: ({key, number}) => ERTS.scheduler.unwatchTimer(number, key),
+
+    watchTimer: ({key, number}, peerSlot) =>
+      ERTS.scheduler.watchTimer(number, key, peerSlot),
+  };
+
+  // Answers the unlink with the id, which the process with the number made, for the process from.
+  static answerUnlink(number, from, id) {
+    $.#postPairBody({type: "unlinkAnswer", number: number, from: from, id: id});
+  }
+
+  // Takes away the monitor with the key, which the process with the number from made on the process with the
+  // number.
+  static demonitor({from, key, number}) {
+    $.#postPairBody({type: "demonitor", number: number, from: from, key: key});
+  }
+
+  // Handles a "spawn" body.
+  static handleSpawn({
+    entry,
+    entryType,
+    flags,
+    groupLeader,
+    isLinked,
+    monitorKey,
+    number,
+    origin,
+    parentNumber,
+  }) {
+    // The spawning thread tells the others of the atoms.
+    Type.ignoringNewAtoms(() => {
+      const terms = $.#readTerms(entryType, entry, groupLeader);
+
+      ERTS.scheduler.startDescribed(terms.entry, {
+        number: number,
+        flags:
+          flags &&
+          new Map(
+            flags.map(([name, value]) => [
+              name,
+              Deserializer.deserialize(value),
+            ]),
+          ),
+        groupLeader: terms.groupLeader,
+        origin: origin,
+      });
+
+      // Before the process runs.
+      if (isLinked) {
+        ERTS.scheduler.handleLink(number, parentNumber);
+      }
+
+      if (monitorKey !== null) {
+        ERTS.scheduler.handleMonitor(number, parentNumber, monitorKey);
+      }
+    });
+  }
+
+  // Links the process with the number to the process from, which lives on another slot.
+  static link(number, from) {
+    $.#postPairBody({type: "link", number: number, from: from});
+  }
+
+  // Makes the monitor with the key of the process from on the process with the number, which lives on
+  // another slot.
+  static monitor(number, from, key) {
+    $.#postPairBody({type: "monitor", number: number, from: from, key: key});
+  }
+
+  // Returns the function that sends the message from the given slot to the process with the number, which
+  // lives on another slot of this thread. Raises when the message can't be written.
+  static prepareSend(number, message, slot) {
+    const homeSlot = ProcessNumber.homeSlot(number);
+    const serializedMessage = serialize(message);
+
+    return () =>
+      $.#postMessage(homeSlot, number, serializedMessage, false, slot);
+  }
+
+  // Sends the message from the given slot to the process with the number, which lives on another one. Drops
+  // it when no process can have the number, and raises when it can't be written.
+  static send(number, message, isPriority, slot) {
+    const homeSlot = ProcessNumber.homeSlot(number);
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return;
+    }
+
+    $.#postMessage(homeSlot, number, serialize(message), isPriority, slot);
+  }
+
+  // Sends like send() the message that wrap() makes of the term, for code that can't raise, like the end of a
+  // process. When the message can't be written, a text goes in place of the term (see #serializeAnyway()).
+  static sendAnyway(number, term, wrap, slot) {
+    const homeSlot = ProcessNumber.homeSlot(number);
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return;
+    }
+
+    $.#postMessage(
+      homeSlot,
+      number,
+      $.#serializeAnyway(term, wrap),
+      false,
+      slot,
+    );
+  }
+
+  // Tells the process with the number, whose monitor has the key, that the process with the number from has
+  // ended. Never raises because of the reason.
+  static sendDown({from, key, number, reason}) {
+    $.#postPairBody({
+      type: "down",
+      number: number,
+      from: from,
+      key: key,
+      reason: $.#serializeReason(reason),
+    });
+  }
+
+  // Sends an exit signal from the process with the number from, on fromSlot, to the process with the number,
+  // or of the alias ref, on the given slot. Never raises because of the reason (see #serializeAnyway()).
+  static sendExit({
+    from,
+    fromSlot,
+    isPriority,
+    number,
+    reason,
+    ref,
+    signalKind,
+    slot,
+  }) {
+    const fields = {
+      from: from,
+      reason: $.#serializeReason(reason),
+    };
+
+    $.#post(
+      slot,
+      ref === undefined
+        ? {type: "exit", number: number, kind: signalKind, ...fields}
+        : {
+            type: "aliasExit",
+            ref: serialize(ref),
+            isPriority: isPriority,
+            ...fields,
+          },
+      fromSlot,
+    );
+  }
+
+  // Sends the exit signal of the process with the number from, which has ended, through its link to the process
+  // with the number. Never raises because of the reason.
+  static sendLinkExit({from, number, reason}) {
+    $.#postPairBody({
+      type: "linkExit",
+      number: number,
+      from: from,
+      reason: $.#serializeReason(reason),
+    });
+  }
+
+  // Sends the message from the given slot to the alias ref, which the other given slot made. Drops and
+  // raises like send().
+  static sendToAlias(homeSlot, ref, message, isPriority, slot) {
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return;
+    }
+
+    $.#post(
+      homeSlot,
+      {
+        type: "aliasMessage",
+        ref: serialize(ref),
+        message: serialize(message),
+        isPriority: isPriority,
+      },
+      slot,
+    );
+  }
+
+  // Starts a process on the given slot, which isn't the acting one, and returns its PID. Returns null, with
+  // nothing started, when the entry can't be written for another thread. The options are the ones of
+  // Scheduler.spawnDescribed(), with all the flags of the process, and its group leader and origin.
+  //
+  // parentNumber is the number of the spawner. With isLinked, the home links the process to it, and with a
+  // monitorKey other than null, it notes the spawner's monitor with that key. The spawner's side of both is up
+  // to the caller.
+  static spawn(
+    homeSlot,
+    entry,
+    {flags, groupLeader, isLinked, monitorKey, origin, parentNumber},
+  ) {
+    const serializedEntry = $.#serializeEntry(entry);
+
+    if (serializedEntry === null) {
+      return null;
+    }
+
+    const threads = ERTS.threads;
+    const spawnerSlot = threads.actingSlot;
+    const number = ProcessNumber.next(spawnerSlot, homeSlot);
+
+    // First, since the page has no channel to an unstarted slot.
+    threads.requestStart(homeSlot);
+
+    threads.post(
+      homeSlot,
+      {
+        type: "spawn",
+        number: number,
+        entryType: entry.type,
+        entry: serializedEntry,
+        flags:
+          flags &&
+          Array.from(flags, ([name, value]) => [name, serialize(value)]),
+        groupLeader: serialize(groupLeader),
+        origin: origin,
+        parentNumber: parentNumber,
+        isLinked: isLinked,
+        monitorKey: monitorKey,
+      },
+      spawnerSlot,
+    );
+
+    return ERTS.scheduler.pidFor(number);
+  }
+
+  // Tells the timers with the keys on the given slot what has happened to the process that they send to, which
+  // lives on homeSlot.
+  static tellTimers(timerSlot, keys, event, homeSlot) {
+    $.#post(
+      timerSlot,
+      {type: "timerEvent", keys: keys, event: event},
+      homeSlot,
+    );
+  }
+
+  // Takes the link of the process with the number to the process from away. The answer has the same id.
+  static unlink(number, from, id) {
+    $.#postPairBody({type: "unlink", number: number, from: from, id: id});
+  }
+
+  // Ends what watchTimer() started.
+  static unwatchTimer(number, key, slot) {
+    $.#post(
+      ProcessNumber.homeSlot(number),
+      {type: "unwatchTimer", key: key, number: number},
+      slot,
+    );
+  }
+
+  // Asks the slot of the process with the number to tell the timer with the key, on the given slot, when the
+  // process ends, is suspended or goes on. Returns the function that sends the timer's message to the
+  // process, or null when no process can have the number. Raises when the message can't be written.
+  static watchTimer(number, key, message, slot) {
+    const homeSlot = ProcessNumber.homeSlot(number);
+
+    if (!ERTS.threads.canHaveProcess(homeSlot)) {
+      return null;
+    }
+
+    const serializedMessage = serialize(message);
+
+    $.#post(homeSlot, {type: "watchTimer", key: key, number: number}, slot);
+
+    return () =>
+      $.#postMessage(homeSlot, number, serializedMessage, false, slot);
+  }
+
+  // Returns the inspected text of the term. For a struct, it comes from the app's own code. When that fails,
+  // its error is reported and a fixed text is returned. A block of a process can end another process, so the
+  // deferring flag can be on here. The error goes straight to the browser, so it must have its report.
+  static #inspectedText(term) {
+    try {
+      return HologramBoxedError.withReport(() => Interpreter.inspect(term));
+    } catch (error) {
+      try {
+        HologramBoxedError.withoutDeferring(() => reportError(error));
+      } catch {
+        // There is nowhere left to report it.
+      }
+
+      return UNINSPECTABLE_TEXT;
+    }
+  }
+
+  // Posts the body from the given slot to another one that can have a process.
+  static #post(peerSlot, body, slot) {
+    // The page has no channel to an unstarted slot. It can know of a process there from a third thread, before
+    // the spawner's own request to start the slot arrives.
+    if (slot === 0) {
+      ERTS.threads.requestStart(peerSlot);
+    }
+
+    ERTS.threads.post(peerSlot, body, slot);
+  }
+
+  // Posts the body, which is about a link or a monitor, from the slot of the process from to the one of the
+  // process with the number.
+  static #postPairBody(body) {
+    $.#post(
+      ProcessNumber.homeSlot(body.number),
+      body,
+      ProcessNumber.homeSlot(body.from),
+    );
+  }
+
+  static #postMessage(homeSlot, number, serializedMessage, isPriority, slot) {
+    $.#post(
+      homeSlot,
+      {
+        type: "message",
+        number: number,
+        message: serializedMessage,
+        isPriority: isPriority,
+      },
+      slot,
+    );
+  }
+
+  // Reads terms of another thread, which tells the others of their atoms itself.
+  static #read(...serializedTerms) {
+    return Type.ignoringNewAtoms(() =>
+      serializedTerms.map((term) => Deserializer.deserialize(term)),
+    );
+  }
+
+  // Reads the reason of an exit signal. One that can be written but not read gives the text of the error, as in
+  // #readTerms(), since the process that it's for must still hear of the end.
+  static #readReason(reason) {
+    try {
+      return $.#read(reason)[0];
+    } catch (error) {
+      return Type.bitstring(error.message);
+    }
+  }
+
+  // Returns the described entry and the group leader. Some terms can be written but not read, like a PID
+  // whose node has the serializer's delimiter in its name. The spawner has the PID already, so the process
+  // starts all the same, and ends with an error. Its group leader is then this thread's own.
+  //
+  // Deps: [:erlang.error/1]
+  static #readTerms(entryType, serializedEntry, serializedGroupLeader) {
+    try {
+      const terms = Type.tupleToArray(
+        Deserializer.deserialize(serializedEntry),
+      );
+
+      return {
+        entry:
+          entryType === "fun"
+            ? {type: "fun", fun: terms[0]}
+            : {type: "apply", module: terms[0], name: terms[1], args: terms[2]},
+        groupLeader: Deserializer.deserialize(serializedGroupLeader),
+      };
+    } catch (error) {
+      return {
+        entry: {
+          type: "apply",
+          module: Type.atom("erlang"),
+          name: Type.atom("error"),
+          args: Type.list([Type.bitstring(error.message)]),
+        },
+        groupLeader: ERTS.scheduler.current().groupLeader,
+      };
+    }
+  }
+
+  // Returns what wrap() makes of the term, serialized. When that can't be written, the term's inspected text, or
+  // a fixed one, takes its place. The whole is written at once, since a term that can be written alone may
+  // not be inside another one. Any error counts, as the serializer runs the toJSON() of the app's objects.
+  // Never raises, as long as wrap() adds nothing that can't be written. No ProcessExit gets here, since an exit
+  // signal that the app's code sends during the delivery of signals joins their list (see
+  // Scheduler.exitSignal()).
+  static #serializeAnyway(term, wrap) {
+    const whole = wrap(term);
+
+    try {
+      return serialize(whole);
+    } catch {
+      return serialize(wrap(Type.bitstring($.#inspectedText(term))));
+    }
+  }
+
+  // Never raises, see #serializeAnyway().
+  static #serializeReason(reason) {
+    return $.#serializeAnyway(reason, (term) => term);
+  }
+
+  // Returns null when the entry can't be written, for example because a plain JS function is in it. Throws the
+  // ProcessExit when code of the app that runs meanwhile, like a toJSON(), ends the running process.
+  static #serializeEntry({type, fun, module, name, args}) {
+    try {
+      return serialize(
+        Type.tuple(type === "fun" ? [fun] : [module, name, args]),
+      );
+    } catch (error) {
+      if (ProcessExit.is(error)) {
+        throw error;
+      }
+
+      return null;
+    }
+  }
+}
+
+const $ = RemoteProcesses;
