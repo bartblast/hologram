@@ -1068,7 +1068,7 @@ describe("matchOperator()", () => {
       assert.isFalse(result);
     });
 
-    // No Elixir code builds this segment (a pinned binary gets size(byte_size(x))), so it's built by hand
+    // Client-only: no Elixir code builds this segment (a pinned binary gets size(byte_size(x))), so it's built by hand.
     it("binary segment without size before the last segment, value that isn't valid UTF-8, text already read", () => {
       const segmentValue = Bitstring.fromBytes([255, 254]);
       Bitstring.maybeSetTextFromBytes(segmentValue);
@@ -1095,7 +1095,6 @@ describe("matchOperator()", () => {
       );
     });
 
-    // <<"ab"::binary-size(2), rest::binary>> = "abc"
     // s = -1
     // <<x::size(^s), rest::bits>> = <<1, 2>>
     it("segment with a negative size doesn't match", () => {
@@ -1118,6 +1117,8 @@ describe("matchOperator()", () => {
       assert.isFalse(result);
     });
 
+    // x = "ab"
+    // <<^x::binary-size(2), rest::binary>> = "abc"
     it("sized binary segment takes its size in bytes", () => {
       const myBitstring = Type.bitstring("abc");
 
@@ -1711,7 +1712,7 @@ describe("matchOperator()", () => {
 
     // IMPORTANT!
     // Each test here has a related Elixir consistency test in
-    // test/elixir/hologram/ex_js_consistency/interpreter/match_operator_test.exs ("utf8 type modifier" section).
+    // test/elixir/hologram/ex_js_consistency/interpreter/match_operator_test.exs ("bitstring type, utf8 type modifier" section).
     describe("utf8 type modifier", () => {
       const matchUtf8 = (value) =>
         Interpreter.matchOperator(
@@ -2236,7 +2237,7 @@ describe("matchOperator()", () => {
       }
     });
 
-    // JavaScript only, there's no related Elixir test.
+    // Client-only: it checks the pattern object of the interpreter, which Elixir code can't read.
     it("doesn't change the pattern", () => {
       // <<n, x::binary-size(n)>>
       const pattern = Type.bitstringPattern([
@@ -2545,6 +2546,75 @@ describe("matchOperator()", () => {
 
     // <value::utf32-unsigned>> won't compile
     // it("utf32 type modifier")
+  });
+
+  describe("case", () => {
+    // case <<1, 2>> do
+    //   <<y, y>> -> {:matched, y}
+    //   _fallback -> :no_match
+    // end
+    it("bitstring pattern with a repeated variable that gets different values", () => {
+      const left = Type.bitstringPattern([
+        Type.bitstringSegment(Type.variablePattern("y"), {type: "integer"}),
+        Type.bitstringSegment(Type.variablePattern("y"), {type: "integer"}),
+      ]);
+
+      const right = Type.bitstring([
+        Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+        Type.bitstringSegment(Type.integer(2), {type: "integer"}),
+      ]);
+
+      assert.isFalse(Interpreter.isMatched(left, right, context));
+    });
+
+    // case <<1, 1>> do
+    //   <<y, y>> -> {:matched, y}
+    //   _fallback -> :no_match
+    // end
+    it("bitstring pattern with a repeated variable that gets the same value", () => {
+      const left = Type.bitstringPattern([
+        Type.bitstringSegment(Type.variablePattern("y"), {type: "integer"}),
+        Type.bitstringSegment(Type.variablePattern("y"), {type: "integer"}),
+      ]);
+
+      const right = Type.bitstring([
+        Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+        Type.bitstringSegment(Type.integer(1), {type: "integer"}),
+      ]);
+
+      assert.isTrue(Interpreter.isMatched(left, right, context));
+      assert.deepStrictEqual(context.vars.__matched__, {y: Type.integer(1)});
+    });
+
+    // case <<1.0::float-size(32), 2.0::float-size(32)>> do
+    //   <<y::float-size(32), y::float-size(32)>> -> {:matched, y}
+    //   _fallback -> :no_match
+    // end
+    it("bitstring pattern with a repeated float variable that gets different values", () => {
+      const left = Type.bitstringPattern([
+        Type.bitstringSegment(Type.variablePattern("y"), {
+          type: "float",
+          size: Type.integer(32),
+        }),
+        Type.bitstringSegment(Type.variablePattern("y"), {
+          type: "float",
+          size: Type.integer(32),
+        }),
+      ]);
+
+      const right = Type.bitstring([
+        Type.bitstringSegment(Type.float(1.0), {
+          type: "float",
+          size: Type.integer(32),
+        }),
+        Type.bitstringSegment(Type.float(2.0), {
+          type: "float",
+          size: Type.integer(32),
+        }),
+      ]);
+
+      assert.isFalse(Interpreter.isMatched(left, right, context));
+    });
   });
 
   // TODO: finish overhaul, remember about Elixir consistency tests
@@ -3458,7 +3528,8 @@ describe("matchOperator()", () => {
       assert.deepStrictEqual(context.vars.__matched__, {});
     });
 
-    // [x | y] = [1, 2]
+    // Client-only: no Elixir code builds an improper list pattern with variables, since the compiler encodes
+    // [x | y] as a cons pattern.
     it("improper list pattern against a proper list with the same items", () => {
       const result = Interpreter.matchOperator(
         Type.list([integer1, integer2]),
