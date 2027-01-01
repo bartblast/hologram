@@ -297,7 +297,8 @@ defmodule Hologram.Test.Helpers do
   Evaluates the quoted code on a fresh node with this node's code path, and returns its result.
 
   It's for code that changes a setting of the whole node, since a change on this one would reach the
-  tests that run at the same time.
+  tests that run at the same time. It's also for code that reads what the whole node shares, like the
+  report on all its processes, since on this node those tests would affect the result.
   """
   @spec eval_on_peer(Macro.t()) :: any
   def eval_on_peer(quoted) do
