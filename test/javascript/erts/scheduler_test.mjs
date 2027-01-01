@@ -12065,6 +12065,20 @@ describe("Scheduler", () => {
         assert.strictEqual(process.stack.length, 1);
       });
 
+      it("makes no process when the start marker's search fails", () => {
+        const error = new RangeError("my message");
+        ERTS.codeLoader = {startMarker: sinon.stub().throws(error)};
+        const count = Scheduler.processTable.size;
+
+        assert.throws(
+          () => Scheduler.spawnDescribed(entry),
+          RangeError,
+          "my message",
+        );
+
+        assert.strictEqual(Scheduler.processTable.size, count);
+      });
+
       it("runs the process on a page without the code loader's script", () => {
         ERTS.codeLoader = undefined;
 

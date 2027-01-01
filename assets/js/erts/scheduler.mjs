@@ -3522,11 +3522,12 @@ export default class Scheduler {
   // Starts a process that runs the described entry (see spawnDescribed()), with the given fields (see
   // createProcess()), and returns it. Here for the processes that other threads spawn on this one too.
   static startDescribed(entry, fields) {
-    const process = createProcess(describedBlock(entry), [], fields);
-
     // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
-    // later, so one that starts with a fun of a loaded version runs the version's code from the start.
+    // later, so one that starts with a fun of a loaded version runs the version's code from the start. This
+    // comes before the process is made, so an error leaves no process that never runs.
     const marker = ERTS.codeLoader?.startMarker(entry);
+
+    const process = createProcess(describedBlock(entry), [], fields);
 
     if (marker !== undefined) {
       process.stack.push(marker);

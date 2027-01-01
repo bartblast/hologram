@@ -216,30 +216,33 @@ function finishPending(name, isKept, rootExit) {
 // through erlang:apply/3 or a capture of either, or null when the call is of another function. It can
 // be any term, since apply/3 is given the terms of its call unchecked.
 function funAppliedFirst(module, name, args) {
-  if (
-    !Type.isAtom(module) ||
-    !Type.isAtom(name) ||
-    !Type.isProperList(args) ||
-    Type.atomToString(module) !== "erlang" ||
-    Type.atomToString(name) !== "apply"
-  ) {
-    return null;
+  let call = [module, name, args];
+
+  // A loop, since a deep nesting of calls would overflow the JS stack.
+  while (isApplyCall(...call)) {
+    const applyArgs = Type.listToArray(call[2]);
+
+    if (applyArgs.length === 3) {
+      call = applyArgs;
+    } else if (applyArgs.length === 2 && isApplyCapture(...applyArgs)) {
+      call = [call[0], call[1], applyArgs[1]];
+    } else {
+      return applyArgs.length === 2 ? applyArgs[0] : null;
+    }
   }
 
-  const applyArgs = Type.listToArray(args);
+  return null;
+}
 
-  switch (applyArgs.length) {
-    case 2:
-      return isApplyCapture(...applyArgs)
-        ? funAppliedFirst(module, name, applyArgs[1])
-        : applyArgs[0];
-
-    case 3:
-      return funAppliedFirst(...applyArgs);
-
-    default:
-      return null;
-  }
+// Whether the terms are the ones of a call of a function named erlang:apply, with any number of args.
+function isApplyCall(module, name, args) {
+  return (
+    Type.isAtom(module) &&
+    Type.isAtom(name) &&
+    Type.isProperList(args) &&
+    Type.atomToString(module) === "erlang" &&
+    Type.atomToString(name) === "apply"
+  );
 }
 
 // Whether the term is a capture of a function named erlang:apply that can be called with the args.

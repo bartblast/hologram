@@ -701,6 +701,19 @@ describe("CodeLoader", () => {
       });
     }
 
+    it("is seen before its first turn when its fun is under a deep nesting of apply/3 calls", () => {
+      let args = applyArgs(loadWithFun());
+
+      for (let i = 0; i < 20_000; ++i) {
+        args = [...apply, Type.list(args)];
+      }
+
+      const process = processOf(Erlang["spawn/3"](...args));
+      CodeTable.deleteModule(NAME);
+
+      assert.isTrue(CodeTable.isInOldCode(process, NAME));
+    });
+
     it("is seen before its first turn when its fun was made before the version was loaded", () => {
       const fun = Type.compiledFunction(
         module,
