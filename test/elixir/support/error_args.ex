@@ -4,6 +4,9 @@ defmodule Hologram.Test.ErrorArgs do
   the BEAM.
   """
 
+  # Some of the values are improper lists on purpose.
+  @dialyzer {:no_improper_lists, random_args: 3, values: 0}
+
   # Picked so that each check an error formatter makes of an arg gets values on both of its sides: the
   # types, the ranges, proper and improper lists, and the valid and the invalid options.
   @values [
