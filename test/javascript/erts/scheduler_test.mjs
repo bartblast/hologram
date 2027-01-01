@@ -7,6 +7,7 @@ import {
   buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildMultiArgumentErrorMsg,
   collectGarbage,
   defineInspectFixture,
   defineRuntimeGlobals,
@@ -8427,8 +8428,35 @@ describe("Scheduler", () => {
 
       const badargBanner = `** (ArgumentError) argument error: ${rootText}`;
 
+      const blamedException = Type.errorStruct(
+        "MyApp.BlamedSelfError",
+        "my message",
+      );
+
+      // The frame names the module whose format_error/2 tells what's wrong with the first arg.
+      const formattedFrame = {
+        ...buildFrame("my_fun"),
+        arityOrArgs: Type.list([Type.integer(1)]),
+        errorInfo: Type.map([
+          [Type.atom("module"), Type.alias("MyApp.SelfFormatter")],
+        ]),
+      };
+
       const cases = [
         ["message/1", exception, "error", `** (MyApp.SelfError) ${rootText}`],
+        [
+          "blame/2",
+          blamedException,
+          "error",
+          `** (MyApp.BlamedSelfError) ${rootText}`,
+        ],
+        [
+          "format_error/2",
+          Type.atom("badarg"),
+          "error",
+          `** (ArgumentError) ${buildMultiArgumentErrorMsg([[1, rootText]])}\n    MyModule.my_fun(1)\n`,
+          [formattedFrame],
+        ],
         ["Inspect", badarg, "error", badargBanner],
         [
           "Inspect",
@@ -8453,6 +8481,18 @@ describe("Scheduler", () => {
 
         globalThis.Elixir_MyApp_SelfError = {"message/1": readSelf};
 
+        globalThis.Elixir_MyApp_BlamedSelfError = {
+          "blame/2": (struct, stacktrace) =>
+            Type.tuple([
+              Type.mapPut(struct, Type.atom("message"), readSelf()),
+              stacktrace,
+            ]),
+        };
+
+        globalThis.Elixir_MyApp_SelfFormatter = {
+          "format_error/2": () => Type.map([[Type.integer(1), readSelf()]]),
+        };
+
         undefineInspectFixture = defineInspectFixture({
           implementations: {"MyApp.Self": readSelf},
           structFields: {"MyApp.Self": ["a"]},
@@ -8461,12 +8501,18 @@ describe("Scheduler", () => {
 
       afterEach(() => {
         undefineInspectFixture();
+        delete globalThis.Elixir_MyApp_BlamedSelfError;
         delete globalThis.Elixir_MyApp_SelfError;
+        delete globalThis.Elixir_MyApp_SelfFormatter;
       });
 
-      for (const [name, reason, kind, banner] of cases) {
+      for (const [name, reason, kind, banner, frames = []] of cases) {
         const thrower = () => {
-          throw new HologramBoxedError(reason, Type.atom(kind));
+          const error = HologramBoxedError.underived(reason, Type.atom(kind));
+          error.stacktrace = frames;
+          error.rederive();
+
+          throw error;
         };
 
         it(`is worked out outside the crashed process, with one report, ${name}, ${kind} kind`, () => {

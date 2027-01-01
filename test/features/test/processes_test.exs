@@ -204,12 +204,50 @@ defmodule HologramFeatureTests.ProcessesTest do
 
     assert [[report]] = script_result(session, "return globalThis.__printed;")
 
-    result = script_result(session, "return document.querySelector('#result').textContent;")
-    [_match, pid] = Regex.run(~r/#PID(<.+>)}$/, result)
-
-    assert report =~ "[error] ** Task #{pid} terminating\n"
+    assert report =~ "[error] ** Task #{result_pid(session)} terminating\n"
     assert report =~ "** Reason for termination == \n** {{nocatch,"
     assert report =~ "'Elixir.HologramFeatureTests.InspectFixtures.ThrowingStruct'"
+  end
+
+  # The report prints the reason as an Erlang term, so the message of the error isn't in it.
+  feature "a task that raises an error whose message reads self() logs its own PID", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+      |> click(button("Crash task"))
+      |> assert_text(css("#result"), "{:down, true, ")
+
+    assert [[report]] = script_result(session, "return globalThis.__printed;")
+
+    assert report =~ "[error] ** Task #{result_pid(session)} terminating\n"
+    assert report =~ "'Elixir.HologramFeatureTests.SelfExceptionFixture'"
+  end
+
+  # The GenServer logs its crash itself too, so the message of its error has its own PID.
+  feature "a GenServer whose state can't be inspected logs its crash", %{session: session} do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+      |> click(button("Crash GenServer"))
+      |> assert_text(css("#result"), "{:down, true, ")
+
+    assert [[report]] = script_result(session, "return globalThis.__printed;")
+
+    pid = result_pid(session)
+
+    assert report =~
+             "[error] GenServer #PID#{pid} terminating\n** (HologramFeatureTests.SelfExceptionFixture) raised in #PID#{pid}\n"
+
+    assert report =~ ~s'\nLast message: {:"$gen_cast", :crash}\n'
+
+    assert String.ends_with?(
+             report,
+             "\nState: %{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1} (message derivation failed: ** (throw) :my_failure)"
+           )
   end
 
   feature "exit/1 with a struct that can't be inspected in an action is reported as that exit", %{
@@ -333,5 +371,13 @@ defmodule HologramFeatureTests.ProcessesTest do
         Process.sleep(50)
         await_result(session, result, attempts_left - 1)
     end
+  end
+
+  # The PID at the end of the result on the page, like "<0.5.0>".
+  defp result_pid(session) do
+    result = script_result(session, "return document.querySelector('#result').textContent;")
+    [_match, pid] = Regex.run(~r/#PID(<.+>)}$/, result)
+
+    pid
   end
 end

@@ -1282,6 +1282,159 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("rawParts()", () => {
+    const failure = {error: new Error("my fault")};
+    const faultText = "(message derivation failed: my fault)";
+
+    it("names the failure after the message that the struct has", () => {
+      assert.deepStrictEqual(
+        HologramBoxedError.rawParts(
+          Type.atom("badarith"),
+          Type.list(),
+          failure,
+        ),
+        {
+          text: `bad argument in arithmetic expression ${faultText}`,
+          type: "ArithmeticError",
+        },
+      );
+    });
+
+    it("gives the inspected struct when it has no message", () => {
+      const reason = Type.tuple([Type.atom("badmap"), Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        HologramBoxedError.rawParts(reason, Type.list(), failure),
+        {
+          text: `${Interpreter.inspect(
+            Type.struct("BadMapError", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("term"), Type.integer(1)],
+            ]),
+          )} ${faultText}`,
+          type: "BadMapError",
+        },
+      );
+    });
+
+    describe("with a value that can't be inspected", () => {
+      const value = Type.struct("MyType", [
+        [Type.atom("term"), Type.integer(1)],
+      ]);
+
+      const reason = Type.tuple([Type.atom("badarg"), value]);
+
+      let fault, undefineInspectFixture;
+
+      beforeEach(() => {
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            MyType: () => {
+              throw fault;
+            },
+          },
+          structFields: {MyType: ["term"]},
+        });
+      });
+
+      afterEach(() => undefineInspectFixture());
+
+      it("names only the given failure, once", () => {
+        fault = new Error("my other fault");
+
+        assert.deepStrictEqual(
+          HologramBoxedError.rawParts(reason, Type.list(), failure),
+          {
+            text: `argument error: %{__struct__: MyType, term: 1} ${faultText}`,
+            type: "ArgumentError",
+          },
+        );
+      });
+
+      it("lets a ProcessExit through", () => {
+        fault = new ProcessExit(Type.atom("my_reason"));
+
+        assert.strictEqual(
+          thrownBy(() =>
+            HologramBoxedError.rawParts(reason, Type.list(), failure),
+          ),
+          fault,
+        );
+      });
+    });
+  });
+
+  describe("safeInspect()", () => {
+    const struct = Type.struct("MyType", [
+      [Type.atom("term"), Type.integer(1)],
+    ]);
+
+    const structText = "%{__struct__: MyType, term: 1}";
+
+    let impl, undefineInspectFixture;
+
+    beforeEach(() => {
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {MyType: () => impl()},
+        structFields: {MyType: ["term"]},
+      });
+    });
+
+    afterEach(() => undefineInspectFixture());
+
+    it("gives the inspected value", () => {
+      impl = () => Bitstring.fromText("#MyType<1>");
+
+      assert.equal(HologramBoxedError.safeInspect(struct), "#MyType<1>");
+    });
+
+    for (const kind of ["throw", "exit"]) {
+      it(`gives structs as maps and names the failure for the ${kind} kind`, () => {
+        impl = () => {
+          throw new HologramBoxedError(struct, Type.atom(kind));
+        };
+
+        assert.equal(
+          HologramBoxedError.safeInspect(struct),
+          `${structText} (message derivation failed: ** (${kind}) ${structText})`,
+        );
+      });
+    }
+
+    it("names a given failure after the inspected value", () => {
+      assert.equal(
+        HologramBoxedError.safeInspect(Type.integer(1), {
+          error: new Error("my fault"),
+        }),
+        "1 (message derivation failed: my fault)",
+      );
+    });
+
+    it("names only the given failure when inspecting fails too", () => {
+      impl = () => {
+        throw new Error("my other fault");
+      };
+
+      assert.equal(
+        HologramBoxedError.safeInspect(struct, {error: new Error("my fault")}),
+        `${structText} (message derivation failed: my fault)`,
+      );
+    });
+
+    it("lets a ProcessExit through", () => {
+      const processExit = new ProcessExit(Type.atom("my_reason"));
+
+      impl = () => {
+        throw processExit;
+      };
+
+      assert.strictEqual(
+        thrownBy(() => HologramBoxedError.safeInspect(struct)),
+        processExit,
+      );
+    });
+  });
+
   describe("underived()", () => {
     afterEach(() => {
       delete globalThis.Elixir_MyCountedType;

@@ -4,8 +4,10 @@ defmodule HologramFeatureTests.ProcessesPage do
   use Hologram.JS
 
   alias HologramFeatureTests.Components.ActionWrites.Todos
+  alias HologramFeatureTests.CrashServerFixture
   alias HologramFeatureTests.Entities.Todo
   alias HologramFeatureTests.InspectFixtures.ThrowingStruct
+  alias HologramFeatureTests.SelfExceptionFixture
   alias HologramFeatureTests.SpecialProcessFixture
 
   js_import from: "./javascript_interop/helpers.mjs", as: :helpers
@@ -36,7 +38,9 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="click_button_in_process"> Click button in process </button>
       <button id="create_todo" $click="create_todo"> Create todo </button>
       <button $click="create_todo_in_process"> Write in process </button>
+      <button $click="crash_gen_server"> Crash GenServer </button>
       <button $click="crash_linked_process"> Crash linked process </button>
+      <button $click="crash_task"> Crash task </button>
       <button $click="exchange_messages"> Exchange messages </button>
       <button $click="exit_action"> Exit action </button>
       <button $click="exit_action_with_struct"> End action with struct </button>
@@ -137,12 +141,34 @@ defmodule HologramFeatureTests.ProcessesPage do
     component
   end
 
+  def action(:crash_gen_server, _params, component) do
+    {:ok, pid} = GenServer.start(CrashServerFixture, %ThrowingStruct{value: 1})
+    ref = Process.monitor(pid)
+    GenServer.cast(pid, :crash)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, {reason, _stacktrace}} ->
+        put_state(component, :result, {:down, reason == %SelfExceptionFixture{}, pid})
+    end
+  end
+
   # An error with a short reason, since the browser cuts the middle out of a long message.
   def action(:crash_linked_process, _params, component) do
     spawn_link(fn -> :erlang.error(:my_linked_crash) end)
     Process.sleep(:infinity)
 
     put_state(component, :result, :not_reached)
+  end
+
+  # The task runs only once the action waits, so the monitor is there before it ends.
+  def action(:crash_task, _params, component) do
+    {:ok, pid} = Task.start(fn -> raise SelfExceptionFixture end)
+    ref = Process.monitor(pid)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, {reason, _stacktrace}} ->
+        put_state(component, :result, {:down, reason == %SelfExceptionFixture{}, pid})
+    end
   end
 
   def action(:exchange_messages, _params, component) do

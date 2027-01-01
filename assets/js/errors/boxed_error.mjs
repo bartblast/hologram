@@ -134,6 +134,23 @@ export default class HologramBoxedError extends Error {
     );
   }
 
+  // The type and the text (JS strings) of an error with the reason in their raw form, for code that
+  // failed to work them out. It passes {error} with what was thrown, and the text names that failure.
+  // Only a ProcessExit is thrown on.
+  static rawParts(reason, boxedStacktrace, failure) {
+    const fault = $.#messageFaultText(failure);
+    const derivation = {catchesExit: false, fault};
+    const struct = $.rawStruct(reason, boxedStacktrace, derivation);
+
+    return {
+      text: $.#textWithFault(
+        $.#ownMessage(struct) ?? $.#inspectedText(struct, derivation),
+        fault,
+      ),
+      type: $.#moduleText(struct),
+    };
+  }
+
   // The exception struct Exception.normalize/3 gives the reason, built without that function, so
   // rescue still catches the error when it can't be used. To stay small, it leaves out what the
   // function adds: the details of why a call failed, and the message about a key read from a term
@@ -248,6 +265,20 @@ export default class HologramBoxedError extends Error {
   // error. Checking the struct instead would work it out, which most code that asks doesn't need.
   static isError(value) {
     return $.is(value) && Type.atomToString(value.kind) === "error";
+  }
+
+  // Returns the text (a JS string) of the inspected value, for a report that must be printed whatever
+  // the app's code does. When inspecting fails, the text has the structs as maps, or doesn't show the
+  // value at all, and names the failure (see #inspectedText()). Code that failed to give the value a
+  // better text passes {error} with what was thrown, and the text names that failure instead. Only a
+  // ProcessExit is thrown on.
+  static safeInspect(value, failure = null) {
+    const fault = failure === null ? null : $.#messageFaultText(failure);
+
+    return $.#textWithFault(
+      $.#inspectedText(value, {catchesExit: false, fault}),
+      fault,
+    );
   }
 
   // Ends the catching of an error by a catcher that turned the deferring flag on: writes the flag's
@@ -687,7 +718,8 @@ export default class HologramBoxedError extends Error {
   // came before it: the given fault, or the one noted on the derivation.
   //
   // The derivation is the one of the error the text is for. That error stays the one that was raised, so
-  // only a ProcessExit is thrown on, unless the derivation catches it. The derivation is null for the
+  // only a ProcessExit is thrown on, unless the derivation catches it. rawParts() and safeInspect(),
+  // which have no error, give an object with the two fields read here. The derivation is null for the
   // stubs of the error bundle, which throw on what the functions they stand for do (see leavesStub()).
   static #inspectedText(value, derivation, fault = null) {
     if ($.#derivationDepth > MAX_INSPECTING_DERIVATIONS) {
@@ -711,7 +743,8 @@ export default class HologramBoxedError extends Error {
     }
   }
 
-  // The text that names how an exception's own message/1 failed (see rawMessage()).
+  // The text that names how an exception's own message/1 failed (see rawMessage()), or other code that
+  // gives a value its text (see rawParts() and safeInspect()).
   static #messageFaultText(messageFailure) {
     const derivation = $.#runningDerivation;
 
