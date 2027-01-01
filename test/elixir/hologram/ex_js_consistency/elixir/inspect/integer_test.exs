@@ -25,8 +25,7 @@ defmodule Hologram.ExJsConsistency.Elixir.Inspect.IntegerTest do
       result =
         255
         |> Inspect.Integer.inspect(%Inspect.Opts{syntax_colors: [number: :red]})
-        |> Inspect.Algebra.format(80)
-        |> IO.iodata_to_binary()
+        |> format_doc()
 
       assert result == "\e[31m255\e[0m"
     end

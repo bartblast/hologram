@@ -20,8 +20,12 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Client-only: it checks the document the hand port builds. The documents are compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/map_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+
 describe("Elixir_Inspect_Map", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Map["inspect/2"];
@@ -199,6 +203,7 @@ describe("Elixir_Inspect_Map", () => {
       }
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("prints a query term as the map of its struct", () => {
       const opts = inspectOptsFixture({
         custom_options: Type.keywordList([

@@ -21,8 +21,15 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Client-only: it checks the document the hand port builds. The documents are compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+const MODULE_1 =
+  "Hologram.Test.Fixtures.ExJsConsistency.Elixir.Inspect.Any.Module1";
+
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/any_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+
 describe("Elixir_Inspect_Any", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Any["inspect/2"];
@@ -37,7 +44,7 @@ describe("Elixir_Inspect_Any", () => {
     before(() => {
       undefineInspectFixture = defineInspectFixture({
         structFields: {
-          "Aaa.Bbb": ["__exception__", "c", "a"],
+          [MODULE_1]: ["__exception__", "c", "a"],
           "Hologram.Query": ["entity", "cardinality"],
         },
       });
@@ -48,7 +55,7 @@ describe("Elixir_Inspect_Any", () => {
     });
 
     it("gives the document and the options with what is left of the limit", () => {
-      const term = Type.struct("Aaa.Bbb", [
+      const term = Type.struct(MODULE_1, [
         [Type.atom("__exception__"), Type.boolean(true)],
         [Type.atom("a"), Type.integer(1)],
         [Type.atom("c"), Type.integer(2)],
@@ -61,7 +68,7 @@ describe("Elixir_Inspect_Any", () => {
 
       assert.equal(
         InspectAlgebra.format(Type.tupleGet(result, 0), 80),
-        "%Aaa.Bbb{c: 2, a: 1}",
+        `%${MODULE_1}{c: 2, a: 1}`,
       );
 
       assert.isTrue(
@@ -81,6 +88,7 @@ describe("Elixir_Inspect_Any", () => {
       );
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("prints a query term as its struct", () => {
       const result = withQueryTermFixture(({term}) =>
         inspect(term, inspectOptsFixture()),
@@ -92,6 +100,7 @@ describe("Elixir_Inspect_Any", () => {
       );
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("prints a query term in another term as its struct in Erlang syntax", () => {
       const result = withQueryTermFixture(({term}) =>
         inspect(Type.list([term]), inspectOptsFixture()),
@@ -103,6 +112,7 @@ describe("Elixir_Inspect_Any", () => {
       );
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("prints a deeply nested query term as its struct in Erlang syntax", () => {
       withQueryTermFixture(({struct, term}) => {
         assert.deepEqual(
@@ -112,6 +122,7 @@ describe("Elixir_Inspect_Any", () => {
       });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("prints a nested query term whose struct is deeply nested in Erlang syntax", () => {
       withQueryTermFixture(({struct, term}) => {
         const deepStruct = Type.mapPut(
@@ -131,6 +142,8 @@ describe("Elixir_Inspect_Any", () => {
       });
     });
 
+    // Client-only: the server has no query terms, only their structs.
+    //
     // The compiled inspect_as_struct/4 refuses the options, not Inspect.Any.
     it("passes on wrong options with the struct of a query term", () => {
       const opts = Type.list();
@@ -156,6 +169,7 @@ describe("Elixir_Inspect_Any", () => {
       }
     });
 
+    // Client-only: the object is no term, which the server can't have.
     it("raises FunctionClauseError for an object that isn't a query term", () => {
       withQueryTermFixture(({struct, term}) => {
         const object = {entity: 1};
@@ -175,7 +189,7 @@ describe("Elixir_Inspect_Any", () => {
       });
     });
 
-    it("raises UndefinedFunctionError for a type whose field names the client doesn't have", () => {
+    it("raises UndefinedFunctionError for a type whose module isn't available", () => {
       assertBoxedError(
         () => inspect(Type.struct("Aaa.Ccc", []), inspectOptsFixture()),
         "UndefinedFunctionError",

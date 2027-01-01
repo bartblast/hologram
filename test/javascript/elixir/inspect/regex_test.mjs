@@ -36,8 +36,12 @@ function regexFixture(source, opts = list()) {
   ]);
 }
 
-// Client-only: it checks the document the hand port builds. The documents are compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/regex_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+
 describe("Elixir_Inspect_Regex", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Regex["inspect/2"];
@@ -126,6 +130,7 @@ describe("Elixir_Inspect_Regex", () => {
       }
     });
 
+    // Client-only: only the client reads the wire format and restores page snapshots.
     describe("regex the server sent", () => {
       // The struct ~r/(a)b/iu
       const sent =
@@ -154,6 +159,7 @@ describe("Elixir_Inspect_Regex", () => {
       });
     });
 
+    // Client-only: the server always has the regex engine.
     it("prints a map when no regex engine is loaded", () => {
       const originalEngine = ERTS.regex;
       ERTS.regex = null;
@@ -222,6 +228,8 @@ describe("Elixir_Inspect_Regex", () => {
       });
     });
 
+    // Client-only: the server always has the regex engine.
+    //
     // Without the engine a regex prints as a map, so it's refused like one
     it("raises BadMapError for options that aren't a map without the regex engine", () => {
       const originalEngine = ERTS.regex;
@@ -245,28 +253,33 @@ describe("Elixir_Inspect_Regex", () => {
         ERTS.regex = originalEngine;
       });
 
-      for (const [engineInfo, engine] of [
-        ["with the regex engine", originalEngine],
-        ["without the regex engine", null],
-      ]) {
-        it(engineInfo, () => {
-          ERTS.regex = engine;
+      const assertRefused = () => {
+        for (const args of [
+          [atom("a"), inspectOptsFixture()],
+          [Type.map(), inspectOptsFixture()],
+          [regexFixture("a", atom("a")), inspectOptsFixture()],
+        ]) {
+          assertBoxedError(
+            () => inspect(...args),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", args),
+          );
+        }
+      };
 
-          for (const args of [
-            [atom("a"), inspectOptsFixture()],
-            [Type.map(), inspectOptsFixture()],
-            [regexFixture("a", atom("a")), inspectOptsFixture()],
-          ]) {
-            assertBoxedError(
-              () => inspect(...args),
-              "FunctionClauseError",
-              buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", args),
-            );
-          }
-        });
-      }
+      it("with the regex engine", () => {
+        assertRefused();
+      });
+
+      // Client-only: the server always has the regex engine.
+      it("without the regex engine", () => {
+        ERTS.regex = null;
+
+        assertRefused();
+      });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses a query term an inspect_fun gives for a document with its struct in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         const opts = inspectOptsFixture({
@@ -294,6 +307,7 @@ describe("Elixir_Inspect_Regex", () => {
       });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses query terms with their structs in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         const opts = inspectOptsFixture();

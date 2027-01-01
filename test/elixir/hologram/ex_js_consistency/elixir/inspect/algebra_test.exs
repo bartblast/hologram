@@ -33,8 +33,7 @@ defmodule Hologram.ExJsConsistency.Elixir.Inspect.AlgebraTest do
       result =
         "a"
         |> color_doc(:atom, %Inspect.Opts{syntax_colors: [atom: :red]})
-        |> format(80)
-        |> IO.iodata_to_binary()
+        |> format_doc()
 
       assert result == "\e[31ma\e[0m"
     end

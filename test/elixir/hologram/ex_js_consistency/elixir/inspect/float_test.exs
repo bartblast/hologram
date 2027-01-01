@@ -18,8 +18,7 @@ defmodule Hologram.ExJsConsistency.Elixir.Inspect.FloatTest do
       result =
         1.0
         |> Inspect.Float.inspect(%Inspect.Opts{syntax_colors: [number: :red]})
-        |> Inspect.Algebra.format(80)
-        |> IO.iodata_to_binary()
+        |> format_doc()
 
       assert result == "\e[31m1.0\e[0m"
     end

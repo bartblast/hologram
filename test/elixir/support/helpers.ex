@@ -7,6 +7,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.ETS
   alias Hologram.Commons.FileUtils
+  alias Hologram.Commons.KernelUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.ProcessUtils
   alias Hologram.Commons.StringUtils
@@ -52,6 +53,8 @@ defmodule Hologram.Test.Helpers do
   @doc """
   Asserts that the given module function call raises the given error with the given message, without the
   attempted clauses, which the client doesn't have for a ported function.
+  Maps in the args that the message of a FunctionClauseError shows are printed with sorted keys, like in
+  TestUtils.build_function_clause_error_msg/3.
 
   Also asserts that the stacktrace starts with the given frames. Each is a {module, function, arity or args}
   tuple, or :caller for the function that makes the call.
@@ -79,12 +82,12 @@ defmodule Hologram.Test.Helpers do
 
     {blamed_error, _stacktrace} = Exception.blame(:error, error, stacktrace)
 
-    error_without_clauses =
+    msg =
       if error_module == FunctionClauseError,
-        do: %{blamed_error | clauses: nil},
-        else: blamed_error
+        do: function_clause_error_msg(blamed_error),
+        else: Exception.message(blamed_error)
 
-    assert Exception.message(error_without_clauses) == expected_msg
+    assert msg == expected_msg
 
     frames =
       stacktrace
@@ -107,6 +110,50 @@ defmodule Hologram.Test.Helpers do
 
     assert error.code == nil
     assert error.message =~ "connection not available"
+  end
+
+  @doc """
+  Asserts that the given call of an Inspect implementation is refused by
+  Inspect.Algebra.call_container_fun/3, which gets a function and the given args.
+
+  The function is given as its {module, function, arity}, type and env, since a test can't make a local
+  function of another module.
+  """
+  @spec assert_container_fun_call_refused(
+          {module, atom, list},
+          {mfa, :external | :local, list},
+          list
+        ) :: true
+  def assert_container_fun_call_refused({module, function, args}, expected_fun, expected_args) do
+    fun =
+      try do
+        apply(module, function, args)
+      rescue
+        FunctionClauseError ->
+          [{Inspect.Algebra, :call_container_fun, [fun | _args], _location} | _frames] =
+            __STACKTRACE__
+
+          fun
+      else
+        result -> flunk("Expected FunctionClauseError but got #{inspect(result)}")
+      end
+
+    fun_info = Function.info(fun)
+    fun_mfa = {fun_info[:module], fun_info[:name], fun_info[:arity]}
+
+    assert {fun_mfa, fun_info[:type], fun_info[:env]} == expected_fun
+
+    call_args = [fun | expected_args]
+
+    assert_call_refused(
+      {module, function, args},
+      {FunctionClauseError,
+       TestUtils.build_function_clause_error_msg(
+         "Inspect.Algebra.call_container_fun/3",
+         call_args
+       )},
+      [{Inspect.Algebra, :call_container_fun, call_args}, {Inspect.Algebra, :container_each, 5}]
+    )
   end
 
   @doc """
@@ -397,6 +444,16 @@ defmodule Hologram.Test.Helpers do
   def unnumbered(entities) when is_list(entities), do: Enum.map(entities, &unnumbered/1)
 
   def unnumbered(entity), do: %{entity | server_created_seq: nil, server_updated_seq: nil}
+
+  @doc """
+  Formats the given Inspect.Algebra document in 80 columns.
+  """
+  @spec format_doc(Inspect.Algebra.t()) :: String.t()
+  def format_doc(doc) do
+    doc
+    |> Inspect.Algebra.format(80)
+    |> IO.iodata_to_binary()
+  end
 
   # Keep these terms in sync with identifierFixtures in test/javascript/support/helpers.mjs.
   @doc """
@@ -1110,4 +1167,17 @@ defmodule Hologram.Test.Helpers do
   defp encode_oplog_value(:replica_id, replica_id), do: Codec.encode(replica_id, :uuid)
 
   defp encode_oplog_value(_column, value), do: value
+
+  # The message FunctionClauseError.message/1 gives for a blamed error, without the attempted clauses and
+  # with sorted map keys.
+  defp function_clause_error_msg(error) do
+    args_info =
+      FunctionClauseError.blame(
+        %{error | clauses: nil},
+        &KernelUtils.inspect/1,
+        &Macro.to_string/1
+      )
+
+    Exception.message(%{error | args: nil}) <> args_info
+  end
 end

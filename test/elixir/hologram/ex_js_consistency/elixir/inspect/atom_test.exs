@@ -26,8 +26,7 @@ defmodule Hologram.ExJsConsistency.Elixir.Inspect.AtomTest do
         result =
           term
           |> Inspect.Atom.inspect(opts)
-          |> Inspect.Algebra.format(80)
-          |> IO.iodata_to_binary()
+          |> format_doc()
 
         assert result == "\e[31m#{text}\e[0m"
       end

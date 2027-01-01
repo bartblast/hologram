@@ -19,8 +19,12 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Client-only: it checks the document the hand port builds. The documents are compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/bit_string_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+
 describe("Elixir_Inspect_BitString", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_BitString["inspect/2"];
