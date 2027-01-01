@@ -996,6 +996,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :list_dir, 1}, {:file, :_with_path, 2}},
     {{:file, :list_dir_all, 1}, {:file, :_with_path, 2}},
     {{:file, :make_dir, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :make_link, 2}, {:file, :_path_text, 1}},
+    {{:file, :make_symlink, 2}, {:file, :make_link, 2}},
     {{:file, :read_file, 1}, {:file, :_with_path, 2}},
     {{:file, :read_file, 2}, {:file, :_check_args, 1}},
     {{:file, :read_file, 2}, {:file, :_with_path, 2}},
@@ -1191,7 +1193,11 @@ defmodule Hologram.Compiler.CallGraph do
   # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
   # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
   # has to call it itself.
-  @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
+  @waiting_ported_mfas [
+    {:file, :altname, 1},
+    {:file, :make_link, 2},
+    {:file, :make_symlink, 2} | @file_system_mfas
+  ]
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large

@@ -740,6 +740,34 @@ const Erlang_File = {
   // End make_dir/1
   // Deps: [:file._with_path_status/2]
 
+  // Start make_link/2
+  // The client has no links, so it gives enotsup for any two paths, like a file system without them. It
+  // doesn't look whether there is anything at either path.
+  // TODO: make the link, once the client has links (#3188).
+  "make_link/2": async (existing, link) => {
+    const texts = [existing, link].map((path) =>
+      Erlang_File["_path_text/1"](path),
+    );
+
+    let reason = "enotsup";
+
+    if (texts.includes(null)) {
+      reason = "badarg";
+    } else if (texts.includes("")) {
+      reason = "enoent";
+    }
+
+    return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  },
+  // End make_link/2
+  // Deps: [:file._path_text/1]
+
+  // Start make_symlink/2
+  // TODO: make the link, once the client has links (#3188).
+  "make_symlink/2": (target, link) => Erlang_File["make_link/2"](target, link),
+  // End make_symlink/2
+  // Deps: [:file.make_link/2]
+
   // Start native_name_encoding/0
   "native_name_encoding/0": () => Type.atom("utf8"),
   // End native_name_encoding/0

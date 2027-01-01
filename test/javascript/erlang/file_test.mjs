@@ -1043,6 +1043,80 @@ describe("Erlang_File", () => {
     });
   });
 
+  for (const name of ["make_link/2", "make_symlink/2"]) {
+    describe(name, () => {
+      const makeLink = Erlang_File[name];
+      const path = Type.bitstring("dir/b.txt");
+      const link = Type.bitstring("dir/link");
+
+      // Client-only, with no Elixir consistency twin - a server makes the link.
+      it("new link", async () => {
+        assert.deepStrictEqual(await makeLink(path, link), error("enotsup"));
+        await assertMissing(link);
+      });
+
+      // Client-only, with no Elixir consistency twin - a server makes the link.
+      it("charlist paths", async () => {
+        const result = await makeLink(
+          Type.charlist("dir/b.txt"),
+          Type.charlist("dir/link"),
+        );
+
+        assert.deepStrictEqual(result, error("enotsup"));
+      });
+
+      const empty = Type.bitstring("");
+      const wrong = Type.integer(1);
+
+      const errors = [
+        ["empty link path", path, empty, "enoent"],
+        ["empty list link path", path, Type.list(), "enoent"],
+        ["both paths empty", empty, empty, "enoent"],
+        [
+          "first path with a null character",
+          Type.bitstring("dir/b.txt\0"),
+          link,
+          "badarg",
+        ],
+        [
+          "link path with a null character",
+          path,
+          Type.bitstring("dir/link\0"),
+          "badarg",
+        ],
+        ["first path that can't be a path", wrong, link, "badarg"],
+        ["link path that can't be a path", path, wrong, "badarg"],
+        [
+          "first path that can't be a path, empty link path",
+          wrong,
+          empty,
+          "badarg",
+        ],
+        [
+          "empty first path, link path that can't be a path",
+          empty,
+          wrong,
+          "badarg",
+        ],
+      ];
+
+      for (const [label, firstPath, linkPath, reason] of errors) {
+        it(label, async () => {
+          assert.deepStrictEqual(
+            await makeLink(firstPath, linkPath),
+            error(reason),
+          );
+        });
+      }
+
+      // For make_symlink/2 macOS makes the link, and Linux gives enoent, so only make_link/2 has an Elixir
+      // consistency twin.
+      it("empty first path", async () => {
+        assert.deepStrictEqual(await makeLink(empty, link), error("enoent"));
+      });
+    });
+  }
+
   describe("native_name_encoding/0", () => {
     it("returns utf8", () => {
       const result = Erlang_File["native_name_encoding/0"]();

@@ -523,6 +523,86 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
     end
   end
 
+  describe "make_link/2" do
+    test "empty link path", %{path: path} do
+      assert :file.make_link(path, "") == {:error, :enoent}
+    end
+
+    test "empty list link path", %{path: path} do
+      assert :file.make_link(path, []) == {:error, :enoent}
+    end
+
+    test "both paths empty" do
+      assert :file.make_link("", "") == {:error, :enoent}
+    end
+
+    test "first path with a null character", %{dir: dir, path: path} do
+      assert :file.make_link(path <> "\0", dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path with a null character", %{dir: dir, path: path} do
+      assert :file.make_link(path, dir <> "/link\0") == {:error, :badarg}
+    end
+
+    test "first path that can't be a path", %{dir: dir} do
+      assert :file.make_link(1, dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path that can't be a path", %{path: path} do
+      assert :file.make_link(path, 1) == {:error, :badarg}
+    end
+
+    test "first path that can't be a path, empty link path" do
+      assert :file.make_link(1, "") == {:error, :badarg}
+    end
+
+    test "empty first path, link path that can't be a path" do
+      assert :file.make_link("", 1) == {:error, :badarg}
+    end
+
+    test "empty first path", %{dir: dir} do
+      assert :file.make_link("", dir <> "/link") == {:error, :enoent}
+    end
+  end
+
+  describe "make_symlink/2" do
+    test "empty link path", %{path: path} do
+      assert :file.make_symlink(path, "") == {:error, :enoent}
+    end
+
+    test "empty list link path", %{path: path} do
+      assert :file.make_symlink(path, []) == {:error, :enoent}
+    end
+
+    test "both paths empty" do
+      assert :file.make_symlink("", "") == {:error, :enoent}
+    end
+
+    test "first path with a null character", %{dir: dir, path: path} do
+      assert :file.make_symlink(path <> "\0", dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path with a null character", %{dir: dir, path: path} do
+      assert :file.make_symlink(path, dir <> "/link\0") == {:error, :badarg}
+    end
+
+    test "first path that can't be a path", %{dir: dir} do
+      assert :file.make_symlink(1, dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path that can't be a path", %{path: path} do
+      assert :file.make_symlink(path, 1) == {:error, :badarg}
+    end
+
+    test "first path that can't be a path, empty link path" do
+      assert :file.make_symlink(1, "") == {:error, :badarg}
+    end
+
+    test "empty first path, link path that can't be a path" do
+      assert :file.make_symlink("", 1) == {:error, :badarg}
+    end
+  end
+
   describe "native_name_encoding/0" do
     test "returns utf8" do
       assert :file.native_name_encoding() == :utf8
