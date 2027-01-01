@@ -161,6 +161,12 @@ export default class ScriptRegistry {
     return ranDigests;
   }
 
+  // Drops the function that defines the script with the given digest, so that the script has to be
+  // fetched to be defined again. Returns whether there was one.
+  static dropDefineFunction(digest) {
+    return $.defineFunctions.delete(digest);
+  }
+
   // Whether any of the scripts with the given digests has failed.
   static hasFailed(digests) {
     return digests.some((digest) => $.statuses.get(digest) === "failed");
@@ -241,7 +247,7 @@ export default class ScriptRegistry {
     ++$.#moveCount;
 
     for (const [digest, move] of $.outdatedDigests) {
-      if ($.#moveCount - move >= 2 && $.defineFunctions.delete(digest)) {
+      if ($.#moveCount - move >= 2 && $.dropDefineFunction(digest)) {
         $.reportedLoads.delete(digest);
 
         if ($.isKept(digest)) {
@@ -284,8 +290,8 @@ export default class ScriptRegistry {
         continue;
       }
 
-      if ($.defineFunctions.has(digest)) {
-        $.#runAgain(digest, path);
+      if ($.runAgain(digest)) {
+        $.#recordRequest(digest, path);
         digestsToDefine.push(digest);
       } else {
         $.statuses.delete(digest);
@@ -330,7 +336,8 @@ export default class ScriptRegistry {
       }
 
       if (status === "kept") {
-        $.#runAgain(digest, path);
+        $.runAgain(digest);
+        $.#recordRequest(digest, path);
         isAnyPutBack = true;
         continue;
       }
@@ -358,6 +365,33 @@ export default class ScriptRegistry {
     }
 
     return isAnyPutBack;
+  }
+
+  // Puts the script with the given digest back among the ones that ran, from the function kept for it,
+  // as if it has just run, and the caller then calls defineLoaded in the same task. Returns false, and
+  // does nothing, when no function is kept. The script is marked requested, so that it's failed, and
+  // not still loaded, when its definitions raise this time.
+  //
+  // A web worker calls it directly: the page tells it which scripts to run again, and its own registry
+  // has no requests, paths or outdated scripts.
+  static runAgain(digest) {
+    const define = $.defineFunctions.get(digest);
+
+    if (define === undefined) {
+      return false;
+    }
+
+    $.statuses.set(digest, "requested");
+
+    globalThis.Hologram.pendingScripts ??= [];
+
+    globalThis.Hologram.pendingScripts.push({
+      define: define,
+      digest: digest,
+      isSharedPageCode: $.isSharedPageCode(digest),
+    });
+
+    return true;
   }
 
   // Returns a promise that resolves once every script with the given digests is loaded, and
@@ -468,22 +502,6 @@ export default class ScriptRegistry {
 
     $.waiters = otherWaiters;
     resolvedWaiters.forEach((waiter) => waiter.resolve());
-  }
-
-  // Puts the script with the given digest back among the ones that ran, from the function kept for it,
-  // as if it was requested from the given path and has just run. It's marked requested, so that it's
-  // failed, and not still loaded, when its definitions raise this time.
-  static #runAgain(digest, path) {
-    $.statuses.set(digest, "requested");
-    $.#recordRequest(digest, path);
-
-    globalThis.Hologram.pendingScripts ??= [];
-
-    globalThis.Hologram.pendingScripts.push({
-      define: $.defineFunctions.get(digest),
-      digest: digest,
-      isSharedPageCode: $.isSharedPageCode(digest),
-    });
   }
 
   // The waiters the given function holds for, and the rest.

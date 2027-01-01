@@ -42,6 +42,10 @@ describe("WorkerPool", () => {
   const scriptA = {digest: "AAAAAAAA", path: "/hologram/page-A-AAAAAAAA.js"};
   const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
 
+  // As the pool keeps them, and gives them to the workers.
+  const currentA = {...scriptA, outdatedAt: null};
+  const currentB = {...scriptB, outdatedAt: null};
+
   const module = Type.atom("worker_pool_test");
   const fun = Type.atom("my_fun");
   const a = Type.atom("a");
@@ -75,6 +79,7 @@ describe("WorkerPool", () => {
         "heldPorts",
         "maxSize",
         "nextCallId",
+        "outdatedCount",
         "releasedDigests",
         "scripts",
         "workers",
@@ -287,6 +292,7 @@ describe("WorkerPool", () => {
     WorkerPool.heldPorts = new Map();
     WorkerPool.maxSize = 3;
     WorkerPool.nextCallId = 0;
+    WorkerPool.outdatedCount = 0;
     WorkerPool.releasedDigests = new Set();
     WorkerPool.scripts = [];
     WorkerPool.workers = new Map();
@@ -328,8 +334,8 @@ describe("WorkerPool", () => {
 
       for (const worker of workers) {
         assert.deepStrictEqual(await receiveWork(worker, 2), [
-          {type: "entry", kind: "load", script: scriptA},
-          {type: "entry", kind: "load", script: scriptB},
+          {type: "entry", kind: "load", script: currentA},
+          {type: "entry", kind: "load", script: currentB},
         ]);
       }
     });
@@ -341,11 +347,59 @@ describe("WorkerPool", () => {
       WorkerPool.addScript(scriptA);
       WorkerPool.addScript(scriptB);
 
-      assert.deepStrictEqual(WorkerPool.scripts, [scriptB]);
+      assert.deepStrictEqual(WorkerPool.scripts, [currentB]);
 
       assert.deepStrictEqual(await receiveWork(worker, 2), [
         {type: "entry", kind: "release", digests: [scriptA.digest]},
-        {type: "entry", kind: "load", script: scriptB},
+        {type: "entry", kind: "load", script: currentB},
+      ]);
+    });
+
+    it("moves a script that the page defined again to the end, as a current one", async () => {
+      const [worker] = startReadyWorkers(1);
+      WorkerPool.addScript(scriptA);
+      WorkerPool.addScript(scriptB);
+
+      WorkerPool.outdateScripts({
+        forgotten: [],
+        outdated: [scriptA.digest, scriptB.digest],
+      });
+
+      WorkerPool.addScript(scriptA);
+
+      assert.deepStrictEqual(WorkerPool.scripts, [
+        {...scriptB, outdatedAt: 1},
+        currentA,
+      ]);
+
+      assert.deepStrictEqual((await receiveWork(worker, 4)).slice(2), [
+        {
+          type: "entry",
+          kind: "release",
+          digests: [scriptA.digest, scriptB.digest],
+        },
+        {type: "entry", kind: "load", script: currentA},
+      ]);
+    });
+
+    it("gives each script that is outdated when it's defined a number of its own", async () => {
+      const [worker] = startReadyWorkers(1);
+      const scriptC = {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"};
+
+      WorkerPool.addScript(scriptA);
+      WorkerPool.outdateScripts({forgotten: [], outdated: [scriptA.digest]});
+      WorkerPool.addScript(scriptB, true);
+      WorkerPool.addScript(scriptC, true);
+
+      assert.deepStrictEqual(WorkerPool.scripts, [
+        {...scriptA, outdatedAt: 1},
+        {...scriptB, outdatedAt: 2},
+        {...scriptC, outdatedAt: 3},
+      ]);
+
+      assert.deepStrictEqual((await receiveWork(worker, 4)).slice(2), [
+        {type: "entry", kind: "load", script: {...scriptB, outdatedAt: 2}},
+        {type: "entry", kind: "load", script: {...scriptC, outdatedAt: 3}},
       ]);
     });
   });
@@ -592,6 +646,88 @@ describe("WorkerPool", () => {
     });
   });
 
+  describe("outdateScripts()", () => {
+    const outdate = (outdated, forgotten = []) =>
+      WorkerPool.outdateScripts({forgotten: forgotten, outdated: outdated});
+
+    it("tells every worker, and a later one gets the scripts in order, marked by their move", async () => {
+      const workers = startReadyWorkers(2);
+      const scriptC = {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"};
+
+      WorkerPool.addScript(scriptA);
+      outdate([scriptA.digest]);
+      WorkerPool.addScript(scriptB);
+
+      // One that the page has requested is outdated too, and the pool doesn't have it yet.
+      outdate([scriptB.digest, "DDDDDDDD"]);
+      WorkerPool.addScript(scriptC);
+
+      for (const worker of [...workers]) {
+        const bodies = await receiveWork(worker, 5);
+
+        assert.deepStrictEqual(
+          bodies.map(({digests, kind, script}) => [
+            kind,
+            digests ?? script.digest,
+          ]),
+          [
+            ["load", scriptA.digest],
+            ["release", [scriptA.digest]],
+            ["load", scriptB.digest],
+            ["release", [scriptB.digest, "DDDDDDDD"]],
+            ["load", scriptC.digest],
+          ],
+        );
+      }
+
+      WorkerPool.startWorker();
+
+      assert.deepStrictEqual(created[2].posted[0].scripts, [
+        {...scriptA, outdatedAt: 1},
+        {...scriptB, outdatedAt: 2},
+        {...scriptC, outdatedAt: null},
+      ]);
+    });
+
+    it("tells every worker to forget the forgotten scripts, and a later one doesn't load them", async () => {
+      const [worker] = startReadyWorkers(1);
+      WorkerPool.addScript(scriptA);
+      WorkerPool.addScript(scriptB);
+
+      outdate([], [scriptA.digest]);
+
+      assert.deepStrictEqual((await receiveWork(worker, 3)).slice(2), [
+        {type: "entry", kind: "forget", digests: [scriptA.digest]},
+      ]);
+
+      WorkerPool.startWorker();
+      assert.deepStrictEqual(created[1].posted[0].scripts, [currentB]);
+    });
+
+    it("keeps the number of a script that's outdated anew without being defined again", () => {
+      WorkerPool.addScript(scriptA);
+      WorkerPool.addScript(scriptB);
+      outdate([scriptA.digest]);
+      outdate([scriptA.digest, scriptB.digest]);
+
+      assert.deepStrictEqual(WorkerPool.scripts, [
+        {...scriptA, outdatedAt: 1},
+        {...scriptB, outdatedAt: 2},
+      ]);
+    });
+
+    it("leaves a script that a live reload released ignored", () => {
+      WorkerPool.addScript(scriptA);
+      WorkerPool.releaseScripts([scriptA.digest]);
+      outdate([scriptA.digest]);
+
+      WorkerPool.addScript(scriptA);
+      WorkerPool.addScript(scriptA, true);
+
+      assert.deepStrictEqual(WorkerPool.scripts, []);
+    });
+  });
+
   describe("releaseScripts()", () => {
     it("tells every worker, and a later one doesn't load the scripts", async () => {
       const workers = startReadyWorkers(2);
@@ -610,7 +746,7 @@ describe("WorkerPool", () => {
       }
 
       WorkerPool.startWorker();
-      assert.deepStrictEqual(created[2].posted[0].scripts, [scriptB]);
+      assert.deepStrictEqual(created[2].posted[0].scripts, [currentB]);
     });
   });
 
@@ -738,7 +874,7 @@ describe("WorkerPool", () => {
           clockOrigin: 49_800,
           localTermHashSeed: ERTS.localTermHashSeed,
           maxSize: 3,
-          scripts: [scriptA, scriptB],
+          scripts: [currentA, currentB],
           sharedState: {atoms: [], changes: [], rules: []},
           slot: 1,
           threads: {
@@ -1197,6 +1333,8 @@ describe("WorkerPool", () => {
     });
 
     it("is retired when its ready worker can't load a script, and keeps its worker", async () => {
+      WorkerPool.addScript(scriptA);
+
       const [worker] = startReadyWorkers(1);
       worker.fail([scriptA.digest]);
 
@@ -1208,7 +1346,7 @@ describe("WorkerPool", () => {
       WorkerPool.addScript(scriptB);
 
       assert.deepStrictEqual(await receiveWork(worker, 1), [
-        {type: "entry", kind: "load", script: scriptB},
+        {type: "entry", kind: "load", script: currentB},
       ]);
 
       worker.fail([scriptB.digest]);
@@ -1227,7 +1365,7 @@ describe("WorkerPool", () => {
     const assertStartsAgain = () => {
       assert.isTrue(WorkerPool.isAvailable());
       assert.equal(WorkerPool.startWorker(), 2);
-      assert.deepStrictEqual(created[1].posted[0].scripts, [scriptB]);
+      assert.deepStrictEqual(created[1].posted[0].scripts, [currentB]);
     };
 
     const assertStartsNoMore = () => {
@@ -1251,6 +1389,41 @@ describe("WorkerPool", () => {
       assert.isTrue(worker.isTerminated);
       assertWarned();
       assertStartsAgain();
+    });
+
+    it("can start once the script is outdated", () => {
+      startWorkers(1)[0].fail([scriptA.digest, scriptB.digest]);
+      assertStartsNoMore();
+
+      WorkerPool.outdateScripts({forgotten: [], outdated: [scriptA.digest]});
+
+      assert.deepStrictEqual(WorkerPool.failures, []);
+      assert.equal(WorkerPool.startWorker(), 2);
+    });
+
+    it("can start when the script was outdated or forgotten before the failure", () => {
+      const workers = startWorkers(2);
+
+      WorkerPool.outdateScripts({
+        forgotten: [scriptB.digest],
+        outdated: [scriptA.digest],
+      });
+
+      workers[0].fail([scriptA.digest]);
+      workers[1].fail([scriptB.digest]);
+
+      assertWarned();
+      assert.equal(WorkerPool.startWorker(), 3);
+    });
+
+    it("can't start when the page defined the outdated script again before the failure", () => {
+      const [worker] = startWorkers(1);
+
+      WorkerPool.outdateScripts({forgotten: [], outdated: [scriptA.digest]});
+      WorkerPool.addScript(scriptA);
+      worker.fail([scriptA.digest]);
+
+      assertStartsNoMore();
     });
 
     it("can't start when another script is released, before or after", () => {

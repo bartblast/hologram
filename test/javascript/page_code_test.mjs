@@ -12,6 +12,7 @@ import {
 
 import BackForward from "../../assets/js/back_forward.mjs";
 import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Inspector from "../../assets/js/inspector.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -757,6 +758,29 @@ describe("PageCode", () => {
       PageCode.outdateScripts();
 
       sinon.assert.calledOnceWithExactly(holdSpy, "BBBBBBBB");
+    });
+
+    // The other tests have no pool.
+    it("tells the pool of workers which scripts became outdated and which are forgotten", () => {
+      const originalWorkerPool = ERTS.workerPool;
+      const outdateScripts = sinon.spy();
+      ERTS.workerPool = {outdateScripts: outdateScripts};
+
+      try {
+        arrive("AAAAAAAA");
+        PageCode.outdateScripts();
+        arrive("BBBBBBBB");
+        PageCode.outdateScripts();
+        PageCode.outdateScripts();
+      } finally {
+        ERTS.workerPool = originalWorkerPool;
+      }
+
+      assert.deepStrictEqual(outdateScripts.args, [
+        [{forgotten: [], outdated: ["AAAAAAAA"]}],
+        [{forgotten: [], outdated: ["BBBBBBBB"]}],
+        [{forgotten: ["AAAAAAAA"], outdated: []}],
+      ]);
     });
   });
 

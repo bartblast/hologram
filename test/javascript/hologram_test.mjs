@@ -632,18 +632,30 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnce(shareState);
       assert.isTrue(shareState.calledBefore(addScript));
-      sinon.assert.calledOnceWithExactly(addScript, documentScript);
+      sinon.assert.calledOnceWithExactly(addScript, documentScript, false);
 
       const laterScript = {digest: "later", path: "/hologram/chunk-later.js"};
       ScriptRegistry.markRequested([laterScript]);
+
+      // One that was outdated while it was on its way, and that something needs all the same.
+      ScriptRegistry.outdatedDigests.set("later", 1);
+      ScriptRegistry.neededDigests.add("later");
 
       globalThis.Hologram.pendingScripts = [
         {define: () => null, digest: "later"},
       ];
 
-      PageCode.defineLoadedScripts();
+      try {
+        PageCode.defineLoadedScripts();
+      } finally {
+        ScriptRegistry.outdatedDigests.delete("later");
+        ScriptRegistry.neededDigests.delete("later");
+      }
 
-      assert.deepStrictEqual(addScript.args, [[documentScript], [laterScript]]);
+      assert.deepStrictEqual(addScript.args, [
+        [documentScript, false],
+        [laterScript, true],
+      ]);
     });
 
     it("gives the processes started outside others the page whose components the registry holds, and its user", async () => {

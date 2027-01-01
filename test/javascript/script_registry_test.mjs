@@ -1383,6 +1383,39 @@ describe("ScriptRegistry", () => {
     });
   });
 
+  // What a web worker calls, with no request or path.
+  describe("runAgain()", () => {
+    it("puts the script back to be defined, marked requested, and reports nothing", () => {
+      const define = sinon.spy();
+      const failureHandler = sinon.spy();
+      const loadHandler = sinon.spy();
+      ScriptRegistry.failureHandler = failureHandler;
+      ScriptRegistry.loadHandler = loadHandler;
+      arrive("AAAAAAAA", define);
+
+      assert.isTrue(ScriptRegistry.runAgain("AAAAAAAA"));
+      assert.equal(ScriptRegistry.statuses.get("AAAAAAAA"), "requested");
+
+      ScriptRegistry.defineLoaded(deps);
+
+      sinon.assert.calledTwice(define);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      sinon.assert.notCalled(failureHandler);
+      sinon.assert.notCalled(loadHandler);
+    });
+
+    it("does nothing once the script's define function was dropped", () => {
+      arrive("AAAAAAAA");
+
+      assert.isTrue(ScriptRegistry.dropDefineFunction("AAAAAAAA"));
+      assert.isFalse(ScriptRegistry.dropDefineFunction("AAAAAAAA"));
+
+      assert.isFalse(ScriptRegistry.runAgain("AAAAAAAA"));
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+      assert.deepStrictEqual(globalThis.Hologram.pendingScripts, []);
+    });
+  });
+
   describe("whenLoaded()", () => {
     const scriptA = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
     const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};

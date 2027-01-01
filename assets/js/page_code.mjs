@@ -1,6 +1,7 @@
 "use strict";
 
 import BackForward from "./back_forward.mjs";
+import ERTS from "./erts.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
@@ -193,7 +194,8 @@ export default class PageCode {
   // Marks every script the tab knows outdated, as its page code moves to another build (see
   // ScriptRegistry.outdateScripts), and lets go of their waiting copies, so that the new build's
   // plain definitions replace them (see Interpreter.releaseScriptCopies()). That goes for the chunks
-  // of struct types too, whose copies would block a plain definition just the same.
+  // of struct types too, whose copies would block a plain definition just the same. The web workers do
+  // the same (see WorkerPool.outdateScripts).
   //
   // For a tab whose first page has mounted. Called before the scripts of the new build's page are
   // required (see MountGate.require) and requested, since they'd be outdated as well otherwise.
@@ -207,6 +209,8 @@ export default class PageCode {
     forgotten
       .filter((digest) => !ScriptRegistry.isOutdated(digest))
       .forEach((digest) => Interpreter.holdScriptCopies(digest));
+
+    ERTS.workerPool?.outdateScripts({forgotten: forgotten, outdated: outdated});
   }
 
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
@@ -348,6 +352,10 @@ export default class PageCode {
 
     // One that was defined again just now and raised is failed, and isn't to be fetched by the same
     // call.
+    //
+    // Its copies stay held, as for any script that fails to define, since the server named it for the
+    // current build. The workers hear only of scripts that loaded, so its copies stay let go there,
+    // until the script loads after all or the tab moves to another build.
     ScriptRegistry.request(
       scripts.filter(({digest}) => !renewedDigests.includes(digest)),
     );
