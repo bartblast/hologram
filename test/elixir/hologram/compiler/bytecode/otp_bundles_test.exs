@@ -221,11 +221,14 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   end
 
   # Logging reads the settings of the logger and never starts its server. Only the needed gated calls
-  # are followed, like in a build.
+  # are followed, like in a build. A message that can't be formatted has its error logged by a function
+  # of the server's module, which runs without the server.
   test "a page that only logs has the log handler without the code of the logger's server" do
     reached_mfas = reached_mfas([{:logger, :error, 1}], gated_calls: :needed)
 
     needed_mfas = [
+      {:erlang, :spawn, 3},
+      {:hologram_logger, :can_spawn, 0},
       {:hologram_logger, :check_config, 1},
       {:hologram_logger, :format, 2},
       {:hologram_logger, :format_gen_server_terminate, 2},
@@ -234,14 +237,21 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:hologram_logger, :process_level, 2},
       {:hologram_logger, :translate, 2},
       {:logger, :log_remote, 4},
-      {:logger_backend, :log_allowed, 3}
+      {:logger, :macro_log, 4},
+      {:logger_backend, :log_allowed, 3},
+      {:logger_simple_h, :log, 2}
     ]
 
     assert needed_mfas -- reached_mfas == []
 
     server_modules = [:gen_server, :logger_olp, :logger_proxy, :logger_server]
 
-    assert Enum.filter(reached_mfas, &(elem(&1, 0) in server_modules)) == []
+    server_mfas = Enum.filter(reached_mfas, &(elem(&1, 0) in server_modules))
+
+    assert Enum.sort(server_mfas) == [
+             {:logger_server, :do_internal_log, 4},
+             {:logger_server, :do_internal_log, 5}
+           ]
   end
 
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do

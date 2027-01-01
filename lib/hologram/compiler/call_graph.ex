@@ -288,6 +288,8 @@ defmodule Hologram.Compiler.CallGraph do
   # call it. The edges start at Path.wildcard/2, so other callers of :filelib don't get them.
   # logger_backend reads the handlers, their formatters and the filters from the logger table, which the
   # client fills with the functions of :hologram_logger (see assets/js/erts/ets_tables.mjs).
+  # logger_server:do_internal_log/5 spawns logger:macro_log/4 with a list of args it puts together, or
+  # macro_log/5 when it's given a format, which only logger_proxy does.
   @dynamic_dispatch_edges [
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
@@ -379,6 +381,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :log, 2}},
     {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :process_level, 2}},
     {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :translate, 2}},
+    {{:logger_proxy, :notify, 2}, {:logger, :macro_log, 5}},
+    {{:logger_server, :do_internal_log, 5}, {:logger, :macro_log, 4}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfc, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfd, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfkc, 1}},

@@ -1826,6 +1826,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds edges to the functions that log a message about the logger's own failure", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {:logger_server, :do_internal_log, 5},
+               {:logger, :macro_log, 4}
+             )
+
+      assert has_edge?(call_graph, {:logger_proxy, :notify, 2}, {:logger, :macro_log, 5})
+    end
+
     test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
@@ -10206,7 +10220,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       gated_mfas = [
         {:logger, :internal_log, 2},
         {:logger, :remove_handler, 1},
-        {:logger_server, :do_internal_log, 4},
         {:logger_server, :remove_filter, 2}
       ]
 

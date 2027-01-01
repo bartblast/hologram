@@ -14,6 +14,12 @@ defmodule :hologram_logger do
   @behaviour :logger_handler
 
   @doc """
+  Returns whether a process can be spawned, which takes pausable execution. Implemented in JavaScript.
+  """
+  @spec can_spawn() :: boolean
+  def can_spawn, do: :erlang.nif_error(:client_only)
+
+  @doc """
   Accepts any config, since the formatter reads none.
   """
   @impl :logger_formatter
@@ -42,8 +48,9 @@ defmodule :hologram_logger do
   @doc """
   Prints the message to the browser console, with the text the config's formatter gives. Catches the
   Elixir and Erlang errors of every class: a formatter that fails gets its message printed in Erlang
-  syntax, with the text OTP's handlers give. The runtime's own errors, like the one for a function that
-  isn't ported yet, pass through, as in all compiled code.
+  syntax, with the text OTP's handlers give, and its error logged at the debug level from another
+  process. The runtime's own errors, like the one for a function that isn't ported yet, pass through, as
+  in all compiled code.
   """
   @impl :logger_handler
   @spec log(:logger.log_event(), :logger_handler.config()) :: :ok
@@ -96,8 +103,38 @@ defmodule :hologram_logger do
   defp try_format(%{level: level, msg: msg} = event, formatter, config) do
     formatter.format(event, config)
   catch
-    # The 0 keeps the text on one line, as OTP's formatter does.
-    _kind, _reason -> with_level(level, :io_lib.format(~c"FORMATTER CRASH: ~0tp", [msg]))
+    kind, reason ->
+      log_crash(
+        event,
+        formatter,
+        config,
+        {kind, reason, :logger.filter_stacktrace(__MODULE__, __STACKTRACE__)}
+      )
+
+      # The 0 keeps the text on one line, as OTP's formatter does.
+      with_level(level, :io_lib.format(~c"FORMATTER CRASH: ~0tp", [msg]))
+  end
+
+  # Logs the formatter's error the way OTP's handlers do (see logger_h_common:try_format/3). When the
+  # event is itself such a message, OTP's function prints the new one without the log handlers, so a
+  # formatter that fails on every message can't loop.
+  defp log_crash(event, formatter, config, reason) do
+    if :logger.allow(:debug, __MODULE__) and can_spawn() do
+      location = %{
+        file: ~c"lib/hologram/logger.ex",
+        line: __ENV__.line,
+        mfa: {__MODULE__, :log_crash, 4}
+      }
+
+      report = [
+        formatter_crashed: formatter,
+        config: config,
+        log_event: event,
+        reason: reason
+      ]
+
+      :logger_server.do_internal_log(:debug, location, event, [report])
+    end
   end
 
   defp with_level(level, text), do: ["[", Atom.to_string(level), "] ", text]

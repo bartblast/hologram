@@ -49,17 +49,16 @@ defmodule Hologram.Compiler.FixedOptions do
   alias Hologram.Compiler.MFARunners
 
   @rules %{
-    # OTP's logger removes a handler or a filter that fails, and logs that it did, which needs the
-    # logger's server and gen_server, 37 KB gzipped on a page that logs. The handler and the filters
-    # every page starts with never fail (see lib/hologram/logger.ex), and only the guarded functions,
-    # which the setters of :logger call, can add others. Setting a module's level can't.
+    # OTP's logger removes a handler or a filter that fails, which needs the logger's server and
+    # gen_server, 37 KB gzipped on a page that logs. The handler and the filters every page starts with
+    # never fail (see lib/hologram/logger.ex), and only the guarded functions, which the setters of
+    # :logger call, can add others. Setting a module's level can't. The debug message about the failure
+    # isn't gated, since the client's own handler logs its formatter's errors with the same function.
     logger_settings: %{
       gated: [
         {{:logger_backend, :call_handlers, 3}, {:logger, :internal_log, 2}},
         {{:logger_backend, :call_handlers, 3}, {:logger, :remove_handler, 1}},
-        {{:logger_backend, :call_handlers, 3}, {:logger_server, :do_internal_log, 4}},
         {{:logger_backend, :handle_filter_failed, 4}, {:logger, :internal_log, 2}},
-        {{:logger_backend, :handle_filter_failed, 4}, {:logger_server, :do_internal_log, 4}},
         {{:logger_backend, :handle_filter_failed, 4}, {:logger_server, :remove_filter, 2}}
       ],
       guarded: %{
