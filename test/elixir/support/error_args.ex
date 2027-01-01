@@ -65,11 +65,12 @@ defmodule Hologram.Test.ErrorArgs do
 
   @doc """
   Returns the given number of arg lists of a function, each with random values. They depend only on the
-  function, so they are the same in each run and on each OTP version.
+  function and the extra values, which are picked from too, so they are the same in each run and on each
+  OTP version.
   """
-  @spec random_args(mfa, pos_integer) :: [[term]]
-  def random_args({_module, _name, arity} = mfa, count) do
-    values = List.to_tuple(@values)
+  @spec random_args(mfa, pos_integer, [term]) :: [[term]]
+  def random_args({_module, _name, arity} = mfa, count, extra_values \\ []) do
+    values = List.to_tuple(@values ++ extra_values)
     seed = :rand.seed_s(:exsss, :erlang.phash2(mfa))
 
     {args_lists, _seed} =
@@ -82,4 +83,10 @@ defmodule Hologram.Test.ErrorArgs do
 
     args_lists
   end
+
+  @doc """
+  Returns the values that the random args are picked from.
+  """
+  @spec values() :: [term]
+  def values, do: @values
 end
