@@ -6938,8 +6938,7 @@ describe("Scheduler", () => {
       const process = Scheduler.spawn(buildHibernator(), []);
       Scheduler.run();
 
-      Scheduler.suspend(Scheduler.current(), process);
-      Scheduler.unsuspend(Scheduler.current(), process);
+      Scheduler.resume(process);
       Scheduler.run();
 
       assert.strictEqual(process.status, "waiting");
