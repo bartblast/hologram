@@ -407,6 +407,18 @@ defmodule Hologram.Compiler.BodyAtomsTest do
     assert list(~s/Type.atom("b"); Type.atom("a"); Type.atom("b")/) == ["a", "b"]
   end
 
+  test "the names of manually ported Elixir functions are made as the JS loads" do
+    js = ~s"""
+    PortedFunctions.entries = [
+      ["Hologram.JS", "call/3", "public", PortedElixirHologramJS["call/3"], PortedElixirHologramJS["call@async/3"]],
+      ["String.Unicode", "case_context/1", "private", PortedElixirStringUnicode["case_context/1"]],
+    ];
+    """
+
+    assert list(js) == []
+    assert list_all(js) == ["call", "case_context"]
+  end
+
   test "list_all/1 gives the names in function bodies and the ones made as the JS loads" do
     js = """
     const m = "my_module";

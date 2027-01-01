@@ -158,15 +158,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
-  # The client runtime files that define the manually ported functions: the runtime's own, the error
-  # bundle's, which defines the ones that only error reporting needs, and the data layer's, which
-  # defines the functions of Hologram.Auth, DB, Entity, Job and Query.
-  @runtime_js_paths [
-    Path.join([Reflection.root_dir(), "assets", "js", "data_layer.mjs"]),
-    Path.join([Reflection.root_dir(), "assets", "js", "elixir", "error_ports.mjs"]),
-    Path.join([Reflection.root_dir(), "assets", "js", "ported_functions.mjs"])
-  ]
-
   @tmp_dir Reflection.tmp_dir()
 
   # The indirect calls of a start function with the given name, on a module the given caller doesn't
@@ -11792,29 +11783,40 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Registering an MFA here takes the transpiled original OUT of every bundle, and the client
-  # runtime is where the replacement is put in - by hand, in ported_functions.mjs, in
-  # elixir/error_ports.mjs for the ones only error reporting needs or, for the data layer's modules,
-  # in data_layer.mjs. Miss that half and the function is simply gone: the browser answers a call to
-  # it with UndefinedFunctionError, which no Elixir test and no JavaScript test of the port itself can
-  # see, because both call the port directly rather than through the interpreter's registry.
+  # Registering an MFA here takes the transpiled original OUT of every bundle. The data layer's file
+  # puts the replacements of its modules in by hand, while the other ones are generated from the list
+  # (see Compiler.render_ported_functions/2). Miss that half and the function is simply gone: the
+  # browser answers a call to it with UndefinedFunctionError, which no Elixir test and no JavaScript
+  # test of the port itself can see, because both call the port directly rather than through the
+  # interpreter's registry.
   #
   # Matched over ANY whitespace between the two arguments rather than over the newline and indent
   # the formatter happens to write: a Windows checkout reads that file with CRLF, and a run there
   # found every one of them missing.
-  test "every manually ported Elixir MFA is defined in the client runtime" do
-    runtime_js = Enum.map_join(@runtime_js_paths, "\n", &File.read!/1)
+  test "every manually ported Elixir MFA of the data layer's modules is defined by the data layer" do
+    subsystem = Keyword.fetch!(Compiler.optional_runtime_subsystems(), :data_layer)
+
+    data_layer_js =
+      [Reflection.root_dir(), "assets", "js", subsystem.file]
+      |> Path.join()
+      |> File.read!()
+
+    data_layer_mfas =
+      Enum.filter(manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
+        module in subsystem.ported_modules
+      end)
 
     unregistered =
-      Enum.reject(manually_ported_elixir_mfas(), fn {module, function, arity} ->
+      Enum.reject(data_layer_mfas, fn {module, function, arity} ->
         module_name = Regex.escape(Reflection.module_name(module))
         function_name = Regex.escape("#{function}/#{arity}")
 
         registration = ~r/"#{module_name}",\s*"#{function_name}",/
 
-        Regex.match?(registration, runtime_js)
+        Regex.match?(registration, data_layer_js)
       end)
 
+    assert data_layer_mfas != []
     assert unregistered == []
   end
 
@@ -11873,26 +11875,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String, :replace, 3} in result
       assert result -- manually_ported_elixir_mfas() == []
     end
-
-    # A port listed here without its waiting version in PortedFunctions would run its plain version.
-    test "lists the functions whose waiting version is registered" do
-      ported_functions_js =
-        [Reflection.root_dir(), "assets", "js", "ported_functions.mjs"]
-        |> Path.join()
-        |> File.read!()
-
-      registered =
-        ~r/ManuallyPorted\w+\["([^"]+)@async\/(\d+)"\]/
-        |> Regex.scan(ported_functions_js, capture: :all_but_first)
-        |> Enum.map(fn [function, arity] -> {function, String.to_integer(arity)} end)
-
-      listed =
-        Enum.map(async_manually_ported_elixir_mfas(), fn {_module, function, arity} ->
-          {to_string(function), arity}
-        end)
-
-      assert Enum.sort(registered) == Enum.sort(listed)
-    end
   end
 
   test "async_ported_erlang_mfas/0" do
@@ -11902,6 +11884,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {:elixir_erl_pass, :no_parens_remote, 2} in result
     refute {:lists, :foldr, 3} in result
     refute {:file, :format_error, 1} in result
+  end
+
+  test "error_manually_ported_elixir_mfas/0" do
+    result = error_manually_ported_elixir_mfas()
+
+    assert {FunctionClauseError, :message, 1} in result
+    assert result -- manually_ported_elixir_mfas() == []
   end
 
   test "manually_ported_elixir_mfas/0" do
@@ -12970,6 +12959,13 @@ defmodule Hologram.Compiler.CallGraphTest do
                {:file, :format_error, 1}
                | async_ported_erlang_mfas()
              ])
+  end
+
+  test "private_manually_ported_elixir_mfas/0" do
+    result = private_manually_ported_elixir_mfas()
+
+    assert {String.Unicode, :case_context, 1} in result
+    assert result -- manually_ported_elixir_mfas() == []
   end
 
   describe "protocol_dispatch_dependency_vertices/4" do

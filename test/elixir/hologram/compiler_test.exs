@@ -8114,8 +8114,17 @@ defmodule Hologram.CompilerTest do
       assert js =~ ~s'import ErrorPorts from "#{@js_dir}/elixir/error_ports.mjs";'
       assert js =~ "\nglobalThis.Hologram.pendingErrorCode = (deps) => {\n"
 
-      assert defined_erlang_functions(js, Module22) == ["my_fun/0"]
-      assert "map/2" in defined_erlang_functions(js, :lists)
+      ported_functions =
+        render_ported_functions(CallGraph.error_manually_ported_elixir_mfas(), @js_dir)
+
+      assert js =~ "\n" <> ported_functions.import_statements <> "\n"
+
+      # The entries come before the functions, so that their strings aren't read as atoms of a port.
+      assert [_before_entries, functions_js] =
+               String.split(js, "\nErrorPorts.entries = #{ported_functions.entries};\n")
+
+      assert defined_erlang_functions(functions_js, Module22) == ["my_fun/0"]
+      assert "map/2" in defined_erlang_functions(functions_js, :lists)
 
       expected_end =
         normalize_newlines("""
@@ -8194,12 +8203,16 @@ defmodule Hologram.CompilerTest do
 
       [stubs_js] = Regex.run(~r/^ErrorCode\.defineStubs\(.*\);$/m, runtime_js)
 
-      # The import isn't at the top level of the runner's script.
+      # The imports aren't at the top level of the runner's script.
       pending_js =
-        String.replace(
+        Regex.replace(
+          ~r/^import (\* as )?(\w+) from "([^"]+)";\r?$/m,
           error_js,
-          ~r/^import (\w+) from "[^"]+";\r?$/m,
-          ~s/const {default: \\1} = await import("#{import_url("assets/js/elixir/error_ports.mjs")}");/
+          fn _import, namespace, name, path ->
+            binding = if namespace == "", do: "{default: #{name}}", else: name
+            url = import_url(Path.relative_to(path, Reflection.root_dir()))
+            ~s/const #{binding} = await import("#{url}");/
+          end
         )
 
       setup_js = """
@@ -10283,6 +10296,27 @@ defmodule Hologram.CompilerTest do
       assert build_runtime_js(mfas_with_records, ir_plt, @mfa_sets, [], opts) == expected
     end
 
+    test "gives the runtime the manually ported functions before it starts", %{ir_plt: ir_plt} do
+      opts = [erlang_info_plt: PLT.start(), js_dir: @js_dir, subsystems: []]
+
+      js =
+        []
+        |> build_runtime_js(ir_plt, @mfa_sets, [], opts)
+        |> normalize_newlines()
+
+      ported_functions = render_ported_functions(list_runtime_ported_mfas(), @js_dir)
+      entries_statement = "\nPortedFunctions.entries = #{ported_functions.entries};\n"
+
+      # The imports come after the runtime's own.
+      assert [runtime_imports, _rest] =
+               String.split(js, "\n" <> ported_functions.import_statements <> "\n")
+
+      assert runtime_imports =~ ~s'import Utils from "#{@js_dir}/utils.mjs";'
+
+      assert [_before_entries, after_entries] = String.split(js, entries_statement)
+      assert after_entries =~ "Hologram.run("
+    end
+
     test "renders reachable function defs", %{
       erlang_info_plt: erlang_info_plt,
       ir_plt: ir_plt,
@@ -10950,15 +10984,19 @@ defmodule Hologram.CompilerTest do
         import Interpreter from "#{@js_dir}/interpreter.mjs";
         import MemoryStorage from "#{@js_dir}/memory_storage.mjs";
         import PerformanceTimer from "#{@js_dir}/performance_timer.mjs";
+        import PortedFunctions from "#{@js_dir}/ported_functions.mjs";
         import Type from "#{@js_dir}/type.mjs";
         import Utils from "#{@js_dir}/utils.mjs";
 
-        const startTime = PerformanceTimer.start();
+        import * as PortedElixirCode from "#{@js_dir}/elixir/code.mjs";
         """)
 
       assert String.starts_with?(js, expected_imports)
 
-      assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\n\nPortedFunctions.entries = ["
+             )
     end
 
     test "imports the dev tools and hands them to the runtime when the build ships them" do
@@ -10975,7 +11013,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.entries = ["
              )
     end
 
@@ -10993,7 +11031,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.entries = ["
              )
     end
 
@@ -11019,14 +11057,13 @@ defmodule Hologram.CompilerTest do
                "\n\nglobalThis.Hologram ??= {};\n\nglobalThis.Hologram.config = "
              )
 
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\nERTS.threads = Threads;\nERTS.workerPool = WorkerPool;\n\nPortedFunctions.entries = ["
+             )
+
       expected_end =
         normalize_newlines("""
-
-
-        Hologram.dataLayer = DataLayer;
-        ERTS.scheduler = Scheduler;
-        ERTS.threads = Threads;
-        ERTS.workerPool = WorkerPool;
 
         if (globalThis.document === undefined) {
           WorkerPool.runtime.run(Hologram.dataLayer);
@@ -11062,10 +11099,11 @@ defmodule Hologram.CompilerTest do
         import Interpreter from "#{@js_dir}/interpreter.mjs";
         import MemoryStorage from "#{@js_dir}/memory_storage.mjs";
         import PerformanceTimer from "#{@js_dir}/performance_timer.mjs";
+        import PortedFunctions from "#{@js_dir}/ported_functions.mjs";
         import Type from "#{@js_dir}/type.mjs";
         import Utils from "#{@js_dir}/utils.mjs";
 
-        const startTime = PerformanceTimer.start();
+        import * as PortedElixirCode from "#{@js_dir}/elixir/code.mjs";
         """)
 
       assert String.starts_with?(js, expected_imports)
@@ -16495,6 +16533,16 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  test "list_runtime_ported_mfas/0 leaves out the error bundle's and the data layer's functions" do
+    result = list_runtime_ported_mfas()
+
+    assert {String, :replace, 3} in result
+    assert result -- CallGraph.manually_ported_elixir_mfas() == []
+
+    refute {FunctionClauseError, :message, 1} in result
+    refute {Hologram.DB, :create, 1} in result
+  end
+
   describe "list_shared_regex_scripts/3" do
     defmodule ServerOnlyFormatEntity do
       use Hologram.Entity
@@ -16764,15 +16812,12 @@ defmodule Hologram.CompilerTest do
     test "lists the hand ports that the bundle always has" do
       stubs = list_error_stubs([], @mfa_sets, erlang_info_plt: PLT.start(), js_dir: @js_dir)
 
-      js =
-        @js_dir
-        |> Path.join("elixir/error_ports.mjs")
-        |> File.read!()
-
       defined =
-        ~r/defineManuallyPortedFunction\(\s*"([^"]+)",\s*"([^"]+)"/
-        |> Regex.scan(js, capture: :all_but_first)
-        |> Enum.group_by(fn [module, _key] -> "Elixir.#{module}" end, &List.last/1)
+        Enum.group_by(
+          CallGraph.error_manually_ported_elixir_mfas(),
+          fn {module, _function, _arity} -> Atom.to_string(module) end,
+          fn {_module, function, arity} -> "#{function}/#{arity}" end
+        )
 
       assert Map.new(stubs) == defined
     end
@@ -19293,6 +19338,53 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 4/
              )
+    end
+  end
+
+  describe "render_ported_functions/2" do
+    test "renders an import per module and an entry per function, sorted" do
+      mfas = [{String, :trim, 1}, {Code, :ensure_compiled, 1}, {String, :contains?, 2}]
+
+      assert render_ported_functions(mfas, "/my_dir") == %{
+               entries:
+                 normalize_newlines("""
+                 [
+                   ["Code", "ensure_compiled/1", "public", PortedElixirCode["ensure_compiled/1"]],
+                   ["String", "contains?/2", "public", PortedElixirString["contains?/2"]],
+                   ["String", "trim/1", "public", PortedElixirString["trim/1"]],
+                 ]\
+                 """),
+               import_statements:
+                 normalize_newlines("""
+                 import * as PortedElixirCode from "/my_dir/elixir/code.mjs";
+                 import * as PortedElixirString from "/my_dir/elixir/string.mjs";\
+                 """)
+             }
+    end
+
+    test "names a nested module's import and file after the whole module" do
+      mfas = [{Inspect.Hologram.Query, :inspect, 2}]
+
+      assert render_ported_functions(mfas, "/my_dir") == %{
+               entries:
+                 ~s/[\n  ["Inspect.Hologram.Query", "inspect\/2", "public", PortedElixirInspectHologramQuery["inspect\/2"]],\n]/,
+               import_statements:
+                 ~s'import * as PortedElixirInspectHologramQuery from "/my_dir/elixir/inspect/hologram/query.mjs";'
+             }
+    end
+
+    test "gives the waiting version of a function that has one" do
+      assert render_ported_functions([{String, :replace, 3}], "/my_dir").entries ==
+               ~s'[\n  ["String", "replace/3", "public", PortedElixirString["replace/3"], PortedElixirString["replace@async/3"]],\n]'
+    end
+
+    test "marks a private function" do
+      assert render_ported_functions([{String.Unicode, :case_context, 1}], "/my_dir").entries ==
+               ~s'[\n  ["String.Unicode", "case_context/1", "private", PortedElixirStringUnicode["case_context/1"]],\n]'
+    end
+
+    test "renders an empty list and no import for no functions" do
+      assert render_ported_functions([], "/my_dir") == %{entries: "[]", import_statements: ""}
     end
   end
 

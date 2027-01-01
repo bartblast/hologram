@@ -1125,9 +1125,9 @@ defmodule Hologram.Compiler.CallGraph do
   # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
   # waiting version in its JS file, keyed "<fun>@async/<arity>", which awaits what it calls. Waiting
   # code calls it, so a callback that awaits a task is waited for, and it's registered together with
-  # the port (see PortedFunctions in assets/js/ported_functions.mjs). It calls the waiting versions of
-  # the compiled functions the port calls, so those have to be in @ported_option_edges, which the walks
-  # that list the waiting functions and copies follow (see list_async_copy_mfas/2).
+  # the port (see Compiler.render_ported_functions/2). It calls the waiting versions of the compiled
+  # functions the port calls, so those have to be in @ported_option_edges, which the walks that list
+  # the waiting functions and copies follow (see list_async_copy_mfas/2).
   @async_manually_ported_elixir_mfas [{String, :replace, 3}]
 
   # The vertex a function has an edge to when it can call a callback itself: its body calls an
@@ -1181,8 +1181,8 @@ defmodule Hologram.Compiler.CallGraph do
   # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). A port here
   # that calls no callback has no edge to @callback_call_vertex, and none has an async version: in
   # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
-  # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
-  # has to call it itself.
+  # the Erlang ones with Interpreter.defineWaitingPort(). No Elixir one is listed yet: its entry (see
+  # Compiler.render_ported_functions/2) would have to register it that way too.
   @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
 
   # These functions are transpiled manually for at least one of the following reasons:
@@ -1331,6 +1331,19 @@ defmodule Hologram.Compiler.CallGraph do
     {String.Unicode, :upcase, 3},
     {Task, :await, 1}
   ]
+
+  # The manually ported Elixir functions that only error reporting needs, which the error bundle defines
+  # instead of the runtime (see Compiler.build_error_bundle_js/4).
+  @error_manually_ported_elixir_mfas [
+    {ErlangError, :normalize, 2},
+    {FunctionClauseError, :blame, 2},
+    {FunctionClauseError, :message, 1},
+    {Protocol.UndefinedError, :message, 1}
+  ]
+
+  # The manually ported Elixir functions that are private in their module, so the client leaves them out
+  # of the module's exports.
+  @private_manually_ported_elixir_mfas [{String.Unicode, :case_context, 1}]
 
   # What the port of an Elixir function calls that is too large for the runtime of every app. The
   # vertices of ported functions are taken out of the graph the bundles are built from (see
@@ -2214,6 +2227,13 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec erlang_mfa_edges :: [{mfa, mfa}]
   def erlang_mfa_edges, do: @erlang_mfa_edges
+
+  @doc """
+  Returns the list of manually ported Elixir MFAs that only error reporting needs, which the error
+  bundle defines instead of the runtime.
+  """
+  @spec error_manually_ported_elixir_mfas :: [mfa]
+  def error_manually_ported_elixir_mfas, do: @error_manually_ported_elixir_mfas
 
   @doc """
   Returns the list of the ported MFAs that use the class for the client's files.
@@ -3461,6 +3481,12 @@ defmodule Hologram.Compiler.CallGraph do
 
     call_graph
   end
+
+  @doc """
+  Returns the list of manually ported Elixir MFAs that are private in their module.
+  """
+  @spec private_manually_ported_elixir_mfas :: [mfa]
+  def private_manually_ported_elixir_mfas, do: @private_manually_ported_elixir_mfas
 
   @doc """
   Returns the vertices needed by the dispatch mechanism of the protocol functions

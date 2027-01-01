@@ -237,8 +237,16 @@ defmodule Hologram.Test.StdlibPage do
       pcre2Version: :re.version()
     }
 
+    # The page holds all the functions, so there is no error bundle to define its ports.
+    ported_functions =
+      Compiler.render_ported_functions(
+        Compiler.list_runtime_ported_mfas() ++ CallGraph.error_manually_ported_elixir_mfas(),
+        @js_dir
+      )
+
     """
     import {closeScope, deps, openScope, runCase, start} from #{Jason.encode!(@page_js_path)};
+    #{ported_functions.import_statements}
 
     const {
       Bitstring,
@@ -254,7 +262,7 @@ defmodule Hologram.Test.StdlibPage do
 
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
 
-    start(#{Jason.encode!(start_opts)});
+    start(#{Jason.encode!(start_opts)}, #{ported_functions.entries});
 
     #{definitions_js}
 
