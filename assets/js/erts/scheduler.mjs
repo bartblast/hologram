@@ -191,6 +191,11 @@ import WaitingCall from "./waiting_call.mjs";
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
 //
+// The spawn functions of erlang go through spawnDescribed(), which is given what the process runs as data
+// instead of a block, so that it can be sent to another thread: {type: "fun", fun} for a fun without args,
+// or {type: "apply", module, name, args} for erlang:apply/3, all terms. Blocks of the runtime's own are
+// spawned with spawn().
+//
 // Each process has a group leader, the PID its output goes to. A spawned process takes the one its
 // parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
 // is the user device unless it was set, and doesn't look there again. The devices have user.
@@ -295,10 +300,10 @@ import WaitingCall from "./waiting_call.mjs";
 // runtime's own that gives a term. It doesn't box the value, and an error that isn't a boxed one fails
 // the process.
 //
-// spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
-// running loop they only queue, and the running loop takes the process. A call from JS outside the
-// loop isn't a running loop, so the microtask runs the process after the call. Past the limit described
-// next, a later run() takes it instead.
+// spawn(), spawnDescribed() and resume() called outside a running loop schedule one run() on a
+// microtask. Inside a running loop they only queue, and the running loop takes the process. A call from
+// JS outside the loop isn't a running loop, so the microtask runs the process after the call. Past the
+// limit described next, a later run() takes it instead.
 //
 // In a build with the worker pool, the processes run for RUN_LIMIT milliseconds per turn of the event
 // loop, and then the thread takes a break. So a worker reads the messages of the other threads, and the
@@ -724,19 +729,29 @@ function canPause() {
   return state.process !== null && !calling;
 }
 
-// Makes a runnable process that runs entry with args in x[0..], without queueing it. Its parent is
-// the current process. The defaults of its flags are the ones the system flags give at this moment.
-function createProcess(entry, args) {
-  const slot = ERTS.threads?.actingSlot ?? 0;
-  const number = ProcessNumber.next(slot, slot);
+// Makes a runnable process that runs entry with args in x[0..], without queueing it. The rest is what
+// its parent gives it, by default the current process.
+function createProcess(
+  entry,
+  args,
+  {number, flags, groupLeader, origin} = spawnFields(),
+) {
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
-  process.flags = ERTS.systemFlags.changedProcessFlags();
-  process.groupLeader = Scheduler.current().groupLeader;
-  process.origin = Scheduler.originForSpawn();
+  process.flags = flags;
+  process.groupLeader = groupLeader;
+  process.origin = origin;
   processTable.set(number, process);
   process.stack.push(exitBlock);
 
   return process;
+}
+
+// The entry block of a process spawned with the given description (see Scheduler.spawnDescribed()).
+// eslint-disable-next-line hologram/no-term-field-access -- not a term
+function describedBlock({type, fun, module, name, args}) {
+  return type === "fun"
+    ? () => Scheduler.callFun(fun, [])
+    : () => Scheduler.apply(module, name, args);
 }
 
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
@@ -1547,6 +1562,19 @@ function signalEndReason({from, process, reason, kind}) {
   }
 
   return reason;
+}
+
+// What a process gets from the current one when that spawns it now, for createProcess(). Takes the next
+// process number. The flags are the defaults that the system flags give at this moment.
+function spawnFields() {
+  const slot = ERTS.threads?.actingSlot ?? 0;
+
+  return {
+    number: ProcessNumber.next(slot, slot),
+    flags: ERTS.systemFlags.changedProcessFlags(),
+    groupLeader: Scheduler.current().groupLeader,
+    origin: Scheduler.originForSpawn(),
+  };
 }
 
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
@@ -2516,6 +2544,55 @@ export default class Scheduler {
     enqueue(process);
 
     return process;
+  }
+
+  // Starts a process that runs what the entry describes (see the header), and returns its PID. Its
+  // parent is the current process.
+  //
+  // - flags: a map of process flags by their names, which go over the defaults, or null for none.
+  // - link: null, or {isPriority} to link the two, with the option for the parent's side.
+  // - monitor: null, or {ref, options} for a monitor of the parent's, with the options of monitor().
+  //
+  // The link and the monitor are in place before the process runs.
+  static spawnDescribed(
+    entry,
+    {flags = null, link = null, monitor = null} = {},
+  ) {
+    const parent = Scheduler.current();
+    const fields = spawnFields();
+
+    if (flags !== null) {
+      fields.flags = new Map([...(fields.flags ?? []), ...flags]);
+    }
+
+    const process = createProcess(describedBlock(entry), [], fields);
+
+    // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
+    // later, so one that starts with a fun of a loaded version runs the version's code from the start.
+    const marker = ERTS.codeLoader?.startMarker(entry);
+
+    if (marker !== undefined) {
+      process.stack.push(marker);
+    }
+
+    enqueue(process);
+
+    if (link !== null) {
+      Scheduler.link(parent, process, link.isPriority);
+    }
+
+    if (monitor !== null) {
+      Scheduler.monitor(
+        parent,
+        process,
+        monitor.ref,
+        Type.atom("process"),
+        process.pid,
+        monitor.options,
+      );
+    }
+
+    return process.pid;
   }
 
   // For JS code outside the loop: runs the JS function with the args (a JS array of terms) in a

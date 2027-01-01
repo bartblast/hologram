@@ -586,39 +586,13 @@ describe("CodeLoader", () => {
     const wait = Type.atom("wait");
     const apply = [Type.atom("erlang"), Type.atom("apply")];
 
-    // A copy of the loader hooked into the scheduler, since the test one was installed without it.
-    let Copy;
-    let originalSpawn;
-
-    before(async () => {
-      ({default: Copy} =
-        await import("../../../assets/js/erts/code_loader.mjs?spawn"));
-    });
-
-    beforeEach(() => {
-      originalSpawn = Scheduler.spawn;
-
-      const ertsCopy = Object.create(ERTS, {
-        codeLoader: {value: undefined, writable: true},
-      });
-
-      Copy.install({
-        ERTS: ertsCopy,
-        HologramBoxedError,
-        Interpreter: Object.create(Interpreter),
-        Type,
-      });
-    });
-
-    // The copy keeps the deps of its first install, but hooks into the scheduler each time.
     afterEach(() => {
-      Scheduler.spawn = originalSpawn;
       globalThis.Hologram.config.stacktraces = false;
     });
 
     // Loads a version whose wait/0 is also the code of its fun, and returns the fun.
     const loadWithFun = () => {
-      Copy.finishLoading([
+      CodeLoader.finishLoading([
         {
           name: NAME,
           define: (interpreter) => defineWaiting(NAME, interpreter),
@@ -639,9 +613,25 @@ describe("CodeLoader", () => {
 
     const applyArgs = (fun) => [...apply, Type.list([fun, Type.list()])];
 
+    const applyCapture = (arity) =>
+      Interpreter.buildFunctionCapture(...apply, arity);
+
     // Each starts a process with the given fun, and returns its PID or a tuple with it.
     const funStarts = {
       "spawn/1": (fun) => Erlang["spawn/1"](fun),
+      "spawn/3 of apply/2": (fun) => Erlang["spawn/3"](...applyArgs(fun)),
+      "spawn/3 of apply/2 through apply/3": (fun) =>
+        Erlang["spawn/3"](...apply, Type.list(applyArgs(fun))),
+      "spawn/3 of apply/2 with a capture of apply/2": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(2), Type.list([fun, Type.list()])]),
+        ),
+      "spawn/3 of apply/2 with a capture of apply/3": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(3), Type.list(applyArgs(fun))]),
+        ),
       "spawn_link/3 of apply/2": (fun) =>
         Erlang["spawn_link/3"](...applyArgs(fun)),
       "spawn_opt/4 of apply/2": (fun) =>
@@ -651,15 +641,37 @@ describe("CodeLoader", () => {
         ),
     };
 
-    // These look the function up when they start, so they run the version that's current then. (A start
-    // of apply/2 with spawn/3 isn't seen, see CodeLoader.install().)
+    // These look the function up when they start, so they run the version that's current then, or fail
+    // without running the given fun.
     const otherStarts = {
       "spawn/3 of a function": () =>
         Erlang["spawn/3"](module, wait, Type.list()),
       "spawn/1 of an external fun": () =>
         Erlang["spawn/1"](Interpreter.buildFunctionCapture(module, wait, 0)),
+      "spawn/1 of a capture of apply/2": () =>
+        Erlang["spawn/1"](applyCapture(2)),
       "spawn/3 of apply/3": () =>
         Erlang["spawn/3"](...apply, Type.list([module, wait, Type.list()])),
+      "spawn/3 of apply/2 with a capture of apply/3 and a function": () =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(3), Type.list([module, wait, Type.list()])]),
+        ),
+      "spawn/3 of apply/2 with a capture of apply/3 and two args": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([applyCapture(3), Type.list([fun, Type.list()])]),
+        ),
+      "spawn/3 of apply/3 with a function that isn't an atom": () =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([apply[0], Type.integer(1), Type.list()]),
+        ),
+      "spawn/3 of apply/3 with args that aren't a proper list": (fun) =>
+        Erlang["spawn/3"](
+          ...apply,
+          Type.list([...apply, Type.improperList([fun, Type.integer(1)])]),
+        ),
     };
 
     const processOf = (result) =>
@@ -698,7 +710,7 @@ describe("CodeLoader", () => {
         Interpreter.PENDING_LAMBDA,
       );
 
-      Copy.finishLoading([
+      CodeLoader.finishLoading([
         {
           name: NAME,
           define: (interpreter) =>
@@ -741,8 +753,8 @@ describe("CodeLoader", () => {
 
     for (const [title, start] of Object.entries(otherStarts)) {
       it(`${title} doesn't run it before its first turn`, () => {
-        loadWithFun();
-        const process = processOf(start());
+        const fun = loadWithFun();
+        const process = processOf(start(fun));
         CodeTable.deleteModule(NAME);
 
         assert.isFalse(CodeTable.isInOldCode(process, NAME));
@@ -795,9 +807,9 @@ describe("CodeLoader", () => {
         },
       };
 
-      Copy.finishLoading([code]);
-      Copy.callOnLoad(NAME);
-      Copy.finishOnLoad(NAME, false);
+      CodeLoader.finishLoading([code]);
+      CodeLoader.callOnLoad(NAME);
+      CodeLoader.finishOnLoad(NAME, false);
 
       assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
     });

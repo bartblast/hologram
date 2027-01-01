@@ -1738,7 +1738,6 @@ const Erlang_Erts_Internal = {
 
     const result = isValid
       ? Erlang["_start_with_options/5"](module, fun, args, spawnOptions, ref)
-          .pid
       : Type.atom("badopt");
 
     if (

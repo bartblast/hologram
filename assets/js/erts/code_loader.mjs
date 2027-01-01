@@ -79,7 +79,7 @@ function buildVersionInterpreter(instance, onLoadName) {
         );
       }
 
-      // It's there already when the process started with a fun of the version (see install()).
+      // It's there already when the process started with a fun of the version (see startMarker()).
       if (stack.at(-1) !== marker) {
         stack.push(marker);
       }
@@ -210,6 +210,47 @@ function finishPending(name, isKept, rootExit) {
   }
 
   return true;
+}
+
+// Returns what erlang:apply/2 calls in a call of the module's function with the args, directly or
+// through erlang:apply/3 or a capture of either, or null when the call is of another function. It can
+// be any term, since apply/3 is given the terms of its call unchecked.
+function funAppliedFirst(module, name, args) {
+  if (
+    !Type.isAtom(module) ||
+    !Type.isAtom(name) ||
+    !Type.isProperList(args) ||
+    Type.atomToString(module) !== "erlang" ||
+    Type.atomToString(name) !== "apply"
+  ) {
+    return null;
+  }
+
+  const applyArgs = Type.listToArray(args);
+
+  switch (applyArgs.length) {
+    case 2:
+      return isApplyCapture(...applyArgs)
+        ? funAppliedFirst(module, name, applyArgs[1])
+        : applyArgs[0];
+
+    case 3:
+      return funAppliedFirst(...applyArgs);
+
+    default:
+      return null;
+  }
+}
+
+// Whether the term is a capture of a function named erlang:apply that can be called with the args.
+function isApplyCapture(term, args) {
+  return (
+    Type.isAnonymousFunction(term) &&
+    term.capturedModule === ":erlang" &&
+    term.capturedFunction === "apply" &&
+    Type.isProperList(args) &&
+    Type.listToArray(args).length === term.arity
+  );
 }
 
 // Whether the server refuses to replace the given module.
@@ -407,31 +448,6 @@ function runOnLoad(name, file) {
   return isKept;
 }
 
-// Returns the marker of the version whose fun the process with the given start term calls first, or
-// undefined when there's none. The term is a fun, or a module, a function and its args. Only
-// erlang:apply/2 calls a fun then, which is how spawn_link/1 and the like start one.
-function startMarker([first, functionName, args]) {
-  let fun = first;
-
-  if (
-    functionName !== undefined &&
-    Type.atomToString(first) === "erlang" &&
-    Type.atomToString(functionName) === "apply"
-  ) {
-    const applyArgs = Type.listToArray(args);
-    fun = applyArgs.length === 2 ? applyArgs[0] : undefined;
-  }
-
-  if (fun === undefined || !Type.isAnonymousFunction(fun)) {
-    return undefined;
-  }
-
-  // A fun decoded before its module was loaded gets its code only when it's needed.
-  Interpreter.resolveCompiledFun(fun);
-
-  return markersByEntry.get(fun.lambda?.entry);
-}
-
 export default class CodeLoader {
   // Answers the requests to the code server that are about loading a module (see code_server:call/1),
   // given as the tag and the number of params, like "load_module/5", and the params. Returns null for
@@ -624,25 +640,6 @@ export default class CodeLoader {
         : pageModule.records.get(name);
     };
 
-    // Null in a build with pausable execution off.
-    if (ERTS.scheduler !== null) {
-      const spawn = ERTS.scheduler.spawn;
-
-      // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
-      // later, so one that starts with a fun of a version runs the version's code from the start.
-      // erlang:spawn/3 doesn't give what it starts, which would make every page that has it bigger.
-      ERTS.scheduler.spawn = (entry, args) => {
-        const process = spawn.call(ERTS.scheduler, entry, args);
-        const marker = startMarker(args);
-
-        if (marker !== undefined) {
-          process.stack.push(marker);
-        }
-
-        return process;
-      };
-    }
-
     for (const functionName of ["load_module", "prepare_loading"]) {
       ERTS.argErrors.set(functionName, (args) =>
         args?.length === 2
@@ -687,5 +684,24 @@ export default class CodeLoader {
       : null;
 
     return preparedCodes.has(code) ? code : null;
+  }
+
+  // Returns the marker of the version whose fun a process with the given entry (see
+  // Scheduler.spawnDescribed()) calls first, or undefined when there's none. spawn_link/1 and the like
+  // start a fun with erlang:apply/2, which erlang:apply/3 or a capture can also call. A process that
+  // starts in other code and calls the version's fun from there, as with proc_lib:spawn/1, gives
+  // undefined, so it isn't seen to run the version before it runs.
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  static startMarker({type, fun, module, name, args}) {
+    const startFun = type === "fun" ? fun : funAppliedFirst(module, name, args);
+
+    if (startFun === null || !Type.isAnonymousFunction(startFun)) {
+      return undefined;
+    }
+
+    // A fun decoded before its module was loaded gets its code only when it's needed.
+    Interpreter.resolveCompiledFun(startFun);
+
+    return markersByEntry.get(startFun.lambda?.entry);
   }
 }

@@ -3212,7 +3212,7 @@ const Erlang = {
     const ref =
       spawnOptions.monitorOptions === null ? null : ERTS.uniqueReference();
 
-    const {pid} = Erlang["_start_with_options/5"](
+    const pid = Erlang["_start_with_options/5"](
       module,
       fun,
       args,
@@ -3322,41 +3322,24 @@ const Erlang = {
   // End _start_timer/5
   // Deps: []
 
-  // Starts a process that applies module:fun to args, and returns the process. options is what
+  // Starts a process that applies module:fun to args, and returns its PID. options is what
   // _spawn_options/2 returns for valid options, and ref becomes the reference of the monitor, if they
-  // ask for one. The link and the monitor are made before the new process runs. The other options
-  // become flags of the new process, over the defaults that the system flags give it. It inherits none
-  // from its parent, and like the flags the options change nothing else (see process_flag/2).
+  // ask for one. The options that aren't about the link or the monitor become flags of the new process,
+  // over the defaults that the system flags give it. It inherits none from its parent, and like the
+  // flags the options change nothing else (see process_flag/2).
   // Start _start_with_options/5
   "_start_with_options/5": (module, fun, args, options, ref) => {
-    const scheduler = Interpreter.scheduler();
-    const current = scheduler.current();
+    const {flags, isLink, isPriorityLink, monitorOptions} = options;
 
-    const process = scheduler.spawn(
-      () => scheduler.apply(module, fun, args),
-      [module, fun, args],
+    return Interpreter.scheduler().spawnDescribed(
+      {type: "apply", module: module, name: fun, args: args},
+      {
+        flags: flags,
+        link: isLink ? {isPriority: isPriorityLink} : null,
+        monitor:
+          monitorOptions === null ? null : {ref: ref, options: monitorOptions},
+      },
     );
-
-    if (options.flags !== null) {
-      process.flags = new Map([...(process.flags ?? []), ...options.flags]);
-    }
-
-    if (options.isLink) {
-      scheduler.link(current, process, options.isPriorityLink);
-    }
-
-    if (options.monitorOptions) {
-      scheduler.monitor(
-        current,
-        process,
-        ref,
-        Type.atom("process"),
-        process.pid,
-        options.monitorOptions,
-      );
-    }
-
-    return process;
   },
   // End _start_with_options/5
   // Deps: []
@@ -9877,7 +9860,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "spawn", [fun]);
     }
 
-    return scheduler.spawn(() => scheduler.callFun(fun, []), [fun]).pid;
+    return scheduler.spawnDescribed({type: "fun", fun: fun});
   },
   // End spawn/1
   // Deps: []
@@ -9894,7 +9877,12 @@ const Erlang = {
       ]);
     }
 
-    return scheduler.spawn(() => scheduler.apply(module, fun, args), []).pid;
+    return scheduler.spawnDescribed({
+      type: "apply",
+      module: module,
+      name: fun,
+      args: args,
+    });
   },
   // End spawn/3
   // Deps: []

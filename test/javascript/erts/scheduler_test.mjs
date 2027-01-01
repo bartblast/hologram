@@ -11718,6 +11718,224 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("spawnDescribed()", () => {
+    const erlang = Type.atom("erlang");
+    const normal = Type.atom("normal");
+
+    const applyEntry = (name, ...args) => ({
+      type: "apply",
+      module: erlang,
+      name: Type.atom(name),
+      args: Type.list(args),
+    });
+
+    const entry = applyEntry("self");
+
+    const funEntry = (callable) => ({
+      type: "fun",
+      fun: syncFunFixture([], callable),
+    });
+
+    const integerMap = (values) =>
+      new Map(
+        Object.entries(values).map(([name, value]) => [
+          name,
+          Type.integer(value),
+        ]),
+      );
+
+    afterEach(() => {
+      ERTS.pageOrigin = null;
+      ERTS.systemFlags.reset();
+    });
+
+    it("returns the PID of a queued process that gets the next number", () => {
+      const pid1 = Scheduler.spawnDescribed(entry);
+      const pid2 = Scheduler.spawnDescribed(entry);
+
+      assert.deepStrictEqual(pid1, clientPid(3));
+      assert.deepStrictEqual(pid2, clientPid(4));
+      assert.strictEqual(Scheduler.lookup(pid1).status, "runnable");
+      assert.isTrue(Scheduler.lookup(pid1).isQueued);
+    });
+
+    it("runs a fun", () => {
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(funEntry(() => Type.atom("my_result"))),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, Type.atom("my_result"));
+    });
+
+    it("applies a function to its args", () => {
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(
+          applyEntry("+", Type.integer(1), Type.integer(2)),
+        ),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, Type.integer(3));
+    });
+
+    it("gives the process the group leader and the origin of its parent", () => {
+      const origin = {epoch: 1, actorKeyChanges: 0};
+      ERTS.pageOrigin = () => origin;
+      Scheduler.current().groupLeader = clientPid(100);
+
+      const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+      assert.deepStrictEqual(process.groupLeader, clientPid(100));
+      assert.strictEqual(process.origin, origin);
+    });
+
+    it("gives the process no flags, links or monitors by default", () => {
+      const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+      assert.isNull(process.flags);
+      assert.isNull(process.links);
+      assert.isNull(process.monitoredBy);
+    });
+
+    it("gives the process the changed defaults of the flags", () => {
+      ERTS.systemFlags.setProcessDefault("min_heap_size", Type.integer(1));
+
+      const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+      assert.deepStrictEqual(process.flags, integerMap({min_heap_size: 1}));
+    });
+
+    it("puts the given flags over the changed defaults", () => {
+      ERTS.systemFlags.setProcessDefault("min_heap_size", Type.integer(1));
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(2));
+
+      const flags = integerMap({min_heap_size: 3, min_bin_vheap_size: 4});
+
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(entry, {flags: flags}),
+      );
+
+      assert.deepStrictEqual(
+        process.flags,
+        integerMap({
+          min_heap_size: 3,
+          fullsweep_after: 2,
+          min_bin_vheap_size: 4,
+        }),
+      );
+
+      // The caller's map isn't the process's.
+      assert.strictEqual(flags.size, 2);
+
+      assert.deepStrictEqual(
+        ERTS.systemFlags.processDefault("min_heap_size"),
+        Type.integer(1),
+      );
+    });
+
+    for (const isPriority of [false, true]) {
+      it(`links the process to its parent before it runs, with the priority option ${isPriority ? "on" : "off"}`, () => {
+        const parent = Scheduler.current();
+
+        const pid = Scheduler.spawnDescribed(entry, {
+          link: {isPriority: isPriority},
+        });
+
+        assert.deepStrictEqual(
+          [...parent.links.values()],
+          [{pid: pid, priority: isPriority}],
+        );
+
+        assert.deepStrictEqual(
+          [...Scheduler.lookup(pid).links.values()],
+          [{pid: parent.pid, priority: false}],
+        );
+      });
+    }
+
+    it("monitors the process before it runs, with the given options", () => {
+      const parent = Scheduler.current();
+      const ref = ERTS.uniqueReference();
+      const tag = Type.atom("my_tag");
+
+      const pid = Scheduler.spawnDescribed(entry, {
+        monitor: {ref: ref, options: {tag: tag}},
+      });
+
+      assert.strictEqual(Scheduler.lookup(pid).monitoredBy.size, 1);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(parent.mailbox.toArray(), [
+        Type.tuple([tag, ref, Type.atom("process"), pid, normal]),
+      ]);
+    });
+
+    it("links and monitors a process together", () => {
+      const parent = Scheduler.current();
+      parent.trapExit = true;
+      const ref = ERTS.uniqueReference();
+
+      const pid = Scheduler.spawnDescribed(entry, {
+        link: {isPriority: false},
+        monitor: {ref: ref, options: {}},
+      });
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(parent.mailbox.toArray(), [
+        Type.tuple([Type.atom("EXIT"), pid, normal]),
+        Type.tuple([Type.atom("DOWN"), ref, Type.atom("process"), pid, normal]),
+      ]);
+    });
+
+    describe("start marker", () => {
+      const originalCodeLoader = ERTS.codeLoader;
+
+      afterEach(() => {
+        ERTS.codeLoader = originalCodeLoader;
+      });
+
+      it("puts the start marker of the entry on the stack before the process runs", () => {
+        const marker = (stack) => stack.pop();
+        const startMarker = sinon.stub().returns(marker);
+        ERTS.codeLoader = {startMarker: startMarker};
+
+        const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+        sinon.assert.calledOnceWithExactly(startMarker, entry);
+        assert.strictEqual(process.stack.length, 2);
+        assert.strictEqual(process.stack[1], marker);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("puts nothing on the stack for an entry without a start marker", () => {
+        ERTS.codeLoader = {startMarker: () => undefined};
+
+        const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+        assert.strictEqual(process.stack.length, 1);
+      });
+
+      it("runs the process on a page without the code loader's script", () => {
+        ERTS.codeLoader = undefined;
+
+        const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+        assert.strictEqual(process.stack.length, 1);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
+    });
+  });
+
   describe("start()", () => {
     const kill = Type.atom("kill");
     const normal = Type.atom("normal");
