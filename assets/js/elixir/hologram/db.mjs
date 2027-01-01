@@ -4,8 +4,9 @@ import Batches from "../../batches.mjs";
 import Bitstring from "../../bitstring.mjs";
 import Clock from "../../clock.mjs";
 import Config from "../../config.mjs";
-import Elixir_Hologram_Entity, {typeValid} from "./entity.mjs";
-import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
+import * as ManuallyPortedElixirHologramEntity from "./entity.mjs";
+import {typeValid} from "./entity.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "./query/stage.mjs";
 import ERTS from "../../erts.mjs";
 // A cycle - auth.mjs takes currentBatch from here - and a safe one: neither module calls the
 // other while it is being evaluated, so both bindings are in place by the time a verb runs.
@@ -454,7 +455,7 @@ export function createEntity(entity, entityType) {
   refuseServerOnlySentinel(entityType, structValues(entity));
 
   const batch = currentBatch("create");
-  const validation = Elixir_Hologram_Entity["validate/1"](entity);
+  const validation = ManuallyPortedElixirHologramEntity["validate/1"](entity);
 
   if (!Type.isAtom(validation)) {
     return validation;
@@ -716,7 +717,7 @@ function validateMoves(entityType, held, deltas) {
 
   return moved.length === 0
     ? Type.atom("ok")
-    : Elixir_Hologram_Entity["validate/2"](
+    : ManuallyPortedElixirHologramEntity["validate/2"](
         Type.alias(entityType),
         Type.map(moved),
       );
@@ -905,394 +906,402 @@ function validateId(id) {
   }
 }
 
-const Elixir_Hologram_DB = {
-  "create!/1": (entity) => {
-    const result = Elixir_Hologram_DB["create/1"](entity);
+const createBang = (entity) => {
+  const result = create(entity);
 
-    const [tag, value] = Type.tupleToArray(result);
+  const [tag, value] = Type.tupleToArray(result);
 
-    if (Type.isAtom(tag) && Type.atomToString(tag) === "ok") {
-      return value;
-    }
+  if (Type.isAtom(tag) && Type.atomToString(tag) === "ok") {
+    return value;
+  }
 
-    const entityType = Model.structTypeName(entity);
+  const entityType = Model.structTypeName(entity);
 
-    raiseWriteError(
-      `cannot create ${entityType}:\n` +
-        refusalLines(entityType, value, structValues(entity)),
-      value,
-    );
-  },
-
-  "create/1": (entity) => {
-    const entityType = entityTypeOf(entity, "create");
-
-    // A job's create means more than storing a row - it schedules work to run after the batch
-    // commits - so it has one spelling, the way a role grant has one.
-    if (Model.entry(entityType).frameworkFields.length > 0) {
-      Interpreter.raiseMisuseError(
-        `${entityType} is a job type - create it through Job.create/2, which records who enqueued it so the worker can run it as them after the transaction commits`,
-      );
-    }
-
-    return createEntity(entity, entityType);
-  },
-
-  // The struct is read only once delete/1 has accepted it, so anything else gets its refusal.
-  "delete!/1": (entity) => {
-    const result = Elixir_Hologram_DB["delete/1"](entity);
-
-    if (isEntityNotFound(result)) {
-      raiseEntityNotFound(
-        "delete",
-        Model.structTypeName(entity),
-        Interpreter.inspect(structField(entity, "id")),
-      );
-    }
-
-    return result;
-  },
-
-  "delete!/2": (entityType, id) => {
-    const result = Elixir_Hologram_DB["delete/2"](entityType, id);
-
-    if (isEntityNotFound(result)) {
-      raiseEntityNotFound(
-        "delete",
-        aliasName(entityType),
-        Interpreter.inspect(id),
-      );
-    }
-
-    return result;
-  },
-
-  "delete/1": (entity) => {
-    const entityType = entityTypeOf(entity, "delete");
-
-    return deleteRow(entityType, structField(entity, "id"));
-  },
-
-  "delete/2": (entityType, id) => deleteRow(aliasName(entityType), id),
-
-  // A delete answers :ok, or {:error, :entity_not_found} for a row this client doesn't hold. The
-  // server's refusals, like a row that still references this one, are questions about rows this
-  // client does not have, so they arrive as the batch's rejection.
-
-  "read/1": (query) => {
-    const term = Elixir_Hologram_Query_Stage["normalize/1"](query);
-
-    // Read from the rows sync keeps current: a server-only attribute is one the browser never
-    // holds, so a filter or sort on it would answer as if every row held nil, and a type sync
-    // never sends would answer from rows that never change. A lazy type's rows are held only as
-    // the derived fields loaded them, so any other read of it would answer from some of its rows. It
-    // is told before a type sync never sends, since naming the type wouldn't let it be read either.
-    // A query written in one piece in browser code is checked at build time too, and any other, like
-    // one the server built, only here.
-    //
-    // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
-    const refusal =
-      QueryCheck.refusal(term) ??
-      QueryCheck.lazyRefusal(term) ??
-      QueryCheck.unsyncedRefusal(term);
-
-    if (refusal !== null) {
-      Interpreter.raiseMisuseError(
-        `DB.read can't answer the query: it ${refusal}`,
-      );
-    }
-
-    return Model.boxResult(term, QueryAnswers.eager(term));
-  },
-
-  "read/2": (entityType, id) => {
-    validateId(id);
-    validateEntityType(entityType);
-
-    const query = Elixir_Hologram_Query_Stage["one/1"](
-      Elixir_Hologram_Query_Stage["filter/2"](
-        entityType,
-        Type.list([Type.tuple([Type.atom("id"), id])]),
-      ),
-    );
-
-    return Elixir_Hologram_DB["read/1"](query);
-  },
-
-  // Aborts the innermost enclosing transaction, making it answer {:error, reason}.
-
-  "rollback/1": (reason) => {
-    if (openTransactions === 0) {
-      Interpreter.raiseMisuseError(
-        "cannot rollback - not inside a transaction",
-      );
-    }
-
-    throw new Rollback(reason);
-  },
-
-  // The client has no database transaction to open - an action's writes already ship together -
-  // so what this marks is a position in the batch. A rollback, a raise or the function answering
-  // {:error, reason} truncates back to it, which IS the undo: the overlay folds the batch's
-  // writes, so a write removed from that list is a write the database no longer shows.
-  //
-  // The opts are accepted and ignored. Their one intended use is read-set validation, which is
-  // deferred past v1.
-
-  "transaction/1": (fun) =>
-    Elixir_Hologram_DB["transaction/2"](fun, Type.list([])),
-
-  "transaction/2": (fun, _opts) => {
-    const batch = currentBatch("transaction");
-    const mark = batch.writes.length;
-    openTransactions += 1;
-
-    try {
-      const result = Interpreter.callAnonymousFunctionSync(
-        fun,
-        [],
-        "Hologram.DB.transaction/2",
-      );
-
-      if (resultTagged(result, "error")) {
-        batch.writes.length = mark;
-      } else if (!resultTagged(result, "ok")) {
-        Interpreter.raiseMisuseError(
-          "DB.transaction/2 takes a function that returns :ok, {:ok, value} or {:error, reason} - " +
-            "{:error, reason} rolls the transaction back and the other two commit it. " +
-            `The function returned ${Interpreter.inspect(result)}`,
-        );
-      }
-
-      return result;
-    } catch (error) {
-      batch.writes.length = mark;
-
-      if (error instanceof Rollback) {
-        return Type.tuple([Type.atom("error"), error.reason]);
-      }
-
-      throw error;
-    } finally {
-      openTransactions -= 1;
-    }
-  },
-
-  "update!/1": (entity) => {
-    const result = Elixir_Hologram_DB["update/1"](entity);
-
-    if (resultTagged(result, "ok")) {
-      return Type.tupleGet(result, 1);
-    }
-
-    const entityType = Model.structTypeName(entity);
-    const id = Interpreter.inspect(structField(entity, "id"));
-
-    if (isEntityNotFound(result)) {
-      raiseEntityNotFound("update", entityType, id);
-    }
-
-    raiseWriteError(
-      `cannot update ${entityType} ${id}:\n` +
-        refusalLines(entityType, Type.tupleGet(result, 1), putValues(entity)),
-      Type.tupleGet(result, 1),
-    );
-  },
-
-  "update!/3": (entityType, id, changes) => {
-    const result = Elixir_Hologram_DB["update/3"](entityType, id, changes);
-
-    if (resultTagged(result, "ok")) {
-      return Type.tupleGet(result, 1);
-    }
-
-    const type = aliasName(entityType);
-
-    if (isEntityNotFound(result)) {
-      raiseEntityNotFound("update", type, Interpreter.inspect(id));
-    }
-
-    raiseWriteError(
-      `cannot update ${type} ${Interpreter.inspect(id)}:\n` +
-        refusalLines(type, Type.tupleGet(result, 1), changeValues(changes)),
-      Type.tupleGet(result, 1),
-    );
-  },
-
-  "update/1": (entity) => {
-    const entityType = entityTypeOf(entity, "update");
-    const metadata = structField(entity, "__meta__");
-    const attributeOps = structField(metadata, "attribute_ops");
-    const relationshipOps = structField(metadata, "relationship_ops");
-
-    if (
-      Type.mapSize(attributeOps) === 0 &&
-      Type.mapSize(relationshipOps) === 0
-    ) {
-      Interpreter.raiseMisuseError(
-        "update takes recorded changes - put values with put_attribute, move counters with " +
-          "increment or decrement, and edges with add_relationship or delete_relationship. " +
-          "A field set directly on the struct is not recorded: writing the whole struct " +
-          "would overwrite concurrent changes to fields you didn't touch.",
-      );
-    }
-
-    refuseFrameworkFields(
-      entityType,
-      Type.mapKeys(attributeOps).map((key) => Type.atomToString(key)),
-    );
-
-    validateId(structField(entity, "id"));
-
-    const id = Bitstring.toText(structField(entity, "id"));
-    const {changes, deltas} = splitAttributeOps(attributeOps);
-
-    // Both halves: a move is as much a write of the column as a put, and a struct built with the
-    // value on it rather than read back carries a real number past the stage's own refusal.
-    refuseServerOnlyNames(entityType, [
-      ...Object.keys(changes),
-      ...Object.keys(deltas),
-    ]);
-
-    refuseServerOnlySentinel(entityType, changes);
-
-    const batch = currentBatch("update");
-    const held = LocalDatabase.getRow(entityType, id);
-
-    // The server locks the row and answers this when there is none. This client can only answer
-    // for the rows it holds - which is also what makes a move meaningful, since an increment needs
-    // a value to preview against.
-    if (held === null) {
-      refuseUnsynced("update", entityType);
-
-      return entityNotFound();
-    }
-
-    // Before the values are judged, as on the server: a rule reads an invalid value as the stored
-    // one, and someone it refuses is told that rather than what's wrong with the value.
-    refuseDeniedChange(
-      entityType,
-      id,
-      changes,
-      deltas,
-      Type.mapKeys(relationshipOps).map((key) =>
-        Type.atomToString(Type.tupleGet(key, 0)),
-      ),
-      () => unmovableCounters(entityType, held, deltas),
-    );
-
-    const boxedChanges = Object.entries(changes).map(([name, value]) => [
-      Type.atom(name),
-      value,
-    ]);
-
-    const validation = Elixir_Hologram_Entity["validate/2"](
-      Type.alias(entityType),
-      Type.map([...boxedChanges, ...refusedAmounts(deltas)]),
-    );
-
-    if (!Type.isAtom(validation)) {
-      return validation;
-    }
-
-    const newData = Model.unboxChanges(entityType, changes);
-    const edges = edgeEntries(entity, entityType, relationshipOps);
-
-    // One stamp for the whole call, since it's one change made at one moment. Taken once nothing is
-    // left to refuse the update.
-    const stamp = Clock.stamp();
-    const entries = edges.map((edge) => ({...edge, stamp}));
-
-    if (Object.keys(changes).length > 0 || Object.keys(deltas).length > 0) {
-      entries.unshift(
-        updateEntry(entity, entityType, id, held, newData, deltas, stamp),
-      );
-    }
-
-    // One call, several entries: the ones after the first say they came with it, so the server
-    // judges them all against the row the call started from, as its own update/1 does.
-    appendWrites(
-      batch,
-      entries.map((entry, index) =>
-        index === 0 ? entry : {...entry, same_call: true},
-      ),
-    );
-
-    // The row as a read would show it now: the overlay folds this batch's writes, so it carries the
-    // values put and the moves previewed, with nothing recorded and no relationship loaded.
-    return Type.tuple([
-      Type.atom("ok"),
-      Model.box(entityType, LocalDatabase.getRow(entityType, id)),
-    ]);
-  },
-
-  // The type-indexed twin of update/1: no struct, so no recorded changes - the changes are given
-  // outright.
-
-  "update/3": (entityType, id, changes) => {
-    const type = aliasName(entityType);
-
-    if (type === ROLE_GRANT) {
-      Interpreter.raiseMisuseError(
-        "role grants are written only through grant_role/revoke_role",
-      );
-    }
-
-    // The changes are judged before the row is looked up, as the server judges them. A type the
-    // build carries no entry for has no names to judge them by.
-    const pairs = mapNewPairs(changes);
-    const carried = modelCarries(type);
-
-    if (carried) {
-      refuseFrameworkFields(
-        type,
-        pairs
-          .filter(([key]) => Type.isAtom(key))
-          .map(([key]) => Type.atomToString(key)),
-      );
-
-      validateChangeNames(type, pairs);
-    }
-
-    validateId(id);
-
-    // Refused in the order update/1 refuses them, which it would do again with the row in hand.
-    if (carried) {
-      const values = Object.fromEntries(
-        pairs.map(([key, value]) => [Type.atomToString(key), value]),
-      );
-
-      refuseServerOnlyNames(type, Object.keys(values));
-      refuseServerOnlySentinel(type, values);
-    }
-
-    currentBatch("update");
-
-    const rowId = Bitstring.toText(id);
-    const held = LocalDatabase.getRow(type, rowId);
-
-    // Whoever is signed in, a browser write is a client's, which the server locks the row for
-    // before it judges a value - the answer Writer.update/3 gives under an acting user. A type the
-    // build's model doesn't carry isn't an entity type at all here (#1842).
-    if (held === null) {
-      if (!carried) {
-        Interpreter.raiseMisuseError(
-          `cannot update ${type} - no entity with id "${rowId}"`,
-        );
-      }
-
-      refuseUnsynced("update", type);
-
-      return entityNotFound();
-    }
-
-    const entity = Elixir_Hologram_Query_Stage["put_attribute/2"](
-      Model.box(type, held),
-      Type.map(pairs),
-    );
-
-    return Elixir_Hologram_DB["update/1"](entity);
-  },
+  raiseWriteError(
+    `cannot create ${entityType}:\n` +
+      refusalLines(entityType, value, structValues(entity)),
+    value,
+  );
 };
 
-export default Elixir_Hologram_DB;
+const create = (entity) => {
+  const entityType = entityTypeOf(entity, "create");
+
+  // A job's create means more than storing a row - it schedules work to run after the batch
+  // commits - so it has one spelling, the way a role grant has one.
+  if (Model.entry(entityType).frameworkFields.length > 0) {
+    Interpreter.raiseMisuseError(
+      `${entityType} is a job type - create it through Job.create/2, which records who enqueued it so the worker can run it as them after the transaction commits`,
+    );
+  }
+
+  return createEntity(entity, entityType);
+};
+
+// The struct is read only once delete/1 has accepted it, so anything else gets its refusal.
+const deleteBang1 = (entity) => {
+  const result = delete1(entity);
+
+  if (isEntityNotFound(result)) {
+    raiseEntityNotFound(
+      "delete",
+      Model.structTypeName(entity),
+      Interpreter.inspect(structField(entity, "id")),
+    );
+  }
+
+  return result;
+};
+
+const deleteBang2 = (entityType, id) => {
+  const result = delete2(entityType, id);
+
+  if (isEntityNotFound(result)) {
+    raiseEntityNotFound(
+      "delete",
+      aliasName(entityType),
+      Interpreter.inspect(id),
+    );
+  }
+
+  return result;
+};
+
+const delete1 = (entity) => {
+  const entityType = entityTypeOf(entity, "delete");
+
+  return deleteRow(entityType, structField(entity, "id"));
+};
+
+const delete2 = (entityType, id) => deleteRow(aliasName(entityType), id);
+
+// A delete answers :ok, or {:error, :entity_not_found} for a row this client doesn't hold. The
+// server's refusals, like a row that still references this one, are questions about rows this
+// client does not have, so they arrive as the batch's rejection.
+
+const read1 = (query) => {
+  const term = ManuallyPortedElixirHologramQueryStage["normalize/1"](query);
+
+  // Read from the rows sync keeps current: a server-only attribute is one the browser never
+  // holds, so a filter or sort on it would answer as if every row held nil, and a type sync
+  // never sends would answer from rows that never change. A lazy type's rows are held only as
+  // the derived fields loaded them, so any other read of it would answer from some of its rows. It
+  // is told before a type sync never sends, since naming the type wouldn't let it be read either.
+  // A query written in one piece in browser code is checked at build time too, and any other, like
+  // one the server built, only here.
+  //
+  // WARNING: the message must match assert_no_server_only_references!/1 in Hologram.DB.
+  const refusal =
+    QueryCheck.refusal(term) ??
+    QueryCheck.lazyRefusal(term) ??
+    QueryCheck.unsyncedRefusal(term);
+
+  if (refusal !== null) {
+    Interpreter.raiseMisuseError(
+      `DB.read can't answer the query: it ${refusal}`,
+    );
+  }
+
+  return Model.boxResult(term, QueryAnswers.eager(term));
+};
+
+const read2 = (entityType, id) => {
+  validateId(id);
+  validateEntityType(entityType);
+
+  const query = ManuallyPortedElixirHologramQueryStage["one/1"](
+    ManuallyPortedElixirHologramQueryStage["filter/2"](
+      entityType,
+      Type.list([Type.tuple([Type.atom("id"), id])]),
+    ),
+  );
+
+  return read1(query);
+};
+
+// Aborts the innermost enclosing transaction, making it answer {:error, reason}.
+
+const rollback = (reason) => {
+  if (openTransactions === 0) {
+    Interpreter.raiseMisuseError("cannot rollback - not inside a transaction");
+  }
+
+  throw new Rollback(reason);
+};
+
+// The client has no database transaction to open - an action's writes already ship together -
+// so what this marks is a position in the batch. A rollback, a raise or the function answering
+// {:error, reason} truncates back to it, which IS the undo: the overlay folds the batch's
+// writes, so a write removed from that list is a write the database no longer shows.
+//
+// The opts are accepted and ignored. Their one intended use is read-set validation, which is
+// deferred past v1.
+
+const transaction1 = (fun) => transaction2(fun, Type.list([]));
+
+const transaction2 = (fun, _opts) => {
+  const batch = currentBatch("transaction");
+  const mark = batch.writes.length;
+  openTransactions += 1;
+
+  try {
+    const result = Interpreter.callAnonymousFunctionSync(
+      fun,
+      [],
+      "Hologram.DB.transaction/2",
+    );
+
+    if (resultTagged(result, "error")) {
+      batch.writes.length = mark;
+    } else if (!resultTagged(result, "ok")) {
+      Interpreter.raiseMisuseError(
+        "DB.transaction/2 takes a function that returns :ok, {:ok, value} or {:error, reason} - " +
+          "{:error, reason} rolls the transaction back and the other two commit it. " +
+          `The function returned ${Interpreter.inspect(result)}`,
+      );
+    }
+
+    return result;
+  } catch (error) {
+    batch.writes.length = mark;
+
+    if (error instanceof Rollback) {
+      return Type.tuple([Type.atom("error"), error.reason]);
+    }
+
+    throw error;
+  } finally {
+    openTransactions -= 1;
+  }
+};
+
+const updateBang1 = (entity) => {
+  const result = update1(entity);
+
+  if (resultTagged(result, "ok")) {
+    return Type.tupleGet(result, 1);
+  }
+
+  const entityType = Model.structTypeName(entity);
+  const id = Interpreter.inspect(structField(entity, "id"));
+
+  if (isEntityNotFound(result)) {
+    raiseEntityNotFound("update", entityType, id);
+  }
+
+  raiseWriteError(
+    `cannot update ${entityType} ${id}:\n` +
+      refusalLines(entityType, Type.tupleGet(result, 1), putValues(entity)),
+    Type.tupleGet(result, 1),
+  );
+};
+
+const updateBang3 = (entityType, id, changes) => {
+  const result = update3(entityType, id, changes);
+
+  if (resultTagged(result, "ok")) {
+    return Type.tupleGet(result, 1);
+  }
+
+  const type = aliasName(entityType);
+
+  if (isEntityNotFound(result)) {
+    raiseEntityNotFound("update", type, Interpreter.inspect(id));
+  }
+
+  raiseWriteError(
+    `cannot update ${type} ${Interpreter.inspect(id)}:\n` +
+      refusalLines(type, Type.tupleGet(result, 1), changeValues(changes)),
+    Type.tupleGet(result, 1),
+  );
+};
+
+const update1 = (entity) => {
+  const entityType = entityTypeOf(entity, "update");
+  const metadata = structField(entity, "__meta__");
+  const attributeOps = structField(metadata, "attribute_ops");
+  const relationshipOps = structField(metadata, "relationship_ops");
+
+  if (Type.mapSize(attributeOps) === 0 && Type.mapSize(relationshipOps) === 0) {
+    Interpreter.raiseMisuseError(
+      "update takes recorded changes - put values with put_attribute, move counters with " +
+        "increment or decrement, and edges with add_relationship or delete_relationship. " +
+        "A field set directly on the struct is not recorded: writing the whole struct " +
+        "would overwrite concurrent changes to fields you didn't touch.",
+    );
+  }
+
+  refuseFrameworkFields(
+    entityType,
+    Type.mapKeys(attributeOps).map((key) => Type.atomToString(key)),
+  );
+
+  validateId(structField(entity, "id"));
+
+  const id = Bitstring.toText(structField(entity, "id"));
+  const {changes, deltas} = splitAttributeOps(attributeOps);
+
+  // Both halves: a move is as much a write of the column as a put, and a struct built with the
+  // value on it rather than read back carries a real number past the stage's own refusal.
+  refuseServerOnlyNames(entityType, [
+    ...Object.keys(changes),
+    ...Object.keys(deltas),
+  ]);
+
+  refuseServerOnlySentinel(entityType, changes);
+
+  const batch = currentBatch("update");
+  const held = LocalDatabase.getRow(entityType, id);
+
+  // The server locks the row and answers this when there is none. This client can only answer
+  // for the rows it holds - which is also what makes a move meaningful, since an increment needs
+  // a value to preview against.
+  if (held === null) {
+    refuseUnsynced("update", entityType);
+
+    return entityNotFound();
+  }
+
+  // Before the values are judged, as on the server: a rule reads an invalid value as the stored
+  // one, and someone it refuses is told that rather than what's wrong with the value.
+  refuseDeniedChange(
+    entityType,
+    id,
+    changes,
+    deltas,
+    Type.mapKeys(relationshipOps).map((key) =>
+      Type.atomToString(Type.tupleGet(key, 0)),
+    ),
+    () => unmovableCounters(entityType, held, deltas),
+  );
+
+  const boxedChanges = Object.entries(changes).map(([name, value]) => [
+    Type.atom(name),
+    value,
+  ]);
+
+  const validation = ManuallyPortedElixirHologramEntity["validate/2"](
+    Type.alias(entityType),
+    Type.map([...boxedChanges, ...refusedAmounts(deltas)]),
+  );
+
+  if (!Type.isAtom(validation)) {
+    return validation;
+  }
+
+  const newData = Model.unboxChanges(entityType, changes);
+  const edges = edgeEntries(entity, entityType, relationshipOps);
+
+  // One stamp for the whole call, since it's one change made at one moment. Taken once nothing is
+  // left to refuse the update.
+  const stamp = Clock.stamp();
+  const entries = edges.map((edge) => ({...edge, stamp}));
+
+  if (Object.keys(changes).length > 0 || Object.keys(deltas).length > 0) {
+    entries.unshift(
+      updateEntry(entity, entityType, id, held, newData, deltas, stamp),
+    );
+  }
+
+  // One call, several entries: the ones after the first say they came with it, so the server
+  // judges them all against the row the call started from, as its own update/1 does.
+  appendWrites(
+    batch,
+    entries.map((entry, index) =>
+      index === 0 ? entry : {...entry, same_call: true},
+    ),
+  );
+
+  // The row as a read would show it now: the overlay folds this batch's writes, so it carries the
+  // values put and the moves previewed, with nothing recorded and no relationship loaded.
+  return Type.tuple([
+    Type.atom("ok"),
+    Model.box(entityType, LocalDatabase.getRow(entityType, id)),
+  ]);
+};
+
+// The type-indexed twin of update/1: no struct, so no recorded changes - the changes are given
+// outright.
+
+const update3 = (entityType, id, changes) => {
+  const type = aliasName(entityType);
+
+  if (type === ROLE_GRANT) {
+    Interpreter.raiseMisuseError(
+      "role grants are written only through grant_role/revoke_role",
+    );
+  }
+
+  // The changes are judged before the row is looked up, as the server judges them. A type the
+  // build carries no entry for has no names to judge them by.
+  const pairs = mapNewPairs(changes);
+  const carried = modelCarries(type);
+
+  if (carried) {
+    refuseFrameworkFields(
+      type,
+      pairs
+        .filter(([key]) => Type.isAtom(key))
+        .map(([key]) => Type.atomToString(key)),
+    );
+
+    validateChangeNames(type, pairs);
+  }
+
+  validateId(id);
+
+  // Refused in the order update/1 refuses them, which it would do again with the row in hand.
+  if (carried) {
+    const values = Object.fromEntries(
+      pairs.map(([key, value]) => [Type.atomToString(key), value]),
+    );
+
+    refuseServerOnlyNames(type, Object.keys(values));
+    refuseServerOnlySentinel(type, values);
+  }
+
+  currentBatch("update");
+
+  const rowId = Bitstring.toText(id);
+  const held = LocalDatabase.getRow(type, rowId);
+
+  // Whoever is signed in, a browser write is a client's, which the server locks the row for
+  // before it judges a value - the answer Writer.update/3 gives under an acting user. A type the
+  // build's model doesn't carry isn't an entity type at all here (#1842).
+  if (held === null) {
+    if (!carried) {
+      Interpreter.raiseMisuseError(
+        `cannot update ${type} - no entity with id "${rowId}"`,
+      );
+    }
+
+    refuseUnsynced("update", type);
+
+    return entityNotFound();
+  }
+
+  const entity = ManuallyPortedElixirHologramQueryStage["put_attribute/2"](
+    Model.box(type, held),
+    Type.map(pairs),
+  );
+
+  return update1(entity);
+};
+
+export {
+  createBang as "create!/1",
+  create as "create/1",
+  deleteBang1 as "delete!/1",
+  deleteBang2 as "delete!/2",
+  delete1 as "delete/1",
+  delete2 as "delete/2",
+  read1 as "read/1",
+  read2 as "read/2",
+  rollback as "rollback/1",
+  transaction1 as "transaction/1",
+  transaction2 as "transaction/2",
+  updateBang1 as "update!/1",
+  updateBang3 as "update!/3",
+  update1 as "update/1",
+  update3 as "update/3",
+};

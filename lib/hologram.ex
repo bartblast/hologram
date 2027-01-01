@@ -111,8 +111,6 @@ defmodule Hologram do
 
   On the server it does nothing, as there is no page there. To run an action in the browser from
   server code, use `Hologram.Realtime.broadcast_action/3`.
-
-  The JavaScript function `Hologram.dispatchAction` takes the action's name first and the cid second.
   """
   @spec dispatch_action(String.t(), atom, keyword | map) :: :ok
   def dispatch_action(cid, name, params \\ %{}) when is_binary(cid) and is_atom(name) do

@@ -38,6 +38,7 @@ import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
+import PortedFunctions from "../../assets/js/ported_functions.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -888,6 +889,77 @@ describe("Navigation", () => {
         globalThis.Hologram.config.liveReload = false;
         LiveReload.recordPageBundle(module7, "old");
 
+        await Navigation.loadNewPage("/target", payloadFor("new"));
+
+        assert.deepStrictEqual(assignedUrls, []);
+        sinon.assert.calledOnce(requestAnimationFrameSpy);
+      });
+    });
+
+    describe("a page of a build whose runtime defines other ported functions", () => {
+      let originalEntries, requestAnimationFrameSpy;
+
+      const payloadNaming = (portedFunctions) => ({
+        ...payloadFor("new"),
+        portedFunctions,
+      });
+
+      beforeEach(() => {
+        originalEntries = PortedFunctions.entries;
+
+        PortedFunctions.entries = [
+          ["Kernel", "inspect/2", "public", () => null],
+          ["String", "trim/1", "public", () => null],
+        ];
+
+        requestAnimationFrameSpy = sinon.spy();
+        window.requestAnimationFrame = requestAnimationFrameSpy;
+      });
+
+      afterEach(() => {
+        PortedFunctions.entries = originalEntries;
+        delete window.requestAnimationFrame;
+      });
+
+      it("is handed to the browser when this runtime lacks one of them", async () => {
+        await Navigation.loadNewPage(
+          "/target",
+          payloadNaming(["String.trim/1", "String.trim/2"]),
+        );
+
+        assert.deepStrictEqual(assignedUrls, ["/target"]);
+        sinon.assert.notCalled(requestAnimationFrameSpy);
+      });
+
+      it("is handed to the browser in place of the history entry it is loaded into", async () => {
+        const replaceLocationStub = sinon.stub(BrowserLocation, "replace");
+
+        try {
+          await Navigation.loadNewPage(
+            "/entry",
+            payloadNaming(["String.trim/2"]),
+            0,
+            "history-entry-1",
+          );
+
+          sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
+          assert.deepStrictEqual(assignedUrls, []);
+        } finally {
+          replaceLocationStub.restore();
+        }
+      });
+
+      it("is shown in the app when the build only dropped some", async () => {
+        await Navigation.loadNewPage(
+          "/target",
+          payloadNaming(["String.trim/1"]),
+        );
+
+        assert.deepStrictEqual(assignedUrls, []);
+        sinon.assert.calledOnce(requestAnimationFrameSpy);
+      });
+
+      it("is shown in the app when the server names none", async () => {
         await Navigation.loadNewPage("/target", payloadFor("new"));
 
         assert.deepStrictEqual(assignedUrls, []);

@@ -14,14 +14,14 @@ import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
 import DevTools from "../../../assets/js/dev_tools.mjs";
-import Elixir_Inspect_Any from "../../../assets/js/elixir/inspect/any.mjs";
-import Elixir_Inspect_Atom from "../../../assets/js/elixir/inspect/atom.mjs";
-import Elixir_Inspect_BitString from "../../../assets/js/elixir/inspect/bit_string.mjs";
-import Elixir_Inspect_Integer from "../../../assets/js/elixir/inspect/integer.mjs";
-import Elixir_Inspect_List from "../../../assets/js/elixir/inspect/list.mjs";
-import Elixir_Inspect_Map from "../../../assets/js/elixir/inspect/map.mjs";
-import Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.mjs";
-import Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
+import * as Elixir_Inspect_Any from "../../../assets/js/elixir/inspect/any.mjs";
+import * as Elixir_Inspect_Atom from "../../../assets/js/elixir/inspect/atom.mjs";
+import * as Elixir_Inspect_BitString from "../../../assets/js/elixir/inspect/bit_string.mjs";
+import * as Elixir_Inspect_Integer from "../../../assets/js/elixir/inspect/integer.mjs";
+import * as Elixir_Inspect_List from "../../../assets/js/elixir/inspect/list.mjs";
+import * as Elixir_Inspect_Map from "../../../assets/js/elixir/inspect/map.mjs";
+import * as Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.mjs";
+import * as Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
@@ -923,17 +923,17 @@ export function defineInspectFixture({
           Type.list([term, opts]),
         ),
     },
-    Elixir_Inspect_Any,
-    Elixir_Inspect_Atom,
-    Elixir_Inspect_BitString,
+    Elixir_Inspect_Any: {...Elixir_Inspect_Any},
+    Elixir_Inspect_Atom: {...Elixir_Inspect_Atom},
+    Elixir_Inspect_BitString: {...Elixir_Inspect_BitString},
     Elixir_Inspect_Error: {"exception/1": buildInspectError},
-    Elixir_Inspect_Integer,
-    Elixir_Inspect_List,
+    Elixir_Inspect_Integer: {...Elixir_Inspect_Integer},
+    Elixir_Inspect_List: {...Elixir_Inspect_List},
     Elixir_Inspect_Map: {
       ...Elixir_Inspect_Map,
       "inspect_as_struct/4": inspectAsStruct,
     },
-    Elixir_Inspect_Tuple,
+    Elixir_Inspect_Tuple: {...Elixir_Inspect_Tuple},
   };
 
   for (const [type, implementation] of Object.entries(implementationsByType)) {

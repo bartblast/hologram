@@ -9162,6 +9162,8 @@ Tabs that were open before a deploy keep running the old code, and they reconnec
 
 Users can keep writing in old tabs in all of these cases. The server changes the writes to fit the new data model, and leaves out or refuses what it can't fit. Migrations lists what each change does to open tabs and how to use `old_clients_get:`, and Sync and Offline covers the notice and the writes.
 
+A tab also keeps the runtime bundle it loaded. The new version can be the first to use one of the functions Hologram writes by hand in JavaScript, like `can?/3`, and the old runtime then lacks it (see Bundling). In that case, the next link the user follows opens its page with a full page load, which brings the new runtime. After that, links open pages in the app as before.
+
 A deploy that changes the access rules or the data model makes every browser download all its entities again, in a full refill, as Sync and Offline describes. After a data model change, that happens when the browser loads the new code. Such a deploy costs more than one that doesn't, mostly in its first minutes, so with many users online, deploy it at a quiet time.
 
 A deploy also cuts short the jobs that are running. They run again on a new server, and the run counts as a failed attempt. Jobs covers what that means for your code.
@@ -9827,18 +9829,16 @@ There's no such report for a thrown value that isn't an object, like a string, w
 You can dispatch Hologram actions directly from JavaScript code using `Hologram.dispatchAction()`. This is useful for integrating third-party JS libraries or handling events outside of Hologram's template system.
 
 ```javascript
-Hologram.dispatchAction("my_action", "page", { amount: 42, label: "test" });
+Hologram.dispatchAction("page", "my_action", { amount: 42, label: "test" });
 ```
 
 **Parameters:**
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `target` | string | `"page"` for page actions, `"layout"` for layout actions, or a component CID for component actions |
+| `actionName` | string | The action name (e.g. `"my_action"` maps to `def action(:my_action, ...)`) |
 | `params` | object | (Optional) A plain JS object. Keys become atom keys in the `params` map. A key can have up to 255 characters, like any atom, and a longer one raises `SystemLimitError` |
-
-The Elixir function `Hologram.dispatch_action/3`, which runs an action from a process in the browser, takes these arguments in another order, with the target first and the action name second. See the Actions documentation.
 
 **Corresponding action in your page, layout, or component:**
 
@@ -9859,7 +9859,7 @@ end
 ```elixir
 ~HOLO"""
 <script>
-  Hologram.dispatchAction("init_from_js", "page", \{value: 99\});
+  Hologram.dispatchAction("page", "init_from_js", \{value: 99\});
 </script>
 """
 ```
@@ -9870,7 +9870,7 @@ Note: Escape curly braces with backslashes (`\{`, `\}`) inside `~HOLO` templates
 ~HOLO"""
 <script>
   {%raw}
-    Hologram.dispatchAction("init_from_js", "page", {value: 99});
+    Hologram.dispatchAction("page", "init_from_js", {value: 99});
   {/raw}
 </script>
 """
@@ -9965,7 +9965,7 @@ In Hologram, use `Hologram.dispatchAction()` - no hook boilerplate needed:
 
 ```javascript
 // Anywhere in your JavaScript
-Hologram.dispatchAction("chart_clicked", "page", { point: 42 });
+Hologram.dispatchAction("page", "chart_clicked", { point: 42 });
 ```
 
 ```elixir
@@ -10390,6 +10390,10 @@ The compiler builds one runtime bundle, which every page loads, an error bundle,
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy. `mix clean` removes the bundles with the rest of Hologram's build, in every environment even when you pass `--only`, so Hologram's next compile is a full one. In `dev` and `test`, that's the next one with `HOLOGRAM_START=1` set, like when you run `mix holo`.
 
+Hologram writes some Elixir functions by hand in JavaScript, like `can?/3`, the functions of `Hologram.JS` and a few from the standard library, such as `String.replace/3`. They are in the runtime bundle, not in the page bundles, and each one ships only when client code somewhere in the app calls it or Hologram itself needs it in the browser.
+
+The compiler has to see the call. It doesn't see a function that the server sends, like `&String.replace/3` that `init/3` puts in the state, or a call through `apply/3` with a function name known only at runtime. If nothing else ships the function, such a call raises an `UndefinedFunctionError`, as it does for any other function. To ship the function, name it in client code, in a call or in a capture like `&String.replace/3`.
+
 #### The Error Bundle
 
 The code that builds Elixir's error messages is in a file of its own, `runtime-errors-<hash>.js`, about 28 KB gzipped. The browser downloads it in the background after the first page renders, so that page doesn't wait for it.
@@ -10402,7 +10406,7 @@ A Content Security Policy whose `connect-src` leaves out `'self'` blocks the req
 
 #### The Data Model Bundle
 
-An app that uses Hologram's data layer gets one more bundle, `data-model-<hash>.js`, which every page loads next to the runtime bundle. It describes the entity types the browser works with, including their attributes, relationships and access rules, and the app's roles. The code that runs queries, validates writes and answers `can?` is in the runtime bundle, and it works from this description.
+An app that uses Hologram's data layer gets one more bundle, `data-model-<hash>.js`, which every page loads next to the runtime bundle. It describes the entity types the browser works with, including their attributes, relationships and access rules, and the app's roles. The code that runs queries and validates writes is in the runtime bundle, and so is the code of functions like `can?` when client code calls them. All of it works from this description.
 
 Anyone who can open your app can read this bundle, so don't write a secret into an access rule. Security covers why it's safe to have the rules in the browser.
 

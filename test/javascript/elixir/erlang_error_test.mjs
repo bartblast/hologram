@@ -15,7 +15,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
-import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
+import * as Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";

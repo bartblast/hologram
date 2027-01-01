@@ -26,19 +26,20 @@ export default class ActionScheduler {
   // arguments of dispatch (see queuePendingJsInterop).
   static pendingJsInteropActions = [];
 
+  // The actions that came from Hologram.dispatchAction (see isFromJsInterop). Kept beside the actions
+  // rather than in them, since an action is a term that Elixir code gets, and that is stored with its
+  // page's snapshot.
+  static #jsInteropActions = new WeakSet();
+
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
-  // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
+  // Example: globalThis.Hologram.dispatchAction("page", "increment", {amount: 5})
   //
   // The caller can be JS that Elixir code called, which can let an error out to where no catcher can
   // settle it, like in a rejected promise. So the error's report is built before it leaves.
-  static dispatch(actionName, target, params = {}) {
+  static dispatch(target, actionName, params) {
     HologramBoxedError.withReport(() => {
-      const action = Type.actionStruct({
-        name: JsInterop.atomFromName(actionName),
-        params: JsInterop.boxActionParam(params),
-        target: Type.bitstring(target),
-      });
+      const action = $.#buildJsInteropAction(target, actionName, params);
 
       // Everything arriving here comes from script the page's own markup carries, so it belongs to
       // the page on screen - which during a transition is not yet the page the registry answers
@@ -133,6 +134,12 @@ export default class ActionScheduler {
     } else {
       $.schedule(action, epoch, actorKeyChanges);
     }
+  }
+
+  // Whether the action came from Hologram.dispatchAction. An action that another document stored with
+  // its page is a new term here, so it counts as one that didn't.
+  static isFromJsInterop(action) {
+    return $.#jsInteropActions.has(action);
   }
 
   // Queues what the init of the given component put, on the server or on the client: the command and
@@ -250,15 +257,11 @@ export default class ActionScheduler {
     const actions = $.pendingJsInteropActions;
     $.pendingJsInteropActions = [];
 
-    actions.forEach(([actionName, target, params]) => {
+    actions.forEach(([target, actionName, params]) => {
       let action;
 
       try {
-        action = Type.actionStruct({
-          name: JsInterop.atomFromName(actionName),
-          params: JsInterop.boxActionParam(params),
-          target: Type.bitstring(target),
-        });
+        action = $.#buildJsInteropAction(target, actionName, params);
       } catch (error) {
         setTimeout(() => {
           throw error;
@@ -448,10 +451,42 @@ export default class ActionScheduler {
     }
   }
 
+  // What to tell about a Hologram.dispatchAction call that failed when it looks like one in the order
+  // before Hologram 0.14, with the action's name first, or null. Such a call has a component's cid
+  // where the action's name goes. Takes the name as JavaScript gave it, and the boxed target.
+  static swappedArgumentsHint(actionName, target) {
+    // JavaScript can pass anything as the name, or leave it out.
+    if (typeof actionName !== "string") {
+      return null;
+    }
+
+    const cid = Type.bitstring(actionName);
+
+    if (!ComponentRegistry.isCidRegistered(cid)) {
+      return null;
+    }
+
+    return `The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction(${Interpreter.inspect(cid)}, ${Interpreter.inspect(target)}, params)`;
+  }
+
   // Takes over what the shim buffered while the runtime was starting (see queuePendingJsInterop).
   static takeOverShim() {
     $.pendingJsInteropActions = globalThis.Hologram._pendingJsInteropActions;
     delete globalThis.Hologram._pendingJsInteropActions;
+  }
+
+  // Makes the action of a Hologram.dispatchAction call from its arguments. The default for params is
+  // here, since the shim stores undefined for a call without them (see queuePendingJsInterop).
+  static #buildJsInteropAction(target, actionName, params = {}) {
+    const action = Type.actionStruct({
+      name: $.#jsInteropActionName(target, actionName),
+      params: JsInterop.boxActionParam(params),
+      target: Type.bitstring(target),
+    });
+
+    $.#jsInteropActions.add(action);
+
+    return action;
   }
 
   // The action's delay in milliseconds.
@@ -514,6 +549,26 @@ export default class ActionScheduler {
       ActionRunner.run();
     } else if (PendingActions.has(epoch, entry)) {
       ActionRunner.dropUnlessSaved(epoch, entry);
+    }
+  }
+
+  // The atom of the action's name in a Hologram.dispatchAction call. A cid can be longer than an atom,
+  // so a call with swapped arguments can fail here already.
+  static #jsInteropActionName(target, actionName) {
+    try {
+      return JsInterop.atomFromName(actionName);
+    } catch (error) {
+      // JavaScript can pass anything as the target too, and only a string can be boxed as one.
+      const hint =
+        typeof target === "string"
+          ? $.swappedArgumentsHint(actionName, Type.bitstring(target))
+          : null;
+
+      if (hint !== null) {
+        error.addNote(hint);
+      }
+
+      throw error;
     }
   }
 

@@ -747,7 +747,7 @@ describe("PageTransition", () => {
       try {
         await Navigation.loadNewPage("/target", payloadFor("ggg"));
 
-        ActionScheduler.dispatch("dispatched_by_script", "page", {value: 99});
+        ActionScheduler.dispatch("page", "dispatched_by_script", {value: 99});
 
         clock.tick(5000);
 

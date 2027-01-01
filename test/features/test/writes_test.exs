@@ -787,7 +787,7 @@ defmodule HologramFeatureTests.WritesTest do
 
     session
     |> execute_script(
-      "Hologram.dispatchAction('send_cancel_command', 'page', {id: arguments[0], kind: 'held'});",
+      "Hologram.dispatchAction('page', 'send_cancel_command', {id: arguments[0], kind: 'held'});",
       [locked_job.id]
     )
     |> assert_text(css("#result"), "not allowed to cancel #{inspect(HoldRun)}")

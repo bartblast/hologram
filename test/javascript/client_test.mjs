@@ -27,6 +27,7 @@ import HttpTransport from "../../assets/js/http_transport.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PortedFunctions from "../../assets/js/ported_functions.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -979,6 +980,36 @@ describe("Client", () => {
         [
           Type.bitstring("instance_token"),
           Type.bitstring("test-instance-token"),
+        ],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("names the digest of the runtime's ported functions when the runtime has one", () => {
+      globalThis.Hologram.sync = null;
+
+      const originalDigest = PortedFunctions.digest;
+      PortedFunctions.digest = "0011223344556677";
+
+      let result;
+
+      try {
+        result = Client.buildPageRequestPayload();
+      } finally {
+        PortedFunctions.digest = originalDigest;
+      }
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [
+          Type.bitstring("instance_token"),
+          Type.bitstring("test-instance-token"),
+        ],
+        [
+          Type.bitstring("ported_functions_digest"),
+          Type.bitstring("0011223344556677"),
         ],
       ]);
 

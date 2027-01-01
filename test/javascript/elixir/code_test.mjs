@@ -4,7 +4,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
-import Elixir_Code from "../../../assets/js/elixir/code.mjs";
+import * as Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";

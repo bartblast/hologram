@@ -12,7 +12,7 @@ import {
   withQueryTermFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_Map from "../../../../assets/js/elixir/inspect/map.mjs";
+import * as Elixir_Inspect_Map from "../../../../assets/js/elixir/inspect/map.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
