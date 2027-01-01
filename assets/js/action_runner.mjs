@@ -5,10 +5,12 @@ import ActionScheduler from "./action_scheduler.mjs";
 import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import CallStack from "./erts/call_stack.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import ERTS from "./erts.mjs";
 import Hologram from "./hologram.mjs";
+import HologramBoxedError from "./errors/boxed_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
@@ -139,6 +141,15 @@ export default class ActionRunner {
       // the whole of putting them back. The error goes on to UncaughtErrors.handle as it always
       // did.
       Hologram.dataLayer?.discardBatch(batch);
+
+      // Both errors it's for come before the action can wait, so a promise never rejects with one.
+      if ($.#isUnhandledActionError(error, componentModule, name)) {
+        const hint = $.#swappedArgumentsHint(action);
+
+        if (hint !== null) {
+          error.addNote(hint);
+        }
+      }
 
       throw error;
     }
@@ -715,6 +726,36 @@ export default class ActionRunner {
     });
 
     Hologram.dataLayer?.flush();
+  }
+
+  // Whether the action failed because its component's action/3 has no clause for its name, or its
+  // module has no action/3. The raising frame tells such an error from the same one raised by a
+  // function the action called, or by an action/3 that was called with another name.
+  static #isUnhandledActionError(error, componentModule, name) {
+    if (!HologramBoxedError.isError(error)) {
+      return false;
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const reason = error.value;
+
+    if (
+      !Type.isAtom(reason) ||
+      !["function_clause", "undef"].includes(Type.atomToString(reason))
+    ) {
+      return false;
+    }
+
+    const frame = CallStack.unboxTopFrame(Interpreter.boxStacktrace(error));
+
+    return (
+      frame !== null &&
+      Interpreter.isStrictlyEqual(frame.module, componentModule) &&
+      Interpreter.isStrictlyEqual(frame.function, Type.atom("action")) &&
+      Type.isProperList(frame.arityOrArgs) &&
+      Type.listLength(frame.arityOrArgs) === 3 &&
+      Interpreter.isStrictlyEqual(Type.listHead(frame.arityOrArgs), name)
+    );
   }
 
   // An action with no target goes to the component whose action put it.

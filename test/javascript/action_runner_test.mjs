@@ -7,6 +7,7 @@ import {
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   registerWebApis,
   runInProcess,
@@ -128,6 +129,14 @@ describe("ActionRunner", () => {
       return cid;
     };
 
+    // The action of a Hologram.dispatchAction call, taken before its timer fires, which needs
+    // fake timers.
+    const dispatched = (...args) => {
+      ActionScheduler.dispatch(...args);
+
+      return PendingActions.list(PageEpochs.domEpoch).at(-1).action;
+    };
+
     // Whatever the action wrote, as a DB verb would leave it on the open batch.
     const writing = (id) =>
       callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
@@ -162,13 +171,6 @@ describe("ActionRunner", () => {
         PendingActions.lists.delete(PageEpochs.domEpoch);
         clock.restore();
       });
-
-      // The action of a Hologram.dispatchAction call, taken before its timer fires.
-      const dispatched = (...args) => {
-        ActionScheduler.dispatch(...args);
-
-        return PendingActions.list(PageEpochs.domEpoch).at(-1).action;
-      };
 
       it("says that the arguments look swapped when the call from JavaScript has a cid as the name", () => {
         registered(Type.bitstring("page"));
@@ -211,6 +213,185 @@ describe("ActionRunner", () => {
           () => ActionRunner.execute(dispatched("nonexistent")),
           "ArgumentError",
           'invalid action target, there is no component with CID: "nonexistent"',
+        );
+      });
+    });
+
+    describe("for a target whose module has no action of the name", () => {
+      const moduleExName = "ActionRunnerTest.Search";
+      const missingModuleExName = "ActionRunnerTest.WithoutAction";
+
+      const hint =
+        'The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "search", params)';
+
+      let clock;
+
+      // Runs the action and returns the error it raises.
+      const errorOf = (action) => {
+        try {
+          ActionRunner.execute(action);
+        } catch (error) {
+          return error;
+        }
+
+        assert.fail("nothing was raised");
+      };
+
+      const registeredAs = (cidText, moduleName) => {
+        const cid = Type.bitstring(cidText);
+
+        ComponentRegistry.putEntry(
+          cid,
+          Type.map([
+            [Type.atom("module"), Type.alias(moduleName)],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({nextAction: Type.nil()}),
+            ],
+          ]),
+        );
+
+        ComponentRegistry.putComponentDerived(cid, Type.map());
+      };
+
+      const clause = (name, body) => ({
+        params: (_context) => [
+          Type.atom(name),
+          Type.matchPlaceholder(),
+          Type.matchPlaceholder(),
+        ],
+        guards: [],
+        body,
+      });
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+        callNamedFunctionStub.restore();
+
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+
+        defineFunctionFixture(moduleExName, "helper", 1, "public", [
+          {
+            params: (_context) => [Type.atom("known")],
+            guards: [],
+            body: (_context) => Type.atom("ok"),
+          },
+        ]);
+
+        defineFunctionFixture(moduleExName, "action", 3, "public", [
+          clause("calling_helper", (_context) =>
+            globalThis.Elixir_ActionRunnerTest_Search["helper/1"](
+              Type.atom("page"),
+            ),
+          ),
+          clause("calling_action", (_context) =>
+            globalThis.Elixir_ActionRunnerTest_Search["action/3"](
+              Type.atom("page"),
+              Type.map(),
+              Type.nil(),
+            ),
+          ),
+        ]);
+
+        defineFunctionFixture(missingModuleExName, "other", 0, "public", []);
+
+        registeredAs("page", missingModuleExName);
+        registeredAs("search", moduleExName);
+      });
+
+      afterEach(() => {
+        PendingActions.lists.delete(PageEpochs.domEpoch);
+        clock.restore();
+        Scheduler.reset();
+        ERTS.scheduler = null;
+        globalThis.Hologram.config.stacktraces = false;
+        delete globalThis.Elixir_ActionRunnerTest_Search;
+        delete globalThis.Elixir_ActionRunnerTest_WithoutAction;
+      });
+
+      for (const stacktraces of [true, false]) {
+        describe(`with client stacktraces ${stacktraces ? "on" : "off"}`, () => {
+          beforeEach(() => {
+            globalThis.Hologram.config.stacktraces = stacktraces;
+          });
+
+          it("says that the arguments look swapped when action/3 has no clause for the name", () => {
+            const error = errorOf(dispatched("search", "page"));
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.equal(error.type, "FunctionClauseError");
+
+            assert.match(
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              error.text,
+              /^no function clause matching in ActionRunnerTest\.Search\.action\/3\n/,
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.isTrue(error.text.endsWith(`\n\n${hint}\n`));
+            assert.isTrue(Object.hasOwn(error, "message"));
+            assert.include(error.message, hint);
+          });
+
+          it("says it when there is no action/3", () => {
+            registeredAs("search", missingModuleExName);
+
+            const error = errorOf(dispatched("search", "page"));
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.equal(error.type, "UndefinedFunctionError");
+
+            assert.match(
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              error.text,
+              /^function ActionRunnerTest\.WithoutAction\.action\/3 is undefined/,
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.include(error.text, `\n\n${hint}`);
+            assert.include(error.message, hint);
+          });
+        });
+      }
+
+      const assertNoHint = (action, type) => {
+        const error = errorOf(action);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.type, type);
+        assert.notInclude(error.message, "look swapped");
+      };
+
+      it("doesn't say it when the action isn't from JavaScript", () => {
+        const action = Type.actionStruct({
+          name: Type.atom("page"),
+          params: Type.map(),
+          target: Type.bitstring("search"),
+        });
+
+        assertNoHint(action, "FunctionClauseError");
+      });
+
+      it("doesn't say it when the name is no cid", () => {
+        assertNoHint(dispatched("search", "unknown"), "FunctionClauseError");
+      });
+
+      it("doesn't say it when a function the action called has no clause", () => {
+        registeredAs("calling_helper", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_helper"),
+          "FunctionClauseError",
+        );
+      });
+
+      it("doesn't say it when the action called action/3 with another name", () => {
+        registeredAs("calling_action", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_action"),
+          "FunctionClauseError",
         );
       });
     });

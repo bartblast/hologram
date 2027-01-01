@@ -40,7 +40,8 @@ const derivations = new WeakMap();
 //   * blamedStruct - the same exception in its display form. What rescue sees and what an error
 //     report shows differ, since blame/2 callbacks refine the struct against the stacktrace
 //   * type and text - the two parts message is composed of: what was raised (the exception module,
-//     or the kind for a throw or an exit) and what it says about itself
+//     or the kind for a throw or an exit) and what it says about itself, with the notes added to it
+//     (see addNote())
 //   * message - the report a browser prints when the error goes uncaught
 //   * cause - the JS error a Hologram.JSError was made from, which Chrome prints after the report, with
 //     its own stack (other browsers weren't checked). It's set along with the message, and other errors
@@ -220,6 +221,9 @@ export default class HologramBoxedError extends Error {
 
       // The most entries the boxed stacktrace has (see maxTraceDepth).
       maxTraceDepth: CallStack.maxTraceDepth(),
+
+      // The notes the text ends with (see addNote()).
+      notes: [],
 
       // The parts worked out so far, by name.
       parts: {},
@@ -423,12 +427,31 @@ export default class HologramBoxedError extends Error {
     return this.#part("struct");
   }
 
+  // The error's own text, followed by the notes, each in a paragraph of its own. A text that ends with
+  // a newline, like one that lists args, still ends with one after a note.
   get text() {
-    return this.#part("text");
+    return this.#derivation().notes.reduce(
+      (text, note) =>
+        text.endsWith("\n") ? `${text}\n${note}\n` : `${text}\n\n${note}`,
+      this.#part("text"),
+    );
   }
 
   get type() {
     return this.#part("type");
+  }
+
+  // Adds a note (a JS string) after the error's own text, for code that catches the error, knows more
+  // about it and throws it on. Only what a developer reads has the note: the report and the text. It
+  // isn't part of the error's Erlang terms, so the struct and Exception.message/1 don't have it, and
+  // an error made from those terms loses it. Like rederive(), it builds the report again.
+  addNote(note) {
+    this.#derivation().notes.push(note);
+    delete this.message;
+
+    if (!$.deferring) {
+      this.#buildReport();
+    }
   }
 
   // Drops the parts worked out so far, for them to derive from the stacktrace
