@@ -10,9 +10,10 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
   layout HologramFeatureTests.Components.DefaultLayout
 
   state :result, :any
+  state :run_count, :integer
 
   def init(_params, component, _server) do
-    put_state(component, :result, nil)
+    put_state(component, result: nil, run_count: 0)
   end
 
   def template do
@@ -23,11 +24,15 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
+    <p>
+      Run count: <strong id="run_count"><code>{@run_count}</code></strong>
+    </p>
     """
   end
 
   # The spawned process leaves its result in the table, so the action waits until the process ends
-  # before it reads the table.
+  # before it reads the table. The table would outlive the action, so the action deletes it, or the
+  # next run couldn't create it.
   def action(:start, params, component) do
     :ets.new(:spawned_function_results, [:named_table, :public])
 
@@ -40,7 +45,10 @@ defmodule HologramFeatureTests.CallGraph.SpawnedFunctionPage do
       {:DOWN, ^ref, :process, _pid, _reason} -> :ok
     end
 
-    put_state(component, :result, :ets.tab2list(:spawned_function_results))
+    result = :ets.tab2list(:spawned_function_results)
+    :ets.delete(:spawned_function_results)
+
+    put_state(component, result: result, run_count: component.state.run_count + 1)
   end
 
   # The args list equals the one the function got, so erlc passes on that one and builds no new list
