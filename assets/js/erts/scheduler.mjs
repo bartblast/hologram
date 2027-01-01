@@ -486,8 +486,9 @@ let drainScheduled = false;
 // The messages that resident processes dropped and that weren't reported yet, oldest first. An entry is
 // {pid, message, onDroppedMessage}: the PID and the function of the process, which can have ended since,
 // and the message. While there are any, the loop runs, reportDroppedMessages() does, or a microtask is
-// scheduled to call it.
-let droppedMessages = [];
+// scheduled to call it. Taken from the front like the queue's entries.
+const droppedMessages = [];
+let droppedMessagesHead = 0;
 
 // A reportDroppedMessages() is in progress.
 let reportingDropped = false;
@@ -1612,9 +1613,9 @@ function reportDroppedMessages() {
   reportingDropped = true;
 
   try {
-    // Read again each time, since reset() replaces the list.
-    while (droppedMessages.length > 0) {
-      reportDroppedMessage(droppedMessages.shift());
+    // Read again each time, since a report can add messages, and reset() empties the list.
+    while (droppedMessagesHead < droppedMessages.length) {
+      reportDroppedMessage(takeDroppedMessage());
     }
   } finally {
     reportingDropped = false;
@@ -1904,6 +1905,22 @@ function startOnDemand(nameText) {
   onDemandProcesses.set(nameText, process);
 
   return process;
+}
+
+function takeDroppedMessage() {
+  const entry = droppedMessages[droppedMessagesHead];
+  droppedMessages[droppedMessagesHead] = undefined;
+  ++droppedMessagesHead;
+
+  if (droppedMessagesHead === droppedMessages.length) {
+    droppedMessages.length = 0;
+    droppedMessagesHead = 0;
+  } else if (droppedMessagesHead * 2 > droppedMessages.length) {
+    droppedMessages.splice(0, droppedMessagesHead);
+    droppedMessagesHead = 0;
+  }
+
+  return entry;
 }
 
 function takeFromQueue() {
@@ -2769,7 +2786,8 @@ export default class Scheduler {
     running = false;
     calling = false;
     drainScheduled = false;
-    droppedMessages = [];
+    droppedMessages.length = 0;
+    droppedMessagesHead = 0;
     state.process = null;
     state.stack = null;
     state.x.length = 0;

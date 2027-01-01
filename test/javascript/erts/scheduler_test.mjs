@@ -15114,6 +15114,29 @@ describe("Scheduler", () => {
         ]);
       });
 
+      it("keeps the order of many messages when reports add more", async () => {
+        const count = 100;
+
+        onDroppedMessage = sinon.spy((message) => {
+          if (message < count) {
+            Scheduler.send(process.pid, Type.integer(message + count));
+          }
+        });
+
+        process = Scheduler.createResident(onDroppedMessage);
+
+        for (let i = 0; i < count; ++i) {
+          Scheduler.send(process.pid, Type.integer(i));
+        }
+
+        await nextMacrotask();
+
+        assert.deepStrictEqual(
+          droppedMessages(),
+          Array.from({length: count * 2}, (_item, i) => Type.integer(i)),
+        );
+      });
+
       it("stops when the function calls reset(), and reports later messages again", async () => {
         onDroppedMessage = sinon.spy(() => Scheduler.reset());
         process = Scheduler.createResident(onDroppedMessage);
