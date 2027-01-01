@@ -29,17 +29,16 @@ import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Inspector from "../../assets/js/inspector.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
-import ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
-import ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
-import ManuallyPortedElixirHologramEntity, {
-  entityFieldNames,
-} from "../../assets/js/elixir/hologram/entity.mjs";
-import ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
-import ManuallyPortedElixirHologramQueryStage, {
-  structFromTerm,
-} from "../../assets/js/elixir/hologram/query/stage.mjs";
+import * as ManuallyPortedElixirHologramAuth from "../../assets/js/elixir/hologram/auth.mjs";
+import * as ManuallyPortedElixirHologramDB from "../../assets/js/elixir/hologram/db.mjs";
+import * as ManuallyPortedElixirHologramEntity from "../../assets/js/elixir/hologram/entity.mjs";
+import {entityFieldNames} from "../../assets/js/elixir/hologram/entity.mjs";
+import * as ManuallyPortedElixirHologramJob from "../../assets/js/elixir/hologram/job.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
+import {structFromTerm} from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
 import OldDatabases from "../../assets/js/old_databases.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
@@ -2474,37 +2473,34 @@ describe("DataLayer", () => {
       );
     });
 
-    // Every port function is stubbed before the definitions read it, so each definition is seen
-    // reaching its own port function with the arguments it was called with - a definition pointing
-    // at another port function, or at a key the port does not have, answers something else.
+    // Compares what each definition is given, so that one pointing at another port function, or at a
+    // key the port doesn't have, fails.
     it("defines each function as its own hand-written version", () => {
       const ports = {
-        Elixir_Hologram_Auth: ManuallyPortedElixirHologramAuth,
-        Elixir_Hologram_DB: ManuallyPortedElixirHologramDB,
-        Elixir_Hologram_Entity: ManuallyPortedElixirHologramEntity,
-        Elixir_Hologram_Job: ManuallyPortedElixirHologramJob,
-        Elixir_Hologram_Query_Stage: ManuallyPortedElixirHologramQueryStage,
+        "Hologram.Auth": ManuallyPortedElixirHologramAuth,
+        "Hologram.DB": ManuallyPortedElixirHologramDB,
+        "Hologram.Entity": ManuallyPortedElixirHologramEntity,
+        "Hologram.Job": ManuallyPortedElixirHologramJob,
+        "Hologram.Query.Stage": ManuallyPortedElixirHologramQueryStage,
       };
 
-      for (const [moduleName, port] of Object.entries(ports)) {
-        for (const key of Object.keys(port)) {
-          sinon.stub(port, key).callsFake((...args) => [moduleName, key, args]);
-        }
-      }
+      const defining = sinon.spy(Interpreter, "defineManuallyPortedFunction");
 
       DataLayer.defineManuallyPortedFunctions();
 
-      for (const moduleName of MODULES) {
-        for (const key of globalThis[moduleName].__exports__) {
-          const arg = Type.atom("arg");
+      // The struct functions of the entity types are defined the same way.
+      const defined = defining.args.filter(([moduleName]) =>
+        Object.hasOwn(ports, moduleName),
+      );
 
-          assert.deepStrictEqual(globalThis[moduleName][key](arg), [
-            moduleName,
-            key,
-            [arg],
-          ]);
-        }
-      }
+      // The port files export helpers too, whose names have no arity.
+      const expected = Object.entries(ports).flatMap(([moduleName, port]) =>
+        Object.keys(port)
+          .filter((key) => key.includes("/"))
+          .map((key) => [moduleName, key, "public", port[key]]),
+      );
+
+      assert.sameDeepMembers(defined, expected);
     });
   });
 

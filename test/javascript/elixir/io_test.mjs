@@ -13,7 +13,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
-import Elixir_IO from "../../../assets/js/elixir/io.mjs";
+import * as Elixir_IO from "../../../assets/js/elixir/io.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";

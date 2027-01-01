@@ -19,8 +19,8 @@ import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import Elixir_IO from "../../../assets/js/elixir/io.mjs";
-import Elixir_Task from "../../../assets/js/elixir/task.mjs";
+import * as Elixir_IO from "../../../assets/js/elixir/io.mjs";
+import * as Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import GlobalNames from "../../../assets/js/erts/global_names.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -5118,7 +5118,7 @@ describe("Scheduler", () => {
       "or it was started before the page was reloaded";
 
     beforeEach(() => {
-      globalThis.Elixir_Task = Elixir_Task;
+      globalThis.Elixir_Task = {...Elixir_Task};
       ERTS.promiseRegistry.clear();
     });
 

@@ -608,7 +608,7 @@ function includeOne(query, name, nestedSpec, hints) {
   const subTerm =
     nestedSpec === null
       ? relatedBaseTerm
-      : Elixir_Hologram_Query_Stage["include/2"](relatedBaseTerm, nestedSpec);
+      : include2(relatedBaseTerm, nestedSpec);
 
   return {
     ...term,
@@ -1526,7 +1526,6 @@ function toOneRelationshipNames(entityType) {
 // operator tuple, in whatever order and with whatever ordering it was built.
 function termFromStruct(struct) {
   const structField = (name) => field(struct, name);
-  const stages = Elixir_Hologram_Query_Stage;
 
   if (!Type.isNil(structField("source"))) {
     Interpreter.raiseMisuseError(
@@ -1535,7 +1534,7 @@ function termFromStruct(struct) {
   }
 
   if (Type.isTrue(structField("trust"))) {
-    stages["trust/1"](struct);
+    trust(struct);
   }
 
   let term = toTerm(structField("entity"));
@@ -1543,7 +1542,7 @@ function termFromStruct(struct) {
   const clauses = structField("filter");
 
   if (Type.listLength(clauses) > 0) {
-    term = stages["filter/2"](
+    term = filter2(
       term,
       Type.list(Array.from(Type.listItems(clauses), structClause)),
     );
@@ -1552,18 +1551,18 @@ function termFromStruct(struct) {
   const includeSpec = structIncludeSpec(structField("include"));
 
   if (!Type.isEmptyList(includeSpec)) {
-    term = stages["include/2"](term, includeSpec);
+    term = include2(term, includeSpec);
   }
 
   const sort = structField("sort");
 
   if (Type.listLength(sort) > 0) {
-    term = stages["sort/2"](term, sort);
+    term = sort2(term, sort);
   }
 
   for (const bound of ["skip", "take"]) {
     if (!Type.isNil(structField(bound))) {
-      term = stages[`${bound}/2`](term, structField(bound));
+      term = setViewBound(term, bound, structField(bound));
     }
   }
 
@@ -1798,7 +1797,7 @@ function putDelta(entity, name, amount, sign, stage) {
       );
     }
 
-    return Elixir_Hologram_Query_Stage["put_attribute/3"](
+    return putAttribute3(
       entity,
       name,
       Type.integer(Type.integerToBigInt(value) + moved),
@@ -2602,147 +2601,161 @@ function withDeclaredOrder(subTerm, entityType, name) {
 // Every set-returning shape gets a total order, since two rows the ordering does not tell apart
 // would otherwise come back in whatever order the rows happen to sit in. A count is order-blind,
 // and a to-one embeds a single entity, so neither takes one.
-const Elixir_Hologram_Query_Stage = {
-  "add_relationship/3": (entity, relationshipName, target) =>
-    putRelationshipOp(
-      entity,
-      relationshipName,
-      target,
-      "add",
-      "add_relationship",
-    ),
 
-  "count/1": (query) => setCardinality(query, "count"),
+const addRelationship = (entity, relationshipName, target) =>
+  putRelationshipOp(
+    entity,
+    relationshipName,
+    target,
+    "add",
+    "add_relationship",
+  );
 
-  "decrement/3": (entity, name, amount) =>
-    putDelta(entity, name, amount, -1, "decrement"),
+const count = (query) => setCardinality(query, "count");
 
-  "delete_relationship/3": (entity, relationshipName, target) =>
-    putRelationshipOp(
-      entity,
-      relationshipName,
-      target,
-      "delete",
-      "delete_relationship",
-    ),
+const decrement = (entity, name, amount) =>
+  putDelta(entity, name, amount, -1, "decrement");
 
-  "filter/2": (query, predicates) =>
-    Elixir_Hologram_Query_Stage["filter/3"](query, predicates, Type.list()),
+const deleteRelationship = (entity, relationshipName, target) =>
+  putRelationshipOp(
+    entity,
+    relationshipName,
+    target,
+    "delete",
+    "delete_relationship",
+  );
 
-  // The hints say what the query macros saw where the predicates were written, which a refusal of
-  // a name can name instead. They never reach the term.
-  "filter/3": (query, predicates, hints) => {
-    const term = toTerm(query);
+const filter2 = (query, predicates) => filter3(query, predicates, Type.list());
 
-    if (!isPredicateList(predicates)) {
-      Interpreter.raiseMisuseError(
-        `filter predicates must be a list of name and value pairs - a name being an attribute or a path - got: ${Interpreter.inspect(predicates)}`,
-      );
-    }
+// The hints say what the query macros saw where the predicates were written, which a refusal of
+// a name can name instead. They never reach the term.
+const filter3 = (query, predicates, hints) => {
+  const term = toTerm(query);
 
-    // A filter means the same rows whoever asks, and the read policy is what narrows them to each
-    // user, so the actor leaf is refused wherever it sits, before anything judges what it is
-    // compared with.
-    if (holdsActorLeaf(predicates)) {
-      Interpreter.raiseMisuseError(
-        `a filter can't name the acting user - only a policy condition can, got: ${Interpreter.inspect(predicates)} - to filter by a user's id, pin a variable holding it: ^user_id`,
-      );
-    }
-
-    const clauses = Array.from(Type.listItems(predicates), (pair) =>
-      entryClauses(pair, [term.entity], hints),
-    ).flat();
-
-    return {...term, filter: [...term.filter, ...clauses]};
-  },
-  "include/2": (query, spec) =>
-    Elixir_Hologram_Query_Stage["include/3"](query, spec, Type.list()),
-
-  // The hints are filter/3's, about the names the spec was written with - only its own, since a
-  // nested spec is pinned whole or built from paths, neither of which the macros leave hints for.
-  "include/3": (query, spec, hints) => {
-    if (Type.isAtom(spec)) {
-      return includeOne(query, spec, null, hints);
-    }
-
-    if (Type.isList(spec)) {
-      if (Type.isEmptyList(spec)) {
-        Interpreter.raiseMisuseError("include spec must not be empty");
-      }
-
-      let term = toTerm(query);
-
-      for (const entry of Type.listItems(spec)) {
-        term = includeSpecEntry(term, entry, hints);
-      }
-
-      return term;
-    }
-
+  if (!isPredicateList(predicates)) {
     Interpreter.raiseMisuseError(
-      `include spec must be a relationship name or a shape list, got: ${Interpreter.inspect(spec)}`,
+      `filter predicates must be a list of name and value pairs - a name being an attribute or a path - got: ${Interpreter.inspect(predicates)}`,
     );
-  },
+  }
 
-  "increment/3": (entity, name, amount) =>
-    putDelta(entity, name, amount, 1, "increment"),
-
-  // The canonical form of a query - what the kernel runs literally.
-  "normalize/1": (query) => normalizedTerm(toTerm(query)),
-
-  "one/1": (query) => setCardinality(query, "one"),
-
-  // A pinned value is only ever a value, never a tuple the stages read as notation of their own.
-  "pinned_value/1": (value) => {
-    if (Type.isTuple(value)) {
-      Interpreter.raiseMisuseError(
-        `a pinned value can't be a tuple, got: ${Interpreter.inspect(value)} - to compare with another attribute, write its name without the pin`,
-      );
-    }
-
-    return value;
-  },
-
-  "put_attribute/2": (entity, values) => {
-    const entityType = entityTypeOf(entity, "put_attribute");
-    const pairs = putPairs(values, "put_attribute");
-
-    for (const [name] of pairs) {
-      validatePutName(name, entityType);
-    }
-
-    return putAttributes(entity, pairs);
-  },
-
-  "put_attribute/3": (entity, name, value) =>
-    Elixir_Hologram_Query_Stage["put_attribute/2"](
-      entity,
-      Type.list([Type.tuple([name, value])]),
-    ),
-
-  "skip/2": (query, value) => setViewBound(query, "skip", value),
-
-  "sort/2": (query, spec) =>
-    Elixir_Hologram_Query_Stage["sort/3"](query, spec, Type.list()),
-
-  // The hints are filter/3's, about the names the spec was written with.
-  "sort/3": (query, spec, hints) => {
-    const term = toTerm(query);
-
-    return {...term, sort: orderEntries(spec, term.entity, hints)};
-  },
-
-  "take/2": (query, value) => setViewBound(query, "take", value),
-
-  // Both forms the server accepts - an entity struct and a query - are refused here, in the wire's
-  // own words. Trust is the SERVER's authority: a batch carries no claim at all, and a read
-  // claiming it would be asking this client's copy of the data to answer past the policies that
-  // decided what it holds. A helper reaching for it learns at its own line that it is server code.
-  "trust/1": (_subject) => {
+  // A filter means the same rows whoever asks, and the read policy is what narrows them to each
+  // user, so the actor leaf is refused wherever it sits, before anything judges what it is
+  // compared with.
+  if (holdsActorLeaf(predicates)) {
     Interpreter.raiseMisuseError(
-      "trust is the server's authority - a client cannot claim it",
+      `a filter can't name the acting user - only a policy condition can, got: ${Interpreter.inspect(predicates)} - to filter by a user's id, pin a variable holding it: ^user_id`,
     );
-  },
+  }
+
+  const clauses = Array.from(Type.listItems(predicates), (pair) =>
+    entryClauses(pair, [term.entity], hints),
+  ).flat();
+
+  return {...term, filter: [...term.filter, ...clauses]};
 };
 
-export default Elixir_Hologram_Query_Stage;
+const include2 = (query, spec) => include3(query, spec, Type.list());
+
+// The hints are filter/3's, about the names the spec was written with - only its own, since a
+// nested spec is pinned whole or built from paths, neither of which the macros leave hints for.
+const include3 = (query, spec, hints) => {
+  if (Type.isAtom(spec)) {
+    return includeOne(query, spec, null, hints);
+  }
+
+  if (Type.isList(spec)) {
+    if (Type.isEmptyList(spec)) {
+      Interpreter.raiseMisuseError("include spec must not be empty");
+    }
+
+    let term = toTerm(query);
+
+    for (const entry of Type.listItems(spec)) {
+      term = includeSpecEntry(term, entry, hints);
+    }
+
+    return term;
+  }
+
+  Interpreter.raiseMisuseError(
+    `include spec must be a relationship name or a shape list, got: ${Interpreter.inspect(spec)}`,
+  );
+};
+
+const increment = (entity, name, amount) =>
+  putDelta(entity, name, amount, 1, "increment");
+
+// The canonical form of a query - what the kernel runs literally.
+const normalize = (query) => normalizedTerm(toTerm(query));
+
+const one = (query) => setCardinality(query, "one");
+
+// A pinned value is only ever a value, never a tuple the stages read as notation of their own.
+const pinnedValue = (value) => {
+  if (Type.isTuple(value)) {
+    Interpreter.raiseMisuseError(
+      `a pinned value can't be a tuple, got: ${Interpreter.inspect(value)} - to compare with another attribute, write its name without the pin`,
+    );
+  }
+
+  return value;
+};
+
+const putAttribute2 = (entity, values) => {
+  const entityType = entityTypeOf(entity, "put_attribute");
+  const pairs = putPairs(values, "put_attribute");
+
+  for (const [name] of pairs) {
+    validatePutName(name, entityType);
+  }
+
+  return putAttributes(entity, pairs);
+};
+
+const putAttribute3 = (entity, name, value) =>
+  putAttribute2(entity, Type.list([Type.tuple([name, value])]));
+
+const skip = (query, value) => setViewBound(query, "skip", value);
+
+const sort2 = (query, spec) => sort3(query, spec, Type.list());
+
+// The hints are filter/3's, about the names the spec was written with.
+const sort3 = (query, spec, hints) => {
+  const term = toTerm(query);
+
+  return {...term, sort: orderEntries(spec, term.entity, hints)};
+};
+
+const take = (query, value) => setViewBound(query, "take", value);
+
+// Both forms the server accepts - an entity struct and a query - are refused here, in the wire's
+// own words. Trust is the SERVER's authority: a batch carries no claim at all, and a read
+// claiming it would be asking this client's copy of the data to answer past the policies that
+// decided what it holds. A helper reaching for it learns at its own line that it is server code.
+const trust = (_subject) => {
+  Interpreter.raiseMisuseError(
+    "trust is the server's authority - a client cannot claim it",
+  );
+};
+
+export {
+  addRelationship as "add_relationship/3",
+  count as "count/1",
+  decrement as "decrement/3",
+  deleteRelationship as "delete_relationship/3",
+  filter2 as "filter/2",
+  filter3 as "filter/3",
+  include2 as "include/2",
+  include3 as "include/3",
+  increment as "increment/3",
+  normalize as "normalize/1",
+  one as "one/1",
+  pinnedValue as "pinned_value/1",
+  putAttribute2 as "put_attribute/2",
+  putAttribute3 as "put_attribute/3",
+  skip as "skip/2",
+  sort2 as "sort/2",
+  sort3 as "sort/3",
+  take as "take/2",
+  trust as "trust/1",
+};

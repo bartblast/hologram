@@ -104,6 +104,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Component.Module36, as: ComponentModule36
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module12, as: InspectedEntity
   alias Hologram.Test.Fixtures.Policy.Readers.Module18, as: ReadersReport
+  alias Hologram.Test.NodeRunner
 
   alias String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12, as: StringCharsModule12
 
@@ -404,8 +405,8 @@ defmodule Hologram.Compiler.CallGraphTest do
     {String.to_atom(module), String.to_atom(fun), String.to_integer(arity)}
   end
 
-  # The client's JavaScript sources except the Erlang ports, each with its path under assets/js.
-  defp read_client_js_outside_ports do
+  # The client's JavaScript sources, each with its path under assets/js.
+  defp read_client_js do
     js_dir = Path.dirname(@erlang_js_dir)
 
     file_paths =
@@ -413,10 +414,56 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> Path.join()
       |> Path.wildcard()
 
-    for file_path <- file_paths,
-        not String.starts_with?(file_path, @erlang_js_dir <> "/") do
+    for file_path <- file_paths do
       {Path.relative_to(file_path, js_dir), File.read!(file_path)}
     end
+  end
+
+  # The client's JavaScript sources except the Erlang ports, each with its path under assets/js.
+  defp read_client_js_outside_ports do
+    Enum.reject(read_client_js(), fn {path, _js} -> String.starts_with?(path, "erlang/") end)
+  end
+
+  # The path of the function's port file under assets/js/elixir, and the name the file exports the
+  # function under, with the given suffix after the function's name.
+  defp port_export({module, function, arity}, suffix) do
+    {Macro.underscore(module) <> ".mjs", "#{function}#{suffix}/#{arity}"}
+  end
+
+  # The names each port file under assets/js/elixir exports, by its path there. error_deps.mjs and
+  # error_ports.mjs hold no ports.
+  defp port_file_exports(tmp_dir) do
+    elixir_js_dir =
+      @erlang_js_dir
+      |> Path.dirname()
+      |> Path.join("elixir")
+
+    paths =
+      [elixir_js_dir, "**", "*.mjs"]
+      |> Path.join()
+      |> Path.wildcard()
+      |> Enum.map(&Path.relative_to(&1, elixir_js_dir))
+      |> Kernel.--(["error_deps.mjs", "error_ports.mjs"])
+
+    url = BytecodeRunner.import_url("assets/js/elixir")
+    script_path = Path.join(tmp_dir, "exports.mjs")
+
+    File.write!(script_path, """
+    const exports = {};
+
+    for (const path of #{Jason.encode!(paths)}) {
+      exports[path] = Object.keys(await import(`#{url}/${path}`));
+    }
+
+    console.log(JSON.stringify(exports));
+    """)
+
+    {output, status} =
+      NodeRunner.run([script_path], tmp_dir, "reading the exports of the port files", 30_000)
+
+    assert status == 0, output
+
+    Jason.decode!(output)
   end
 
   # The vertices each function of the module has an edge to, by the function's name, without the
@@ -10830,6 +10877,56 @@ defmodule Hologram.Compiler.CallGraphTest do
                call in exempt or MapSet.member?(entry_mfas, mfa)
              end) == []
     end
+
+    # The compiler finds the ports an app reaches by the edges of the graph (see
+    # list_reached_ported_mfas/2), and it can't see the reads the hand-written client code makes through
+    # the globals.
+    test "includes every ported Elixir function the hand-written client code reads through a global" do
+      ported_names =
+        Map.new(manually_ported_elixir_mfas(), fn {module, function, arity} ->
+          js_name = "Elixir_" <> String.replace(Reflection.module_name(module), ".", "_")
+
+          {{js_name, "#{function}/#{arity}"}, {module, function, arity}}
+        end)
+
+      reads =
+        for {path, js} <- read_client_js(),
+            [_read, js_name, key] <-
+              Regex.scan(~r/\b(Elixir_[A-Z]\w*)(?:\?\.)?\[\s*([^\]]+?)\s*\]/, js) do
+          {path, js_name, key}
+        end
+
+      # A read with the key in a variable names no function, so each of them is listed here. The
+      # scheduler makes this one only for a compiled call of the port.
+      assert Enum.reject(reads, fn {_path, _js_name, key} -> key =~ ~r/^"[^"]+"$/ end) == [
+               {"erts/scheduler.mjs", "Elixir_IO", "key"}
+             ]
+
+      port_reads =
+        for {path, js_name, key} <- reads,
+            name = String.replace(key, ["\"", "@async"], ""),
+            mfa = ported_names[{js_name, name}] do
+          {path, mfa}
+        end
+
+      assert {"interpreter.mjs", {Macro, :inspect_atom, 3}} in port_reads
+      assert {"elixir/protocol/undefined_error.mjs", {Kernel, :inspect, 2}} in port_reads
+
+      # The scheduler reads these only for a compiled block that calls them, and that call is an edge of
+      # the graph.
+      read_for_blocks = [
+        {"erts/scheduler.mjs", {String, :replace, 3}},
+        {"erts/scheduler.mjs", {Task, :await, 1}}
+      ]
+
+      assert read_for_blocks -- port_reads == []
+
+      entry_mfas = list_runtime_entry_mfas()
+
+      assert Enum.reject(port_reads, fn {_path, mfa} = read ->
+               read in read_for_blocks or mfa in entry_mfas
+             end) == []
+    end
   end
 
   # esbuild puts an imported module whole into the bundle, with all it imports, so one import of a
@@ -11719,6 +11816,31 @@ defmodule Hologram.Compiler.CallGraphTest do
       end)
 
     assert unregistered == []
+  end
+
+  # A port is read by the name its file exports, so a function that is listed but not exported would be
+  # undefined on the client, and esbuild only warns about it. The exports are read with node, since a
+  # file can write them in more than one way.
+  @tag :tmp_dir
+  test "the port files export exactly the manually ported Elixir functions", %{tmp_dir: tmp_dir} do
+    exports = port_file_exports(tmp_dir)
+
+    exported =
+      for {path, names} <- exports, name <- names, String.contains?(name, "/"), do: {path, name}
+
+    {exported_async, exported_plain} =
+      Enum.split_with(exported, fn {_path, name} -> String.contains?(name, "@async/") end)
+
+    listed = Enum.map(manually_ported_elixir_mfas(), &port_export(&1, ""))
+    listed_async = Enum.map(async_manually_ported_elixir_mfas(), &port_export(&1, "@async"))
+
+    assert Enum.sort(exported_plain) == Enum.sort(listed)
+    assert Enum.sort(exported_async) == Enum.sort(listed_async)
+
+    exporting_paths = MapSet.new(exports, &elem(&1, 0))
+    listed_paths = MapSet.new(listed, &elem(&1, 0))
+
+    assert exporting_paths == listed_paths
   end
 
   test "every module the data layer defines ports for is a ported module of its subsystem, and the reverse" do

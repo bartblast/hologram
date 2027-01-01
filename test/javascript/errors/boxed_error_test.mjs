@@ -14,7 +14,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
+import * as Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";

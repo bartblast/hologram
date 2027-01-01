@@ -2033,9 +2033,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     port_url = BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")
 
     setup_js = """
-    const {default: port} = await import("#{port_url}");
+    const port = await import("#{port_url}");
 
-    for (const name in port) {
+    // The file exports helpers too, whose names have no arity.
+    for (const name of Object.keys(port).filter((name) => name.includes("/"))) {
       Interpreter.defineManuallyPortedFunction("String.Unicode", name, "public", port[name]);
     }
     """

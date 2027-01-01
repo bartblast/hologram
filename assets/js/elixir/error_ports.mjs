@@ -1,9 +1,9 @@
 "use strict";
 
 import {Interpreter, provideDeps} from "./error_deps.mjs";
-import ManuallyPortedElixirErlangError from "./erlang_error.mjs";
-import ManuallyPortedElixirFunctionClauseError from "./function_clause_error.mjs";
-import ManuallyPortedElixirProtocolUndefinedError from "./protocol/undefined_error.mjs";
+import * as ManuallyPortedElixirErlangError from "./erlang_error.mjs";
+import * as ManuallyPortedElixirFunctionClauseError from "./function_clause_error.mjs";
+import * as ManuallyPortedElixirProtocolUndefinedError from "./protocol/undefined_error.mjs";
 
 // Registers the manually ported Elixir functions that only error reporting needs.
 export default class ErrorPorts {

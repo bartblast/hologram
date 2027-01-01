@@ -12,7 +12,7 @@ import {
 import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
-import Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
+import * as Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 

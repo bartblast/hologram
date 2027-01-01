@@ -13,7 +13,7 @@ import {
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Deserializer from "../../../../assets/js/deserializer.mjs";
-import Elixir_Inspect_Regex from "../../../../assets/js/elixir/inspect/regex.mjs";
+import * as Elixir_Inspect_Regex from "../../../../assets/js/elixir/inspect/regex.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Serializer from "../../../../assets/js/serializer.mjs";

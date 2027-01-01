@@ -395,24 +395,23 @@ const normalizeKnown = (reason, stacktrace, frame) => {
 
 // Hand-ported, not compiled: the compiled form would bring the functions only it needs into the error
 // bundle. They took about 1.8 KB (Brotli) when this code was still in the runtime bundle.
-const Elixir_ErlangError = {
-  // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
-  // let a formatter named by an error_info await a task. Until then its details are left out, as
-  // applySync() raises for it and an error of a formatter is ignored.
-  // Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
-  "normalize/2": (reason, stacktrace) => {
-    const frame = topFrame(stacktrace);
-    const known = normalizeKnown(reason, stacktrace, frame);
+//
+// TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
+// let a formatter named by an error_info await a task. Until then its details are left out, as
+// applySync() raises for it and an error of a formatter is ignored.
+// Deps: [:erlang.error/1, :erlang.length/1, :lists.keyfind/3, IO.chardata_to_string/1, String.Chars.to_string/1]
+const normalize = (reason, stacktrace) => {
+  const frame = topFrame(stacktrace);
+  const known = normalizeKnown(reason, stacktrace, frame);
 
-    if (known !== null) return known;
+  if (known !== null) return known;
 
-    const details = errorDetails(reason, stacktrace, frame);
+  const details = errorDetails(reason, stacktrace, frame);
 
-    return exception("ErlangError", {
-      original: reason,
-      reason: details?.content ?? Type.nil(),
-    });
-  },
+  return exception("ErlangError", {
+    original: reason,
+    reason: details?.content ?? Type.nil(),
+  });
 };
 
-export default Elixir_ErlangError;
+export {normalize as "normalize/2"};

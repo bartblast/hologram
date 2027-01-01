@@ -4,7 +4,7 @@ import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import Model from "../../assets/js/model.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
-import Stage from "../../assets/js/elixir/hologram/query/stage.mjs";
+import * as Stage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();

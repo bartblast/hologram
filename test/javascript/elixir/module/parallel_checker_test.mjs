@@ -9,7 +9,7 @@ import {
   waitingFunFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Module_ParallelChecker from "../../../../assets/js/elixir/module/parallel_checker.mjs";
+import * as Elixir_Module_ParallelChecker from "../../../../assets/js/elixir/module/parallel_checker.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 

@@ -2,34 +2,34 @@
 
 import Interpreter from "./interpreter.mjs";
 
-import ManuallyPortedElixirCode from "./elixir/code.mjs";
-import ManuallyPortedElixirException from "./elixir/exception.mjs";
-import ManuallyPortedElixirHologram from "./elixir/hologram.mjs";
-import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
-import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
-import ManuallyPortedElixirIO from "./elixir/io.mjs";
-import ManuallyPortedElixirInspectAlgebra from "./elixir/inspect/algebra.mjs";
-import ManuallyPortedElixirInspectAny from "./elixir/inspect/any.mjs";
-import ManuallyPortedElixirInspectAtom from "./elixir/inspect/atom.mjs";
-import ManuallyPortedElixirInspectBitString from "./elixir/inspect/bit_string.mjs";
-import ManuallyPortedElixirInspectFloat from "./elixir/inspect/float.mjs";
-import ManuallyPortedElixirInspectFunction from "./elixir/inspect/function.mjs";
-import ManuallyPortedElixirInspectHologramQuery from "./elixir/inspect/hologram/query.mjs";
-import ManuallyPortedElixirInspectInteger from "./elixir/inspect/integer.mjs";
-import ManuallyPortedElixirInspectList from "./elixir/inspect/list.mjs";
-import ManuallyPortedElixirInspectMap from "./elixir/inspect/map.mjs";
-import ManuallyPortedElixirInspectPID from "./elixir/inspect/pid.mjs";
-import ManuallyPortedElixirInspectPort from "./elixir/inspect/port.mjs";
-import ManuallyPortedElixirInspectReference from "./elixir/inspect/reference.mjs";
-import ManuallyPortedElixirInspectRegex from "./elixir/inspect/regex.mjs";
-import ManuallyPortedElixirInspectTuple from "./elixir/inspect/tuple.mjs";
-import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
-import ManuallyPortedElixirMacro from "./elixir/macro.mjs";
-import ManuallyPortedElixirModuleParallelChecker from "./elixir/module/parallel_checker.mjs";
-import ManuallyPortedElixirString from "./elixir/string.mjs";
-import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
-import ManuallyPortedElixirStringUnicode from "./elixir/string/unicode.mjs";
-import ManuallyPortedElixirTask from "./elixir/task.mjs";
+import * as ManuallyPortedElixirCode from "./elixir/code.mjs";
+import * as ManuallyPortedElixirException from "./elixir/exception.mjs";
+import * as ManuallyPortedElixirHologram from "./elixir/hologram.mjs";
+import * as ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
+import * as ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
+import * as ManuallyPortedElixirIO from "./elixir/io.mjs";
+import * as ManuallyPortedElixirInspectAlgebra from "./elixir/inspect/algebra.mjs";
+import * as ManuallyPortedElixirInspectAny from "./elixir/inspect/any.mjs";
+import * as ManuallyPortedElixirInspectAtom from "./elixir/inspect/atom.mjs";
+import * as ManuallyPortedElixirInspectBitString from "./elixir/inspect/bit_string.mjs";
+import * as ManuallyPortedElixirInspectFloat from "./elixir/inspect/float.mjs";
+import * as ManuallyPortedElixirInspectFunction from "./elixir/inspect/function.mjs";
+import * as ManuallyPortedElixirInspectHologramQuery from "./elixir/inspect/hologram/query.mjs";
+import * as ManuallyPortedElixirInspectInteger from "./elixir/inspect/integer.mjs";
+import * as ManuallyPortedElixirInspectList from "./elixir/inspect/list.mjs";
+import * as ManuallyPortedElixirInspectMap from "./elixir/inspect/map.mjs";
+import * as ManuallyPortedElixirInspectPID from "./elixir/inspect/pid.mjs";
+import * as ManuallyPortedElixirInspectPort from "./elixir/inspect/port.mjs";
+import * as ManuallyPortedElixirInspectReference from "./elixir/inspect/reference.mjs";
+import * as ManuallyPortedElixirInspectRegex from "./elixir/inspect/regex.mjs";
+import * as ManuallyPortedElixirInspectTuple from "./elixir/inspect/tuple.mjs";
+import * as ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
+import * as ManuallyPortedElixirMacro from "./elixir/macro.mjs";
+import * as ManuallyPortedElixirModuleParallelChecker from "./elixir/module/parallel_checker.mjs";
+import * as ManuallyPortedElixirString from "./elixir/string.mjs";
+import * as ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
+import * as ManuallyPortedElixirStringUnicode from "./elixir/string/unicode.mjs";
+import * as ManuallyPortedElixirTask from "./elixir/task.mjs";
 
 // Registers the manually ported Elixir functions, except the data layer's, which are defined in
 // data_layer.mjs, and the ones that only error reporting needs, which the error bundle defines (see

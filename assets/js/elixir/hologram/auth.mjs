@@ -8,7 +8,8 @@ import {
   isServerOnlySentinel,
   validateChangeNames,
 } from "./db.mjs";
-import Elixir_Hologram_Entity, {datetimeServerMayAccept} from "./entity.mjs";
+import * as ManuallyPortedElixirHologramEntity from "./entity.mjs";
+import {datetimeServerMayAccept} from "./entity.mjs";
 import Interpreter from "../../interpreter.mjs";
 import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
@@ -1497,7 +1498,7 @@ function isFarDate(value, type) {
 // engine doesn't always answer as the server's does, a date past what a JavaScript Date holds, or a
 // server-only value, which this client doesn't validate.
 function statedValues(entityType, values) {
-  const validation = Elixir_Hologram_Entity["validate/2"](
+  const validation = ManuallyPortedElixirHologramEntity["validate/2"](
     Type.alias(entityType),
     Type.map(
       Object.entries(values).map(([name, value]) => [Type.atom(name), value]),
@@ -1923,7 +1924,7 @@ function isUnjudgedValue(entityType, name, value) {
 // bar one failing its declaration, which can't be on the row and so reads as stored. A server-only
 // value isn't validated here, so it may be on the row or not.
 function rowAfterChange(entityType, entity, changes) {
-  const validation = Elixir_Hologram_Entity["validate/2"](
+  const validation = ManuallyPortedElixirHologramEntity["validate/2"](
     Type.alias(entityType),
     Type.map([...changes].map(([name, value]) => [Type.atom(name), value])),
   );
@@ -2014,51 +2015,163 @@ function operationKey(operation) {
   );
 }
 
-const Elixir_Hologram_Auth = {
-  // A global grant is trusted-only on the server, and a client is never the trusted tier - so the
-  // server's sentence for an acting user is the browser's sentence unconditionally.
-  "grant_role/2": (_userOrId, _role) => {
-    raiseAccessDenied(trustedWriteMessage("global", "granted"));
-  },
+// A global grant is trusted-only on the server, and a client is never the trusted tier - so the
+// server's sentence for an acting user is the browser's sentence unconditionally.
+const grantRole2 = (_userOrId, _role) => {
+  raiseAccessDenied(trustedWriteMessage("global", "granted"));
+};
 
-  // Hologram.Auth.grant_role/3 as a browser runs it: the same arguments, the same checks in the
-  // same order, and the same gate - can?/3, over the rules and grant rows this client holds. What
-  // differs is the end: the server inserts, the browser appends a create of the grant row to the
-  // running batch, and the row is readable at once through the overlay. The id is derived from
-  // the grant, so this row and the server's are one row; a grant the client already holds under
-  // that id answers :ok and writes nothing, which is the server's idempotency mirrored where the
-  // client can see it. The server replays every check when the batch lands and a refusal rolls
-  // the row back.
-  //
-  // :global in place of the entity is the global form, which is trusted-only. Options never go
-  // here, so a list is refused as it is on the server.
-  "grant_role/3": (userOrId, role, entity) => {
-    if (isGlobalScope(entity)) {
-      return Elixir_Hologram_Auth["grant_role/2"](userOrId, role);
-    }
+// Hologram.Auth.grant_role/3 as a browser runs it: the same arguments, the same checks in the
+// same order, and the same gate - can?/3, over the rules and grant rows this client holds. What
+// differs is the end: the server inserts, the browser appends a create of the grant row to the
+// running batch, and the row is readable at once through the overlay. The id is derived from
+// the grant, so this row and the server's are one row; a grant the client already holds under
+// that id answers :ok and writes nothing, which is the server's idempotency mirrored where the
+// client can see it. The server replays every check when the batch lands and a refusal rolls
+// the row back.
+//
+// :global in place of the entity is the global form, which is trusted-only. Options never go
+// here, so a list is refused as it is on the server.
+const grantRole3 = (userOrId, role, entity) => {
+  if (isGlobalScope(entity)) {
+    return grantRole2(userOrId, role);
+  }
 
-    if (Type.isList(entity)) {
-      Interpreter.raiseMisuseError(
-        misplacedOptionsMessage("grant_role", entity),
-      );
-    }
+  if (Type.isList(entity)) {
+    Interpreter.raiseMisuseError(misplacedOptionsMessage("grant_role", entity));
+  }
 
-    const userId = validateUserId(userOrId);
-    const {entityType, entityId} = entityReference(entity, "granted");
-    const roleName = validateDeclaredRole(entityType, role);
-    const actorUserId = LocalDatabase.actorEntityId;
+  const userId = validateUserId(userOrId);
+  const {entityType, entityId} = entityReference(entity, "granted");
+  const roleName = validateDeclaredRole(entityType, role);
+  const actorUserId = LocalDatabase.actorEntityId;
 
-    if (actorUserId === null) {
-      raiseAccessDenied(loggedInWriteMessage("granted"));
-    }
+  if (actorUserId === null) {
+    raiseAccessDenied(loggedInWriteMessage("granted"));
+  }
 
+  const gateResource = Type.struct(entityType, [
+    [Type.atom("id"), Type.bitstring(entityId)],
+  ]);
+
+  const allowed = can3(
+    Type.bitstring(actorUserId),
+    Type.tuple([Type.atom("grant_role"), role]),
+    gateResource,
+  );
+
+  if (!Type.isTrue(allowed)) {
+    raiseAccessDenied(
+      unqualifiedRoleMessage(
+        entityType,
+        entityId,
+        actorUserId,
+        roleName,
+        "grant_role",
+      ),
+    );
+  }
+
+  const id = grantId(userId, entityType, entityId, roleName);
+
+  if (LocalDatabase.getRow(GRANT_TYPE, id) !== null) {
+    return Type.atom("ok");
+  }
+
+  const batch = currentBatch("grant_role");
+
+  appendWrites(
+    batch,
+    grantEntry(userId, entityType, entityId, roleName, actorUserId),
+  );
+
+  return Type.atom("ok");
+};
+
+// Hologram.Auth.has_role?/2 as a browser runs it: the same refusal for a module that is no global
+// role, then the global grant rows this client holds - a user's own always travel to it. The
+// modules carrying the role come baked with the build, expanded there as the rules are.
+const hasRole2 = (userOrId, role) => {
+  const roles = expandedGlobalRoles(role);
+  const userId = unboxActorUserId(userOrId);
+
+  if (userId === null) {
+    return Type.boolean(false);
+  }
+
+  return Type.boolean(grantExists(grantRows(), userId, roles, null, [null]));
+};
+
+// Hologram.Auth.has_role?/3 as a browser runs it: the role is validated against the type's baked
+// roles with the server's sentence, expanded through the baked expansion, and looked for among
+// the grant rows this client holds - on the row and type-wide for a struct, type-wide alone for
+// an entity type module. The rows are read through the overlay, so a grant or revocation an
+// action made answers here before it is sent.
+const hasRole3 = (userOrId, role, entity) => {
+  const entityType = roleScopeType(entity);
+  const roleName = validateDeclaredRole(entityType, role);
+  const entityIds = roleScopeIds(entityType, entity);
+  const roles =
+    globalThis.Hologram.sync.model[entityType].expandedRoles[roleName];
+  const userId = unboxActorUserId(userOrId);
+
+  if (userId === null) {
+    return Type.boolean(false);
+  }
+
+  return Type.boolean(
+    grantExists(grantRows(), userId, roles, entityType, entityIds),
+  );
+};
+
+// Ported to refuse the claim, and otherwise the plain verb.
+const grantRole4 = (userOrId, role, entity, opts) => {
+  refuseTrustClaim(opts, "grant_role");
+
+  return grantRole3(userOrId, role, entity);
+};
+
+const revokeRole2 = (_userOrId, _role) => {
+  raiseAccessDenied(trustedWriteMessage("global", "revoked"));
+};
+
+// Hologram.Auth.revoke_role/3 as a browser runs it: the same arguments, the same gate in the
+// same place - one's own row needs no permission, anyone else's is the per-role question - and
+// then, where the server deletes whatever it finds, the browser appends a delete of the row it
+// holds, carrying the row's revisions as what it was based on. The fold hides the row at once.
+// A row the client does not hold answers :ok and writes nothing, as the server's own no-op does:
+// whoever may revoke a grant may read it, and everyone reads their own, so "not held" is "not
+// there" for anyone the gate lets through. The server replays the gate when the batch lands.
+//
+// :global and a list in place of the entity are handled as in grant_role/3.
+const revokeRole3 = (userOrId, role, entity) => {
+  if (isGlobalScope(entity)) {
+    return revokeRole2(userOrId, role);
+  }
+
+  if (Type.isList(entity)) {
+    Interpreter.raiseMisuseError(
+      misplacedOptionsMessage("revoke_role", entity),
+    );
+  }
+
+  const userId = validateUserId(userOrId);
+  const {entityType, entityId} = entityReference(entity, "revoked");
+  const roleName = validateDeclaredRole(entityType, role);
+  const actorUserId = LocalDatabase.actorEntityId;
+
+  if (actorUserId === null) {
+    raiseAccessDenied(loggedInWriteMessage("revoked"));
+  }
+
+  if (actorUserId !== userId) {
     const gateResource = Type.struct(entityType, [
       [Type.atom("id"), Type.bitstring(entityId)],
     ]);
 
-    const allowed = Elixir_Hologram_Auth["can?/3"](
+    const allowed = can3(
       Type.bitstring(actorUserId),
-      Type.tuple([Type.atom("grant_role"), role]),
+      Type.tuple([Type.atom("revoke_role"), role]),
       gateResource,
     );
 
@@ -2069,259 +2182,143 @@ const Elixir_Hologram_Auth = {
           entityId,
           actorUserId,
           roleName,
-          "grant_role",
+          "revoke_role",
         ),
       );
     }
+  }
 
-    const id = grantId(userId, entityType, entityId, roleName);
+  const held = LocalDatabase.getRow(
+    GRANT_TYPE,
+    deriveGrantId(userId, entityType, entityId, roleName),
+  );
 
-    if (LocalDatabase.getRow(GRANT_TYPE, id) !== null) {
-      return Type.atom("ok");
-    }
-
-    const batch = currentBatch("grant_role");
-
-    appendWrites(
-      batch,
-      grantEntry(userId, entityType, entityId, roleName, actorUserId),
-    );
-
+  if (held === null) {
     return Type.atom("ok");
-  },
+  }
 
-  // Hologram.Auth.has_role?/2 as a browser runs it: the same refusal for a module that is no global
-  // role, then the global grant rows this client holds - a user's own always travel to it. The
-  // modules carrying the role come baked with the build, expanded there as the rules are.
-  "has_role?/2": (userOrId, role) => {
-    const roles = expandedGlobalRoles(role);
-    const userId = unboxActorUserId(userOrId);
+  const batch = currentBatch("revoke_role");
 
-    if (userId === null) {
-      return Type.boolean(false);
+  // The delete carries the grant it revokes: the server's gate is asked about the grant the
+  // write states, so a row it no longer holds is refused or confirmed the same as one it does.
+  appendWrites(batch, {
+    base_revisions: {...(held["$revisions"] ?? {})},
+    entity_id: held.id,
+    entity_type: GRANT_TYPE,
+    old_data: {
+      entity_id: entityId,
+      entity_type: entityType,
+      role: roleName,
+      user_id: userId,
+    },
+    op: "delete",
+    stamp: Clock.stamp(),
+  });
+
+  return Type.atom("ok");
+};
+
+// Ported to refuse the claim, and otherwise the plain verb.
+const revokeRole4 = (userOrId, role, entity, opts) => {
+  refuseTrustClaim(opts, "revoke_role");
+
+  return revokeRole3(userOrId, role, entity);
+};
+
+const can3 = (userOrId, operation, entity) => {
+  const entityType = Interpreter.moduleExName(
+    Type.mapGet(entity, Type.atom("__struct__")),
+  );
+
+  const actorUserId = unboxActorUserId(userOrId);
+  const fields = askedFields(operation);
+  const operationName = fields === null ? operationKey(operation) : null;
+
+  // An entry absent from a build is a type that declares NO policy - the build ships an entry
+  // for every policied type, whether a page reaches it or not, precisely so this read can mean
+  // that. And a policy-less type is denied by the server's own default, so no is not a fallback
+  // here: it is the server's answer.
+  const entry = globalThis.Hologram.sync?.model?.[entityType];
+
+  // The build also ships an entry for every type declaring a role, so a type with no entry
+  // carries no allow line name and no role either. The server's refusals of an unknown name,
+  // role or tuple, or of an update list naming no field, are made here without the entry. A
+  // field is one thing the entry is needed to tell apart from a typo, so an update naming one
+  // answers no. An operation of job types alone is the other, since a job type declaring no rule
+  // may have no entry, so asking one answers no too.
+  if (!entry) {
+    if (fields === null || fields.length === 0) {
+      Model.validateOperation(entityType, operation);
     }
 
-    return Type.boolean(grantExists(grantRows(), userId, roles, null, [null]));
-  },
+    return Type.boolean(false);
+  }
 
-  // Hologram.Auth.has_role?/3 as a browser runs it: the role is validated against the type's baked
-  // roles with the server's sentence, expanded through the baked expansion, and looked for among
-  // the grant rows this client holds - on the row and type-wide for a struct, type-wide alone for
-  // an entity type module. The rows are read through the overlay, so a grant or revocation an
-  // action made answers here before it is sent.
-  "has_role?/3": (userOrId, role, entity) => {
-    const entityType = roleScopeType(entity);
-    const roleName = validateDeclaredRole(entityType, role);
-    const entityIds = roleScopeIds(entityType, entity);
-    const roles =
-      globalThis.Hologram.sync.model[entityType].expandedRoles[roleName];
-    const userId = unboxActorUserId(userOrId);
+  // The server's own refusal for an atom that is neither a framework operation nor a name a line
+  // of the type carries - a typo or a renamed name fails here, at the line that asks, rather
+  // than answering no as if the rules had been consulted.
+  Model.validateOperation(entityType, operation);
 
-    if (userId === null) {
-      return Type.boolean(false);
-    }
-
+  if (fields !== null) {
     return Type.boolean(
-      grantExists(grantRows(), userId, roles, entityType, entityIds),
+      coversFields(entry, entityType, entity, fields, actorUserId),
     );
-  },
+  }
 
-  // Ported to refuse the claim, and otherwise the plain verb.
-  "grant_role/4": (userOrId, role, entity, opts) => {
-    refuseTrustClaim(opts, "grant_role");
+  const rules = policyRules(entry, operationName);
 
-    return Elixir_Hologram_Auth["grant_role/3"](userOrId, role, entity);
-  },
+  // An operation with no rules grants nothing, which is what makes the default deny. A rule grants
+  // only on a definite yes.
+  return Type.boolean(
+    operationHolds(
+      entry,
+      entityType,
+      entity,
+      operationName,
+      rules,
+      actorUserId,
+    ) === true,
+  );
+};
 
-  "revoke_role/2": (_userOrId, _role) => {
-    raiseAccessDenied(trustedWriteMessage("global", "revoked"));
-  },
+// Whether the user may make one specific change - the twin of Hologram.Auth.can?/4. No is what an
+// answer neither the held rows nor a verdict can give comes to.
+const can4 = (userOrId, operation, entity, values) => {
+  const entityType = Interpreter.moduleExName(
+    Type.mapGet(entity, Type.atom("__struct__")),
+  );
 
-  // Hologram.Auth.revoke_role/3 as a browser runs it: the same arguments, the same gate in the
-  // same place - one's own row needs no permission, anyone else's is the per-role question - and
-  // then, where the server deletes whatever it finds, the browser appends a delete of the row it
-  // holds, carrying the row's revisions as what it was based on. The fold hides the row at once.
-  // A row the client does not hold answers :ok and writes nothing, as the server's own no-op does:
-  // whoever may revoke a grant may read it, and everyone reads their own, so "not held" is "not
-  // there" for anyone the gate lets through. The server replays the gate when the batch lands.
-  //
-  // :global and a list in place of the entity are handled as in grant_role/3.
-  "revoke_role/3": (userOrId, role, entity) => {
-    if (isGlobalScope(entity)) {
-      return Elixir_Hologram_Auth["revoke_role/2"](userOrId, role);
-    }
+  refuseRecordedChanges(entityType, entity);
 
-    if (Type.isList(entity)) {
-      Interpreter.raiseMisuseError(
-        misplacedOptionsMessage("revoke_role", entity),
-      );
-    }
+  const pairs = changePairs(values);
 
-    const userId = validateUserId(userOrId);
-    const {entityType, entityId} = entityReference(entity, "revoked");
-    const roleName = validateDeclaredRole(entityType, role);
-    const actorUserId = LocalDatabase.actorEntityId;
+  if (entityType === GRANT_TYPE) {
+    Interpreter.raiseMisuseError(GRANT_UPDATE_MESSAGE);
+  }
 
-    if (actorUserId === null) {
-      raiseAccessDenied(loggedInWriteMessage("revoked"));
-    }
+  const model = globalThis.Hologram.sync?.model ?? {};
+  const entry = Object.hasOwn(model, entityType) ? model[entityType] : null;
 
-    if (actorUserId !== userId) {
-      const gateResource = Type.struct(entityType, [
-        [Type.atom("id"), Type.bitstring(entityId)],
-      ]);
+  if (!entry) {
+    refuseChangeWithoutEntry(entityType, operation, pairs);
 
-      const allowed = Elixir_Hologram_Auth["can?/3"](
-        Type.bitstring(actorUserId),
-        Type.tuple([Type.atom("revoke_role"), role]),
-        gateResource,
-      );
+    return Type.boolean(false);
+  }
 
-      if (!Type.isTrue(allowed)) {
-        raiseAccessDenied(
-          unqualifiedRoleMessage(
-            entityType,
-            entityId,
-            actorUserId,
-            roleName,
-            "revoke_role",
-          ),
-        );
-      }
-    }
+  const changes = changeValues(entityType, pairs);
+  const after = rowAfterChange(entityType, entity, changes);
 
-    const held = LocalDatabase.getRow(
-      GRANT_TYPE,
-      deriveGrantId(userId, entityType, entityId, roleName),
-    );
-
-    if (held === null) {
-      return Type.atom("ok");
-    }
-
-    const batch = currentBatch("revoke_role");
-
-    // The delete carries the grant it revokes: the server's gate is asked about the grant the
-    // write states, so a row it no longer holds is refused or confirmed the same as one it does.
-    appendWrites(batch, {
-      base_revisions: {...(held["$revisions"] ?? {})},
-      entity_id: held.id,
-      entity_type: GRANT_TYPE,
-      old_data: {
-        entity_id: entityId,
-        entity_type: entityType,
-        role: roleName,
-        user_id: userId,
-      },
-      op: "delete",
-      stamp: Clock.stamp(),
-    });
-
-    return Type.atom("ok");
-  },
-
-  // Ported to refuse the claim, and otherwise the plain verb.
-  "revoke_role/4": (userOrId, role, entity, opts) => {
-    refuseTrustClaim(opts, "revoke_role");
-
-    return Elixir_Hologram_Auth["revoke_role/3"](userOrId, role, entity);
-  },
-
-  "can?/3": (userOrId, operation, entity) => {
-    const entityType = Interpreter.moduleExName(
-      Type.mapGet(entity, Type.atom("__struct__")),
-    );
-
-    const actorUserId = unboxActorUserId(userOrId);
-    const fields = askedFields(operation);
-    const operationName = fields === null ? operationKey(operation) : null;
-
-    // An entry absent from a build is a type that declares NO policy - the build ships an entry
-    // for every policied type, whether a page reaches it or not, precisely so this read can mean
-    // that. And a policy-less type is denied by the server's own default, so no is not a fallback
-    // here: it is the server's answer.
-    const entry = globalThis.Hologram.sync?.model?.[entityType];
-
-    // The build also ships an entry for every type declaring a role, so a type with no entry
-    // carries no allow line name and no role either. The server's refusals of an unknown name,
-    // role or tuple, or of an update list naming no field, are made here without the entry. A
-    // field is one thing the entry is needed to tell apart from a typo, so an update naming one
-    // answers no. An operation of job types alone is the other, since a job type declaring no rule
-    // may have no entry, so asking one answers no too.
-    if (!entry) {
-      if (fields === null || fields.length === 0) {
-        Model.validateOperation(entityType, operation);
-      }
-
-      return Type.boolean(false);
-    }
-
-    // The server's own refusal for an atom that is neither a framework operation nor a name a line
-    // of the type carries - a typo or a renamed name fails here, at the line that asks, rather
-    // than answering no as if the rules had been consulted.
-    Model.validateOperation(entityType, operation);
-
-    if (fields !== null) {
-      return Type.boolean(
-        coversFields(entry, entityType, entity, fields, actorUserId),
-      );
-    }
-
-    const rules = policyRules(entry, operationName);
-
-    // An operation with no rules grants nothing, which is what makes the default deny. A rule grants
-    // only on a definite yes.
-    return Type.boolean(
-      operationHolds(
-        entry,
-        entityType,
-        entity,
-        operationName,
-        rules,
-        actorUserId,
-      ) === true,
-    );
-  },
-
-  // Whether the user may make one specific change - the twin of Hologram.Auth.can?/4. No is what an
-  // answer neither the held rows nor a verdict can give comes to.
-  "can?/4": (userOrId, operation, entity, values) => {
-    const entityType = Interpreter.moduleExName(
-      Type.mapGet(entity, Type.atom("__struct__")),
-    );
-
-    refuseRecordedChanges(entityType, entity);
-
-    const pairs = changePairs(values);
-
-    if (entityType === GRANT_TYPE) {
-      Interpreter.raiseMisuseError(GRANT_UPDATE_MESSAGE);
-    }
-
-    const model = globalThis.Hologram.sync?.model ?? {};
-    const entry = Object.hasOwn(model, entityType) ? model[entityType] : null;
-
-    if (!entry) {
-      refuseChangeWithoutEntry(entityType, operation, pairs);
-
-      return Type.boolean(false);
-    }
-
-    const changes = changeValues(entityType, pairs);
-    const after = rowAfterChange(entityType, entity, changes);
-
-    return Type.boolean(
-      changeAnswer(
-        entry,
-        entityType,
-        entity,
-        operation,
-        [...changes.keys()],
-        after,
-        unboxActorUserId(userOrId),
-      ) === true,
-    );
-  },
+  return Type.boolean(
+    changeAnswer(
+      entry,
+      entityType,
+      entity,
+      operation,
+      [...changes.keys()],
+      after,
+      unboxActorUserId(userOrId),
+    ) === true,
+  );
 };
 
 // IMPORTANT!
@@ -2617,7 +2614,7 @@ function coveredRoleNames(entityType, entityId, actorUserId, operation) {
 
   return (entry?.roles ?? []).filter((name) =>
     Type.isTrue(
-      Elixir_Hologram_Auth["can?/3"](
+      can3(
         Type.bitstring(actorUserId),
         Type.tuple([Type.atom(operation), Type.atom(name)]),
         entity,
@@ -2663,4 +2660,15 @@ function joinRoleNames(names) {
   return names.map(inspectRole).join(" and ");
 }
 
-export default Elixir_Hologram_Auth;
+export {
+  can3 as "can?/3",
+  can4 as "can?/4",
+  grantRole2 as "grant_role/2",
+  grantRole3 as "grant_role/3",
+  grantRole4 as "grant_role/4",
+  hasRole2 as "has_role?/2",
+  hasRole3 as "has_role?/3",
+  revokeRole2 as "revoke_role/2",
+  revokeRole3 as "revoke_role/3",
+  revokeRole4 as "revoke_role/4",
+};

@@ -11,16 +11,16 @@ import Inspector from "./inspector.mjs";
 import Interpreter from "./interpreter.mjs";
 import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
-import ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
-import ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
-import ManuallyPortedElixirHologramEntity, {
+import * as ManuallyPortedElixirHologramAuth from "./elixir/hologram/auth.mjs";
+import * as ManuallyPortedElixirHologramDB from "./elixir/hologram/db.mjs";
+import * as ManuallyPortedElixirHologramEntity from "./elixir/hologram/entity.mjs";
+import {
   defineStructFunctions,
   entityFieldNames,
 } from "./elixir/hologram/entity.mjs";
-import ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
-import ManuallyPortedElixirHologramQueryStage, {
-  structFromTerm,
-} from "./elixir/hologram/query/stage.mjs";
+import * as ManuallyPortedElixirHologramJob from "./elixir/hologram/job.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "./elixir/hologram/query/stage.mjs";
+import {structFromTerm} from "./elixir/hologram/query/stage.mjs";
 import Model from "./model.mjs";
 import OldDatabases from "./old_databases.mjs";
 import PageAnswers from "./page_answers.mjs";

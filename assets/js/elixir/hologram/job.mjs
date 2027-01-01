@@ -13,8 +13,8 @@ import {
   writeRefusal,
 } from "./db.mjs";
 import Bitstring from "../../bitstring.mjs";
-import Elixir_Hologram_Entity from "./entity.mjs";
-import Elixir_Hologram_Query_Stage from "./query/stage.mjs";
+import * as ManuallyPortedElixirHologramEntity from "./entity.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "./query/stage.mjs";
 import Interpreter from "../../interpreter.mjs";
 import LocalDatabase from "../../local_database.mjs";
 import Model from "../../model.mjs";
@@ -44,7 +44,7 @@ function applyClaim(job, claim) {
 
   // trust/1 raises on this tier: the server's authority is not a client's to claim. A job
   // enqueued from server code is where trust: true belongs.
-  return Elixir_Hologram_Query_Stage["trust/1"](job);
+  return ManuallyPortedElixirHologramQueryStage["trust/1"](job);
 }
 
 // The job the enqueue writes: constructed the way any entity is, and stamped with who it runs as.
@@ -54,7 +54,7 @@ function build(jobType, values, opts) {
   const type = validateJobType(jobType, "create");
 
   const job = applyClaim(
-    Elixir_Hologram_Entity["new/2"](jobType, values),
+    ManuallyPortedElixirHologramEntity["new/2"](jobType, values),
     parseClaim(opts),
   );
 
@@ -149,78 +149,83 @@ function validateJobType(jobType, verb) {
   return type;
 }
 
-const Elixir_Hologram_Job = {
-  // The server has no clause for anything but a struct. Here the refusal names what was expected,
-  // as the data verbs do.
-  "cancel/1": (job) => {
-    if (Model.structTypeName(job) === null) {
-      Interpreter.raiseMisuseError(
-        `cancel takes a job struct, got: ${Interpreter.inspect(job)}`,
-      );
-    }
-
-    const type = validateJobType(structField(job, "__struct__"), "cancel");
-
-    return cancelJob(type, structField(job, "id"));
-  },
-
-  "cancel/2": (jobType, id) =>
-    cancelJob(validateJobType(jobType, "cancel"), id),
-
-  "create!/1": (jobType) =>
-    Elixir_Hologram_Job["create!/3"](jobType, Type.map([]), Type.list([])),
-
-  "create!/2": (jobType, values) =>
-    Elixir_Hologram_Job["create!/3"](jobType, values, Type.list([])),
-
-  "create!/3": (jobType, values, opts) => {
-    const type = validateJobType(jobType, "create");
-    const job = build(jobType, values, opts);
-    const result = createEntity(job, type);
-
-    const tag = Type.tupleGet(result, 0);
-    const payload = Type.tupleGet(result, 1);
-
-    if (Type.isAtom(tag) && Type.atomToString(tag) === "ok") {
-      return payload;
-    }
-
-    raiseWriteError(
-      `cannot create ${type}:\n` +
-        writeRefusal(type, payload, structValues(job)),
-      payload,
+// The server has no clause for anything but a struct. Here the refusal names what was expected,
+// as the data verbs do.
+const cancel1 = (job) => {
+  if (Model.structTypeName(job) === null) {
+    Interpreter.raiseMisuseError(
+      `cancel takes a job struct, got: ${Interpreter.inspect(job)}`,
     );
-  },
+  }
 
-  "create/1": (jobType) =>
-    Elixir_Hologram_Job["create/3"](jobType, Type.map([]), Type.list([])),
+  const type = validateJobType(structField(job, "__struct__"), "cancel");
 
-  "create/2": (jobType, values) =>
-    Elixir_Hologram_Job["create/3"](jobType, values, Type.list([])),
-
-  "create/3": (jobType, values, opts) =>
-    createEntity(
-      build(jobType, values, opts),
-      validateJobType(jobType, "create"),
-    ),
-
-  // Sorted, the way every job type's are - the acting user at the enqueue and the reference to that
-  // user, who the job runs as, the number of the latest attempt, when the job ended, the failure
-  // record, the node that ran the latest attempt, when the job is next due, when the latest run
-  // started, and the status.
-  "framework_field_names/0": () =>
-    Type.list([
-      Type.atom("actor"),
-      Type.atom("actor_id"),
-      Type.atom("actor_kind"),
-      Type.atom("attempt"),
-      Type.atom("ended_at"),
-      Type.atom("error"),
-      Type.atom("node"),
-      Type.atom("scheduled_at"),
-      Type.atom("started_at"),
-      Type.atom("status"),
-    ]),
+  return cancelJob(type, structField(job, "id"));
 };
 
-export default Elixir_Hologram_Job;
+const cancel2 = (jobType, id) =>
+  cancelJob(validateJobType(jobType, "cancel"), id);
+
+const createBang1 = (jobType) =>
+  createBang3(jobType, Type.map([]), Type.list([]));
+
+const createBang2 = (jobType, values) =>
+  createBang3(jobType, values, Type.list([]));
+
+const createBang3 = (jobType, values, opts) => {
+  const type = validateJobType(jobType, "create");
+  const job = build(jobType, values, opts);
+  const result = createEntity(job, type);
+
+  const tag = Type.tupleGet(result, 0);
+  const payload = Type.tupleGet(result, 1);
+
+  if (Type.isAtom(tag) && Type.atomToString(tag) === "ok") {
+    return payload;
+  }
+
+  raiseWriteError(
+    `cannot create ${type}:\n` + writeRefusal(type, payload, structValues(job)),
+    payload,
+  );
+};
+
+const create1 = (jobType) => create3(jobType, Type.map([]), Type.list([]));
+
+const create2 = (jobType, values) => create3(jobType, values, Type.list([]));
+
+const create3 = (jobType, values, opts) =>
+  createEntity(
+    build(jobType, values, opts),
+    validateJobType(jobType, "create"),
+  );
+
+// Sorted, the way every job type's are - the acting user at the enqueue and the reference to that
+// user, who the job runs as, the number of the latest attempt, when the job ended, the failure
+// record, the node that ran the latest attempt, when the job is next due, when the latest run
+// started, and the status.
+const frameworkFieldNames = () =>
+  Type.list([
+    Type.atom("actor"),
+    Type.atom("actor_id"),
+    Type.atom("actor_kind"),
+    Type.atom("attempt"),
+    Type.atom("ended_at"),
+    Type.atom("error"),
+    Type.atom("node"),
+    Type.atom("scheduled_at"),
+    Type.atom("started_at"),
+    Type.atom("status"),
+  ]);
+
+export {
+  cancel1 as "cancel/1",
+  cancel2 as "cancel/2",
+  createBang1 as "create!/1",
+  createBang2 as "create!/2",
+  createBang3 as "create!/3",
+  create1 as "create/1",
+  create2 as "create/2",
+  create3 as "create/3",
+  frameworkFieldNames as "framework_field_names/0",
+};

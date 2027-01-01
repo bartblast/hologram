@@ -27,9 +27,9 @@ import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../assets/js/elixir/task.mjs";
 import ERTS from "../../assets/js/erts.mjs";
-import Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
+import * as Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -942,7 +942,7 @@ describe("ActionRunner", () => {
         };
 
         beforeEach(() => {
-          globalThis.Elixir_Task = Elixir_Task;
+          globalThis.Elixir_Task = {...Elixir_Task};
           Scheduler.reset();
           ERTS.scheduler = Scheduler;
 
