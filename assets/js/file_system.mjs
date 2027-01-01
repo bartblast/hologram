@@ -77,24 +77,97 @@ export default class FileSystem {
   // Settles after the last change of the working directory.
   static #workingDirectoryChange = Promise.resolve();
 
+  // Removes a directory, which has to be empty.
+  static deleteDirectory(path) {
+    const {workingDirectory} = ERTS;
+
+    return $.#change([path], async (absolutePath) => {
+      const entry = await $.#locateEntry(absolutePath);
+
+      // The BEAM gives an error of its own for a working directory that has entries.
+      const notEmptyReason =
+        `/${entry.names.join("/")}` === workingDirectory ? "einval" : "eexist";
+
+      if (entry.special) {
+        // What is before ".." has an entry, the one that the path goes through.
+        const reasons = {"/": "ebusy", ".": "einval", "..": notEmptyReason};
+
+        throw $.#error(reasons[entry.special]);
+      }
+
+      const {directory, kind} = await $.#findDeletable(entry);
+
+      if (kind === "file") {
+        throw $.#error("enotdir");
+      }
+
+      const handle = await $.#handle(
+        directory,
+        "getDirectoryHandle",
+        entry.name,
+      );
+
+      // Looked up here, as Safari gives an UnknownError for a directory with entries.
+      const {done: isEmpty} = await handle.keys().next();
+
+      if (!isEmpty) {
+        throw $.#error(notEmptyReason);
+      }
+
+      await directory.removeEntry(entry.name);
+
+      return Type.nil();
+    });
+  }
+
+  // Removes a file.
+  static deleteFile(path) {
+    return $.#change([path], async (absolutePath) => {
+      const entry = await $.#locateEntry(absolutePath);
+
+      if (entry.special) {
+        throw $.#error("eperm");
+      }
+
+      const {directory, kind} = await $.#findDeletable(entry);
+
+      if (kind === "directory") {
+        throw $.#error("eperm");
+      }
+
+      // Only a directory can have a slash after it.
+      if (entry.trailingSlash) {
+        throw $.#error("enotdir");
+      }
+
+      await directory.removeEntry(entry.name);
+
+      return Type.nil();
+    });
+  }
+
   // Gives the file_info record of a file or a directory, with the times in seconds since the epoch.
   // The browser gives only the time a file was last modified, in OPFS and for a dropped file, and no
   // time for a directory, which gets the epoch.
   static info(path) {
+    const absolutePath = $.#absolutePath(path);
+
     return $.#attempt(async () => {
-      const {file, handle, names} = await $.#locate(path);
-      const readOnly = names[1] !== $.#FILES_NAME;
-      const mode = file ? 0o100644 : 0o40755;
+      let status = await $.#status(absolutePath);
 
-      const content = file ? await handle.getFile() : null;
-
-      if (content && names[1] === $.#DROPS_NAME) {
-        await $.#checkDroppedFile(content);
+      // Chrome and Safari can give an empty File for a file that was removed, or replaced with a directory,
+      // after it was looked up. So an empty one is looked up once more, and that answer counts.
+      if (
+        status.file &&
+        status.size === 0 &&
+        status.names[1] === $.#FILES_NAME
+      ) {
+        status = await $.#status(absolutePath);
       }
 
-      await handle.checkFolder?.();
-
-      const {lastModified, size} = content ?? {lastModified: 0, size: 0};
+      const {file, lastModified, names, size} = status;
+      const readOnly = names[1] !== $.#FILES_NAME;
+      const mode = file ? 0o100644 : 0o40755;
 
       const seconds = Math.floor(lastModified / 1000);
 
@@ -138,6 +211,41 @@ export default class FileSystem {
       }
 
       return Type.list(names);
+    });
+  }
+
+  // Makes a directory. The one it's in has to be there.
+  static makeDirectory(path) {
+    return $.#change([path], async (absolutePath) => {
+      const entry = await $.#locateEntry(absolutePath);
+
+      if (entry.special) {
+        throw $.#error("eexist");
+      }
+
+      $.#checkName(entry);
+
+      const kind = await $.#entryKind(
+        await $.#open(entry.directory),
+        entry.name,
+      );
+
+      // Also in a read-only place, as on Linux, so mkdir_p can go through the directories above the app's
+      // files.
+      if (kind) {
+        throw $.#error("eexist");
+      }
+
+      $.#checkWritable(entry);
+
+      await $.#handle(
+        await $.#open(entry.directory, {create: true}),
+        "getDirectoryHandle",
+        entry.name,
+        {create: true},
+      );
+
+      return Type.nil();
     });
   }
 
@@ -430,6 +538,25 @@ export default class FileSystem {
         }
       },
     };
+  }
+
+  // Gives the opened directory of an entry (see #locateEntry()) that is to be removed, and its kind. Throws
+  // when it isn't there, or can't be changed.
+  static async #findDeletable(entry) {
+    // Linux too gives the error for a read-only place first here, but the one for the permissions, as in "/",
+    // only for what is there. Nothing else than $hologram is in "/", so the lookup gives the error.
+    if (entry.names[0] === $.#TOP_NAME) {
+      $.#checkWritable(entry);
+    }
+
+    const directory = await $.#open(entry.directory);
+    const kind = await $.#entryKind(directory, entry.name);
+
+    if (!kind) {
+      throw $.#error("enoent");
+    }
+
+    return {directory, kind};
   }
 
   // Gives the entries of a dropped folder.
@@ -746,6 +873,28 @@ export default class FileSystem {
     );
 
     return $.#memoryHandle(new Map([[$.#TOP_NAME, top]]));
+  }
+
+  // Gives whether the path leads to a file, the names on the way there, and the size and the modification
+  // time, which are 0 for a directory.
+  static async #status(path) {
+    const {file, handle, names} = await $.#locate(path);
+
+    if (!file) {
+      await handle.checkFolder?.();
+
+      return {file, lastModified: 0, names, size: 0};
+    }
+
+    const content = await handle.getFile();
+
+    if (names[1] === $.#DROPS_NAME) {
+      await $.#checkDroppedFile(content);
+    }
+
+    const {lastModified, size} = content;
+
+    return {file, lastModified, names, size};
   }
 
   // Runs an operation with the lock of the app's files, in the "exclusive" or the "shared" mode.

@@ -23,7 +23,7 @@ describe("FileSystem", () => {
   const DROPS = "/$hologram/drops";
   const FILES = "/$hologram/files";
 
-  let opfs, originalStorage;
+  let opfs, originalLocks, originalStorage;
 
   const error = (reason) => Type.tuple([Type.atom("error"), Type.atom(reason)]);
   const ok = (value) => Type.tuple([Type.atom("ok"), value]);
@@ -36,6 +36,55 @@ describe("FileSystem", () => {
       configurable: true,
       value: storage,
     });
+
+  // Gives the names and the contents of the app's files, with an object for each directory.
+  const tree = async (entries = opfs.files.get("hologram_files")) => {
+    const contents = {};
+
+    for (const [name, entry] of entries) {
+      contents[name] =
+        entry instanceof Map
+          ? await tree(entry)
+          : new TextDecoder().decode(await new File([entry], "").arrayBuffer());
+    }
+
+    return contents;
+  };
+
+  const TREE = {"a.txt": "a", dir: {"b.txt": "bb", sub: {"c.txt": "ccc"}}};
+
+  const setLocks = (locks) =>
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: locks,
+    });
+
+  // What a browser can lack, with the functions that take it away.
+  const missingFeatures = [
+    ["OPFS", () => setStorage({})],
+    ["storage", () => setStorage(undefined)],
+    ["locks", () => setLocks(undefined)],
+    [
+      // A page without a secure context has neither
+      "storage and locks",
+      () => {
+        setStorage(undefined);
+        setLocks(undefined);
+      },
+    ],
+  ];
+
+  const putDrops = () => {
+    DroppedFileRegistry.put(
+      "id_1",
+      droppedFile(new File(["note"], "notes.txt")),
+    );
+
+    DroppedFileRegistry.put(
+      "id_2",
+      droppedFolder("photos", [new File(["a"], "a.png")]),
+    );
+  };
 
   // Makes the files of OPFS the ones that the function gives for a handle of the stand-in.
   const wrapFiles = (wrap) => {
@@ -57,6 +106,7 @@ describe("FileSystem", () => {
   beforeEach(() => {
     originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
     opfs = installOpfs();
+    originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 
     opfs.files.set(
       "hologram_files",
@@ -81,6 +131,12 @@ describe("FileSystem", () => {
       Object.defineProperty(navigator, "storage", originalStorage);
     } else {
       delete navigator.storage;
+    }
+
+    if (originalLocks) {
+      Object.defineProperty(navigator, "locks", originalLocks);
+    } else {
+      delete navigator.locks;
     }
   });
 
@@ -937,6 +993,371 @@ describe("FileSystem", () => {
     });
   });
 
+  describe("deleteDirectory()", () => {
+    const files = () => opfs.files.get("hologram_files");
+
+    beforeEach(() => {
+      files().set("empty", new Map());
+      files().get("dir").set("empty", new Map());
+    });
+
+    for (const path of [
+      "empty",
+      "empty/",
+      "empty//",
+      `${FILES}/empty`,
+      "dir/sub/../../empty",
+    ]) {
+      it(`removes ${path}`, async () => {
+        assert.deepStrictEqual(
+          await FileSystem.deleteDirectory(path),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {
+          ...TREE,
+          dir: {...TREE.dir, empty: {}},
+        });
+      });
+    }
+
+    it("removes a directory in another one", async () => {
+      assert.deepStrictEqual(
+        await FileSystem.deleteDirectory("dir/empty"),
+        ok(Type.nil()),
+      );
+
+      assert.deepStrictEqual(await tree(), {...TREE, empty: {}});
+    });
+
+    it("removes an empty working directory", async () => {
+      ERTS.workingDirectory = `${FILES}/empty`;
+
+      assert.deepStrictEqual(
+        await FileSystem.deleteDirectory("../empty"),
+        ok(Type.nil()),
+      );
+
+      assert.isFalse(files().has("empty"));
+
+      assert.deepStrictEqual(
+        await FileSystem.listDirectory("."),
+        error("enoent"),
+      );
+    });
+
+    describe("errors", () => {
+      beforeEach(putDrops);
+
+      for (const [path, reason] of [
+        // A path that leads to a directory but doesn't name it
+        ["/", "ebusy"],
+        ["//", "ebusy"],
+        [".", "einval"],
+        ["empty/.", "einval"],
+        ["empty/./", "einval"],
+        ["/.", "einval"],
+        [`${DROPS}/.`, "einval"],
+        ["..", "eexist"],
+        ["/..", "eexist"],
+        ["dir/empty/..", "eexist"],
+        [`${DROPS}/..`, "eexist"],
+        ["a.txt/.", "enotdir"],
+        ["a.txt/..", "enotdir"],
+        ["nonexistent/.", "enoent"],
+        ["nonexistent/..", "enoent"],
+        // The working directory
+        ["empty/..", "einval"],
+        // A directory with entries
+        ["dir", "eexist"],
+        ["dir/", "eexist"],
+        ["dir/sub", "eexist"],
+        // A file
+        ["a.txt", "enotdir"],
+        ["a.txt/", "enotdir"],
+        ["a.txt/empty", "enotdir"],
+        // Nothing there
+        ["nonexistent", "enoent"],
+        ["nonexistent/", "enoent"],
+        ["nonexistent/empty", "enoent"],
+        ["new\u{DCFF}", "enoent"],
+        ["ż".repeat(128), "enametoolong"],
+        ["/nonexistent", "enoent"],
+        ["/nonexistent/", "enoent"],
+        [`/${"ż".repeat(128)}`, "enametoolong"],
+        // Read-only places
+        ["/nonexistent/empty", "enoent"],
+        ["/$hologram", "erofs"],
+        [FILES, "erofs"],
+        [`${FILES}/`, "erofs"],
+        [DROPS, "erofs"],
+        ["/$hologram/nonexistent", "erofs"],
+        [`${DROPS}/id_1`, "erofs"],
+        [`${DROPS}/nonexistent`, "erofs"],
+        [`${DROPS}/id_1/notes.txt`, "erofs"],
+        [`${DROPS}/id_2/photos`, "erofs"],
+        [`${DROPS}/id_2/photos/${"ż".repeat(128)}`, "erofs"],
+        [`${DROPS}/id_1/notes.txt/empty`, "enotdir"],
+      ]) {
+        it(`${JSON.stringify(path)} gives ${reason}`, async () => {
+          const treeBefore = await tree();
+
+          assert.deepStrictEqual(
+            await FileSystem.deleteDirectory(path),
+            error(reason),
+          );
+
+          assert.deepStrictEqual(await tree(), treeBefore);
+        });
+      }
+
+      it("a working directory with entries", async () => {
+        ERTS.workingDirectory = `${FILES}/dir`;
+
+        for (const [path, reason] of [
+          [`${FILES}/dir`, "einval"],
+          ["../dir/", "einval"],
+          ["sub/..", "einval"],
+          ["sub", "eexist"],
+          ["..", "eexist"],
+        ]) {
+          assert.deepStrictEqual(
+            await FileSystem.deleteDirectory(path),
+            error(reason),
+          );
+        }
+      });
+
+      it("the working directory is the one of the call's time", async () => {
+        ERTS.workingDirectory = `${FILES}/dir`;
+        const result = FileSystem.deleteDirectory("../dir");
+        ERTS.workingDirectory = "/";
+
+        assert.deepStrictEqual(await result, error("einval"));
+      });
+    });
+
+    it("a directory with entries in Safari, which gives an UnknownError", async () => {
+      const {storage} = navigator;
+
+      setStorage({
+        getDirectory: async () => {
+          const root = await storage.getDirectory();
+          const directory = await root.getDirectoryHandle("hologram_files");
+
+          const removeEntry = async (name) => {
+            if (files().get(name).size > 0) {
+              throw new DOMException("", "UnknownError");
+            }
+
+            return directory.removeEntry(name);
+          };
+
+          return {
+            getDirectoryHandle: async () => ({...directory, removeEntry}),
+          };
+        },
+      });
+
+      assert.deepStrictEqual(
+        await FileSystem.deleteDirectory("dir"),
+        error("eexist"),
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.deleteDirectory("empty"),
+        ok(Type.nil()),
+      );
+    });
+
+    it("runs in the order of the calls", async () => {
+      files().get("dir").get("sub").set("empty", new Map());
+
+      assert.deepStrictEqual(
+        await Promise.all([
+          FileSystem.deleteFile("dir/sub/c.txt"),
+          FileSystem.deleteDirectory("dir/sub/empty"),
+          FileSystem.deleteDirectory("dir/sub"),
+        ]),
+        Array(3).fill(ok(Type.nil())),
+      );
+
+      assert.isFalse(files().get("dir").has("sub"));
+    });
+
+    it("before the first write", async () => {
+      opfs.files.delete("hologram_files");
+
+      assert.deepStrictEqual(
+        await FileSystem.deleteDirectory("empty"),
+        error("enoent"),
+      );
+
+      assert.isFalse(opfs.files.has("hologram_files"));
+    });
+
+    for (const [label, remove] of missingFeatures) {
+      it(`without ${label}`, async () => {
+        remove();
+
+        for (const [path, reason] of [
+          ["empty", "enotsup"],
+          ["nonexistent", "enotsup"],
+          [FILES, "erofs"],
+          ["/", "ebusy"],
+        ]) {
+          assert.deepStrictEqual(
+            await FileSystem.deleteDirectory(path),
+            error(reason),
+          );
+        }
+
+        assert.isTrue(files().has("empty"));
+      });
+    }
+  });
+
+  describe("deleteFile()", () => {
+    for (const path of ["a.txt", `${FILES}/a.txt`, "dir/sub/../../a.txt"]) {
+      it(`removes ${path}`, async () => {
+        assert.deepStrictEqual(
+          await FileSystem.deleteFile(path),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {dir: TREE.dir});
+      });
+    }
+
+    it("removes a file in another directory", async () => {
+      assert.deepStrictEqual(
+        await FileSystem.deleteFile("dir/sub/c.txt"),
+        ok(Type.nil()),
+      );
+
+      assert.deepStrictEqual(await tree(), {
+        "a.txt": "a",
+        dir: {"b.txt": "bb", sub: {}},
+      });
+    });
+
+    describe("errors", () => {
+      beforeEach(putDrops);
+
+      for (const [path, reason] of [
+        // A path that leads to a directory but doesn't name it
+        ["/", "eperm"],
+        [".", "eperm"],
+        ["..", "eperm"],
+        ["dir/.", "eperm"],
+        ["dir/..", "eperm"],
+        [`${DROPS}/.`, "eperm"],
+        ["a.txt/.", "enotdir"],
+        ["a.txt/..", "enotdir"],
+        ["nonexistent/.", "enoent"],
+        // A directory
+        ["dir", "eperm"],
+        ["dir/", "eperm"],
+        ["dir/sub", "eperm"],
+        // A file with a slash at the end, or used as a directory
+        ["a.txt/", "enotdir"],
+        ["a.txt//", "enotdir"],
+        ["a.txt/b.txt", "enotdir"],
+        // Nothing there
+        ["nonexistent", "enoent"],
+        ["nonexistent/", "enoent"],
+        ["nonexistent/a.txt", "enoent"],
+        ["new\u{DCFF}", "enoent"],
+        ["ż".repeat(128), "enametoolong"],
+        ["/nonexistent", "enoent"],
+        ["/nonexistent/", "enoent"],
+        [`/${"ż".repeat(128)}`, "enametoolong"],
+        // Read-only places
+        ["/nonexistent/a.txt", "enoent"],
+        ["/$hologram", "erofs"],
+        [FILES, "erofs"],
+        [DROPS, "erofs"],
+        ["/$hologram/nonexistent", "erofs"],
+        [`${DROPS}/id_1`, "erofs"],
+        [`${DROPS}/id_1/notes.txt`, "erofs"],
+        [`${DROPS}/id_1/notes.txt/`, "erofs"],
+        [`${DROPS}/id_1/nonexistent`, "erofs"],
+        [`${DROPS}/id_1/${"ż".repeat(128)}`, "erofs"],
+        [`${DROPS}/id_2/photos/a.png`, "erofs"],
+        [`${DROPS}/nonexistent/a.txt`, "enoent"],
+      ]) {
+        it(`${JSON.stringify(path)} gives ${reason}`, async () => {
+          assert.deepStrictEqual(
+            await FileSystem.deleteFile(path),
+            error(reason),
+          );
+
+          assert.deepStrictEqual(await tree(), TREE);
+        });
+      }
+    });
+
+    it("runs in the order of the calls", async () => {
+      const write = () => FileSystem.writeFile("new.txt", new Uint8Array([97]));
+
+      assert.deepStrictEqual(
+        await Promise.all([
+          write(),
+          FileSystem.deleteFile("new.txt"),
+          FileSystem.deleteFile("new.txt"),
+          write(),
+        ]),
+        [ok(Type.nil()), ok(Type.nil()), error("enoent"), ok(Type.nil())],
+      );
+
+      assert.deepStrictEqual(await tree(), {...TREE, "new.txt": "a"});
+    });
+
+    it("a file that something else writes to", async () => {
+      const root = await navigator.storage.getDirectory();
+      const directory = await root.getDirectoryHandle("hologram_files");
+      const handle = await directory.getFileHandle("a.txt");
+
+      await handle.createWritable();
+
+      assert.deepStrictEqual(
+        await FileSystem.deleteFile("a.txt"),
+        error("ebusy"),
+      );
+    });
+
+    it("before the first write", async () => {
+      opfs.files.delete("hologram_files");
+
+      assert.deepStrictEqual(
+        await FileSystem.deleteFile("a.txt"),
+        error("enoent"),
+      );
+
+      assert.isFalse(opfs.files.has("hologram_files"));
+    });
+
+    for (const [label, remove] of missingFeatures) {
+      it(`without ${label}`, async () => {
+        remove();
+
+        for (const [path, reason] of [
+          ["a.txt", "enotsup"],
+          ["nonexistent", "enotsup"],
+          [FILES, "erofs"],
+          [".", "eperm"],
+        ]) {
+          assert.deepStrictEqual(
+            await FileSystem.deleteFile(path),
+            error(reason),
+          );
+        }
+
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+    }
+  });
+
   describe("info()", () => {
     it("doesn't read a file of OPFS", async () => {
       const file = new File(["a"], "a.txt");
@@ -1000,6 +1421,93 @@ describe("FileSystem", () => {
         assert.deepStrictEqual(Type.tupleGet(info, 7), Type.integer(mode));
       });
     }
+
+    describe("a file that changes between finding and opening it, where the browser gives an empty File", () => {
+      const files = () => opfs.files.get("hologram_files");
+
+      // Calls the function when the first File is asked for, which is then an empty one, as in Chrome and
+      // Safari. Gives the number of Files.
+      const emptyFirstFile = (change) => {
+        const calls = {count: 0};
+
+        wrapFiles((handle) => ({
+          ...handle,
+          getFile: async () => {
+            calls.count += 1;
+
+            if (calls.count > 1) {
+              return handle.getFile();
+            }
+
+            change();
+
+            return new File([], "a.txt", {lastModified: 1});
+          },
+        }));
+
+        return calls;
+      };
+
+      it("removed", async () => {
+        emptyFirstFile(() => files().delete("a.txt"));
+
+        assert.deepStrictEqual(await FileSystem.info("a.txt"), error("enoent"));
+      });
+
+      it("replaced with a directory", async () => {
+        emptyFirstFile(() => files().set("a.txt", new Map()));
+
+        assert.deepStrictEqual(await type("a.txt"), Type.atom("directory"));
+      });
+
+      it("replaced with another file", async () => {
+        emptyFirstFile(() =>
+          files().set("a.txt", new File(["new"], "", {lastModified: 5000})),
+        );
+
+        const [, info] = Type.tupleToArray(await FileSystem.info("a.txt"));
+
+        assert.deepStrictEqual(Type.tupleGet(info, 1), Type.integer(3));
+        assert.deepStrictEqual(Type.tupleGet(info, 5), Type.integer(5));
+      });
+
+      it("looks it up from the working directory of the call's time", async () => {
+        emptyFirstFile(() => {
+          ERTS.workingDirectory = "/";
+        });
+
+        assert.deepStrictEqual(await type("a.txt"), Type.atom("regular"));
+      });
+
+      it("looks up an empty file twice, without the lock", async () => {
+        const calls = emptyFirstFile(() => files().set("a.txt", ""));
+
+        await navigator.locks.request("hologram_files", async () => {
+          const [, info] = Type.tupleToArray(await FileSystem.info("a.txt"));
+
+          assert.deepStrictEqual(Type.tupleGet(info, 1), Type.integer(0));
+        });
+
+        assert.equal(calls.count, 2);
+      });
+    });
+
+    it("looks up a file that isn't empty once", async () => {
+      let count = 0;
+
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: () => {
+          count += 1;
+
+          return handle.getFile();
+        },
+      }));
+
+      await FileSystem.info("a.txt");
+
+      assert.equal(count, 1);
+    });
   });
 
   describe("listDirectory()", () => {
@@ -1029,6 +1537,160 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(result, error("enotdir"));
     });
+  });
+
+  describe("makeDirectory()", () => {
+    for (const path of [
+      "new",
+      "new/",
+      "new//",
+      `${FILES}/new`,
+      "dir/sub/../../new",
+    ]) {
+      it(`makes ${path}`, async () => {
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory(path),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, new: {}});
+      });
+    }
+
+    it("makes a directory in another one", async () => {
+      assert.deepStrictEqual(
+        await FileSystem.makeDirectory("dir/new"),
+        ok(Type.nil()),
+      );
+
+      assert.deepStrictEqual(await tree(), {
+        ...TREE,
+        dir: {...TREE.dir, new: {}},
+      });
+    });
+
+    it("makes one with the longest name", async () => {
+      const name = `${"ż".repeat(127)}a`;
+
+      assert.deepStrictEqual(
+        await FileSystem.makeDirectory(name),
+        ok(Type.nil()),
+      );
+
+      assert.deepStrictEqual(await tree(), {...TREE, [name]: {}});
+    });
+
+    it("makes the directory of the app's files", async () => {
+      opfs.files.delete("hologram_files");
+
+      assert.deepStrictEqual(
+        await FileSystem.makeDirectory("new"),
+        ok(Type.nil()),
+      );
+
+      assert.deepStrictEqual(await tree(), {new: {}});
+    });
+
+    for (const path of [FILES, "nonexistent/new", "/new", "."]) {
+      it(`${path} doesn't make the directory of the app's files`, async () => {
+        opfs.files.delete("hologram_files");
+
+        await FileSystem.makeDirectory(path);
+
+        assert.isFalse(opfs.files.has("hologram_files"));
+      });
+    }
+
+    describe("errors", () => {
+      beforeEach(putDrops);
+
+      for (const [path, reason] of [
+        // A path that leads to a directory but doesn't name it
+        ["/", "eexist"],
+        [".", "eexist"],
+        ["..", "eexist"],
+        ["dir/.", "eexist"],
+        ["dir/..", "eexist"],
+        ["a.txt/.", "enotdir"],
+        ["nonexistent/.", "enoent"],
+        // Something there
+        ["a.txt", "eexist"],
+        ["a.txt/", "eexist"],
+        ["dir", "eexist"],
+        ["dir/", "eexist"],
+        // No directory to make it in
+        ["a.txt/new", "enotdir"],
+        ["nonexistent/new", "enoent"],
+        // Names that can't be used
+        ["new\u{DCFF}", "einval"],
+        ["new\\dir", "einval"],
+        ["ż".repeat(128), "enametoolong"],
+        // Something there, in a read-only place
+        ["/$hologram", "eexist"],
+        [FILES, "eexist"],
+        [`${FILES}/`, "eexist"],
+        [DROPS, "eexist"],
+        [`${DROPS}/id_1`, "eexist"],
+        [`${DROPS}/id_1/notes.txt`, "eexist"],
+        [`${DROPS}/id_2/photos`, "eexist"],
+        // Nothing there, in a read-only place
+        ["/new", "eacces"],
+        ["/new/", "eacces"],
+        [`/${"ż".repeat(128)}`, "enametoolong"],
+        ["/$hologram/new", "erofs"],
+        [`${DROPS}/new`, "erofs"],
+        [`${DROPS}/id_1/new`, "erofs"],
+        [`${DROPS}/id_2/photos/new`, "erofs"],
+        [`${DROPS}/nonexistent/new`, "enoent"],
+        [`${DROPS}/id_1/notes.txt/new`, "enotdir"],
+      ]) {
+        it(`${JSON.stringify(path)} gives ${reason}`, async () => {
+          assert.deepStrictEqual(
+            await FileSystem.makeDirectory(path),
+            error(reason),
+          );
+
+          assert.deepStrictEqual(await tree(), TREE);
+        });
+      }
+    });
+
+    it("runs in the order of the calls", async () => {
+      assert.deepStrictEqual(
+        await Promise.all([
+          FileSystem.makeDirectory("new"),
+          FileSystem.makeDirectory("new"),
+          FileSystem.makeDirectory("new/sub"),
+          FileSystem.writeFile("new/sub/d.txt", new Uint8Array([100])),
+        ]),
+        [ok(Type.nil()), error("eexist"), ok(Type.nil()), ok(Type.nil())],
+      );
+
+      assert.deepStrictEqual(await tree(), {
+        ...TREE,
+        new: {sub: {"d.txt": "d"}},
+      });
+    });
+
+    for (const [label, remove] of missingFeatures) {
+      it(`without ${label}`, async () => {
+        remove();
+
+        for (const [path, reason] of [
+          ["new", "enotsup"],
+          ["dir/new", "enotsup"],
+          [FILES, "eexist"],
+          ["/new", "eacces"],
+        ]) {
+          assert.deepStrictEqual(
+            await FileSystem.makeDirectory(path),
+            error(reason),
+          );
+        }
+
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+    }
   });
 
   describe("readFile()", () => {
@@ -1483,24 +2145,6 @@ describe("FileSystem", () => {
         ok(Bitstring.fromBytes(bytes(text))),
       );
 
-    // Gives the names and the contents of the app's files, with an object for each directory.
-    const tree = async (entries = opfs.files.get("hologram_files")) => {
-      const contents = {};
-
-      for (const [name, entry] of entries) {
-        contents[name] =
-          entry instanceof Map
-            ? await tree(entry)
-            : new TextDecoder().decode(
-                await new File([entry], "").arrayBuffer(),
-              );
-      }
-
-      return contents;
-    };
-
-    const TREE = {"a.txt": "a", dir: {"b.txt": "bb", sub: {"c.txt": "ccc"}}};
-
     for (const path of [
       "new.txt",
       `${FILES}/new.txt`,
@@ -1639,17 +2283,7 @@ describe("FileSystem", () => {
     }
 
     describe("errors", () => {
-      beforeEach(() => {
-        DroppedFileRegistry.put(
-          "id_1",
-          droppedFile(new File(["note"], "notes.txt")),
-        );
-
-        DroppedFileRegistry.put(
-          "id_2",
-          droppedFolder("photos", [new File(["a"], "a.png")]),
-        );
-      });
+      beforeEach(putDrops);
 
       const failing = [
         // A path that leads to a directory but doesn't name it
@@ -1731,39 +2365,7 @@ describe("FileSystem", () => {
     });
 
     describe("without", () => {
-      let originalLocks;
-
-      beforeEach(() => {
-        originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-      });
-
-      afterEach(() => {
-        if (originalLocks) {
-          Object.defineProperty(navigator, "locks", originalLocks);
-        } else {
-          delete navigator.locks;
-        }
-      });
-
-      const setLocks = (locks) =>
-        Object.defineProperty(navigator, "locks", {
-          configurable: true,
-          value: locks,
-        });
-
-      for (const [label, remove] of [
-        ["OPFS", () => setStorage({})],
-        ["storage", () => setStorage(undefined)],
-        ["locks", () => setLocks(undefined)],
-        [
-          // A page without a secure context has neither
-          "storage and locks",
-          () => {
-            setStorage(undefined);
-            setLocks(undefined);
-          },
-        ],
-      ]) {
+      for (const [label, remove] of missingFeatures) {
         it(label, async () => {
           remove();
 
