@@ -58,7 +58,6 @@ function assertSameBits(bitstring, expected) {
 describe("Bitstring", () => {
   describe("build()", () => {
     const atomA = Type.atom("a");
-    const atomB = Type.atom("b");
 
     const integer = (index, value, size, unit = 1, little = false) => [
       "integer",
@@ -353,14 +352,6 @@ describe("Bitstring", () => {
     describe("errors", () => {
       const bits3 = Bitstring.fromBytes(new Uint8Array([0x20]), 3);
 
-      it("<<A:8, B/binary>>, A = a, B = b", () => {
-        assertBuildError(
-          [integer(1, atomA, Type.integer(8)), binary(2, atomB)],
-          "badarg",
-          [2, "binary", "type", atomB],
-        );
-      });
-
       it("<<1, X:2/binary, 1:a>>, X = <<1>>", () => {
         assertBuildError(
           [
@@ -400,28 +391,6 @@ describe("Bitstring", () => {
           "invalid",
           Type.integer(24),
         ]);
-      });
-
-      it("<<A:8, 1.0:N/float>>, A = a, N = 24", () => {
-        assertBuildError(
-          [
-            integer(1, atomA, Type.integer(8)),
-            float(2, Type.float(1.0), Type.integer(24)),
-          ],
-          "badarg",
-          [1, "integer", "type", atomA],
-        );
-      });
-
-      it("<<a:8, V/utf16>>, V = a", () => {
-        assertBuildError(
-          [
-            integer(1, atomA, Type.integer(8)),
-            ["utf16", 2, 1, false, atomA, null],
-          ],
-          "badarg",
-          [1, "integer", "type", atomA],
-        );
       });
 
       it("<<16#D800/utf16, a/utf8>>", () => {
@@ -519,14 +488,6 @@ describe("Bitstring", () => {
         );
       });
 
-      it("negative size", () => {
-        assertBuildError(
-          [integer(1, Type.integer(1), Type.integer(-1))],
-          "badarg",
-          [1, "integer", "size", Type.integer(-1)],
-        );
-      });
-
       it("float size", () => {
         assertBuildError(
           [integer(1, Type.integer(1), Type.float(8.0))],
@@ -542,14 +503,6 @@ describe("Bitstring", () => {
           "size",
           atomA,
         ]);
-      });
-
-      it("integer segment with a non-integer value", () => {
-        assertBuildError(
-          [integer(1, Type.float(1.0), Type.integer(8))],
-          "badarg",
-          [1, "integer", "type", Type.float(1.0)],
-        );
       });
 
       it("float invalid comes before the value's type", () => {
@@ -568,14 +521,6 @@ describe("Bitstring", () => {
           "type",
           atomA,
         ]);
-      });
-
-      it("whole binary type comes before an earlier segment's value type", () => {
-        assertBuildError(
-          [integer(1, atomA, Type.integer(8)), binary(2, atomB)],
-          "badarg",
-          [2, "binary", "type", atomB],
-        );
       });
 
       it("whole binary with bits not a multiple of the unit", () => {

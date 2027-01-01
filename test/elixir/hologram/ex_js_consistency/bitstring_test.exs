@@ -64,7 +64,7 @@ defmodule Hologram.ExJsConsistency.BitstringTest do
   end
 
   defp build_from_value_with_unsigned_signedness_modifier(value) do
-    <<wrap_term(value)::signed>>
+    <<wrap_term(value)::unsigned>>
   end
 
   defp build_from_value_with_utf8_type_modifier(value) do
