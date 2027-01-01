@@ -8,7 +8,7 @@ defmodule Hologram.Conformance.OTP.MsTransformSuiteTest do
     assert_suite_passes({:otp, "ms_transform_SUITE"}, tmp_dir,
       called: [:dbg, :ms_transform],
       failing: [
-        {"write a file, which the client can't do yet (#3180), and past that compile it, and the " <>
+        {"open a file, which the client can't do yet (#3184), and past that compile it, and the " <>
            "client doesn't have the compiler",
          [
            :no_warnings,
@@ -36,7 +36,8 @@ defmodule Hologram.Conformance.OTP.MsTransformSuiteTest do
            :semicolon,
            :top_match
          ]}
-      ]
+      ],
+      own_process: true
     )
   end
 end

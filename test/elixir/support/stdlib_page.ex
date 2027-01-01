@@ -27,6 +27,9 @@ defmodule Hologram.Test.StdlibPage do
 
   @page_js_path Path.join(@root, "test/javascript/support/stdlib_page.mjs")
 
+  # In the client's folder for the app's files, the only one it can write to.
+  @priv_dir "/$hologram/files/priv_dir"
+
   @doc """
   Builds the page into the given dir and returns its file name. The page has these functions, which
   take names as strings and return a promise of the results as JSON (see stdlib_page.mjs):
@@ -263,6 +266,7 @@ defmodule Hologram.Test.StdlibPage do
       configs: #{initial_configs_js(suite.kind)},
       kind: #{Jason.encode!(suite.kind)},
       ownProcess: #{Jason.encode!(opts[:own_process])},
+      privDir: #{Jason.encode!(@priv_dir)},
     };
 
     globalThis.closeScope = (module, group) => closeScope(run, module, group);
@@ -271,12 +275,18 @@ defmodule Hologram.Test.StdlibPage do
     """
   end
 
-  # A Common Test suite starts with the config's data_dir. The page has no files, so the dir only gives a
-  # suite a path to build others from, for compile:file/1 (see stdlib_page.mjs). There is no priv_dir,
-  # since the cases that read it write files there. An ExUnit module's context is built when its scope
-  # is opened.
+  # A Common Test suite starts with the config's data_dir and priv_dir. The page has no files of the
+  # suite, so the data_dir only gives a suite a path to build others from, for compile:file/1 (see
+  # stdlib_page.mjs). The priv_dir is a folder for the files the cases write, which the page makes when
+  # the suite's scope is opened. An ExUnit module's context is built when its scope is opened.
   defp initial_configs_js(:elixir), do: "[]"
 
-  defp initial_configs_js(:otp),
-    do: ~s'[Type.keywordList([[Type.atom("data_dir"), Type.charlist("/data/")]])]'
+  defp initial_configs_js(:otp) do
+    dirs_js =
+      Enum.map_join([data_dir: "/data/", priv_dir: @priv_dir <> "/"], ", ", fn {key, path} ->
+        ~s'[Type.atom("#{key}"), Type.charlist("#{path}")]'
+      end)
+
+    "[Type.keywordList([#{dirs_js}])]"
+  end
 end

@@ -188,6 +188,25 @@ defmodule Hologram.Test.StdlibPageTest do
                [%{}, %{}, answer, %{}, %{}, answer]
     end
 
+    test "open the suite's scope with an empty priv_dir", %{tmp_dir: tmp_dir} do
+      helpers_js = """
+      #{opfs_js()}
+      opfs.files.set("hologram_files", new Map([
+        ["priv_dir", new Map([["my_dir", new Map([["my_file", "abc"]])], ["my_file", "abc"]])],
+        ["other", "abc"],
+      ]));
+      """
+
+      functions_js = """
+      init_per_suite: (_config) => Type.tuple([Type.atom("files"), Type.bitstring(paths())]),
+      """
+
+      assert run_calls(tmp_dir, [["openScope", nil]], [init_per_suite: 1], functions_js,
+               helpers_js: helpers_js,
+               run_js: ~s'{privDir: "/$hologram/files/priv_dir"}'
+             ) == [%{"init" => {:ok, {:files, "other priv_dir/"}}}]
+    end
+
     test "leave the scope closed when the init callback gives no config", %{tmp_dir: tmp_dir} do
       functions_js = """
       init_per_suite: (_config) => Type.tuple([Type.atom("skip"), Type.atom("my_reason")]),
@@ -313,7 +332,7 @@ defmodule Hologram.Test.StdlibPageTest do
                  calls,
                  [init_per_group: 2, end_per_group: 2],
                  functions_js,
-                 scheduler_js <> helpers_js
+                 helpers_js: scheduler_js <> helpers_js
                ) == [
                  %{},
                  %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
@@ -487,6 +506,78 @@ defmodule Hologram.Test.StdlibPageTest do
                ) == [answer, answer]
       end
     end
+
+    test "gives an ExUnit test the path of an empty folder for its tmp_dir tag", %{
+      tmp_dir: tmp_dir
+    } do
+      # The functions of an ExUnit module that the page calls, for tests that differ only in the tag. Each
+      # test gives the path and what is in the folder of the app's files, and then writes to its own folder.
+      helpers_js = """
+      #{opfs_js()}
+
+      const module = "stdlib_page_test_suite";
+      const tags = {
+        absent: [],
+        "my name: <1>": Type.boolean(true),
+        my_path: Type.bitstring("a/b"),
+        off: Type.boolean(false),
+      };
+
+      const define = (name, arity, fun) =>
+        Interpreter.defineErlangFunction(module, name, arity, fun);
+
+      const map = (object) =>
+        Type.map(Object.entries(object).map(([key, value]) => [Type.atom(key), value]));
+
+      const tests = Object.entries(tags).map(([name, tag]) =>
+        map({name: Type.atom(name), tags: map(name === "absent" ? {} : {tmp_dir: tag})}));
+
+      define("__ex_unit__", 0, () => map({tests: Type.list(tests)}));
+      define("__ex_unit__", 1, () => map({"async?": Type.boolean(false), group: Type.nil()}));
+      define("__ex_unit__", 2, (_kind, context) => context);
+
+      for (const name of Object.keys(tags)) {
+        define(name, 1, async (context) => {
+          const key = Type.atom("tmp_dir");
+
+          if (!Type.mapHas(context, key)) {
+            return Type.nil();
+          }
+
+          const path = Type.mapGet(context, key);
+          const before = paths();
+
+          if (Type.isBinary(path)) {
+            await ERTS.fileSystem.makeDirectory(`${Bitstring.toText(path)}/my_dir`);
+            await ERTS.fileSystem.writeFile(`${Bitstring.toText(path)}/my_dir/my_file`, new Uint8Array(1));
+          }
+
+          return Type.tuple([path, Type.bitstring(before)]);
+        });
+      }
+
+      Interpreter.defineErlangFunction("rand", "seed", 2, () => Type.nil());
+      """
+
+      calls =
+        for name <- ["absent", "off", "my name: <1>", "my name: <1>", "my_path"],
+            do: ["runCase", name]
+
+      answers =
+        run_calls(tmp_dir, calls, [], "",
+          helpers_js: helpers_js,
+          run_js: ~s'{configs: [Type.map()], kind: "elixir"}'
+        )
+
+      dir = "tmp/stdlib_page_test_suite"
+      named = {"/$hologram/files/#{dir}/my-name---1-", "tmp/ #{dir}/ #{dir}/my-name---1-/"}
+
+      assert [nil, {false, ""}, ^named, ^named, {path, paths}] =
+               for(%{"case" => {:ok, result}} <- answers, do: result)
+
+      assert path == "/$hologram/files/#{dir}/my_path/a/b"
+      assert String.ends_with?(paths, "#{dir}/my_path/ #{dir}/my_path/a/ #{dir}/my_path/a/b/")
+    end
   end
 
   defp beam_dir(tmp_dir), do: Path.join(tmp_dir, "beams")
@@ -547,10 +638,30 @@ defmodule Hologram.Test.StdlibPageTest do
     )
   end
 
+  # Puts OPFS in place, and defines paths(), which gives what is in the directory of the app's files.
+  defp opfs_js do
+    opfs_url = BytecodeRunner.import_url("test/javascript/support/opfs.mjs")
+
+    """
+    const {installOpfs} = await import("#{opfs_url}");
+    const opfs = installOpfs();
+
+    const pathsIn = (entries, prefix) =>
+      [...entries].flatMap(([name, entry]) =>
+        entry instanceof Map
+          ? [`${prefix}${name}/`, ...pathsIn(entry, `${prefix}${name}/`)]
+          : [`${prefix}${name}`]);
+
+    const paths = () =>
+      pathsIn(opfs.files.get("hologram_files") ?? new Map(), "").sort().join(" ");
+    """
+  end
+
   # Calls the page's functions one after another, each given as [function, name], with the config
   # [my_arg: 1] to start with, and returns the decoded steps of their answers. The suite's functions
-  # are the entries of a JS object.
-  defp run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js \\ "") do
+  # are the entries of a JS object. The options are JS too: code to run before the functions are defined, and
+  # an object with more of the run's state.
+  defp run_calls(tmp_dir, calls, callbacks, functions_js, opts \\ []) do
     source = """
     -module(stdlib_page_test_identity).
     -export([id/1]).
@@ -563,14 +674,14 @@ defmodule Hologram.Test.StdlibPageTest do
     setup_js = """
     const page = await import("#{page_url}");
 
-    #{helpers_js}
+    #{opts[:helpers_js]}
 
     for (const [name, fun] of Object.entries({#{functions_js}})) {
       Interpreter.defineErlangFunction("stdlib_page_test_suite", name, fun.length, fun);
     }
 
     const arg = Type.list([Type.tuple([Type.atom("my_arg"), Type.integer(1)])]);
-    const run = {callbacks: #{callbacks_js}, configs: [arg], kind: "otp"};
+    const run = {callbacks: #{callbacks_js}, configs: [arg], kind: "otp", ...#{opts[:run_js] || "{}"}};
     const answers = [];
 
     for (const [functionName, name] of #{Jason.encode!(calls)}) {
@@ -594,6 +705,6 @@ defmodule Hologram.Test.StdlibPageTest do
 
   defp run_cases(tmp_dir, names, callbacks, functions_js, helpers_js \\ "") do
     calls = Enum.map(names, &["runCase", &1])
-    run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js)
+    run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js: helpers_js)
   end
 end

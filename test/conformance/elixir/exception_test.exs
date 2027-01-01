@@ -26,11 +26,11 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"doctest module File.CopyError (1)",
            :"doctest module File.Error (1)"
          ]},
-        {"rename and link files, which the client can't do yet (#3180)",
-         [
-           :"doctest module File.LinkError (1)",
-           :"doctest module File.RenameError (1)"
-         ]},
+        {"links a file, which waits for the client's file system, and a case can't do that until " <>
+           "it runs in its own process (#2996), and past that the client has no links (#3188)",
+         [:"doctest module File.LinkError (1)"]},
+        {"renames a file, which the client can't do yet (#3292)",
+         [:"doctest module File.RenameError (1)"]},
         {"start processes and wait for their answers, which a case can't do until it runs in " <>
            "its own process (#2996)",
          [
@@ -42,23 +42,15 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            "in its own process (#2996), and past that compile it, which the client can't do " <>
            "yet either (#2330)",
          [
-           :"test blaming does not annotate undefined function clause error with callback hints when callback is optional",
-           :"test message/1"
-         ]},
-        {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compile it (#2330) and write it to a file " <>
-           "(#3180), which the client can't do yet either",
-         [
            :"test blaming annotates function clause errors",
            :"test blaming annotates undefined function error with module suggestions",
+           :"test blaming does not annotate undefined function clause error with callback hints when callback is optional",
            :"test blaming handles operators precedence",
+           :"test blaming reverts is_struct macro on guards for blaming",
            :"test blaming unit tests annotates args and clauses from mfa",
-           :"test blaming unit tests annotates clauses errors"
+           :"test blaming unit tests annotates clauses errors",
+           :"test message/1"
          ]},
-        {"defines a module, which waits for a message, and a case can't do that until it " <>
-           "runs in its own process (#2996), and past that compiles it (#2330) and writes it to a " <>
-           "file (#3180), which the client can't do yet either",
-         [:"test blaming reverts is_struct macro on guards for blaming"]},
         {"evaluates code that defines a module, which the client can't do yet (#2330), and which " <>
            "waits for a message first, and a case can't do that until it runs in its own process " <>
            "(#2996)", [:"test format_stacktrace/1 from module"]},

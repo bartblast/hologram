@@ -23,12 +23,10 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
            "in its own process (#2996), and past that compile it, which the client can't do " <>
            "yet either (#2330)",
          [
+           :"test docs metadata",
            :"test macro and record with the same name defined",
            :"test records defined multiple times"
          ]},
-        {"defines a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compiles it (#2330) and writes it to a " <>
-           "file (#3180), which the client can't do yet either", [:"test docs metadata"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that defines " <>
            "a module, which the client can't do yet (#2330)",
          [:"test warnings warns on bad record update input"]},

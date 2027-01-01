@@ -54,6 +54,9 @@ const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
 
+// The client's folder for the app's files, the only one it can write to.
+const FILES_DIR = "/$hologram/files";
+
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
 // callback of a scope, and each case with its callbacks, runs in a new process. This clears what that
 // process would leave, like its dictionary, its mailbox, its tables and its global names. The tables
@@ -504,6 +507,40 @@ async function callOrThrow(module, name, args) {
   return outcome.returned;
 }
 
+// Removes the file or the directory with all that is in it, when it's there.
+async function removeTree(path) {
+  const listing = await FileSystem.listDirectory(path);
+
+  if (!Type.isRecordTuple(listing, "ok", 2)) {
+    await FileSystem.deleteFile(path);
+    return;
+  }
+
+  for (const name of Type.listToArray(Type.tupleGet(listing, 1))) {
+    const codepoints = Type.listToArray(name).map(Type.integerToNumber);
+    await removeTree(`${path}/${String.fromCodePoint(...codepoints)}`);
+  }
+
+  await FileSystem.deleteDirectory(path);
+}
+
+// Makes the directory anew, with the ones it's in. It has to be in FILES_DIR.
+async function makeEmptyDirectory(path) {
+  await removeTree(path);
+
+  let current = FILES_DIR;
+  let result;
+
+  for (const name of path.slice(FILES_DIR.length + 1).split("/")) {
+    current += `/${name}`;
+    result = await FileSystem.makeDirectory(current);
+  }
+
+  if (!Type.isRecordTuple(result, "ok", 2)) {
+    throw new Error(`can't make ${path}: ${Interpreter.inspect(result)}`);
+  }
+}
+
 function moduleProxy(module) {
   return (
     globalThis[Interpreter.moduleJsName(module)] ??
@@ -580,11 +617,40 @@ async function seedRandomNumbers(module, name) {
   await callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
 }
 
+// The path ExUnit gives a test for its files, in the folder of the app's files instead of the project's.
+// It leaves out the hash that ExUnit adds to tell apart the names that are the same once escaped, since
+// the tests run one after another and each gets an empty folder.
+function tmpDirPath(module, name, extraPath) {
+  const names = [module.replace(/^Elixir\./, ""), name].map((part) =>
+    part.replace(/[ [~#%&*{}\\:<>?/+|"\]]/g, "-"),
+  );
+
+  return [FILES_DIR, "tmp", ...names, extraPath]
+    .filter((part) => part !== "")
+    .join("/");
+}
+
+// Makes the folder that the tmp_dir tag asks for and puts its path in the context, as ExUnit does.
+async function withTmpDir(module, name, context) {
+  const key = Type.atom("tmp_dir");
+  const tag = Type.mapHas(context, key)
+    ? Type.mapGet(context, key)
+    : Type.boolean(false);
+
+  if (!Type.isTrue(tag) && !Type.isBinary(tag)) {
+    return context;
+  }
+
+  const extraPath = Type.isBinary(tag) ? Bitstring.toText(tag) : "";
+  const path = tmpDirPath(module, name, extraPath);
+  await makeEmptyDirectory(path);
+
+  return Type.mapPut(context, key, Type.bitstring(path));
+}
+
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
-// test_pid is the same for every test until each has a process of its own (#2996). Two things ExUnit
-// does are left out:
-// - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
-// - capture_log has no effect.
+// test_pid is the same for every test until each has a process of its own (#2996). One thing ExUnit does
+// is left out: capture_log has no effect.
 async function testContext(module, name, context) {
   const testModule = await callOrThrow(module, "__ex_unit__", []);
   const config = await callOrThrow(module, "__ex_unit__", [
@@ -615,10 +681,12 @@ async function testContext(module, name, context) {
     ]),
   );
 
-  return Type.mapPut(
-    Type.mapMerge(context, tags),
-    Type.atom("test_pid"),
-    await callOrThrow("erlang", "self", []),
+  const testPid = await callOrThrow("erlang", "self", []);
+
+  return withTmpDir(
+    module,
+    name,
+    Type.mapPut(Type.mapMerge(context, tags), Type.atom("test_pid"), testPid),
   );
 }
 
@@ -687,6 +755,7 @@ async function runExUnitCase({configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
+// - privDir: the path of the priv_dir in the config of a Common Test suite.
 // - ownProcess: whether each case of a Common Test suite, its init_per_testcase and its
 //   end_per_testcase run in a process of their own each.
 //
@@ -737,7 +806,12 @@ export async function openScope(run, module, group) {
 
   clearProcessState();
 
-  const {callbacks, configs} = run;
+  const {callbacks, configs, privDir} = run;
+
+  // Common Test makes it before the suite starts.
+  if (group === null && privDir !== undefined) {
+    await makeEmptyDirectory(privDir);
+  }
 
   const [name, args] =
     group === null

@@ -27,12 +27,9 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            :"test defimpl with multiple for",
            :"test derive protocol explicitly via API",
            :"test derives protocol explicitly with options",
-           :"test errors cannot derive without any implementation"
+           :"test errors cannot derive without any implementation",
+           :"test protocol documentation and deprecated"
          ]},
-        {"defines modules, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compiles them (#2330) and writes them to " <>
-           "files (#3180), which the client can't do yet either",
-         [:"test protocol documentation and deprecated"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
            "module, which the client can't do yet (#2330)",
          [
