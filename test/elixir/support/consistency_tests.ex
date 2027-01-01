@@ -1,0 +1,254 @@
+defmodule Hologram.Test.ConsistencyTests do
+  @moduledoc false
+
+  # Checks that each Elixir consistency test has a JavaScript twin with the same name and the other way
+  # round, or a mark with the reason why it has none.
+
+  @elixir_dir "test/elixir/hologram/ex_js_consistency/"
+
+  @js_dir "test/javascript/"
+
+  # The JavaScript tests of everything but the Erlang and Elixir modules.
+  @js_internals_dir "test/javascript/ex_js_consistency/"
+
+  # Paths are relative to the repo root.
+  @type elixir_test :: %{
+          describe: String.t() | nil,
+          file: String.t(),
+          line: pos_integer,
+          name: String.t(),
+          tags: map
+        }
+
+  # The describes are the lines of the top-level ones.
+  @type js_file :: %{
+          describes: [pos_integer],
+          marks: [js_mark],
+          path: String.t(),
+          tests: [js_test]
+        }
+
+  # The statement is the lines of the one directly below the mark's comment, nil when there is none.
+  @type js_mark :: %{line: pos_integer, reason: String.t() | nil, statement: Range.t() | nil}
+
+  # The lines are the ones of the test's file on the stack when the test was declared, the innermost
+  # first. The titles are the ones of its describes, the outermost first, and its own.
+  @type js_test :: %{lines: [pos_integer, ...], titles: [String.t(), ...]}
+
+  # What both test files of a pair are named after, like "erlang/zlib".
+  @type pair :: String.t()
+
+  @type problem :: %{
+          file: String.t(),
+          line: pos_integer,
+          message: String.t(),
+          name: String.t() | nil
+        }
+
+  @doc """
+  Returns the path of the Elixir test file of the given pair.
+  """
+  @spec elixir_path(pair) :: String.t()
+  def elixir_path(pair), do: @elixir_dir <> pair <> "_test.exs"
+
+  @doc """
+  Returns the path of the JavaScript test file of the given pair.
+  """
+  @spec js_path(pair) :: String.t()
+  def js_path(pair) do
+    dir = if module_pair?(pair), do: @js_dir, else: @js_internals_dir
+
+    dir <> pair <> "_test.mjs"
+  end
+
+  @doc """
+  Returns the pair the given test file belongs to, or nil for a JavaScript file in a folder that can't
+  have consistency tests, since its Elixir file would be the one of another JavaScript file.
+  """
+  @spec pair(String.t()) :: pair | nil
+  def pair(path)
+
+  def pair(@elixir_dir <> rest), do: String.replace_suffix(rest, "_test.exs", "")
+
+  def pair(@js_internals_dir <> rest) do
+    pair = String.replace_suffix(rest, "_test.mjs", "")
+
+    if module_pair?(pair), do: nil, else: pair
+  end
+
+  def pair(@js_dir <> rest) do
+    pair = String.replace_suffix(rest, "_test.mjs", "")
+    true = module_pair?(pair)
+
+    pair
+  end
+
+  @doc """
+  Returns the problems of the given tests and marks, sorted by file and line.
+  """
+  @spec problems([elixir_test], [js_file]) :: [problem]
+  def problems(elixir_tests, js_files) do
+    {paired_files, refused_files} = Enum.split_with(js_files, &pair(&1.path))
+
+    elixir_tests = Enum.map(elixir_tests, &normalize_elixir_test/1)
+    js_tests = Enum.flat_map(paired_files, &normalize_js_tests/1)
+
+    problems =
+      Enum.concat([
+        Enum.map(refused_files, &refused_file_problem/1),
+        Enum.flat_map(paired_files, &describe_problems/1),
+        Enum.flat_map(paired_files, &js_mark_problems/1),
+        duplicate_problems(elixir_tests ++ js_tests),
+        Enum.flat_map(elixir_tests, &elixir_mark_problems/1),
+        twin_problems(elixir_tests, js_tests, &js_path/1),
+        twin_problems(js_tests, elixir_tests, &elixir_path/1)
+      ])
+
+    Enum.sort_by(problems, &{&1.file, &1.line})
+  end
+
+  defp blank?(reason), do: !is_binary(reason) or String.trim(reason) == ""
+
+  defp covers?(%{statement: nil}, _test), do: false
+
+  defp covers?(%{statement: statement}, test), do: Enum.any?(test.lines, &(&1 in statement))
+
+  defp describe_problems(%{describes: describes, path: path, tests: tests}) do
+    count_problems =
+      case describes do
+        [] ->
+          [problem(path, 1, nil, "the file has no top-level describe")]
+
+        [_first | rest] ->
+          Enum.map(rest, &problem(path, &1, nil, "the file has more than one top-level describe"))
+      end
+
+    outside_problems =
+      for %{lines: [line | _rest], titles: [title]} <- tests do
+        problem(path, line, title, "the test is outside the top-level describe")
+      end
+
+    count_problems ++ outside_problems
+  end
+
+  # ExUnit refuses most of them itself, but not a describe "a, b" with a test "c" next to a describe "a"
+  # with a test "b, c".
+  defp duplicate_problems(tests) do
+    tests
+    |> Enum.sort_by(& &1.line)
+    |> Enum.group_by(&{&1.file, &1.name})
+    |> Enum.flat_map(fn {{file, name}, [first | rest]} ->
+      message = "the name is already used on line #{first.line}"
+      Enum.map(rest, &problem(file, &1.line, name, message))
+    end)
+  end
+
+  defp elixir_mark_problems(%{mark: {:ok, reason}} = test) do
+    if blank?(reason) do
+      [problem(test.file, test.line, test.name, "the server_only tag has no reason")]
+    else
+      []
+    end
+  end
+
+  defp elixir_mark_problems(_test), do: []
+
+  defp js_mark_problems(%{marks: marks, path: path, tests: tests}) do
+    Enum.flat_map(marks, fn mark ->
+      reason_problems =
+        if blank?(mark.reason) do
+          [problem(path, mark.line, nil, "the Client-only mark has no reason")]
+        else
+          []
+        end
+
+      reason_problems ++ js_mark_statement_problems(mark, path, tests)
+    end)
+  end
+
+  defp js_mark_statement_problems(%{statement: nil} = mark, path, _tests) do
+    [problem(path, mark.line, nil, "the Client-only mark isn't directly above a statement")]
+  end
+
+  defp js_mark_statement_problems(mark, path, tests) do
+    if Enum.any?(tests, &covers?(mark, &1)) do
+      []
+    else
+      [problem(path, mark.line, nil, "the Client-only mark covers no test")]
+    end
+  end
+
+  # A test outside the top-level describe.
+  defp js_name([title]), do: title
+
+  defp js_name([_top_level_title | titles]), do: Enum.join(titles, ", ")
+
+  # Whether the pair is of an Erlang or Elixir module, not of the client's internals.
+  defp module_pair?("erlang/" <> _rest), do: true
+
+  defp module_pair?("elixir/" <> _rest), do: true
+
+  defp module_pair?(_pair), do: false
+
+  defp normalize_elixir_test(test) do
+    name = if test.describe, do: test.describe <> ", " <> test.name, else: test.name
+
+    %{
+      file: test.file,
+      line: test.line,
+      mark: Map.fetch(test.tags, :server_only),
+      name: name,
+      pair: pair(test.file)
+    }
+  end
+
+  defp normalize_js_tests(%{marks: marks, path: path, tests: tests}) do
+    pair = pair(path)
+
+    Enum.map(tests, fn test ->
+      mark = Enum.find(marks, &covers?(&1, test))
+
+      %{
+        file: path,
+        line: hd(test.lines),
+        mark: if(mark, do: {:ok, mark.reason}, else: :error),
+        name: js_name(test.titles),
+        pair: pair
+      }
+    end)
+  end
+
+  defp problem(file, line, name, message) do
+    %{file: file, line: line, message: message, name: name}
+  end
+
+  defp refused_file_problem(%{path: path}) do
+    problem(
+      path,
+      1,
+      nil,
+      "the tests of Erlang and Elixir modules go to test/javascript/erlang and test/javascript/elixir"
+    )
+  end
+
+  defp twin_problems(tests, other_tests, other_path_fun) do
+    other_keys = MapSet.new(other_tests, &{&1.pair, &1.name})
+
+    Enum.flat_map(tests, fn test ->
+      other_path = other_path_fun.(test.pair)
+
+      case {test.mark, MapSet.member?(other_keys, {test.pair, test.name})} do
+        {:error, false} ->
+          message = "the test has no twin in #{other_path} and no mark"
+          [problem(test.file, test.line, test.name, message)]
+
+        {{:ok, _reason}, true} ->
+          message = "the test is marked, but has a twin in #{other_path}"
+          [problem(test.file, test.line, test.name, message)]
+
+        _paired_or_marked ->
+          []
+      end
+    end)
+  end
+end
