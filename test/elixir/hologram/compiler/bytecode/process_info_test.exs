@@ -367,7 +367,9 @@ defmodule Hologram.Compiler.Bytecode.ProcessInfoTest do
           stacktraces?: stacktraces?
         )
 
-      for {{:ok, {function, text, status}}, {kind, result}} <- Enum.zip(results, expected) do
+      for {call_result, {kind, result}} <- Enum.zip(results, expected) do
+        assert {:ok, {function, text, status}} = call_result
+
         assert {stacktraces?, kind, {function, backtrace_functions(text)}} ==
                  {stacktraces?, kind, result}
 
