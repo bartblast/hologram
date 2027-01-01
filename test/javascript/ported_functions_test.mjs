@@ -94,7 +94,12 @@ describe("PortedFunctions", () => {
   // call, can return a promise. Nothing checks what any other port returns for one, so it would pass on
   // as a term.
   it("no port is an async function, except the ones that wait", async () => {
-    const waitingPorts = ["Erlang_File._with_path/2", "Erlang_File.altname/1"];
+    const waitingPorts = [
+      "Erlang_File._with_path/2",
+      "Erlang_File._with_path_status/2",
+      "Erlang_File.altname/1",
+      "Erlang_File.make_link/2",
+    ];
 
     // The port files themselves, since the entries have only the functions an app reaches.
     const elixirDir = new URL("../../assets/js/elixir/", import.meta.url);

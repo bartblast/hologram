@@ -997,6 +997,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
+    {{:file, :_check_args, 1}, {:file, :_find_error, 1}},
+    {{:file, :_find_encoding, 1}, {:file, :_is_tagged, 2}},
+    {{:file, :_find_error, 1}, {:file, :_is_tagged, 2}},
+    {{:file, :_iodata_bytes, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:file, :_join_line, 2}, {:file, :_text_to_chars, 1}},
     {{:file, :_join_line, 2}, {:file, :_write_term, 1}},
     {{:file, :_path_text, 1}, {:file, :_name_chars, 1}},
@@ -1006,14 +1010,23 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :_read_info, 3}, {:file, :_with_path, 2}},
     {{:file, :_read_info, 3}, {:lists, :member, 2}},
     {{:file, :_with_path, 2}, {:file, :_path_text, 1}},
+    {{:file, :_with_path_status, 2}, {:file, :_with_path, 2}},
     {{:file, :altname, 1}, {:file, :_path_text, 1}},
+    {{:file, :del_dir, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :delete, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :delete, 2}, {:file, :_check_args, 1}},
+    {{:file, :delete, 2}, {:file, :_with_path_status, 2}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
     {{:file, :format_error, 1}, {:file, :_join_line, 2}},
     {{:file, :format_error, 1}, {:file, :_write_term, 1}},
     {{:file, :get_cwd, 1}, {:file, :_name_chars, 1}},
     {{:file, :list_dir, 1}, {:file, :_with_path, 2}},
     {{:file, :list_dir_all, 1}, {:file, :_with_path, 2}},
+    {{:file, :make_dir, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :make_link, 2}, {:file, :_path_text, 1}},
+    {{:file, :make_symlink, 2}, {:file, :make_link, 2}},
     {{:file, :read_file, 1}, {:file, :_with_path, 2}},
+    {{:file, :read_file, 2}, {:file, :_check_args, 1}},
     {{:file, :read_file, 2}, {:file, :_with_path, 2}},
     {{:file, :read_file_info, 1}, {:file, :_read_info, 3}},
     {{:file, :read_file_info, 2}, {:file, :_read_info, 3}},
@@ -1021,7 +1034,18 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :read_link_all, 1}, {:file, :read_link, 1}},
     {{:file, :read_link_info, 1}, {:file, :_read_info, 3}},
     {{:file, :read_link_info, 2}, {:file, :_read_info, 3}},
-    {{:file, :set_cwd, 1}, {:file, :_with_path, 2}},
+    {{:file, :set_cwd, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 2}, {:file, :_iodata_bytes, 1}},
+    {{:file, :write_file, 2}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 3}, {:file, :_encode_bytes, 2}},
+    {{:file, :write_file, 3}, {:file, :_find_encoding, 1}},
+    {{:file, :write_file, 3}, {:file, :_find_error, 1}},
+    {{:file, :write_file, 3}, {:file, :_iodata_bytes, 1}},
+    {{:file, :write_file, 3}, {:file, :_is_tagged, 2}},
+    {{:file, :write_file, 3}, {:file, :_name_chars, 1}},
+    {{:file, :write_file, 3}, {:file, :_path_text, 1}},
+    {{:file, :write_file, 3}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 3}, {:lists, :member, 2}},
     {{:global, :del_lock, 2}, {:global, :_for_client_node, 4}},
     {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:global, :_check_args, 4}},
@@ -1146,15 +1170,21 @@ defmodule Hologram.Compiler.CallGraph do
   # or through a helper. A page or a chunk that holds one loads the script with the class (see
   # Hologram.Compiler.put_file_system_chunk/1).
   @file_system_mfas [
+    {:file, :del_dir, 1},
+    {:file, :delete, 1},
+    {:file, :delete, 2},
     {:file, :list_dir, 1},
     {:file, :list_dir_all, 1},
+    {:file, :make_dir, 1},
     {:file, :read_file, 1},
     {:file, :read_file, 2},
     {:file, :read_file_info, 1},
     {:file, :read_file_info, 2},
     {:file, :read_link_info, 1},
     {:file, :read_link_info, 2},
-    {:file, :set_cwd, 1}
+    {:file, :set_cwd, 1},
+    {:file, :write_file, 2},
+    {:file, :write_file, 3}
   ]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
@@ -1162,7 +1192,11 @@ defmodule Hologram.Compiler.CallGraph do
   # can't wait, a call of one raises. The compiler registers the Erlang ones with
   # Interpreter.defineWaitingPort(). No Elixir one is listed yet: its entry (see
   # Compiler.render_ported_functions/2) would have to register it that way too.
-  @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
+  @waiting_ported_mfas [
+    {:file, :altname, 1},
+    {:file, :make_link, 2},
+    {:file, :make_symlink, 2} | @file_system_mfas
+  ]
 
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
@@ -1476,6 +1510,9 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     page_prefetch_class: [
       {:maps, :get, 2}
+    ],
+    remote_processes_class: [
+      {:erlang, :error, 1}
     ],
     renderer_class: [
       {String.Chars, :to_string, 1},

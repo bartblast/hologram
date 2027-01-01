@@ -79,7 +79,7 @@ function buildVersionInterpreter(instance, onLoadName) {
         );
       }
 
-      // It's there already when the process started with a fun of the version (see install()).
+      // It's there already when the process started with a fun of the version (see startMarker()).
       if (stack.at(-1) !== marker) {
         stack.push(marker);
       }
@@ -212,6 +212,50 @@ function finishPending(name, isKept, rootExit) {
   return true;
 }
 
+// Returns what erlang:apply/2 calls in a call of the module's function with the args, directly or
+// through erlang:apply/3 or a capture of either, or null when the call is of another function. It can
+// be any term, since apply/3 is given the terms of its call unchecked.
+function funAppliedFirst(module, name, args) {
+  let call = [module, name, args];
+
+  // A loop, since a deep nesting of calls would overflow the JS stack.
+  while (isApplyCall(...call)) {
+    const applyArgs = Type.listToArray(call[2]);
+
+    if (applyArgs.length === 3) {
+      call = applyArgs;
+    } else if (applyArgs.length === 2 && isApplyCapture(...applyArgs)) {
+      call = [call[0], call[1], applyArgs[1]];
+    } else {
+      return applyArgs.length === 2 ? applyArgs[0] : null;
+    }
+  }
+
+  return null;
+}
+
+// Whether the terms are the ones of a call of a function named erlang:apply, with any number of args.
+function isApplyCall(module, name, args) {
+  return (
+    Type.isAtom(module) &&
+    Type.isAtom(name) &&
+    Type.isProperList(args) &&
+    Type.atomToString(module) === "erlang" &&
+    Type.atomToString(name) === "apply"
+  );
+}
+
+// Whether the term is a capture of a function named erlang:apply that can be called with the args.
+function isApplyCapture(term, args) {
+  return (
+    Type.isAnonymousFunction(term) &&
+    term.capturedModule === ":erlang" &&
+    term.capturedFunction === "apply" &&
+    Type.isProperList(args) &&
+    Type.listToArray(args).length === term.arity
+  );
+}
+
 // Whether the server refuses to replace the given module.
 function isLocked(name) {
   return ERTS.codeTable.isSticky(name) && ERTS.codeTable.isLoaded(name);
@@ -325,6 +369,36 @@ function runOnLoad(name, file) {
   let ownExit = null;
   let endReason = null;
 
+  // For when a signal ended the caller, whose code still runs.
+  const reviveLoader = () => {
+    if (loader.exitReason === null) {
+      return;
+    }
+
+    endReason = loader.exitReason;
+
+    Object.assign(loader, {
+      exitReason: null,
+      stack: loaderStack,
+      status: "running",
+      switchIn,
+      switchOut,
+      trapExit: false,
+    });
+  };
+
+  // Calls the function, which sends signals. They can run code of the app, and when the function ended the
+  // caller, that code runs in the root process, since an ended process can't get links, monitors and messages.
+  const sendSignals = (fun) => {
+    state.process = loader.exitReason === null ? formerProcess : null;
+
+    try {
+      return fun();
+    } finally {
+      state.process = formerProcess;
+    }
+  };
+
   try {
     state.process = process;
 
@@ -346,39 +420,31 @@ function runOnLoad(name, file) {
         throw error;
       }
     } finally {
-      state.process = formerProcess;
-
-      // Outside the scheduler's loop a signal ends the process at once, and the function goes on.
-      if (process.exitReason !== null) {
-        isKept = false;
-        scheduler.releaseHeldBy(process.pid);
-      } else {
-        process.trapExit = false;
-
-        try {
-          scheduler.exitSignal(process.pid, process, result, "exit");
-        } catch (error) {
-          // The caller was linked to a process that went down with this one.
-          ownExit ??= error;
-        }
+      try {
+        sendSignals(() => {
+          // Outside the scheduler's loop a signal ends the process at once, and the function goes on.
+          if (process.exitReason !== null) {
+            isKept = false;
+            scheduler.releaseHeldBy(process.pid);
+          } else {
+            process.trapExit = false;
+            scheduler.exitSignal(process.pid, process, result, "exit");
+          }
+        });
+      } catch (error) {
+        // The caller was linked to a process that went down with this one.
+        ownExit ??= error;
       }
     }
   } finally {
-    // The function ended the caller, whose code still runs.
-    if (loader.exitReason !== null) {
-      endReason = loader.exitReason;
-
-      Object.assign(loader, {
-        exitReason: null,
-        stack: loaderStack,
-        status: "running",
-        switchIn,
-        switchOut,
-        trapExit: false,
-      });
+    try {
+      // Dropping the version kills the processes that run it.
+      wasPending = sendSignals(() =>
+        finishPending(name, isKept, isForRoot ? ownExit : null),
+      );
+    } finally {
+      reviveLoader();
     }
-
-    wasPending = finishPending(name, isKept, isForRoot ? ownExit : null);
   }
 
   if (isKept && wasPending) {
@@ -404,31 +470,6 @@ function runOnLoad(name, file) {
   }
 
   return isKept;
-}
-
-// Returns the marker of the version whose fun the process with the given start term calls first, or
-// undefined when there's none. The term is a fun, or a module, a function and its args. Only
-// erlang:apply/2 calls a fun then, which is how spawn_link/1 and the like start one.
-function startMarker([first, functionName, args]) {
-  let fun = first;
-
-  if (
-    functionName !== undefined &&
-    Type.atomToString(first) === "erlang" &&
-    Type.atomToString(functionName) === "apply"
-  ) {
-    const applyArgs = Type.listToArray(args);
-    fun = applyArgs.length === 2 ? applyArgs[0] : undefined;
-  }
-
-  if (fun === undefined || !Type.isAnonymousFunction(fun)) {
-    return undefined;
-  }
-
-  // A fun decoded before its module was loaded gets its code only when it's needed.
-  Interpreter.resolveCompiledFun(fun);
-
-  return markersByEntry.get(fun.lambda?.entry);
 }
 
 export default class CodeLoader {
@@ -625,21 +666,7 @@ export default class CodeLoader {
 
     // Null in a build with pausable execution off.
     if (ERTS.scheduler !== null) {
-      const spawn = ERTS.scheduler.spawn;
-
-      // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
-      // later, so one that starts with a fun of a version runs the version's code from the start.
-      // erlang:spawn/3 doesn't give what it starts, which would make every page that has it bigger.
-      ERTS.scheduler.spawn = (entry, args) => {
-        const process = spawn.call(ERTS.scheduler, entry, args);
-        const marker = startMarker(args);
-
-        if (marker !== undefined) {
-          process.stack.push(marker);
-        }
-
-        return process;
-      };
+      ERTS.scheduler.startMarker = CodeLoader.startMarker;
     }
 
     for (const functionName of ["load_module", "prepare_loading"]) {
@@ -686,5 +713,24 @@ export default class CodeLoader {
       : null;
 
     return preparedCodes.has(code) ? code : null;
+  }
+
+  // Returns the marker of the version whose fun a process with the given entry (see
+  // Scheduler.spawnDescribed()) calls first, or undefined when there's none. spawn_link/1 and the like
+  // start a fun with erlang:apply/2, which erlang:apply/3 or a capture can also call. A process that
+  // starts in other code and calls the version's fun from there, as with proc_lib:spawn/1, gives
+  // undefined, so it isn't seen to run the version before it runs.
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  static startMarker({type, fun, module, name, args}) {
+    const startFun = type === "fun" ? fun : funAppliedFirst(module, name, args);
+
+    if (startFun === null || !Type.isAnonymousFunction(startFun)) {
+      return undefined;
+    }
+
+    // A fun decoded before its module was loaded gets its code only when it's needed.
+    Interpreter.resolveCompiledFun(startFun);
+
+    return markersByEntry.get(startFun.lambda?.entry);
   }
 }

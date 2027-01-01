@@ -17,6 +17,9 @@ import Utils from "../utils.mjs";
 import WorkerLostError from "../errors/worker_lost_error.mjs";
 import WorkerRuntime from "./worker_runtime.mjs";
 
+// For how many milliseconds a worker can take to get ready.
+const START_LIMIT = 10_000;
+
 // The page's web workers. Each one runs the page's own runtime script and loads the scripts the page
 // has loaded, so it has the same functions (see WorkerRuntime, which also describes the messages).
 //
@@ -27,7 +30,9 @@ import WorkerRuntime from "./worker_runtime.mjs";
 // take it along when they're transferred.
 //
 // When a worker can't start, the page adopts its slot: it uses the ports itself, so it gets what was sent
-// to the worker, and nothing is lost. A worker that can't load a script later is retired: it keeps what
+// to the worker, and nothing is lost. A worker whose script request hangs fires no event at all, so one
+// that isn't ready within START_LIMIT counts as one that can't start. It never got its ports, so nothing
+// that was sent to it can run twice. A worker that can't load a script later is retired: it keeps what
 // runs in it, but gets no new work.
 //
 // After either, no other worker is started: it would load the same scripts and fail the same way. Once a
@@ -82,6 +87,11 @@ export default class WorkerPool {
   //
   // Made public to make tests easier
   static scripts = [];
+
+  // The timers that give up on the starting workers, by slot.
+  //
+  // Made public to make tests easier
+  static startTimers = new Map();
 
   // The workers by slot, without the ones whose slot was adopted. Also keeps a browser from collecting a
   // worker that waits for a message.
@@ -218,6 +228,9 @@ export default class WorkerPool {
       $.#handleMessage(slot, event.data),
     );
 
+    // Before the snapshots, so that a worker never knows of a page without its output devices.
+    ERTS.scheduler.installDevices();
+
     // Makes sure there is an offset to send, and that it's up to date.
     Erlang["time_offset/0"]();
 
@@ -240,6 +253,8 @@ export default class WorkerPool {
 
     // Right after the snapshots, so that every entry is either in it or posted to the new slot.
     $.#setSlotState(slot, "starting");
+
+    $.#limitStart(slot);
   }
 
   // Returns the slot of the new worker, or null when there can't be one more. The worker can be given
@@ -267,6 +282,8 @@ export default class WorkerPool {
   // Makes the page stand in for the slot, whose channels are made and whose worker, if there is one,
   // isn't ready. The page then handles what was sent to the slot before.
   static #adopt(slot) {
+    $.#clearStartTimer(slot);
+
     $.workers.get(slot)?.terminate();
     $.workers.delete(slot);
 
@@ -275,6 +292,11 @@ export default class WorkerPool {
     $.#takeHeldPorts(slot).forEach(([peerSlot, port]) =>
       Threads.connect(slot, peerSlot, port),
     );
+  }
+
+  static #clearStartTimer(slot) {
+    clearTimeout($.startTimers.get(slot));
+    $.startTimers.delete(slot);
   }
 
   // When the page's performance.now() was 0, by the OS clock of now. Not performance.timeOrigin, see
@@ -359,6 +381,7 @@ export default class WorkerPool {
         break;
 
       case "ready":
+        $.#clearStartTimer(slot);
         $.#handOverPorts(slot);
         $.#setSlotState(slot, "ready");
         break;
@@ -385,6 +408,21 @@ export default class WorkerPool {
     }
 
     $.heldPorts.get(slot).set(peerSlot, port);
+  }
+
+  // Gives up on the worker of the slot when it isn't ready in time.
+  static #limitStart(slot) {
+    const giveUp = () =>
+      $.#handleFailure(slot, {
+        digests: [],
+        reason: `it wasn't ready after ${START_LIMIT / 1_000} seconds`,
+      });
+
+    // When the page was frozen or busy, the worker's message can be queued behind this timer. So a second
+    // one lets it be handled first.
+    const checkAgain = () => $.startTimers.set(slot, setTimeout(giveUp, 0));
+
+    $.startTimers.set(slot, setTimeout(checkAgain, START_LIMIT));
   }
 
   // Whether a failure to load the scripts with the given digests stops new workers: a new one has to load

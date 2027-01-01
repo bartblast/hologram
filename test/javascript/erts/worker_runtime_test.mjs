@@ -301,6 +301,22 @@ describe("WorkerRuntime", () => {
       assert.deepStrictEqual(seen, Array(5).fill(expected));
     });
 
+    it("gives the root process a PID with the worker's slot and the page load's creation", () => {
+      let pid;
+
+      scriptBodies[scriptA.path] = () =>
+        announce(() => {
+          pid = Scheduler.current().pid;
+        });
+
+      start({scripts: [scriptA]});
+
+      assert.deepStrictEqual(
+        pid,
+        Type.pid(NodeTable.CLIENT_NODE, [0, 0x202, 123]),
+      );
+    });
+
     it("takes over the shared state before the scripts are defined", () => {
       const change = {key: "NAME", value: "a", clock: 1, slot: 0};
       let seen;

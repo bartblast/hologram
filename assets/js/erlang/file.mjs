@@ -4,6 +4,7 @@ import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Lists from "./lists.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -82,6 +83,144 @@ const Erlang_File = {
   // End _path_text/1
   // Deps: [:file._name_chars/1]
 
+  // Gives the bytes of iodata, or null for a term that isn't iodata, for which the file module gives badarg.
+  // Start _iodata_bytes/1
+  "_iodata_bytes/1": (data) => {
+    try {
+      return Bitstring.toBytes(Erlang["iolist_to_binary/1"](data));
+    } catch (error) {
+      // A JavaScript failure, like one to allocate the result, is passed on.
+      if (!(error instanceof HologramBoxedError)) {
+        throw error;
+      }
+
+      return null;
+    }
+  },
+  // End _iodata_bytes/1
+  // Deps: [:erlang.iolist_to_binary/1]
+
+  // Encodes the characters with the given code points, one in each byte, with an encoding that
+  // _find_encoding/1 gives. The port of the unicode module can do it too, but it's much larger.
+  // Start _encode_bytes/2
+  "_encode_bytes/2": (bytes, {isLittle, name}) => {
+    if (name === "latin1") {
+      return bytes;
+    }
+
+    if (name === "utf8") {
+      const encoded = new Uint8Array(bytes.length * 2);
+      let size = 0;
+
+      for (const byte of bytes) {
+        if (byte < 0x80) {
+          encoded[size++] = byte;
+        } else {
+          encoded[size++] = 0xc0 | (byte >> 6);
+          encoded[size++] = 0x80 | (byte & 0x3f);
+        }
+      }
+
+      return encoded.subarray(0, size);
+    }
+
+    const unitSize = name === "utf16" ? 2 : 4;
+    const encoded = new Uint8Array(bytes.length * unitSize);
+    const offset = isLittle ? 0 : unitSize - 1;
+
+    for (let i = 0; i < bytes.length; ++i) {
+      encoded[i * unitSize + offset] = bytes[i];
+    }
+
+    return encoded;
+  },
+  // End _encode_bytes/2
+  // Deps: []
+
+  // Gives the encoding that the modes of file:open/2, a JS array, set for the content, with its name and
+  // the byte order. The last one counts, and without one it's latin1. Returns null when one of them is
+  // wrong. It's parse_options/1 of the file_io_server module.
+  // Start _find_encoding/1
+  "_find_encoding/1": (items) => {
+    const atomName = (term) =>
+      Type.isAtom(term) ? Type.atomToString(term) : null;
+
+    let encoding = {name: "latin1"};
+
+    for (const item of items) {
+      let value = item;
+
+      if (Erlang_File["_is_tagged/2"](item, "encoding")) {
+        value = Type.tupleGet(item, 1);
+      } else if (!["latin1", "unicode"].includes(atomName(item))) {
+        continue;
+      }
+
+      const hasByteOrder = Type.isTuple(value) && Type.tupleSize(value) === 2;
+      const name = atomName(hasByteOrder ? Type.tupleGet(value, 0) : value);
+
+      const byteOrder = hasByteOrder
+        ? atomName(Type.tupleGet(value, 1))
+        : "big";
+
+      const isValid =
+        ["utf16", "utf32"].includes(name) ||
+        (!hasByteOrder && ["latin1", "unicode", "utf8"].includes(name));
+
+      if (!isValid || !["big", "little"].includes(byteOrder)) {
+        return null;
+      }
+
+      encoding = {
+        isLittle: byteOrder === "little",
+        name: name === "unicode" ? "utf8" : name,
+      };
+    }
+
+    return encoding;
+  },
+  // End _find_encoding/1
+  // Deps: [:file._is_tagged/2]
+
+  // Checks if an option is a tuple of the given atom and a value.
+  // Start _is_tagged/2
+  "_is_tagged/2": (term, tag) =>
+    Type.isTuple(term) &&
+    Type.tupleSize(term) === 2 &&
+    Interpreter.isStrictlyEqual(Type.tupleGet(term, 0), Type.atom(tag)),
+  // End _is_tagged/2
+  // Deps: []
+
+  // Gives the first {error, Reason} of the options, a JS array of terms, or undefined. The BEAM checks
+  // options the way it checks paths, so it takes such a tuple for an error and returns it.
+  // Start _find_error/1
+  "_find_error/1": (items) =>
+    items.find((item) => Erlang_File["_is_tagged/2"](item, "error")),
+  // End _find_error/1
+  // Deps: [:file._is_tagged/2]
+
+  // Gives the first {error, Reason} of the options, a list, or null. The port has to call it before its
+  // first await, as it raises for an improper list without such a tuple.
+  // Start _check_args/1
+  "_check_args/1": (opts) => {
+    const items = Type.listToArray(opts);
+    const tail = Type.isProperList(opts) ? null : items.pop();
+
+    const error = Erlang_File["_find_error/1"](items);
+
+    if (error !== undefined) {
+      return error;
+    }
+
+    if (tail !== null) {
+      Interpreter.raiseFunctionClauseError("file", "check_args", 1, [tail]);
+    }
+
+    return null;
+  },
+  // End _check_args/1
+  // Deps: [:file._find_error/1]
+
   // Calls the function with the path's text, or gives the error of a path that can't name anything.
   // Start _with_path/2
   "_with_path/2": async (path, fun) => {
@@ -97,6 +236,18 @@ const Erlang_File = {
   },
   // End _with_path/2
   // Deps: [:file._path_text/1]
+
+  // Does the same as _with_path/2, for a function of the file system whose value the BEAM leaves out, so
+  // it gives ok in place of {ok, Value}.
+  // Start _with_path_status/2
+  "_with_path_status/2": async (path, fun) => {
+    const result = await Erlang_File["_with_path/2"](path, fun);
+    const status = Type.tupleGet(result, 0);
+
+    return Type.atomToString(status) === "ok" ? status : result;
+  },
+  // End _with_path_status/2
+  // Deps: [:file._with_path/2]
 
   // Reads the info of a file for read_file_info/2 and read_link_info/2, as there are no links. The name
   // of the one that called it is given as a JS string. The options are a list, maybe an improper one.
@@ -426,6 +577,41 @@ const Erlang_File = {
   // End altname/1
   // Deps: [:file._path_text/1]
 
+  // Start del_dir/1
+  "del_dir/1": (path) =>
+    Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.deleteDirectory(text),
+    ),
+  // End del_dir/1
+  // Deps: [:file._with_path_status/2]
+
+  // Start delete/1
+  "delete/1": (path) =>
+    Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.deleteFile(text),
+    ),
+  // End delete/1
+  // Deps: [:file._with_path_status/2]
+
+  // Start delete/2
+  "delete/2": (path, opts) => {
+    if (!Type.isList(opts)) {
+      Interpreter.raiseFunctionClauseError("file", "delete", 2, [path, opts]);
+    }
+
+    const error = Erlang_File["_check_args/1"](opts);
+
+    if (error !== null) {
+      return Promise.resolve(error);
+    }
+
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.deleteFile(text),
+    );
+  },
+  // End delete/2
+  // Deps: [:file._check_args/1, :file._with_path_status/2]
+
   // Ported for the bundle size: compiled, it brings in io_lib:format/2, which only the reasons with a
   // line need, to every page that can raise a File.Error.
   // Start format_error/1
@@ -546,6 +732,42 @@ const Erlang_File = {
   // End list_dir_all/1
   // Deps: [:file._with_path/2]
 
+  // Start make_dir/1
+  "make_dir/1": (path) =>
+    Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.makeDirectory(text),
+    ),
+  // End make_dir/1
+  // Deps: [:file._with_path_status/2]
+
+  // Start make_link/2
+  // The client has no links, so it gives enotsup for any two paths, like a file system without them. It
+  // doesn't look whether there is anything at either path.
+  // TODO: make the link, once the client has links (#3188).
+  "make_link/2": async (existing, link) => {
+    const texts = [existing, link].map((path) =>
+      Erlang_File["_path_text/1"](path),
+    );
+
+    let reason = "enotsup";
+
+    if (texts.includes(null)) {
+      reason = "badarg";
+    } else if (texts.includes("")) {
+      reason = "enoent";
+    }
+
+    return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  },
+  // End make_link/2
+  // Deps: [:file._path_text/1]
+
+  // Start make_symlink/2
+  // TODO: make the link, once the client has links (#3188).
+  "make_symlink/2": (target, link) => Erlang_File["make_link/2"](target, link),
+  // End make_symlink/2
+  // Deps: [:file.make_link/2]
+
   // Start native_name_encoding/0
   "native_name_encoding/0": () => Type.atom("utf8"),
   // End native_name_encoding/0
@@ -578,26 +800,10 @@ const Erlang_File = {
       ]);
     }
 
-    const items = Type.listToArray(opts);
-    const tail = Type.isProperList(opts) ? null : items.pop();
+    const error = Erlang_File["_check_args/1"](opts);
 
-    // The BEAM checks the options the way it checks paths, so it takes such a tuple for an error.
-    const error = items.find(
-      (item) =>
-        Type.isTuple(item) &&
-        Type.tupleSize(item) === 2 &&
-        Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom("error")),
-    );
-
-    if (error !== undefined) {
+    if (error !== null) {
       return Promise.resolve(error);
-    }
-
-    if (tail !== null) {
-      Interpreter.raiseFunctionClauseError("file", "check_args", 1, [tail], {
-        function: "read_file",
-        arityOrArgs: 2,
-      });
     }
 
     return Erlang_File["_with_path/2"](path, (text) =>
@@ -605,7 +811,7 @@ const Erlang_File = {
     );
   },
   // End read_file/2
-  // Deps: [:file._with_path/2]
+  // Deps: [:file._check_args/1, :file._with_path/2]
 
   // Start read_file_info/1
   // No file is open on the client, so a PID or a file descriptor isn't one.
@@ -682,15 +888,196 @@ const Erlang_File = {
       );
     }
 
-    return Erlang_File["_with_path/2"](path, async (text) => {
-      const result = await ERTS.fileSystem.setWorkingDirectory(text);
-      const status = Type.tupleGet(result, 0);
-
-      return Type.atomToString(status) === "ok" ? status : result;
-    });
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.setWorkingDirectory(text),
+    );
   },
   // End set_cwd/1
-  // Deps: [:file._with_path/2]
+  // Deps: [:file._with_path_status/2]
+
+  // Start write_file/2
+  "write_file/2": (path, data) => {
+    const bytes = Erlang_File["_iodata_bytes/1"](data);
+
+    if (bytes === null) {
+      // A path that can't be one gives badarg too, so it doesn't matter which is checked first.
+      return Promise.resolve(
+        Type.tuple([Type.atom("error"), Type.atom("badarg")]),
+      );
+    }
+
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.writeFile(text, bytes),
+    );
+  },
+  // End write_file/2
+  // Deps: [:file._iodata_bytes/1, :file._with_path_status/2]
+
+  // Start write_file/3
+  "write_file/3": (path, data, modes) => {
+    if (!Type.isList(modes)) {
+      Interpreter.raiseFunctionClauseError("file", "write_file", 3, [
+        path,
+        data,
+        modes,
+      ]);
+    }
+
+    const error = (reason) =>
+      Promise.resolve(Type.tuple([Type.atom("error"), Type.atom(reason)]));
+
+    // It raises for an improper list, unless it finds the mode before the tail.
+    const isRaw = Type.isTrue(
+      Erlang_Lists["member/2"](Type.atom("raw"), modes),
+    );
+
+    const bytes = Erlang_File["_iodata_bytes/1"](data);
+
+    if (bytes === null) {
+      return error("badarg");
+    }
+
+    // The modes that the BEAM opens the file with.
+    const openModes = Type.cons(
+      Type.atom("binary"),
+      Type.cons(Type.atom("write"), modes),
+    );
+
+    const items = Type.listToArray(modes);
+    const isProper = Type.isProperList(modes);
+
+    if (!isProper) {
+      // The last item is the improper tail, not an option.
+      items.pop();
+    }
+
+    const hasMode = (...names) =>
+      items.some(
+        (item) => Type.isAtom(item) && names.includes(Type.atomToString(item)),
+      );
+
+    const isRam = hasMode("ram");
+    const caller = {module: "file", function: "do_write_file", arityOrArgs: 3};
+
+    // On the BEAM file:open/2 looks for the ram mode with lists:member/2.
+    if (!isRam && !isProper) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "lists",
+        "member",
+        [Type.atom("ram"), openModes],
+        undefined,
+        null,
+        [{module: "file", function: "open", arityOrArgs: 2}, caller],
+      );
+    }
+
+    if (isRaw && isRam) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "file",
+        "open",
+        [path, openModes],
+        null,
+        null,
+        caller,
+      );
+    }
+
+    // From here on the list is proper, as an improper one gets past the first lookup only with raw.
+
+    // The BEAM writes to memory and drops it. It takes the path for the first content of that memory.
+    if (isRam) {
+      const isValid =
+        items.every(
+          (item) =>
+            Type.isAtom(item) &&
+            ["binary", "ram", "read", "write"].includes(
+              Type.atomToString(item),
+            ),
+        ) && Erlang_File["_iodata_bytes/1"](path) !== null;
+
+      return isValid ? Promise.resolve(Type.atom("ok")) : error("badarg");
+    }
+
+    // With raw the bytes are written as they are.
+    let encoding = {name: "latin1"};
+
+    if (!isRaw) {
+      if (!Type.isBinary(path) && Erlang_File["_name_chars/1"](path) === null) {
+        return error("badarg");
+      }
+
+      const errorMode = Erlang_File["_find_error/1"](items);
+
+      if (errorMode !== undefined) {
+        return Promise.resolve(errorMode);
+      }
+
+      encoding = Erlang_File["_find_encoding/1"](items);
+
+      if (encoding === null) {
+        return error("badarg");
+      }
+    }
+
+    const compressionModes = items.filter(
+      (item) =>
+        Erlang_File["_is_tagged/2"](item, "zstd") ||
+        (Type.isAtom(item) &&
+          ["compressed", "compressed_one"].includes(Type.atomToString(item))),
+    );
+
+    if (compressionModes.length > 0) {
+      if (hasMode("append", "read")) {
+        return error("einval");
+      }
+
+      const [mode] = compressionModes;
+
+      // The process that compresses on the BEAM has no clause for these. It takes compressed_one only for
+      // reading.
+      if (compressionModes.length > 1 || hasMode("compressed_one")) {
+        return error("function_clause");
+      }
+
+      if (Type.isTuple(mode)) {
+        if (!Type.isMap(Type.tupleGet(mode, 1))) {
+          return error("badarg");
+        }
+
+        // Browsers can't make zstd, and an encoder would be too large for the bundle.
+        Interpreter.raiseNotYetPortedError(
+          "file",
+          "write_file",
+          3,
+          "files compressed with zstd",
+        );
+      }
+    }
+
+    // The mode is there to read a folder, so the system refuses it for writing, whatever the path is.
+    if (hasMode("directory")) {
+      return error(
+        Erlang_File["_path_text/1"](path) === null ? "badarg" : "einval",
+      );
+    }
+
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.writeFile(
+        text,
+        Erlang_File["_encode_bytes/2"](bytes, encoding),
+        {
+          append: hasMode("append"),
+          compressed: compressionModes.length > 0,
+          exclusive: hasMode("exclusive"),
+          keep: hasMode("read"),
+        },
+      ),
+    );
+  },
+  // End write_file/3
+  // Deps: [:file._encode_bytes/2, :file._find_encoding/1, :file._find_error/1, :file._iodata_bytes/1, :file._is_tagged/2, :file._name_chars/1, :file._path_text/1, :file._with_path_status/2, :lists.member/2]
 };
 
 export default Erlang_File;

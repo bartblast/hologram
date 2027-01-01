@@ -54,7 +54,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
                sets_timetrap: :passed,
                gets_timetrap_info: :passed,
                gets_config_default: :passed,
-               gets_data_dir: :passed,
+               gets_dirs: :passed,
+               writes_to_priv_dir: :passed,
                compiles_module_on_page: :passed,
                doesnt_compile_other_module: :passed,
                has_fixed_timezone: :passed,
@@ -93,7 +94,14 @@ defmodule Hologram.Test.StdlibRunnerTest do
                end_gets_config:
                  {:failed,
                   "end_per_testcase returned " <>
-                    inspect({:fail, [case_name: :end_gets_config, data_dir: ~c"/data/"]})},
+                    inspect(
+                      {:fail,
+                       [
+                         case_name: :end_gets_config,
+                         data_dir: ~c"/data/",
+                         priv_dir: ~c"/$hologram/files/priv_dir/"
+                       ]}
+                    )},
                init_returns_skip: {:skipped, ~c"returned"},
                init_returns_skipped: {:skipped, ~c"returned"},
                init_throws_skip: {:skipped, ~c"thrown"},
@@ -109,7 +117,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
                init_returns_no_list: {:failed, "init_per_testcase returned :ok"},
                init_returns_other_items:
                  {:failed,
-                  "init_per_testcase returned #{inspect([:my_item, {:data_dir, ~c"/data/"}])}"},
+                  "init_per_testcase returned #{inspect([:my_item, {:data_dir, ~c"/data/"}, {:priv_dir, ~c"/$hologram/files/priv_dir/"}])}"},
                skips: {:skipped, ~c"case"},
                skips_and_end_raises:
                  {:failed, "end_per_testcase failed: ** (ArgumentError) argument error"},
@@ -490,6 +498,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
                {ContextCases, :"test gets the tags of its module and its own", false, :passed},
                {ContextCases, :"test gets what the runner and the callbacks add", false, :passed},
                {ContextCases, :"test has a process of its own", false, :passed},
+               {ContextCases, :"test gets a folder for its files: here", false, :passed},
                {ContextCases, :"test draws the server's numbers", false, :passed},
                {ContextCases, :"test block gets the tags of its describe block", false, :passed},
                {ContextCases, :"test block runs the callbacks of its module first", false,

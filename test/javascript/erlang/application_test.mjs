@@ -276,11 +276,16 @@ describe("Erlang_Application", () => {
     const get_key = Erlang_Application["get_key/2"];
 
     before(() => {
-      ERTS.appVersions = {my_app: "1.2.3"};
+      ERTS.appVersions = new Map([
+        ["my_app", Type.charlist("1.2.3")],
+        ["my_app_binary_version", Type.bitstring("1.2.3")],
+        ["my_app_nil_version", Type.nil()],
+        ["my_app_no_version", Type.list()],
+      ]);
     });
 
     after(() => {
-      ERTS.appVersions = {};
+      ERTS.appVersions = new Map();
     });
 
     it("vsn of a known application", () => {
@@ -289,6 +294,33 @@ describe("Erlang_Application", () => {
       const expected = Type.tuple([Type.atom("ok"), Type.charlist("1.2.3")]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("vsn of an application whose spec has no version", () => {
+      const result = get_key(Type.atom("my_app_no_version"), Type.atom("vsn"));
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("ok"), Type.list()]),
+      );
+    });
+
+    it("vsn that is a binary", () => {
+      const result = get_key(
+        Type.atom("my_app_binary_version"),
+        Type.atom("vsn"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("ok"), Type.bitstring("1.2.3")]),
+      );
+    });
+
+    it("vsn that is nil", () => {
+      const result = get_key(Type.atom("my_app_nil_version"), Type.atom("vsn"));
+
+      assert.deepStrictEqual(result, Type.tuple([Type.atom("ok"), Type.nil()]));
     });
 
     it("vsn of an unknown application", () => {

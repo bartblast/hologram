@@ -640,6 +640,11 @@ defmodule Hologram.CompilerTest do
     {own_beam_path, consolidated_beam_path}
   end
 
+  defp load_versioned_app(app, module, opts) do
+    :ok = :application.load({:application, app, [modules: [module]] ++ opts})
+    on_exit(fn -> :application.unload(app) end)
+  end
+
   # validate_prop_usages/2 walks a module's template/0, so hand-built DOM IR has to be wrapped the way
   # a compiled module carries it. Built by hand rather than taken from a fixture module, because a
   # fixture with a deliberately invalid usage would fail the compile.hologram Mix task tests.
@@ -1156,36 +1161,6 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "app_versions_changed?/2" do
-    setup do
-      [diff: %{added_modules: [], removed_modules: [], edited_modules: []}]
-    end
-
-    test "an added module", %{diff: diff} do
-      assert app_versions_changed?(%{diff | added_modules: [Module1]}, :hologram)
-    end
-
-    test "an edited module of another application", %{diff: diff} do
-      assert app_versions_changed?(%{diff | edited_modules: [Enum]}, :hologram)
-    end
-
-    test "an edited module of no application", %{diff: diff} do
-      assert app_versions_changed?(%{diff | edited_modules: [:no_such_module]}, :hologram)
-    end
-
-    test "an empty diff", %{diff: diff} do
-      refute app_versions_changed?(diff, :hologram)
-    end
-
-    test "a removed module", %{diff: diff} do
-      assert app_versions_changed?(%{diff | removed_modules: [Module1]}, :hologram)
-    end
-
-    test "edited modules of the project's application only", %{diff: diff} do
-      refute app_versions_changed?(%{diff | edited_modules: [Compiler, Reflection]}, :hologram)
-    end
-  end
-
   describe "build_app_versions/1" do
     test "names the applications of the modules the graph holds" do
       call_graph =
@@ -1194,8 +1169,8 @@ defmodule Hologram.CompilerTest do
         |> CallGraph.add_vertex({:lists, :reverse, 1})
 
       assert build_app_versions(call_graph) == [
-               elixir: to_string(Application.spec(:elixir, :vsn)),
-               stdlib: to_string(Application.spec(:stdlib, :vsn))
+               elixir: Application.spec(:elixir, :vsn),
+               stdlib: Application.spec(:stdlib, :vsn)
              ]
     end
 
@@ -1204,7 +1179,7 @@ defmodule Hologram.CompilerTest do
       call_graph = CallGraph.add_vertex(CallGraph.start(), site)
 
       assert build_app_versions(call_graph) == [
-               elixir: to_string(Application.spec(:elixir, :vsn))
+               elixir: Application.spec(:elixir, :vsn)
              ]
     end
 
@@ -1215,8 +1190,36 @@ defmodule Hologram.CompilerTest do
         |> CallGraph.add_vertex(Enum)
 
       assert build_app_versions(call_graph) == [
-               elixir: to_string(Application.spec(:elixir, :vsn))
+               elixir: Application.spec(:elixir, :vsn)
              ]
+    end
+
+    test "gives an empty list for an application whose spec has no version" do
+      load_versioned_app(:hologram_fixture_app_no_version, AppNoVersionFixture, [])
+
+      call_graph = CallGraph.add_vertex(CallGraph.start(), AppNoVersionFixture)
+
+      assert build_app_versions(call_graph) == [hologram_fixture_app_no_version: []]
+    end
+
+    test "keeps a version that is nested chardata" do
+      load_versioned_app(:hologram_fixture_app_chardata_version, AppChardataVersionFixture,
+        vsn: ["1.", ~c"0"]
+      )
+
+      call_graph = CallGraph.add_vertex(CallGraph.start(), AppChardataVersionFixture)
+
+      assert build_app_versions(call_graph) == [
+               hologram_fixture_app_chardata_version: ["1.", ~c"0"]
+             ]
+    end
+
+    test "keeps a version that is nil" do
+      load_versioned_app(:hologram_fixture_app_nil_version, AppNilVersionFixture, vsn: nil)
+
+      call_graph = CallGraph.add_vertex(CallGraph.start(), AppNilVersionFixture)
+
+      assert build_app_versions(call_graph) == [hologram_fixture_app_nil_version: nil]
     end
   end
 
@@ -3235,6 +3238,33 @@ defmodule Hologram.CompilerTest do
       assert_raise Hologram.CompileError, ~r/nonexistent/, fn ->
         validate_query_chains!(reach_by_page, module_info_plt)
       end
+    end
+  end
+
+  describe "read_app_versions/1" do
+    test "no applications" do
+      assert read_app_versions([]) == []
+    end
+
+    test "keeps the given order" do
+      assert read_app_versions([:stdlib, :elixir]) == [
+               stdlib: Application.spec(:stdlib, :vsn),
+               elixir: Application.spec(:elixir, :vsn)
+             ]
+    end
+
+    test "leaves out an application that isn't loaded" do
+      assert read_app_versions([:hologram_fixture_app_not_loaded, :elixir]) == [
+               elixir: Application.spec(:elixir, :vsn)
+             ]
+    end
+
+    test "keeps a version that is nil" do
+      load_versioned_app(:hologram_fixture_app_nil_version, AppNilVersionFixture, vsn: nil)
+
+      assert read_app_versions([:hologram_fixture_app_nil_version]) == [
+               hologram_fixture_app_nil_version: nil
+             ]
     end
   end
 
@@ -10585,7 +10615,7 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      app_versions = [hologram: "0.1.0", my_app: "9.8.7"]
+      app_versions = [hologram: ~c"0.1", my_app: "9.8.7"]
 
       js =
         build_runtime_js(
@@ -10600,7 +10630,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/ERTS.appVersions = {"hologram": "0.1.0", "my_app": "9.8.7"};/
+               ~s/ERTS.appVersions = new Map([["hologram", Type.list([48, 46, 49])], ["my_app", Type.bitstring("9.8.7")]]);/
              )
     end
 
@@ -10611,7 +10641,7 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, true)
 
-      app_versions = [{:"my-app", "9.8.7"}]
+      app_versions = [{:"my-app", ~c"0.1"}]
 
       js =
         build_runtime_js(
@@ -10624,7 +10654,10 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert String.contains?(js, ~s/ERTS.appVersions = {"my-app": "9.8.7"};/)
+      assert String.contains?(
+               js,
+               ~s/ERTS.appVersions = new Map([["my-app", Type.list([48, 46, 49])]]);/
+             )
     end
 
     test "injects the version of the server's PCRE2" do
@@ -10682,7 +10715,7 @@ defmodule Hologram.CompilerTest do
     } do
       Application.put_env(:hologram, :client_stacktraces, false)
 
-      app_versions = [hologram: "0.1.0", my_app: "9.8.7"]
+      app_versions = [hologram: ~c"0.1", my_app: "9.8.7"]
 
       js =
         build_runtime_js(
@@ -10695,7 +10728,7 @@ defmodule Hologram.CompilerTest do
           subsystems: [:data_layer]
         )
 
-      assert String.contains?(js, "ERTS.appVersions = {};")
+      assert String.contains?(js, "ERTS.appVersions = new Map([]);")
     end
 
     test "injects the client config when the error overlay is opted out of", %{
@@ -19415,7 +19448,7 @@ defmodule Hologram.CompilerTest do
   describe "runtime_changed?/4" do
     setup do
       kept_runtime = %{
-        app_versions: [hologram: "1.0.0"],
+        app_versions: [hologram: ~c"1.0.0"],
         bundle_info: %{digest: "a"},
         eager_mfas: [{Module1, :fun_1, 0}],
         error_mfas: [{Module1, :fun_2, 0}],
@@ -19475,7 +19508,18 @@ defmodule Hologram.CompilerTest do
                kept_runtime,
                kept_runtime,
                kept_runtime.js_binding_modules,
-               hologram: "1.0.1"
+               hologram: ~c"1.0.1"
+             )
+    end
+
+    test "true when an app version changes from an integer to the equal float", %{
+      kept_runtime: kept_runtime
+    } do
+      assert runtime_changed?(
+               %{kept_runtime | app_versions: [hologram: 1]},
+               kept_runtime,
+               kept_runtime.js_binding_modules,
+               hologram: 1.0
              )
     end
   end

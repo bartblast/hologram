@@ -28,6 +28,7 @@ defmodule HologramFeatureTests.MixProject do
       {:jason, "~> 1.0"},
       {:mint, "~> 1.0", only: :test},
       {:phoenix, "~> 1.7"},
+      {:quoted_version, path: "fixture_deps/quoted_version"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:wallaby, "~> 0.30", only: :test}

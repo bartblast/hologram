@@ -471,37 +471,17 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Whether the application versions `build_app_versions/1` computes can differ from the ones an earlier
-  compile computed from the same call graph, given that compile's module digests diff and the project's
-  OTP application. When the graph changed they can differ whatever the diff holds, since an edited
-  function can start or stop calling another application.
-
-  With the graph the same, only an application's version can change, which for a dependency comes with
-  its modules being recompiled, so they show up in the diff. An edit to the project's own modules
-  doesn't change one, so the kept versions stand.
-
-  A module of no application, or of a sibling application in an umbrella, counts as not the
-  project's: recomputing then is safe, and cheap next to being wrong.
-  """
-  @spec app_versions_changed?(map, atom) :: boolean
-  def app_versions_changed?(module_digests_diff, otp_app) do
-    module_digests_diff.added_modules != [] or module_digests_diff.removed_modules != [] or
-      Enum.any?(
-        module_digests_diff.edited_modules,
-        &(Application.get_application(&1) != otp_app)
-      )
-  end
-
-  @doc """
   Returns the version of each OTP application the given call graph reaches, keyed by application
   name and sorted by it.
 
   A stacktrace frame names the application its module belongs to and that application's version,
-  the way the server renders one, and this is where the client reads the version from.
+  the way the server renders one, and this is where the client reads the version from. The version is
+  the term the application's spec holds: a charlist for an app that Mix or rebar3 built, but a spec can
+  hold any term. An application whose spec has no version has an empty list.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_app_versions_1/README.md
   """
-  @spec build_app_versions(CallGraph.t()) :: keyword(String.t())
+  @spec build_app_versions(CallGraph.t()) :: keyword(term)
   def build_app_versions(call_graph) do
     # Application.get_application/1 walks the module lists of every loaded application on each call.
     module_apps = Reflection.list_module_applications()
@@ -513,10 +493,8 @@ defmodule Hologram.Compiler do
     |> Enum.map(&module_apps[&1])
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
-    |> Enum.map(fn app -> {app, Application.spec(app, :vsn)} end)
-    |> Enum.reject(fn {_app, vsn} -> is_nil(vsn) end)
-    |> Enum.map(fn {app, vsn} -> {app, to_string(vsn)} end)
     |> Enum.sort()
+    |> read_app_versions()
   end
 
   @doc """
@@ -1900,7 +1878,7 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           mfa_sets,
-          keyword(String.t()),
+          keyword(term),
           T.opts()
         ) :: String.t()
   def build_runtime_js(runtime_mfas, ir_plt, mfa_sets, app_versions, opts) do
@@ -2022,7 +2000,7 @@ defmodule Hologram.Compiler do
 
     #{hologram_global_js}globalThis.Hologram.config = #{client_config()};#{sync_constants_js}
 
-    ERTS.appVersions = #{render_app_versions(app_versions)};
+    ERTS.appVersions = #{JsCode.encode_app_versions(app_versions)};
 
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
 
@@ -2461,7 +2439,7 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           mfa_sets,
-          keyword(String.t()),
+          keyword(term),
           T.opts()
         ) :: T.file_path()
   def create_runtime_entry_file(runtime_mfas, ir_plt, mfa_sets, app_versions, opts) do
@@ -4139,8 +4117,8 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the kept module metadata (see `build_module_metadata/1`) brought in line with the module
   digests diff: the entries of the removed and edited modules dropped, the entries of the added and
-  edited modules built as `build_module_metadata/1` builds them. The other entries hold, since the
-  application tables they come from do not move within a VM.
+  edited modules built as `build_module_metadata/1` builds them. The other entries hold, since a module
+  that is neither added nor edited stays in its application within a VM.
   """
   @spec patch_module_metadata(%{module => map}, map) :: %{module => map}
   def patch_module_metadata(module_metadata, module_digests_diff) do
@@ -4253,6 +4231,26 @@ defmodule Hologram.Compiler do
     else
       Map.put_new(mfas_by_signature, MapSet.new([:runtime_atoms]), [])
     end
+  end
+
+  @doc """
+  Returns the version of each of the given OTP applications, keyed by application name, in the given
+  order: the term its loaded spec holds (see `build_app_versions/1`). An application that isn't loaded
+  is left out.
+
+  A version can change with no module edited, like when only the version in `mix.exs` changes, so the
+  compile task keeps the names of the applications the call graph reaches, and reads their versions with
+  this function on every compile.
+  """
+  @spec read_app_versions([atom]) :: keyword(term)
+  def read_app_versions(apps) do
+    Enum.flat_map(apps, fn app ->
+      # Application.spec/2 would return nil both for an unloaded app and for a version that is nil.
+      case :application.get_key(app, :vsn) do
+        {:ok, vsn} -> [{app, vsn}]
+        :undefined -> []
+      end
+    end)
   end
 
   @doc """
@@ -4441,8 +4439,8 @@ defmodule Hologram.Compiler do
   Whether the runtime bundle and the error bundle must be rebuilt because their inputs differ from the
   ones the kept runtime state was built from: the MFAs of each (the `:eager_mfas` and the `:error_mfas`
   of the given `CallGraph.runtime_analysis/1` result), the JS import modules the runtime registers (which
-  every page bundle leaves out) and the application versions it carries. True when there is no kept
-  state.
+  every page bundle leaves out) and the application versions it carries, which are compared strictly,
+  since 1 and 1.0 are different versions. True when there is no kept state.
   """
   @spec runtime_changed?(
           map | nil,
@@ -4452,7 +4450,7 @@ defmodule Hologram.Compiler do
             optional(atom) => any
           },
           MapSet.t(module),
-          keyword(String.t())
+          keyword(term)
         ) :: boolean
   def runtime_changed?(kept_runtime, runtime_analysis, js_binding_modules, app_versions)
 
@@ -4462,7 +4460,7 @@ defmodule Hologram.Compiler do
     kept_runtime.eager_mfas != runtime_analysis.eager_mfas or
       kept_runtime.error_mfas != runtime_analysis.error_mfas or
       kept_runtime.js_binding_modules != js_binding_modules or
-      kept_runtime.app_versions != app_versions
+      kept_runtime.app_versions !== app_versions
   end
 
   @doc """
@@ -7855,19 +7853,6 @@ defmodule Hologram.Compiler do
   defp ref_part?(%IR.FloatType{}), do: false
 
   defp ref_part?(_part), do: true
-
-  # Travels with the per-module metadata, which is emitted under the same
-  # setting - a bundle built without client stacktraces names no application
-  # and no version anywhere.
-  defp render_app_versions(app_versions) do
-    if Hologram.client_stacktraces?() do
-      app_versions
-      |> Enum.map_join(", ", fn {app, vsn} -> ~s/"#{app}": "#{vsn}"/ end)
-      |> then(&"{#{&1}}")
-    else
-      "{}"
-    end
-  end
 
   # The names are sorted and each is listed once, so the same names always render the same bundle.
   defp render_atom_list([]), do: ""
