@@ -22,8 +22,26 @@ defmodule Hologram.Test.StdlibPage do
   # entries.
   @case_entry {:maps, :get, 2}
 
-  # What the page itself calls before each ExUnit test, to seed the random numbers and set test_pid.
-  @ex_unit_mfas [{:erlang, :phash2, 1}, {:erlang, :self, 0}, {:rand, :seed, 2}]
+  # What the page itself calls around each ExUnit test, to seed the random numbers, set test_pid, start
+  # ExUnit's servers and run the on_exit callbacks, with the functions these call by a name known only at
+  # run time.
+  @ex_unit_mfas [
+    {:erlang, :phash2, 1},
+    {:erlang, :self, 0},
+    {:gen_server, :start, 4},
+    {:rand, :seed, 2},
+    {ExUnit.CaptureServer, :handle_call, 3},
+    {ExUnit.CaptureServer, :handle_cast, 2},
+    {ExUnit.CaptureServer, :handle_info, 2},
+    {ExUnit.CaptureServer, :init, 1},
+    {ExUnit.OnExitHandler, :on_exit_runner_loop, 0},
+    {ExUnit.OnExitHandler, :register, 1},
+    {ExUnit.OnExitHandler, :run, 2},
+    {ExUnit.Server, :handle_call, 3},
+    {ExUnit.Server, :handle_cast, 2},
+    {ExUnit.Server, :handle_info, 2},
+    {ExUnit.Server, :init, 1}
+  ]
 
   @page_js_path Path.join(@root, "test/javascript/support/stdlib_page.mjs")
 
@@ -38,11 +56,12 @@ defmodule Hologram.Test.StdlibPage do
       group is null. The groups and cases run until the scope is closed get the config it returns.
       For an ExUnit module it calls the setup_all callbacks, which return the context
     * `runCase(module, name)` - runs a case with the case callbacks around it, or an ExUnit test
-      after its setup callbacks
+      between its setup and on_exit callbacks
     * `closeScope(module, group)` - calls the end callback of the scope opened last, if it has one
 
-  Each call of these functions runs its callbacks, and the case, in one new process. With pausable
-  execution off the page has no processes, so they run in the root process.
+  Each call of these functions runs its callbacks, and the case, in one new process, except for the
+  on_exit callbacks, which run once that process has ended. With pausable execution off the page has no
+  processes, so they run in the root process, and there are no on_exit callbacks.
   """
   @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
   def build!(suite, static_dir) do

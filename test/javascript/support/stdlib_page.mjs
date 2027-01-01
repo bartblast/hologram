@@ -639,9 +639,10 @@ function defineTraceSessions() {
 // callRaw returns it. A step can also be {promise}, which the run waits for, with the value it resolves
 // to or the error it's rejected with as the outcome. What the generator returns is the result of the run.
 //
-// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. With
-// pausable execution off there is no scheduler, so they run in the root process, where a step that has
-// to wait fails.
+// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. A
+// step {end: reason} ends it with the reason, and the next steps run in a new one. With pausable
+// execution off there is no scheduler, so they run in the root process, where a step that has to wait
+// fails, and which no step can end.
 function runSteps(steps) {
   return ERTS.scheduler === null
     ? runStepsInRootProcess(steps)
@@ -686,7 +687,8 @@ async function runStepInRootProcess({promise, module, name, args}) {
 // outcome is then the process's own, and a new process goes on with the next step, as Common Test runs
 // end_per_testcase in a new process when the one of the case has died (but not when it was killed: the
 // page runs it then too). It fails such a case even when the process ended normally, as one that
-// hibernated does, so the same goes for a step here.
+// hibernated does, so the same goes for a step here. A step {end: reason} ends the process on purpose, and
+// its outcome is the process's own too.
 async function runStepsInProcess(steps) {
   // isOver tells whether the generator has returned or thrown. outcome is the one of the last step, or
   // of the whole run at the end.
@@ -736,7 +738,12 @@ function enterNextStep(stack, run) {
     return stack.pop();
   }
 
-  const {promise, module, name, args} = yielded;
+  const {end, promise, module, name, args} = yielded;
+
+  // The loop ends the process, since nothing catches the exit.
+  if (end !== undefined) {
+    throw new ProcessExit(end);
+  }
 
   // A function that catches errors is always pushed with a label. leaveStep doesn't read it.
   if (promise !== undefined) {
@@ -952,7 +959,8 @@ function* withTmpDir(module, name, context) {
 }
 
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. One
-// thing ExUnit does is left out: capture_log has no effect.
+// thing ExUnit does is left out: capture_log has no effect, since it needs log handlers, which the
+// client doesn't have yet (#3219).
 function* testContext(module, name, context) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [
@@ -992,6 +1000,52 @@ function* testContext(module, name, context) {
   );
 }
 
+// Starts the processes of ExUnit that on_exit/2, start_supervised/2 and capture_io/2 need, and lets the
+// running process use the first two. They aren't linked to it, so that they outlive it. Returns its PID
+// for runOnExit(), or null with pausable execution off, where there are no processes, so these functions
+// fail.
+function* startExUnit() {
+  if (ERTS.scheduler === null) {
+    return null;
+  }
+
+  for (const name of ["Elixir.ExUnit.Server", "Elixir.ExUnit.CaptureServer"]) {
+    yield* callOrThrow("gen_server", "start", [
+      Type.tuple([Type.atom("local"), Type.atom(name)]),
+      Type.atom(name),
+      Type.atom("ok"),
+      Type.list(),
+    ]);
+  }
+
+  const pid = yield* callOrThrow("erlang", "self", []);
+  yield* callOrThrow("Elixir.ExUnit.OnExitHandler", "register", [pid]);
+
+  return pid;
+}
+
+// Ends the process of the test, waits until the processes it supervised have stopped and runs its on_exit
+// callbacks, latest first, as ExUnit does. Takes what startExUnit() returned. Returns the result as JSON
+// when one of them failed, and undefined otherwise. There is no time limit, since the runner has one.
+function* runOnExit(pid) {
+  if (pid === null) {
+    return undefined;
+  }
+
+  yield {end: Type.atom("shutdown")};
+
+  const outcome = yield {
+    module: "Elixir.ExUnit.OnExitHandler",
+    name: "run",
+    args: [pid, Type.atom("infinity")],
+  };
+
+  return "returned" in outcome &&
+    Interpreter.isStrictlyEqual(outcome.returned, Type.atom("ok"))
+    ? undefined
+    : resultJson(encodeOutcome(outcome));
+}
+
 // Runs the module's callbacks of the kind, setup_all or setup, with the context the generator function
 // gives. Returns the context to go on with, or the result as JSON when there is none.
 function* runSetup(module, kind, buildContext) {
@@ -1013,10 +1067,14 @@ function* runSetup(module, kind, buildContext) {
 
 // Runs the setup_all callbacks of the ExUnit module, and opens its scope with the context they
 // returned. Without one the scope stays closed.
+//
+// The callbacks can call on_exit/2 and start_supervised/2, but what they give to on_exit/2 never runs, and
+// the processes they start are gone in the tests, since the state is cleared before each test.
 function* openExUnitScope({configs}, module) {
-  const {context, result} = yield* runSetup(module, "setup_all", () =>
-    moduleContext(module),
-  );
+  const {context, result} = yield* runSetup(module, "setup_all", function* () {
+    yield* startExUnit();
+    return yield* moduleContext(module);
+  });
 
   if (result === undefined) {
     configs.push(context);
@@ -1026,24 +1084,32 @@ function* openExUnitScope({configs}, module) {
 }
 
 // Runs the test as ExUnit does, after the setup callbacks of its module and its describe block, which
-// share a process with it. Without a context from them the test doesn't run.
+// share a process with it. Without a context from them the test doesn't run. The on_exit callbacks run
+// either way, but with a failed setup their result isn't in the answer, as the setup's failure wins.
 //
 // The tables setup_all made are gone by now, since its process has ended and the state is cleared before
 // the setup callbacks. On the BEAM they live until the module's tests are done, so a test that needs one
 // fails here.
 function* runExUnitCase({configs}, module, name) {
+  // Stays null when ExUnit's processes don't start, which fails the setup.
+  let pid = null;
+
   const {context, result} = yield* runSetup(module, "setup", function* () {
+    pid = yield* startExUnit();
     yield* seedRandomNumbers(module, name);
     return yield* testContext(module, name, configs.at(-1));
   });
 
   if (result !== undefined) {
+    yield* runOnExit(pid);
     return JSON.stringify({init: result});
   }
 
   const outcome = yield {module, name, args: [context]};
+  const caseResult = resultJson(encodeOutcome(outcome));
+  const end = yield* runOnExit(pid);
 
-  return JSON.stringify({case: resultJson(encodeOutcome(outcome))});
+  return JSON.stringify({case: caseResult, end});
 }
 
 // Calls end_per_group with the config, or end_per_suite when the group is null.
@@ -1124,7 +1190,9 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
 // - init: only when the init callback didn't return a config, or the setup callbacks no context.
 // - case: whenever the case ran.
-// - end: only when the end callback raised, or returned a failure or a value that isn't a term.
+// - end: only when the end callback raised, or returned a failure or a value that isn't a term. For an
+//   ExUnit test only when an on_exit callback failed, with the {kind, reason, stacktrace} tuple of the
+//   first one that did, or when running them raised.
 //
 // For a case of a Common Test suite there is also output, which is plain text: what the case and the
 // callbacks around it printed, only when they printed something and one of them failed or skipped by a

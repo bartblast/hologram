@@ -660,6 +660,25 @@ defmodule Hologram.Test.StdlibRunner do
   # ExUnit has no skip values, so a setup that gave no context always fails its test.
   defp status(%{"init" => result}, :elixir), do: callback_failure("setup", result)
 
+  # An ExUnit test has an end result only when an on_exit callback failed, or when running them raised. As
+  # in ExUnit, a test that failed keeps its own message. A callback whose process died has the kind
+  # {:EXIT, pid}, and the PID is one of the page's, which tells nothing here.
+  defp status(%{"case" => case_result, "end" => end_result}, :elixir) do
+    case {step_status(:elixir, case_result), end_result} do
+      {{:failed, _message} = case_status, _end_result} ->
+        case_status
+
+      {_case_status, {:ok, {{:EXIT, _pid}, reason, stacktrace}}} ->
+        {:failed, "on_exit failed: #{failure_message(:exit, reason, stacktrace)}"}
+
+      {_case_status, {:ok, {kind, reason, stacktrace}}} ->
+        {:failed, "on_exit failed: #{failure_message(kind, reason, stacktrace)}"}
+
+      _other ->
+        callback_failure("on_exit", end_result)
+    end
+  end
+
   defp status(%{"case" => case_result, "end" => end_result}, kind) do
     case_status = step_status(kind, case_result)
 

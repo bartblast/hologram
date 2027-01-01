@@ -20,13 +20,10 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
          [
            :"test docs metadata",
            :"test macro and record with the same name defined",
-           :"test records defined multiple times"
+           :"test records defined multiple times",
+           :"test warnings warns on bad record update input"
          ]},
-        {"calls ExUnit's capture server, which the page doesn't start, and past that defines " <>
-           "a module, which the client can't do yet (#3287)",
-         [:"test warnings warns on bad record update input"]},
-        {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
-           "evaluates code that defines a module (#3287), which the client can't do yet",
+        {"evaluates code that defines a module, which the client can't do yet (#3287)",
          [:"test warnings defrecord warns with duplicate keys"]}
       ]
     )

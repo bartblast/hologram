@@ -36,11 +36,11 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"test blaming unit tests annotates clauses errors",
            :"test message/1"
          ]},
-        {"evaluates code that defines a module, which the client can't do yet (#3287)",
-         [:"test format_stacktrace/1 from module"]},
-        {"calls ExUnit's capture server, which the page doesn't start, and past that " <>
-           "evaluates code that defines a module (#3287), which the client can't do yet",
-         [:"test blaming annotates undefined function clause error with callback hints"]},
+        {"evaluate code that defines a module, which the client can't do yet (#3287)",
+         [
+           :"test blaming annotates undefined function clause error with callback hints",
+           :"test format_stacktrace/1 from module"
+         ]},
         {"expects the BEAM's order of a small map's atom keys, which Elixir doesn't promise, and " <>
            "the client orders them differently on purpose",
          [:"test blaming annotates key error with suggestions if keys are atoms"]}

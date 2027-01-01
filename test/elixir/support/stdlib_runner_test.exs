@@ -529,6 +529,37 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "runs the on_exit callbacks of an ExUnit file and ExUnit's servers", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/exit_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               "test registers callbacks": :passed,
+               "test ran them once the test had ended, latest first": :passed,
+               "test fails with a callback":
+                 {:failed, "** (ExUnit.AssertionError) \n\nmy message\n"},
+               "test ran the callback of the failed test": :passed,
+               "test has a setup that fails":
+                 {:failed, "setup failed: ** (ArgumentError) my message"},
+               "test ran the callback of the failed setup": :passed,
+               "test has a callback that raises":
+                 {:failed, "on_exit failed: ** (ArgumentError) my message"},
+               "test ran the other callbacks after the one that raised": :passed,
+               "test has a callback whose process is killed":
+                 {:failed, "on_exit failed: ** (exit) killed"},
+               "test fails and has a callback that raises":
+                 {:failed, "** (ArgumentError) test message"},
+               "test exits with a callback": {:failed, "** (exit) killed"},
+               "test ran the callback of the test that exited": :passed,
+               "test starts a supervised process": :passed,
+               "test stopped it before the callbacks ran": :passed,
+               "test captures what is printed to stderr": :passed
+             ]
+    end
+
     test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir
