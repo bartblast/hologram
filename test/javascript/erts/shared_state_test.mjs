@@ -6,6 +6,7 @@ import {
   assert,
   assertBoxedFalse,
   defineRuntimeGlobals,
+  installOpfs,
   sinon,
   waitForEventLoop,
 } from "../support/helpers.mjs";
@@ -13,6 +14,7 @@ import {
 import ApplicationEnv from "../../../assets/js/erts/application_env.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
+import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import OsEnv from "../../../assets/js/erts/os_env.mjs";
@@ -158,6 +160,7 @@ describe("SharedState", () => {
     ERTS.clockOffset = 0;
     ERTS.scheduler = originalScheduler;
     ERTS.threads = null;
+    ERTS.workingDirectory = "/$hologram/files";
   });
 
   for (const [kind, store] of Object.entries(stores)) {
@@ -432,6 +435,114 @@ describe("SharedState", () => {
 
     assert.isNull(stores.env.get());
     assert.deepStrictEqual(SharedState.snapshot().changes, []);
+  });
+
+  describe("the working directory", () => {
+    const FILES = "/$hologram/files";
+
+    let originalStorage;
+
+    const applyPath = (slot, clock, path) =>
+      SharedState.applyEntry({
+        type: "entry",
+        kind: "workingDirectory",
+        key: null,
+        value: path,
+        clock: clock,
+        origin: slot,
+        number: 1,
+      });
+
+    const workingDirectoryEntries = async (receive, count) =>
+      (await receive(count)).filter(({kind}) => kind === "workingDirectory");
+
+    beforeEach(() => {
+      originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
+
+      installOpfs().files.set(
+        "hologram_files",
+        new Map([
+          ["a.txt", "a"],
+          ["dir", new Map()],
+        ]),
+      );
+    });
+
+    afterEach(() => {
+      if (originalStorage) {
+        Object.defineProperty(navigator, "storage", originalStorage);
+      } else {
+        delete navigator.storage;
+      }
+    });
+
+    it("is posted when it changes, but not when the change fails", async () => {
+      const receive = becomeSlot(0);
+
+      await FileSystem.setWorkingDirectory("a.txt");
+      await FileSystem.setWorkingDirectory("missing");
+      await FileSystem.setWorkingDirectory("dir");
+      const {clock} = Threads;
+
+      const entries = await workingDirectoryEntries(receive, 1);
+
+      assert.deepStrictEqual(
+        entries.map(({key, value, clock, origin}) => [
+          key,
+          value,
+          clock,
+          origin,
+        ]),
+        [[null, `${FILES}/dir`, clock, 0]],
+      );
+    });
+
+    it("of another thread is taken over, and not posted again", async () => {
+      const receive = becomeSlot(0);
+
+      applyPath(1, 1, `${FILES}/other`);
+
+      assert.equal(ERTS.workingDirectory, `${FILES}/other`);
+      assert.deepStrictEqual(await workingDirectoryEntries(receive, 0), []);
+    });
+
+    it("is the one of the newer change", async () => {
+      becomeSlot(0);
+      await FileSystem.setWorkingDirectory("dir");
+      const {clock} = Threads;
+
+      applyPath(1, clock - 1, `${FILES}/older`);
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+
+      applyPath(1, clock + 1, `${FILES}/newer`);
+      assert.equal(ERTS.workingDirectory, `${FILES}/newer`);
+    });
+
+    it("is in the snapshot with its stamp once it was changed", async () => {
+      assert.deepStrictEqual(SharedState.snapshot().changes, []);
+
+      await FileSystem.setWorkingDirectory("dir");
+      const {clock} = Threads;
+      const snapshot = structuredClone(SharedState.snapshot());
+
+      SharedState.reset();
+      ERTS.workingDirectory = FILES;
+      SharedState.restore(snapshot);
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+
+      applyPath(1, clock - 1, `${FILES}/older`);
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+    });
+
+    it("isn't posted once reset() was called", async () => {
+      const receive = becomeSlot(0);
+      SharedState.reset();
+
+      await FileSystem.setWorkingDirectory("dir");
+
+      assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+      assert.deepStrictEqual(await workingDirectoryEntries(receive, 0), []);
+    });
   });
 
   describe("atoms", () => {

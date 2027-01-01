@@ -311,6 +311,10 @@ export default class ERTS {
   // script with the file system's class.
   static workingDirectory = "/$hologram/files";
 
+  // Called with the path before the file system's class changes the working directory. Null in an app
+  // without web workers. See SharedState.
+  static workingDirectoryChangeHook = null;
+
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS
   // table's ref comes back as the original object (see EtsTables.canonicalReference).
