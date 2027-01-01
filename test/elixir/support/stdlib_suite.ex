@@ -19,6 +19,9 @@ defmodule Hologram.Test.StdlibSuite do
     end_per_testcase: 2
   ]
 
+  # The dir beside a suite that has the modules with its property tests.
+  @property_dir_name "property_test"
+
   @enforce_keys [:kind, :modules, :beam_dir, :cases, :callbacks]
   defstruct [
     :kind,
@@ -109,12 +112,14 @@ defmodule Hologram.Test.StdlibSuite do
   Compiles the Common Test suite and the helper modules that it calls, directly or through another
   helper. The called modules are the ones the suite calls by a name known only at run time, and those
   with a source file among the helpers are compiled too. The ones without, like OTP's own modules, are
-  left as they are. A helper is beside the suite, in the suite's data dir, or in `erts/emulator/test` of
-  the same sources, and the first of them that has it wins. The data dir counts only for the called
-  modules and their helpers, since a suite can compile the files there itself, with options of its own.
-  OTP copies helpers from the last one for its stdlib suites. Another suite is never a helper. A case
-  that is in several groups, or several times in one, is listed once per place, since Common Test runs it
-  in each. The properties of the groups, like `repeat` or `shuffle`, are ignored.
+  left as they are. A helper is beside the suite, in the suite's data dir, in the `property_test` dir
+  beside the suite, or in `erts/emulator/test` of the same sources, and the first of them that has it
+  wins. The data dir counts only for the called modules and their helpers, since a suite can compile the
+  files there itself, with options of its own. OTP copies helpers from `erts/emulator/test` for its
+  stdlib suites. The helpers in `property_test` are compiled for PropEr, as `ct_property_test` does.
+  Another suite is never a helper. A case that is in several groups, or several times in one, is listed
+  once per place, since Common Test runs it in each. The properties of the groups, like `repeat` or
+  `shuffle`, are ignored.
   """
   @spec compile_otp!(Path.t(), Path.t(), [module]) :: t
   def compile_otp!(path, beam_dir, called \\ []) do
@@ -122,17 +127,24 @@ defmodule Hologram.Test.StdlibSuite do
     Mix.ensure_application!(:common_test)
     Mix.ensure_application!(:eunit)
 
+    # Has the generators the property tests use with PropEr. ct_property_test adds it on the BEAM.
+    :common_test
+    |> :code.lib_dir()
+    |> Path.join("proper_ext")
+    |> Code.append_path()
+
     File.mkdir_p!(beam_dir)
 
     suite_dir = Path.dirname(path)
 
     data_dir = Path.rootname(path) <> "_data"
+    property_dir = Path.join(suite_dir, @property_dir_name)
     emulator_dir = Path.expand("../../../erts/emulator/test", suite_dir)
 
     [module | helpers] =
       path
-      |> compile_with_helpers!([suite_dir, emulator_dir], beam_dir, [])
-      |> compile_helpers!(called, [suite_dir, data_dir, emulator_dir], beam_dir)
+      |> compile_with_helpers!([suite_dir, property_dir, emulator_dir], beam_dir, [])
+      |> compile_helpers!(called, [suite_dir, data_dir, property_dir, emulator_dir], beam_dir)
       |> Enum.reverse()
 
     Code.prepend_path(beam_dir)
@@ -193,12 +205,15 @@ defmodule Hologram.Test.StdlibSuite do
   defp compile_with_helpers!(path, helper_dirs, beam_dir, compiled) do
     include_dir = Path.dirname(path)
 
+    # Tells the property tests which tool they run with.
+    macros = if Path.basename(include_dir) == @property_dir_name, do: [{:d, :PROPER}], else: []
+
     opts = [
       :binary,
       :debug_info,
       :return_errors,
       :nowarn_export_all,
-      {:i, String.to_charlist(include_dir)}
+      {:i, String.to_charlist(include_dir)} | macros
     ]
 
     result =
