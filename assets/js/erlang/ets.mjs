@@ -3090,19 +3090,22 @@ const Erlang_Ets = {
       return [table, newOwner];
     };
 
-    let isGiven = false;
+    const [table, newOwner] = check();
 
-    // Code of the app that runs while the data is written can change what was checked. Then the call starts
-    // over, as if it was made after the change.
-    while (!isGiven) {
-      const [table, newOwner] = check();
+    // The root process can't give a table to itself, so without the scheduler nothing gets here.
+    const isGiven = ERTS.etsTables.giveAway(
+      table,
+      ERTS.scheduler.lookup(newOwner),
+      giftData,
+    );
 
-      // The root process can't give a table to itself, so without the scheduler nothing gets here.
-      isGiven = ERTS.etsTables.giveAway(
-        table,
-        ERTS.scheduler.lookup(newOwner),
-        giftData,
-      );
+    // Code of the app that ran while the data was written changed what was checked. The data isn't written
+    // again, since that code could go on changing it forever.
+    if (!isGiven) {
+      check();
+
+      // Another table has the name now.
+      raiseBadarg("id");
     }
 
     return Type.boolean(true);

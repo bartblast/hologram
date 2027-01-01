@@ -313,15 +313,16 @@ export default class EtsTables {
   // Makes the live process, one of the scheduler's, the table's owner. The new owner gets a message
   // about it with the data (a term), unless the data is null. Raises, with the table left as it is, when
   // the data can't be written for the slot of the new owner. Writing it can run code of the app. When that
-  // code deleted the table, renamed a named one, changed its owner or ended the process, this returns false
-  // and does nothing, and otherwise it returns true.
+  // code deleted the table, changed its owner or ended the process, this returns false and does nothing, and
+  // otherwise it returns true. When it renamed the table, the message has the earlier name, as on the BEAM
+  // when a rename comes right after the gift.
   static giveAway(table, process, data) {
     if (data === null) {
       changeOwner(table, process.pid);
       return true;
     }
 
-    const {id, owner: oldOwner} = table;
+    const oldOwner = table.owner;
 
     const send = ERTS.scheduler.prepareSendFor(
       oldOwner,
@@ -332,7 +333,6 @@ export default class EtsTables {
     // No code of the app runs from here on.
     if (
       byReference.get(Type.encodeMapKey(table.reference)) !== table ||
-      !Interpreter.isStrictlyEqual(table.id, id) ||
       table.owner !== oldOwner ||
       !ERTS.scheduler.isLive(process)
     ) {

@@ -1567,15 +1567,36 @@ describe("RemoteProcesses", () => {
         assert.deepStrictEqual(heir.mailbox.toArray(), []);
       });
 
-      it("renames the table, gives it with its new name", async () => {
-        const {error, owner, table} = giveWhile(
-          (table) => EtsTables.rename(table, b),
-          true,
-        );
+      it("deletes the table and makes another with its name, raises and leaves that one", async () => {
+        let other;
+
+        const {error, owner} = giveWhile((table) => {
+          EtsTables.delete(table);
+          other = createTable(null, true);
+        }, true);
+
+        await settle(1, 0);
+
+        assertBadarg(error);
+        assert.strictEqual(other.owner, owner.pid);
+        assert.deepStrictEqual(heir.mailbox.toArray(), []);
+      });
+
+      it("renames the table on each write, gives it with its earlier name", async () => {
+        const names = [b, c, Type.atom("d")];
+        let writes = 0;
+        let earlierName;
+
+        const {error, owner, table} = giveWhile((table) => {
+          earlierName ??= table.id;
+          EtsTables.rename(table, names[writes++]);
+        }, true);
 
         await settle(1, 0);
 
         assert.isUndefined(error);
+        assert.strictEqual(writes, 1);
+        assert.strictEqual(table.id, b);
         assert.strictEqual(table.owner, heir.pid);
 
         const messages = heir.mailbox.toArray();
@@ -1583,7 +1604,7 @@ describe("RemoteProcesses", () => {
 
         assert.deepStrictEqual(messages[0].slice(0, 3), [
           Type.atom("ETS-TRANSFER"),
-          b,
+          earlierName,
           owner.pid,
         ]);
       });
