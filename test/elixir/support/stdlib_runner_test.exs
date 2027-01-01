@@ -516,7 +516,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
-    test "starts each scope and test of an ExUnit file with the env of Elixir's tests",
+    test "starts each scope of an ExUnit file with the env of Elixir's tests, and each test with its scope's",
          %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir
@@ -526,8 +526,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert statuses == [
                "test gets the env in setup_all": :passed,
-               "test gets the env, and changes it": :passed,
-               "test gets the env back after a test that changed it": :passed
+               "test gets the env setup_all left, and changes it": :passed,
+               "test gets the env back after a test that changed it": :passed,
+               "test doesn't get the env of the module before it": :passed
              ]
     end
 

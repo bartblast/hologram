@@ -155,10 +155,27 @@ function clearProcessState() {
   ERTS.globalNames.reset();
 }
 
+// A copy of the application env that later changes don't reach. The values are terms, which don't change.
+function copyEnv(env) {
+  return new Map(Array.from(env, ([app, entries]) => [app, new Map(entries)]));
+}
+
+// Puts the application env back to the one the setup_all callbacks of the open scope left, which their
+// tests start with. On the BEAM a test also sees what the tests before it changed, but here a case that
+// runs again in a new browser would then start with another env.
+function restoreScopeEnv(scopeEnv) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const env = ERTS.applicationEnv.data;
+  env.clear();
+
+  for (const [app, entries] of copyEnv(scopeEnv)) {
+    env.set(app, entries);
+  }
+}
+
 // Puts the application env back to the one Elixir's tests start with: the client's own, the timeouts
 // of ExUnit and what Elixir's test helper sets, which runs only when the suite is compiled. The env
-// outlives a case otherwise, so a case that changes it would change it for the cases after it, and a
-// case that runs again in a new browser would start with another one.
+// outlives a scope otherwise, so one that changes it would change it for the scopes after it.
 function resetExUnitEnv() {
   ERTS.applicationEnv.clear();
 
@@ -1078,14 +1095,16 @@ function* runSetup(module, kind, buildContext) {
 //
 // The callbacks can call on_exit/2 and start_supervised/2, but what they give to on_exit/2 never runs, and
 // the processes they start are gone in the tests, since the state is cleared before each test.
-function* openExUnitScope({configs}, module, position) {
+function* openExUnitScope(run, module, position) {
   const {context, result} = yield* runSetup(module, "setup_all", function* () {
     yield* startExUnit();
     return yield* moduleContext(module, position);
   });
 
   if (result === undefined) {
-    configs.push(context);
+    run.configs.push(context);
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    run.scopeEnv = copyEnv(ERTS.applicationEnv.data);
   }
 
   return JSON.stringify({init: result});
@@ -1193,6 +1212,7 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 //   module with one of its parameter sets, which gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
 // - privDir: the path of the priv_dir in the config of a Common Test suite.
+// - scopeEnv: the application env that the setup_all callbacks of the open scope of an ExUnit suite left.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
@@ -1207,7 +1227,8 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // throw or an exit, or when the init callback returned no config.
 //
 // Each one clears the state the scope or the case before it left, once, before its first step. For an
-// ExUnit suite the application env is put back too, before a scope is opened and before a case.
+// ExUnit suite the application env is put back too: before a scope is opened to the one the tests start
+// with, and before a case to the one the scope's setup_all callbacks left.
 
 // Calls the end callback of the innermost open scope and closes the scope. An ExUnit module has no end
 // callback.
@@ -1245,7 +1266,7 @@ export async function runCase(run, module, name) {
   clearProcessState();
 
   if (run.kind === "elixir") {
-    resetExUnitEnv();
+    restoreScopeEnv(run.scopeEnv);
     return runSteps(runExUnitCase(run, module, name));
   }
 

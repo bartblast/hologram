@@ -540,7 +540,7 @@ defmodule Hologram.Test.StdlibPageTest do
              ] =
                run_calls(tmp_dir, calls, [], "",
                  helpers_js: helpers_js,
-                 run_js: ~s'{configs: [Type.map()], kind: "elixir"}'
+                 run_js: ~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}'
                )
 
       assert Map.keys(passed) == ["case"]
@@ -549,7 +549,7 @@ defmodule Hologram.Test.StdlibPageTest do
       # With pausable execution off there are no on_exit callbacks, so the handler isn't called.
       assert run_calls(tmp_dir, [["runCase", "raises"], ["runCase", "in_setup"]], [], "",
                helpers_js: "ERTS.scheduler = null;" <> helpers_js,
-               run_js: ~s'{configs: [Type.map()], kind: "elixir"}'
+               run_js: ~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}'
              ) == [%{"case" => {:ok, :ran}}, %{"init" => {:ok, :no_context}}]
     end
 
@@ -621,7 +621,7 @@ defmodule Hologram.Test.StdlibPageTest do
       answers =
         run_calls(tmp_dir, calls, [], "",
           helpers_js: helpers_js,
-          run_js: ~s'{configs: [Type.map()], kind: "elixir"}'
+          run_js: ~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}'
         )
 
       dir = "tmp/stdlib_page_test_suite"
