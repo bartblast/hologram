@@ -688,7 +688,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert [
                gets_tool: :passed,
                passes: :passed,
-               fails: {:failed, "returned {:fail, false}"},
+               fails: {:failed, "returned {:fail, false}\n\nThe case printed:\n\n" <> printed},
                draws_atoms: :passed,
                draws_numbers: {:failed, "returned {:fail, " <> numbers},
                draws_other_numbers: {:failed, "returned {:fail, " <> other_numbers},
@@ -696,6 +696,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ] = first_run
 
       assert second_run == first_run
+      assert printed =~ "Shrinking"
 
       # Each of the two checks in each of the two cases has other numbers. The text of a case ends with
       # the brace of its {:fail, _} tuple.
@@ -711,6 +712,105 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert [5, 5, 5, 5] = Enum.map(drawn, &length/1)
       assert Enum.uniq(drawn) == drawn
+    end
+
+    test "adds what a case printed to its failure", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/output_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, own_process: true)
+
+      assert [
+               passes: :passed,
+               fails:
+                 {:failed,
+                  "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\nno line end, żółć 😀"},
+               fails_after_passes:
+                 {:failed, "** (exit) :my_reason\n\nThe case printed:\n\nsecond"},
+               fails_without_output: {:failed, "** (ErlangError) Erlang error: :my_error"},
+               returns_failure:
+                 {:failed, "returned {:fail, :my_reason}\n\nThe case printed:\n\ninit\ncase\nend"},
+               skips: {:skipped, :my_reason},
+               fails_in_init:
+                 {:failed,
+                  "init_per_testcase failed: ** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\ninit"},
+               fails_in_end:
+                 {:failed,
+                  "end_per_testcase returned {:fail, :my_reason}\n\nThe case printed:\n\ncase\nend"},
+               prints_from_other_process:
+                 {:failed,
+                  "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\nother"},
+               prints_long_text: {:failed, long_message},
+               prints_lines:
+                 {:failed,
+                  "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\na\nbc\n\nde\nf"},
+               prints_line_break: {:failed, "** (ErlangError) Erlang error: :my_error"},
+               waits_in_line:
+                 {:failed, "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\nab"}
+             ] = statuses
+
+      # Half of the emoji the cut falls in is left, which shows as the replacement character.
+      assert long_message ==
+               "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\n" <>
+                 "[the first 10001 characters are cut]\n\uFFFD" <>
+                 String.duplicate("😀", 4_999) <> "a"
+    end
+
+    test "prints what a case prints to the console too", %{tmp_dir: tmp_dir} do
+      suite =
+        @fixtures_dir
+        |> Path.join("stdlib/output_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+
+      on_exit(fn -> StdlibSuite.unload(suite) end)
+
+      page = StdlibPage.build!(suite, tmp_dir, own_process: true)
+
+      # Gives the calls of the console in place of the text the page recorded.
+      tmp_dir
+      |> Path.join(page)
+      |> File.write!(
+        """
+        <script>
+        let calls = [];
+
+        // Leaves out the scheduler's reports of these cases' crashes, which have no format string.
+        const record = (name) => (...args) => args[0] === "%s" && calls.push([name, args[1]]);
+
+        console.log = record("log");
+        console.error = record("error");
+
+        const original = globalThis.runCase;
+
+        globalThis.runCase = async (module, name) => {
+          calls = [];
+          const answer = JSON.parse(await original(module, name));
+          return JSON.stringify({...answer, output: JSON.stringify(calls)});
+        };
+        </script>
+        """,
+        [:append]
+      )
+
+      cases = Enum.filter(suite.cases, &(&1.name in [:prints_lines, :waits_in_line]))
+
+      calls =
+        for %{status: {:failed, message}} <- run(%{suite | cases: cases}, page, tmp_dir) do
+          [_error, json] = String.split(message, "The case printed:\n\n")
+          Jason.decode!(json)
+        end
+
+      assert calls == [
+               [
+                 ["log", "a"],
+                 ["log", "bc\n"],
+                 ["log", "d"],
+                 ["error", "e"],
+                 ["log", "f"]
+               ],
+               [["log", "a"], ["log", "b"]]
+             ]
     end
 
     test "keeps the atom table's functions on a page without ct_proper_ext", %{tmp_dir: tmp_dir} do

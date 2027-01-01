@@ -108,6 +108,9 @@ const PROPERTY_TEST_ATOMS = [
   "😀",
 ].map((name) => Type.atom(name));
 
+// How many characters of what a failed case printed go in its result.
+const MAX_OUTPUT_LENGTH = 10_000;
+
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
 
@@ -478,6 +481,74 @@ function defineTimeZoneCommand() {
   );
 }
 
+// Calls the function, and returns its result with all the text written to the standard output devices until
+// it settles. The text still goes to the console, with the line breaks handled as StandardDevices does, but
+// without the styles of ANSI codes, and with warnings as errors. The reports of crashed processes aren't
+// recorded, since the scheduler writes them to the console itself.
+async function recordOutput(fun) {
+  const {standardDevices} = ERTS;
+  let heldDevice = null;
+  let heldText = "";
+  let heldTimeout = null;
+  let output = "";
+
+  const print = (device, text) =>
+    device === "user" ? console.log("%s", text) : console.error("%s", text);
+
+  const flush = () => {
+    clearTimeout(heldTimeout);
+    heldTimeout = null;
+
+    if (heldText !== "") {
+      print(heldDevice, heldText);
+      heldText = "";
+    }
+  };
+
+  standardDevices.terminal = {
+    write(text, device) {
+      output += text;
+
+      if (heldDevice !== device) {
+        flush();
+        heldDevice = device;
+      }
+
+      const lines = (heldText + text).split("\n");
+      heldText = lines.pop();
+
+      if (lines.length > 0) {
+        print(device, lines.join("\n"));
+      }
+
+      // Shows an unfinished line also when the case never settles.
+      heldTimeout ??= setTimeout(flush, 0);
+    },
+  };
+
+  try {
+    const result = await fun();
+
+    return {output, result};
+  } finally {
+    flush();
+    standardDevices.terminal = null;
+  }
+}
+
+// Returns the text, without its start when it's too long, since what a case prints last is the closest to
+// its failure, like the smallest failing input PropEr finds.
+function cutOutput(text) {
+  if (text.length <= MAX_OUTPUT_LENGTH) {
+    return text;
+  }
+
+  // The cut can split a surrogate pair, which the runner couldn't decode.
+  const end = text.slice(-MAX_OUTPUT_LENGTH).toWellFormed();
+
+  return `[the first ${text.length - MAX_OUTPUT_LENGTH} characters are cut]\n${end}`;
+}
+
 // Gives the plain function an entry block, since pausable code enters a function it takes for a pausable
 // one through its entry, with the args in the registers (see Interpreter.definePausableFunction()).
 function addEntry(fun, arity) {
@@ -596,27 +667,33 @@ function moduleProxy(module) {
   );
 }
 
-// The tags of the {tag, reason} pairs an end callback can return to fail. Common Test takes only
-// {fail, _} from end_per_testcase, and all three from a scope's end callback.
-const CASE_FAILURE_TAGS = ["fail"];
-const SCOPE_FAILURE_TAGS = ["EXIT", "fail", "failed"];
+// The tags of the {tag, reason} pairs a step can return to fail. Common Test takes only {fail, _} from
+// end_per_testcase, and all three from a case and from a scope's end callback.
+const END_PER_TESTCASE_FAILURE_TAGS = ["fail"];
+const FAILURE_TAGS = ["EXIT", "fail", "failed"];
 
-// Calls the end callback when the suite has it. Returns its result as JSON when it raised, or
-// returned a pair with one of the tags or a value that isn't a term, and undefined otherwise.
+// Whether the step raised, or returned a pair with one of the tags or a value that isn't a term. Takes its
+// outcome and its result as JSON.
+function isFailure(outcome, json, failureTags) {
+  // Checked first, since isRecordTuple can throw on a value that isn't a term. Read from the JSON, since
+  // resultJson() gives a crash for a value JSON can't hold.
+  return (
+    !("ok" in JSON.parse(json)) ||
+    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2))
+  );
+}
+
+// Calls the end callback when the suite has it. Returns its result as JSON when it failed (see
+// isFailure()), and undefined otherwise.
 async function runEnd(callbacks, module, name, args, failureTags, ownProcess) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return undefined;
   }
 
   const outcome = await callStep(module, name, args, ownProcess);
-  const result = encodeOutcome(outcome);
+  const json = resultJson(encodeOutcome(outcome));
 
-  // Checked first, since isRecordTuple can throw on a value that isn't a term.
-  const isFailure =
-    !("ok" in result) ||
-    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2));
-
-  return isFailure ? resultJson(result) : undefined;
+  return isFailure(outcome, json, failureTags) ? json : undefined;
 }
 
 // Calls the init callback, whose last arg is the config, when the suite has it. Returns the config
@@ -781,6 +858,10 @@ async function runExUnitCase({configs}, module, name) {
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
 //
+// For a case of a Common Test suite there is also output, which is plain text: what the case and the
+// callbacks around it printed, only when they printed something and one of them failed or skipped by a
+// throw or an exit, or when the init callback returned no config.
+//
 // The steps are awaited, since they can be compiled as async. They run in the root process, where a
 // step that has to wait for a message fails. Only a case and the callbacks around it run in processes of
 // their own, and only with ownProcess, until #2996 makes that the default.
@@ -801,14 +882,7 @@ export async function closeScope({callbacks, configs, kind}, module, group) {
       ? ["end_per_suite", [config]]
       : ["end_per_group", [Type.atom(group), config]];
 
-  const end = await runEnd(
-    callbacks,
-    module,
-    name,
-    args,
-    SCOPE_FAILURE_TAGS,
-    false,
-  );
+  const end = await runEnd(callbacks, module, name, args, FAILURE_TAGS, false);
 
   return JSON.stringify({end});
 }
@@ -850,6 +924,21 @@ export async function runCase(run, module, name) {
   clearProcessState();
   Object.assign(propertySeed, {checks: 0, module, name});
 
+  const {output, result} = await recordOutput(() =>
+    runCaseSteps(run, module, name),
+  );
+
+  const {hasFailed, ...steps} = result;
+
+  return JSON.stringify({
+    ...steps,
+    output: hasFailed && output !== "" ? cutOutput(output) : undefined,
+  });
+}
+
+// Calls init_per_testcase, the case and end_per_testcase. Returns the result of each step that has
+// something to tell, as JSON, and whether the runner may count the case as failed.
+async function runCaseSteps(run, module, name) {
   const {callbacks, configs, ownProcess} = run;
   const nameAtom = Type.atom(name);
 
@@ -862,7 +951,7 @@ export async function runCase(run, module, name) {
   );
 
   if (result !== undefined) {
-    return JSON.stringify({init: result});
+    return {init: result, hasFailed: true};
   }
 
   const outcome = await callStep(module, name, [config], ownProcess);
@@ -873,11 +962,16 @@ export async function runCase(run, module, name) {
     module,
     "end_per_testcase",
     [nameAtom, config],
-    CASE_FAILURE_TAGS,
+    END_PER_TESTCASE_FAILURE_TAGS,
     ownProcess,
   );
 
-  return JSON.stringify({case: caseResult, end});
+  return {
+    case: caseResult,
+    end,
+    hasFailed:
+      end !== undefined || isFailure(outcome, caseResult, FAILURE_TAGS),
+  };
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
