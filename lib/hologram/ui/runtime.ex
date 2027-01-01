@@ -37,8 +37,8 @@ defmodule Hologram.UI.Runtime do
         globalThis.Hologram._pendingJsInteropActions = [];
         {%if @csp_nonce}globalThis.Hologram.cspNonce = "{@csp_nonce}";{/if}
 
-        globalThis.Hologram.dispatchAction = function(actionName, target, params) \{
-          globalThis.Hologram._pendingJsInteropActions.push([actionName, target, params]);
+        globalThis.Hologram.dispatchAction = function(target, actionName, params) \{
+          globalThis.Hologram._pendingJsInteropActions.push([target, actionName, params]);
         \}
 
         globalThis.Hologram._failedScripts = [];

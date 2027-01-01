@@ -151,6 +151,70 @@ describe("ActionRunner", () => {
       );
     });
 
+    describe("for a target the registry does not hold, with an action's name that can be a cid", () => {
+      let clock;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+      });
+
+      afterEach(() => {
+        PendingActions.lists.delete(PageEpochs.domEpoch);
+        clock.restore();
+      });
+
+      // The action of a Hologram.dispatchAction call, taken before its timer fires.
+      const dispatched = (...args) => {
+        ActionScheduler.dispatch(...args);
+
+        return PendingActions.list(PageEpochs.domEpoch).at(-1).action;
+      };
+
+      it("says that the arguments look swapped when the call from JavaScript has a cid as the name", () => {
+        registered(Type.bitstring("page"));
+
+        assertBoxedError(
+          () => ActionRunner.execute(dispatched("increment", "page")),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "increment". The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "increment", params)',
+        );
+      });
+
+      it("doesn't say it when the action isn't from JavaScript", () => {
+        registered(Type.bitstring("page"));
+
+        const action = Type.actionStruct({
+          name: Type.atom("page"),
+          params: Type.map(),
+          target: Type.bitstring("increment"),
+        });
+
+        assertBoxedError(
+          () => ActionRunner.execute(action),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "increment"',
+        );
+      });
+
+      it("doesn't say it when the name is no cid", () => {
+        registered(Type.bitstring("page"));
+
+        assertBoxedError(
+          () => ActionRunner.execute(dispatched("nonexistent", "increment")),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "nonexistent"',
+        );
+      });
+
+      it("doesn't say it when the call has no name", () => {
+        assertBoxedError(
+          () => ActionRunner.execute(dispatched("nonexistent")),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "nonexistent"',
+        );
+      });
+    });
+
     it("doesn't dispatch to a target the registry does not hold", () => {
       try {
         ActionRunner.execute(actionFor(Type.bitstring("nonexistent")));
@@ -3922,7 +3986,7 @@ describe("ActionRunner", () => {
         };
 
         try {
-          ActionScheduler.dispatch("booting_action", "page");
+          ActionScheduler.dispatch("page", "booting_action");
 
           // What the first mount's ingestMountData does.
           LocalDatabase.actorKey = "user-1";

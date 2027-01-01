@@ -551,7 +551,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       session
       |> visit(DispatchActionPage)
       |> execute_script(
-        "Hologram.dispatchAction('dispatch_with_params', 'page', {amount: 42, label: 'test'});"
+        "Hologram.dispatchAction('page', 'dispatch_with_params', {amount: 42, label: 'test'});"
       )
       |> assert_text(css("#call_result"), ~s({42, "test"}))
     end
@@ -560,7 +560,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       session
       |> visit(DispatchActionPage)
       |> execute_script(
-        "Hologram.dispatchAction('dispatch_with_value_param', 'page', {value: Infinity});"
+        "Hologram.dispatchAction('page', 'dispatch_with_value_param', {value: Infinity});"
       )
       |> assert_text(
         css("#call_result"),
@@ -571,7 +571,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
     feature "without params", %{session: session} do
       session
       |> visit(DispatchActionPage)
-      |> execute_script("Hologram.dispatchAction('dispatch_without_params', 'page');")
+      |> execute_script("Hologram.dispatchAction('page', 'dispatch_without_params');")
       |> assert_text(css("#call_result"), ":dispatched")
     end
 
@@ -581,11 +581,11 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> execute_script(
         """
         try {
-          Hologram.dispatchAction("dispatch_logged", "page", {["a".repeat(256)]: 1});
+          Hologram.dispatchAction("page", "dispatch_logged", {["a".repeat(256)]: 1});
         } catch (error) {
           return error.message;
         } finally {
-          Hologram.dispatchAction("dispatch_logged", "page", {a: 1, b: 2});
+          Hologram.dispatchAction("page", "dispatch_logged", {a: 1, b: 2});
         }
         """,
         [],
@@ -628,7 +628,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       assert_client_error session, ArgumentError, expected_msg, fn ->
         session
         |> visit(DispatchActionPage)
-        |> execute_script("Hologram.dispatchAction('whatever', 'no_such_cid');")
+        |> execute_script("Hologram.dispatchAction('no_such_cid', 'whatever');")
       end
     end
   end

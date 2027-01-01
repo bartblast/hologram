@@ -99,8 +99,11 @@ export default class ActionRunner {
     // answers for now. A target that does not resolve is therefore a cid that page never held, not
     // a dispatch that outlived its own page - raised boxed, the way the error overlay reads it.
     if (!ComponentRegistry.isCidRegistered(target)) {
+      const message = `invalid action target, there is no component with CID: ${Interpreter.inspect(target)}`;
+      const hint = $.#swappedArgumentsHint(action);
+
       Interpreter.raiseArgumentError(
-        `invalid action target, there is no component with CID: ${Interpreter.inspect(target)}`,
+        hint === null ? message : `${message}. ${hint}`,
       );
     }
 
@@ -896,6 +899,35 @@ export default class ActionRunner {
       $.#isProcessTimerSet = false;
       $.runForProcess();
     });
+  }
+
+  // What to tell about an action that failed when the Hologram.dispatchAction call it came from looks
+  // like one in the order before Hologram 0.14, with the action's name first, or null. Such a call
+  // has a component's cid where the action's name goes.
+  // Deps: [:maps.get/2]
+  static #swappedArgumentsHint(action) {
+    if (!ActionScheduler.isFromJsInterop(action)) {
+      return null;
+    }
+
+    const name = Type.atomToString(
+      Erlang_Maps["get/2"](Type.atom("name"), action),
+    );
+
+    // JavaScript can pass anything as the name, or leave it out.
+    if (typeof name !== "string") {
+      return null;
+    }
+
+    const cid = Type.bitstring(name);
+
+    if (!ComponentRegistry.isCidRegistered(cid)) {
+      return null;
+    }
+
+    const target = Erlang_Maps["get/2"](Type.atom("target"), action);
+
+    return `The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction(${Interpreter.inspect(cid)}, ${Interpreter.inspect(target)}, params)`;
   }
 
   // Says why an action was dropped rather than run. Only once for the actions of one origin, since a

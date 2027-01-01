@@ -54,7 +54,7 @@ describe("ActionScheduler", () => {
     // page_transition_test.mjs: with no page swap in flight the page on screen is the page the
     // registry answers for, so there is nothing to wait for.
     it("dispatches an action right away when no page swap is in flight", () => {
-      ActionScheduler.dispatch("my_action", "my_component_1", {a: 1});
+      ActionScheduler.dispatch("my_component_1", "my_action", {a: 1});
 
       clock.tick(0);
 
@@ -78,9 +78,20 @@ describe("ActionScheduler", () => {
       );
     });
 
+    it("gives the action empty params when the call has none", () => {
+      ActionScheduler.dispatch("page", "my_action");
+
+      clock.tick(0);
+
+      assert.deepStrictEqual(
+        Type.mapGet(executeActionStub.firstCall.args[0], Type.atom("params")),
+        Type.map(),
+      );
+    });
+
     it("raises SystemLimitError and queues nothing when the action name has 256 characters", () => {
       assertBoxedError(
-        () => ActionScheduler.dispatch("a".repeat(256), "page"),
+        () => ActionScheduler.dispatch("page", "a".repeat(256)),
         "SystemLimitError",
         "a system limit has been reached",
       );
@@ -92,7 +103,7 @@ describe("ActionScheduler", () => {
     it("raises SystemLimitError and queues nothing when a params key has 256 characters", () => {
       assertBoxedError(
         () =>
-          ActionScheduler.dispatch("my_action", "page", {
+          ActionScheduler.dispatch("page", "my_action", {
             ["a".repeat(256)]: 1,
           }),
         "SystemLimitError",
@@ -127,7 +138,7 @@ describe("ActionScheduler", () => {
         CallStack.push(buildFrame("inner", 20));
 
         try {
-          ActionScheduler.dispatch("a".repeat(256), "page");
+          ActionScheduler.dispatch("page", "a".repeat(256));
         } catch (thrown) {
           error = thrown;
         }
@@ -156,7 +167,7 @@ describe("ActionScheduler", () => {
         .throws(original);
 
       try {
-        assert.throws(() => ActionScheduler.dispatch("my_action", "page"));
+        assert.throws(() => ActionScheduler.dispatch("page", "my_action"));
       } finally {
         scheduleStub.restore();
       }
@@ -174,7 +185,7 @@ describe("ActionScheduler", () => {
       };
 
       assert.throws(() =>
-        ActionScheduler.dispatch("my_action", "page", params),
+        ActionScheduler.dispatch("page", "my_action", params),
       );
       assert.isTrue(HologramBoxedError.is(JsError.wrap(original)));
     });
@@ -186,13 +197,13 @@ describe("ActionScheduler", () => {
     });
 
     it("empties the buffer and leaves the array it held alone", () => {
-      const buffer = [["my_action", "page", {}]];
+      const buffer = [["page", "my_action", {}]];
       ActionScheduler.pendingJsInteropActions = buffer;
 
       ActionScheduler.dropPendingJsInterop();
 
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
-      assert.deepStrictEqual(buffer, [["my_action", "page", {}]]);
+      assert.deepStrictEqual(buffer, [["page", "my_action", {}]]);
     });
   });
 
@@ -540,6 +551,51 @@ describe("ActionScheduler", () => {
     });
   });
 
+  describe("isFromJsInterop()", () => {
+    let clock, executeActionStub;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers();
+      executeActionStub = sinon.stub(ActionRunner, "execute").returns(null);
+    });
+
+    afterEach(() => {
+      clock.restore();
+      executeActionStub.restore();
+
+      ActionQueue.entries = [];
+      ActionScheduler.pendingJsInteropActions = [];
+    });
+
+    it("returns true for an action from dispatch()", () => {
+      ActionScheduler.dispatch("page", "my_action", {a: 1});
+      clock.tick(0);
+
+      const action = executeActionStub.firstCall.args[0];
+
+      assert.isTrue(ActionScheduler.isFromJsInterop(action));
+    });
+
+    it("returns true for an action from queuePendingJsInterop()", () => {
+      ActionScheduler.pendingJsInteropActions = [["page", "my_action", {}]];
+      ActionScheduler.queuePendingJsInterop();
+
+      const {action} = ActionQueue.entries[0];
+
+      assert.isTrue(ActionScheduler.isFromJsInterop(action));
+    });
+
+    it("returns false for another action", () => {
+      const action = Type.actionStruct({
+        name: Type.atom("my_action"),
+        params: Type.map(),
+        target: Type.bitstring("page"),
+      });
+
+      assert.isFalse(ActionScheduler.isFromJsInterop(action));
+    });
+  });
+
   describe("queuePendingActions()", () => {
     let clock, executeActionStub, warnStub;
 
@@ -725,8 +781,8 @@ describe("ActionScheduler", () => {
       PageEpochs.registryEpoch = 3;
 
       ActionScheduler.pendingJsInteropActions = [
-        ["action_1", "page", {a: 1}],
-        ["action_2", "my_component_1", {}],
+        ["page", "action_1", {a: 1}],
+        ["my_component_1", "action_2", {}],
       ];
 
       ActionScheduler.queuePendingJsInterop();
@@ -759,15 +815,29 @@ describe("ActionScheduler", () => {
       assert.deepStrictEqual(ActionScheduler.pendingJsInteropActions, []);
     });
 
+    // The shim stores undefined for the params that a call left out.
+    it("gives the action empty params when the call had none", () => {
+      ActionScheduler.pendingJsInteropActions = [
+        ["page", "my_action", undefined],
+      ];
+
+      ActionScheduler.queuePendingJsInterop();
+
+      assert.deepStrictEqual(
+        Type.mapGet(ActionQueue.entries[0].action, Type.atom("params")),
+        Type.map(),
+      );
+    });
+
     it("leaves out a dispatch that can't be boxed and raises its error later", () => {
       const clock = sinon.useFakeTimers();
 
       try {
         ActionScheduler.pendingJsInteropActions = [
-          ["action_1", "page", {}],
-          ["a".repeat(256), "page", {}],
-          ["my_action", "page", {["a".repeat(256)]: 1}],
-          ["action_2", "page", {}],
+          ["page", "action_1", {}],
+          ["page", "a".repeat(256), {}],
+          ["page", "my_action", {["a".repeat(256)]: 1}],
+          ["page", "action_2", {}],
         ];
 
         ActionScheduler.queuePendingJsInterop();
@@ -1867,7 +1937,7 @@ describe("ActionScheduler", () => {
     });
 
     it("takes the shim's buffer and removes it from the global", () => {
-      const buffer = [["my_action", "page", {}]];
+      const buffer = [["page", "my_action", {}]];
       globalThis.Hologram._pendingJsInteropActions = buffer;
 
       ActionScheduler.takeOverShim();
