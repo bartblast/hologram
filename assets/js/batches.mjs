@@ -39,10 +39,9 @@ const HAND_OVER_PAUSE_MS = 10;
 // would hand the resuming action whichever batch started while it was away - its writes would join
 // that one, and its close would seal it. The slot is emptied where an action stops running and put
 // back when it resumes (see suspend and resume) - so a write, a close and a discard all reach the
-// batch of the action that asked for them, whatever else began meanwhile. That rests on the action
-// lock (see ActionLock): an action holds the slot from its start until it stops at Task.await/1 or
-// ends, and no other action runs meanwhile, even while it pauses at the other awaits of waiting
-// code.
+// batch of the action that asked for them, whatever else began meanwhile. That rests on each action
+// running in a process of its own, which the scheduler switches out only when the action pauses, like
+// at Task.await/1, or ends (see ActionRunner.#callAction): no other action runs until then.
 export default class Batches {
   // Sealed and waiting to ship, oldest first.
   static pending = [];
@@ -1302,8 +1301,8 @@ export default class Batches {
     Overlay.reset();
   }
 
-  // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see
-  // ActionLock), before any of its remaining code runs.
+  // Puts the batch of an action in the slot as its process is switched in, before any of its code
+  // runs (see ActionRunner.#callAction).
   static resume(batch) {
     Batches.#running = batch;
   }
@@ -1375,8 +1374,8 @@ export default class Batches {
     Batches.#seq = Math.max(Batches.#seq, seq);
   }
 
-  // Takes the batch of an action that stops at Task.await/1 out of the slot, since another action
-  // may run in full before this one resumes (see ActionLock).
+  // Takes the batch of an action out of the slot as its process is switched out, since another action
+  // may run in full before this one resumes (see ActionRunner.#callAction).
   static suspend() {
     Batches.#running = null;
   }

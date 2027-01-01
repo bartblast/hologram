@@ -1671,8 +1671,7 @@ export default class DataLayer {
     Batches.clearReplicaCookie();
   }
 
-  // Puts back the batch of an action that resumes after it stopped at Task.await/1 (see
-  // ActionLock).
+  // Puts the batch of an action in the slot as its process is switched in (see Batches.resume).
   static resumeBatch(batch) {
     Batches.resume(batch);
   }
@@ -1790,8 +1789,8 @@ export default class DataLayer {
     OldDatabases.beat();
   }
 
-  // Takes the batch of an action that stops at Task.await/1 out of the slot, since another action
-  // may run in full before this one resumes (see ActionLock).
+  // Takes the batch of an action out of the slot as its process is switched out (see
+  // Batches.suspend).
   static suspendBatch() {
     Batches.suspend();
   }

@@ -15,8 +15,6 @@ Benchee.run(
     call_graph = Compiler.build_bundle_call_graph!(ir_plt, Reflection.list_pages())
 
     mfa_sets = %{
-      async_mfas: MapSet.new(),
-      copy_mfas: MapSet.new(),
       pausable_mfas: MapSet.new(),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }

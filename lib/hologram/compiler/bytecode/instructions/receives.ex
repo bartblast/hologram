@@ -9,7 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # next message and starts the loop again. A match reaches remove_message, which takes the message
   # out of the mailbox. remove_message and timeout both leave the cursor at the first message, so
   # the next receive starts there. Only match and guard code runs between loop_rec and
-  # remove_message, so nothing is awaited there in waiting mode.
+  # remove_message, so nothing waits there.
   #
   # A receive that matches only messages with a new reference skips the messages that were there before
   # the reference was made, since none of them can have it. recv_marker_reserve marks the end of the
@@ -21,7 +21,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # stays where it is, so the function goes on at loop_rec with the new message, also when it's a
   # priority one, which goes in before the ordinary ones. The x registers aren't kept, as on the BEAM.
   # wait_timeout does the same, and when the timeout passes first, the function goes on at the code
-  # after it, which starts with the timeout instruction. In the other modes both raise when the
+  # after it, which starts with the timeout instruction. In plain mode both raise when the
   # process would have to wait.
 
   alias Hologram.Compiler.Bytecode.BeamFile

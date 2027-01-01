@@ -589,7 +589,7 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
       CallGraph.build_reach(call_graph, build_modules)
 
       erlang_info_plt
-      |> PausableFunctions.list(MapSet.new())
+      |> PausableFunctions.list()
       |> Enum.to_list()
     end
 

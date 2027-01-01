@@ -6,7 +6,6 @@ defmodule Hologram.Compiler.JsCodeTest do
   alias Hologram.Reflection
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
-  @fixtures_compiler_dir Path.join(@fixtures_dir, "compiler")
 
   defmodule StructFixture do
     @moduledoc false
@@ -334,44 +333,6 @@ defmodule Hologram.Compiler.JsCodeTest do
     end
   end
 
-  describe "encode_async_erlang_function/4" do
-    test "when function has an async version" do
-      result =
-        encode_async_erlang_function(:erlang_fixture, :with_async, 1, @fixtures_compiler_dir)
-
-      expected =
-        normalize_newlines("""
-        Interpreter.defineAsyncErlangFunction("erlang_fixture", "with_async", 1, async (fun) => {
-            return await fun(1);
-          });\
-        """)
-
-      assert result == expected
-    end
-
-    test "when function has no async version" do
-      assert_raise ArgumentError,
-                   "no async version of :erlang_fixture.no_comments/1 in #{@fixtures_compiler_dir}",
-                   fn ->
-                     encode_async_erlang_function(
-                       :erlang_fixture,
-                       :no_comments,
-                       1,
-                       @fixtures_compiler_dir
-                     )
-                   end
-    end
-
-    test "escapes the function name" do
-      result = encode_async_erlang_function(:erlang_fixture, :"a<b", 1, @fixtures_compiler_dir)
-
-      assert String.starts_with?(
-               result,
-               ~S'Interpreter.defineAsyncErlangFunction("erlang_fixture", "a\u{3C}b", 1, '
-             )
-    end
-  end
-
   describe "encode_erlang_function/5" do
     test "when function is implemented" do
       result = encode_erlang_function(:erlang, :+, 2, @erlang_js_dir)
@@ -590,60 +551,6 @@ defmodule Hologram.Compiler.JsCodeTest do
 
       assert encode_struct_fields_registration([Range]) == with_stacktraces
       assert with_stacktraces != ""
-    end
-  end
-
-  describe "encode_waiting_remote_call/4" do
-    test "awaits a function in the async set the plain way" do
-      async_mfas = MapSet.new([{Aaa.Bbb, :my_fun, 1}])
-
-      assert encode_waiting_remote_call("Ref", {Aaa.Bbb, :my_fun, 1}, "x", async_mfas) ==
-               ~s'(await Ref["my_fun/1"](x))'
-    end
-
-    test "awaits an Erlang function in the async set the plain way" do
-      async_mfas = MapSet.new([{:aaa_bbb, :my_fun, 1}])
-
-      assert encode_waiting_remote_call("Ref", {:aaa_bbb, :my_fun, 1}, "x", async_mfas) ==
-               ~s'(await Ref["my_fun/1"](x))'
-    end
-
-    test "awaits the waiting version of an Elixir function" do
-      assert encode_waiting_remote_call("Ref", {Aaa.Bbb, :my_fun, 2}, "x, y", MapSet.new()) ==
-               ~s'(await Ref["my_fun@async/2"](x, y))'
-    end
-
-    test "awaits the waiting version of an Erlang function with an async port" do
-      assert encode_waiting_remote_call("Ref", {:erlang, :apply, 2}, "x, y", MapSet.new()) ==
-               ~s'(await Ref["apply@async/2"](x, y))'
-    end
-
-    test "awaits an Erlang function outside the :erlang module through what the interpreter finds" do
-      assert encode_waiting_remote_call("Ref", {:lists, :reverse, 1}, "x", MapSet.new()) ==
-               ~s'(await Interpreter.waitingFunction(Ref, "reverse", 1)(x))'
-    end
-
-    test "calls a manually ported Elixir function without a waiting version the plain way" do
-      assert encode_waiting_remote_call("Ref", {Kernel, :inspect, 1}, "x", MapSet.new()) ==
-               ~s'Ref["inspect/1"](x)'
-    end
-
-    test "awaits the waiting version of a manually ported Elixir function that has one" do
-      assert encode_waiting_remote_call("Ref", {String, :replace, 3}, "x, y, z", MapSet.new()) ==
-               ~s'(await Ref["replace@async/3"](x, y, z))'
-    end
-
-    test "calls an :erlang function without an async port the plain way" do
-      assert encode_waiting_remote_call("Erlang", {:erlang, :+, 2}, "x, y", MapSet.new()) ==
-               ~s'Erlang["+/2"](x, y)'
-    end
-
-    test "escapes the function name" do
-      assert encode_waiting_remote_call("Ref", {:aaa_bbb, :"a\"b", 0}, "", MapSet.new()) ==
-               ~S'(await Interpreter.waitingFunction(Ref, "a\"b", 0)())'
-
-      assert encode_waiting_remote_call("Ref", {Aaa.Bbb, :"a\"b", 0}, "", MapSet.new()) ==
-               ~S'(await Ref["a\"b@async/0"]())'
     end
   end
 end

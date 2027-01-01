@@ -2,11 +2,8 @@ defmodule Hologram.Conformance.Elixir.RegexTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"defines a module, which waits for a message, and a case can't do that until it runs " <>
-       "in its own process (#2996), and past that compiles it, which the client " <>
-       "can't do yet either (#2330)", [:"test module attribute"]},
-    {"evaluates code that defines a module, which the client can't do yet (#2330), and which waits for " <>
-       "a message first, and a case can't do that until it runs in its own process (#2996)",
+    {"defines a module, which the client can't do yet (#3287)", [:"test module attribute"]},
+    {"evaluates code that defines a module, which the client can't do yet (#3287)",
      [:"test module attribute in match context"]}
   ]
 
