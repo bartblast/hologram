@@ -2287,6 +2287,11 @@ export default class Scheduler {
   // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
   static processTable = processTable;
 
+  // Gives the marker that a process with the given entry starts with, or undefined for none. The code
+  // loader sets it (see CodeLoader.install()), so the runtime, which every page has, holds nothing of the
+  // loader. Null on a page without the loader.
+  static startMarker = null;
+
   static state = state;
 
   // The entry block of Module.ParallelChecker.verify/1, which can wait for the function it's given. It
@@ -3734,7 +3739,7 @@ export default class Scheduler {
     // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
     // later, so one that starts with a fun of a loaded version runs the version's code from the start. This
     // comes before the process is made, so an error leaves no process that never runs.
-    const marker = ERTS.codeLoader?.startMarker(entry);
+    const marker = Scheduler.startMarker?.(entry);
 
     const process = createProcess(describedBlock(entry), [], fields);
 

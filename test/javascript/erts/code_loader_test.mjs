@@ -123,11 +123,15 @@ describe("CodeLoader", () => {
   beforeEach(() => {
     Scheduler.reset();
     ERTS.scheduler = Scheduler;
+
+    // The loader was installed without the scheduler (see defineRuntimeGlobals()).
+    Scheduler.startMarker = CodeLoader.startMarker;
   });
 
   afterEach(() => {
     sinon.restore();
     Scheduler.reset();
+    Scheduler.startMarker = null;
     ERTS.scheduler = null;
     CodeTable.reset();
     CodeTable.takeModule(NAME);
@@ -1998,6 +2002,25 @@ describe("CodeLoader", () => {
       (await import(`../../../assets/js/erts/code_loader.mjs?${query}`))
         .default;
 
+    it("gives the scheduler the search for start markers", async () => {
+      const Copy = await importCopy("start_marker");
+      const scheduler = {startMarker: null};
+
+      Copy.install({
+        ERTS: Object.create(ERTS, {
+          argErrors: {value: new Map()},
+          codeLoader: {value: undefined, writable: true},
+          scheduler: {value: scheduler},
+        }),
+        HologramBoxedError,
+        HologramInterpreterError,
+        Interpreter: Object.create(Interpreter),
+        Type,
+      });
+
+      assert.equal(scheduler.startMarker, Copy.startMarker);
+    });
+
     it("leaves the first loader in place when the page runs a second copy of the script", async () => {
       const Copy = await importCopy("second");
       const nativeRecordEntry = Interpreter.nativeRecordEntry;
@@ -2011,6 +2034,7 @@ describe("CodeLoader", () => {
       });
 
       assert.equal(ERTS.codeLoader, CodeLoader);
+      assert.equal(ERTS.scheduler.startMarker, CodeLoader.startMarker);
       assert.equal(Interpreter.nativeRecordEntry, nativeRecordEntry);
     });
 

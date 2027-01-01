@@ -685,15 +685,15 @@ describe("RemoteProcesses", () => {
     });
 
     it("puts the start marker of the home's code on the stack", async () => {
-      const originalCodeLoader = ERTS.codeLoader;
+      const originalStartMarker = Scheduler.startMarker;
       const marker = (stack) => stack.pop();
-      ERTS.codeLoader = {startMarker: () => marker};
+      Scheduler.startMarker = () => marker;
 
       try {
         const {stack} = await arrival(spawnOn(1, entry));
         assert.strictEqual(stack[1], marker);
       } finally {
-        ERTS.codeLoader = originalCodeLoader;
+        Scheduler.startMarker = originalStartMarker;
       }
     });
   });

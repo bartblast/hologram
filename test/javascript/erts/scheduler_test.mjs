@@ -14090,16 +14090,16 @@ describe("Scheduler", () => {
     });
 
     describe("start marker", () => {
-      const originalCodeLoader = ERTS.codeLoader;
+      const originalStartMarker = Scheduler.startMarker;
 
       afterEach(() => {
-        ERTS.codeLoader = originalCodeLoader;
+        Scheduler.startMarker = originalStartMarker;
       });
 
       it("puts the start marker of the entry on the stack before the process runs", () => {
         const marker = (stack) => stack.pop();
         const startMarker = sinon.stub().returns(marker);
-        ERTS.codeLoader = {startMarker: startMarker};
+        Scheduler.startMarker = startMarker;
 
         const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
 
@@ -14113,7 +14113,7 @@ describe("Scheduler", () => {
       });
 
       it("puts nothing on the stack for an entry without a start marker", () => {
-        ERTS.codeLoader = {startMarker: () => undefined};
+        Scheduler.startMarker = () => undefined;
 
         const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
 
@@ -14122,7 +14122,7 @@ describe("Scheduler", () => {
 
       it("makes no process when the start marker's search fails", () => {
         const error = new RangeError("my message");
-        ERTS.codeLoader = {startMarker: sinon.stub().throws(error)};
+        Scheduler.startMarker = sinon.stub().throws(error);
         const count = Scheduler.processTable.size;
 
         assert.throws(
@@ -14135,7 +14135,7 @@ describe("Scheduler", () => {
       });
 
       it("runs the process on a page without the code loader's script", () => {
-        ERTS.codeLoader = undefined;
+        Scheduler.startMarker = null;
 
         const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
         assert.strictEqual(process.stack.length, 1);

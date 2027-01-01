@@ -664,6 +664,11 @@ export default class CodeLoader {
         : pageModule.records.get(name);
     };
 
+    // Null in a build with pausable execution off.
+    if (ERTS.scheduler !== null) {
+      ERTS.scheduler.startMarker = CodeLoader.startMarker;
+    }
+
     for (const functionName of ["load_module", "prepare_loading"]) {
       ERTS.argErrors.set(functionName, (args) =>
         args?.length === 2
