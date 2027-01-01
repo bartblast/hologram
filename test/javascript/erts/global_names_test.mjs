@@ -51,15 +51,9 @@ describe("GlobalNames", () => {
 
   beforeEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
 
     pid1 = spawnWaiting();
     pid2 = spawnWaiting();
-  });
-
-  afterEach(() => {
-    Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   it("is available as ERTS.globalNames", () => {

@@ -314,7 +314,7 @@ const Erlang = {
   // Shared by demonitor/1 and demonitor/2, which gives the options, null for demonitor/1.
   // Start _demonitor/2
   "_demonitor/2": (ref, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     // The BEAM gives no cause for any of these errors.
     const raiseBadarg = () => {
@@ -925,7 +925,7 @@ const Erlang = {
   // ordinary ones when the signal is sent to an alias made with that option, and else changes nothing.
   // Start _exit/4
   "_exit/4": (functionName, dest, reason, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raise = (cause) => {
       const args = options === null ? [dest, reason] : [dest, reason, options];
@@ -1219,7 +1219,7 @@ const Erlang = {
   // ones.
   // Start _link/2
   "_link/2": (pidOrPort, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raise = (reason, cause) => {
       const args = options === null ? [pidOrPort] : [pidOrPort, options];
@@ -2009,7 +2009,7 @@ const Erlang = {
   // DOWN message ahead of the ordinary ones, also one that is sent at once.
   // Start _monitor/3
   "_monitor/3": (type, item, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = (cause) => {
       const args = options === null ? [type, item] : [type, item, options];
@@ -3017,7 +3017,7 @@ const Erlang = {
   // priority option is for an alias made with that option, and else changes nothing.
   // Start _send/3
   "_send/3": (dest, message, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     let isNoconnect = false;
     let isPriority = false;
 
@@ -3303,7 +3303,7 @@ const Erlang = {
   // the message itself. options is a boxed term, or JS null when the public function takes none.
   // Start _start_timer/5
   "_start_timer/5": (functionName, time, dest, message, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = (cause) => {
       const args = [time, dest, message];
@@ -3402,7 +3402,7 @@ const Erlang = {
   // from its parent, and like the flags the options change nothing else (see process_flag/2).
   // Start _start_with_options/5
   "_start_with_options/5": (module, fun, args, options, ref) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const current = scheduler.current();
 
     const process = scheduler.spawn(
@@ -3441,7 +3441,7 @@ const Erlang = {
   // {info, false}, which only cancel_timer takes, it's left out. Both return ok.
   // Start _stop_or_read_timer/3
   "_stop_or_read_timer/3": (functionName, ref, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const isCancel = functionName === "cancel_timer";
 
     // The BEAM gives no cause for any of these errors.
@@ -4165,7 +4165,7 @@ const Erlang = {
 
   // Start alias/1
   "alias/1": (options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     // The BEAM gives no cause for a bad option.
     const raiseBadarg = () =>
@@ -9285,7 +9285,7 @@ const Erlang = {
   // runs processes in the order they became runnable, whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
-    const process = Interpreter.scheduler().current();
+    const process = ERTS.scheduler.current();
 
     const raiseBadarg = (cause) =>
       Interpreter.raiseBifError(
@@ -9747,7 +9747,7 @@ const Erlang = {
 
   // Start register/2
   "register/2": (name, pidOrPort) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = (cause) =>
       Interpreter.raiseBifError(
@@ -9828,7 +9828,7 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const target = scheduler.lookup(pid);
 
     // The caller never suspends itself, so its own PID is an error too.
@@ -9995,7 +9995,7 @@ const Erlang = {
 
   // Start spawn/1
   "spawn/1": (fun) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     // The BEAM takes a {module, function} tuple too, and the process fails with badfun.
     if (!(
@@ -10014,7 +10014,7 @@ const Erlang = {
 
   // Start spawn/3
   "spawn/3": (module, fun, args) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
       Interpreter.raiseBifError("badarg", "erlang", "spawn", [
@@ -11034,7 +11034,7 @@ const Erlang = {
           ),
         );
 
-        Interpreter.scheduler().send(
+        ERTS.scheduler.send(
           Erlang["self/0"](),
           Type.tuple([ref, Type.integer(1), Type.list(entries)]),
         );
@@ -11322,7 +11322,7 @@ const Erlang = {
 
   // Start unalias/1
   "unalias/1": (ref) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isReference(ref)) {
       Interpreter.raiseBifError("badarg", "erlang", "unalias", [ref]);
@@ -11488,7 +11488,7 @@ const Erlang = {
 
   // Start unlink/1
   "unlink/1": (pidOrPort) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (Type.isPid(pidOrPort)) {
       const process = scheduler.lookup(pidOrPort);
@@ -11513,7 +11513,7 @@ const Erlang = {
   // here, and the apps that never unregister a name don't ship OTP's :io module for it.
   // Start unregister/1
   "unregister/1": (name) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isAtom(name) || !scheduler.unregister(name)) {
       Interpreter.raiseBifError("badarg", "erlang", "unregister", [name]);

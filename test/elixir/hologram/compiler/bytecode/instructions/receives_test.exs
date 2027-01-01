@@ -777,7 +777,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                normalize_newlines("""
                (() => {
                const m = "erlang";
-               const $ = Interpreter.scheduler(), X = $.state.x;
+               const $ = ERTS.scheduler, X = $.state.x;
                const c0 = Type.atom("ok");
                const f0 = Interpreter.definePausableFunction(m, "hibernate", 0, function p(S, label = 2) {
                let x0 = X[0];

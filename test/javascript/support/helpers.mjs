@@ -1302,11 +1302,9 @@ export function resetNodeTable() {
 
 // Calls the function in a spawned process, and returns what it returned or throws what it threw.
 export function runInProcess(callable) {
-  const previousScheduler = ERTS.scheduler;
   let outcome = null;
 
   Scheduler.reset();
-  ERTS.scheduler = Scheduler;
 
   try {
     Scheduler.spawn((stack) => {
@@ -1322,7 +1320,6 @@ export function runInProcess(callable) {
     Scheduler.run();
   } finally {
     Scheduler.reset();
-    ERTS.scheduler = previousScheduler;
   }
 
   if ("error" in outcome) {

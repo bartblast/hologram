@@ -944,7 +944,7 @@ export default class Interpreter {
   // A function defined with client stacktraces off has its bare code as the entry block, so its calls
   // don't read the setting, which would make them slower, and never have a call stack frame. One
   // defined with them on reads the setting on each call, like a plain function. So Hologram.config
-  // and ERTS.scheduler have to be set before the functions are defined.
+  // has to be set before the functions are defined.
   static definePausableFunction(
     moduleExName,
     functionName,
@@ -959,7 +959,7 @@ export default class Interpreter {
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
     Type.atom(functionName);
 
-    const fun = (...args) => Interpreter.scheduler().callEntry(fun.entry, args);
+    const fun = (...args) => ERTS.scheduler.callEntry(fun.entry, args);
 
     if (catches) {
       code.catches = true;
@@ -978,7 +978,7 @@ export default class Interpreter {
         site: 0,
       };
 
-      fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
+      fun.entry = ERTS.scheduler.tracedEntry(frame, code);
     } else {
       fun.entry = code;
     }
@@ -1954,25 +1954,25 @@ export default class Interpreter {
 
   // For compiled receive: moves on to the next message (the loop_rec_end instruction).
   static receiveNext() {
-    Interpreter.scheduler().nextMessage();
+    ERTS.scheduler.nextMessage();
   }
 
   // For compiled receive: the message to match next, or undefined when there are no more messages
   // (the loop_rec instruction).
   static receivePeek() {
-    return Interpreter.scheduler().peekMessage();
+    return ERTS.scheduler.peekMessage();
   }
 
   // For compiled receive: takes the message that matched out of the mailbox (the remove_message
   // instruction). The next receive starts at the first message.
   static receiveRemove() {
-    Interpreter.scheduler().removeMessage();
+    ERTS.scheduler.removeMessage();
   }
 
   // For compiled receive: makes the next receive start at the first message (the timeout
   // instruction).
   static receiveReset() {
-    Interpreter.scheduler().resetReceive();
+    ERTS.scheduler.resetReceive();
   }
 
   // For compiled receive: the timeout term of an after clause as a JS number of milliseconds, or
@@ -2043,11 +2043,6 @@ export default class Interpreter {
     }
 
     return null;
-  }
-
-  // Returns the scheduler's class (see erts/scheduler.mjs).
-  static scheduler() {
-    return ERTS.scheduler;
   }
 
   // Records where execution has reached on the current frame, so the frame
@@ -3782,7 +3777,7 @@ export default class Interpreter {
     };
 
     fun.entry = () => {
-      const scheduler = Interpreter.scheduler();
+      const scheduler = ERTS.scheduler;
 
       return scheduler.enterFunction(
         ...callFor(scheduler.state.x.slice(0, arity)),

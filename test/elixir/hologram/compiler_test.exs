@@ -2263,7 +2263,6 @@ defmodule Hologram.CompilerTest do
     assert Keyword.keys(subsystems) == [
              :data_layer,
              :dev_tools,
-             :scheduler,
              :threads,
              :worker_pool
            ]
@@ -2299,15 +2298,6 @@ defmodule Hologram.CompilerTest do
              file: "dev_tools.mjs",
              handle: "devTools",
              owner: "Hologram",
-             ported_modules: [],
-             struct_modules: []
-           }
-
-    assert subsystems[:scheduler] == %{
-             class: "Scheduler",
-             file: "erts/scheduler.mjs",
-             handle: "scheduler",
-             owner: "ERTS",
              ported_modules: [],
              struct_modules: []
            }
@@ -6194,16 +6184,12 @@ defmodule Hologram.CompilerTest do
       opts = [
         erlang_info_plt: erlang_info_plt([module]),
         js_dir: @js_dir,
-        subsystems: [:scheduler]
+        subsystems: []
       ]
 
       js = build_runtime_js(mfas, ir_plt, mfa_sets, [], opts)
 
       assert_unprefixed_module_pausable(js, module)
-
-      # The compiled module reads the scheduler when it's defined.
-      assert [before_definitions, _definitions] = String.split(js, "$Interpreter_scheduler()")
-      assert before_definitions =~ "ERTS.scheduler = Scheduler;"
     end
 
     @tag :tmp_dir
@@ -10923,7 +10909,7 @@ defmodule Hologram.CompilerTest do
         |> build_runtime_js(PLT.start(), @mfa_sets, [],
           erlang_info_plt: PLT.start(),
           js_dir: @js_dir,
-          subsystems: [:data_layer, :dev_tools, :scheduler]
+          subsystems: [:data_layer, :dev_tools]
         )
         |> normalize_newlines()
 
@@ -10931,25 +10917,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.digest = "
-             )
-    end
-
-    test "imports the scheduler and hands it to the runtime when the build ships it" do
-      js =
-        []
-        |> build_runtime_js(PLT.start(), @mfa_sets, [],
-          erlang_info_plt: PLT.start(),
-          js_dir: @js_dir,
-          subsystems: [:data_layer, :scheduler]
-        )
-        |> normalize_newlines()
-
-      assert String.contains?(js, ~s'\nimport Scheduler from "#{@js_dir}/erts/scheduler.mjs";\n')
-
-      assert String.contains?(
-               js,
-               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nPortedFunctions.digest = "
+               "\n\nHologram.dataLayer = DataLayer;\nHologram.devTools = DevTools;\n\nPortedFunctions.digest = "
              )
     end
 
@@ -10959,7 +10927,7 @@ defmodule Hologram.CompilerTest do
         |> build_runtime_js(PLT.start(), @mfa_sets, [],
           erlang_info_plt: PLT.start(),
           js_dir: @js_dir,
-          subsystems: [:data_layer, :scheduler, :threads, :worker_pool]
+          subsystems: [:data_layer, :threads, :worker_pool]
         )
         |> normalize_newlines()
 
@@ -10977,7 +10945,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\nERTS.threads = Threads;\nERTS.workerPool = WorkerPool;\n\nPortedFunctions.digest = "
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.threads = Threads;\nERTS.workerPool = WorkerPool;\n\nPortedFunctions.digest = "
              )
 
       expected_end =
@@ -11028,7 +10996,6 @@ defmodule Hologram.CompilerTest do
 
       refute String.contains?(js, "Hologram.dataLayer")
       refute String.contains?(js, "Hologram.devTools")
-      refute String.contains?(js, "Scheduler")
       refute String.contains?(js, "Threads")
       refute String.contains?(js, "WorkerPool")
       refute String.contains?(js, "globalThis.Hologram ??=")

@@ -207,7 +207,6 @@ describe("Erlang_Global", () => {
 
   beforeEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
 
     pid1 = spawnWaiting();
     pid2 = spawnWaiting();
@@ -224,7 +223,6 @@ describe("Erlang_Global", () => {
     ERTS.applicationEnv.clear();
 
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   // Tests for a function that takes a name, a PID and a resolver.

@@ -702,7 +702,7 @@ const Erlang_Erts_Internal = {
       return result;
     }
 
-    Interpreter.scheduler().send(
+    ERTS.scheduler.send(
       self,
       Type.tuple([Type.atom("check_process_code"), requestId, result]),
     );
@@ -873,7 +873,7 @@ const Erlang_Erts_Internal = {
   // reached. The answer is a message to the caller, sent before the function returns.
   // Start dist_spawn_request/4
   "dist_spawn_request/4": (node, mfa, options, type) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const badarg = Type.atom("badarg");
 
@@ -1574,9 +1574,7 @@ const Erlang_Erts_Internal = {
   // {Ref, Answer} message. Here the answer is always returned, which erlang:process_flag/3 takes too.
   // Start process_flag/3
   "process_flag/3": (pid, flag, value) => {
-    const process = Type.isPid(pid)
-      ? Interpreter.scheduler().lookup(pid)
-      : null;
+    const process = Type.isPid(pid) ? ERTS.scheduler.lookup(pid) : null;
 
     if (process === null) {
       return Type.atom("badtype");
@@ -1695,7 +1693,7 @@ const Erlang_Erts_Internal = {
       raiseBadarg();
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const process = scheduler.lookup(pid);
 
     const result = isCodeCheck
@@ -1716,7 +1714,7 @@ const Erlang_Erts_Internal = {
   // process runs, so it comes ahead of the process's EXIT and DOWN messages.
   // Start spawn_request/4
   "spawn_request/4": (module, fun, args, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
       return Type.atom("badarg");
@@ -1796,7 +1794,7 @@ const Erlang_Erts_Internal = {
       }
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const process = scheduler.current();
     const target = scheduler.lookup(pid);
 

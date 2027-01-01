@@ -12,6 +12,7 @@ import OsEnv from "./erts/os_env.mjs";
 import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
+import Scheduler from "./erts/scheduler.mjs";
 import StandardDevices from "./erts/standard_devices.mjs";
 import SystemFlags from "./erts/system_flags.mjs";
 import GraphemeUnicode from "./erts/unicode/grapheme_unicode.mjs";
@@ -99,7 +100,7 @@ export default class ERTS {
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;
 
-  // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
+  // Lazy getter for the same reason as scheduler: ets tables -> interpreter -> erts is a module cycle.
   static get etsTables() {
     return EtsTables;
   }
@@ -237,13 +238,15 @@ export default class ERTS {
     low: Utils.randomUint32(),
   };
 
-  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file, and null
-  // until then. Public because the entry file sets it. Ported Erlang functions reach it here through
-  // Interpreter.scheduler().
-  static scheduler = null;
+  // The scheduler's class.
+  // Lazy getter, because scheduler -> erts is a module cycle: the class isn't defined yet when this
+  // module runs before the scheduler's.
+  static get scheduler() {
+    return Scheduler;
+  }
 
   // The standard output devices, user and standard_error.
-  // Lazy getter for the same reason as regex: standard devices -> interpreter -> erts is a module
+  // Lazy getter for the same reason as scheduler: standard devices -> interpreter -> erts is a module
   // cycle.
   static get standardDevices() {
     return StandardDevices;
@@ -256,13 +259,13 @@ export default class ERTS {
   static structFields = {};
 
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
-  // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
+  // Lazy getter for the same reason as scheduler: string unicode -> type -> erts is a module cycle.
   static get StringUnicode() {
     return StringUnicode;
   }
 
   // What :erlang.system_flag/2 changes, but for the backtrace depth, which callStack keeps.
-  // Lazy getter for the same reason as regex: system flags -> type -> erts is a module cycle.
+  // Lazy getter for the same reason as scheduler: system flags -> type -> erts is a module cycle.
   static get systemFlags() {
     return SystemFlags;
   }

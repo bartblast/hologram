@@ -14,7 +14,6 @@ import Erlang from "../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
-import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Threads from "../../assets/js/erts/threads.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -719,14 +718,12 @@ describe("ERTS", () => {
 
       afterEach(() => {
         ERTS.referenceCounter = referenceCounter;
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       });
 
       // Makes the running code act for the given slot.
       const actAs = (slot) => {
-        ERTS.scheduler = Scheduler;
         ERTS.threads = Threads;
         Threads.ownSlot = slot;
       };

@@ -40,7 +40,7 @@ defmodule HologramFeatureTests.WorkerPoolTest do
       pool.call(id, ...mfa(module, fun, args)),
 
     callOnPage: async (module, fun, ...args) => {
-      const scheduler = Interpreter.scheduler();
+      const scheduler = ERTS.scheduler;
 
       return scheduler.start(
         {entry: () => scheduler.apply(...mfa(module, fun, args))},

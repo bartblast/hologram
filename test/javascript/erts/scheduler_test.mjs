@@ -854,7 +854,6 @@ describe("Scheduler", () => {
     });
 
     it("spawn() in a web worker puts the worker's slot in the PID, as spawner and home", () => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -867,14 +866,12 @@ describe("Scheduler", () => {
         assert.strictEqual(ProcessNumber.homeSlot(process1.id), 2);
         assert.strictEqual(ProcessNumber.spawnerSlot(process1.id), 2);
       } finally {
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       }
     });
 
     it("lookup() finds a web worker's process by the PID list_to_pid/1 reads back", () => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -886,7 +883,6 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(pid, process.pid);
         assert.strictEqual(Scheduler.lookup(pid), process);
       } finally {
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       }
@@ -5417,8 +5413,6 @@ describe("Scheduler", () => {
     }
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-
       for (const functionName of ["undefined_function", "undefined_lambda"]) {
         Interpreter.defineErlangFunction("aaa_handler", functionName, 3, () =>
           Type.atom("asked"),
@@ -5430,7 +5424,6 @@ describe("Scheduler", () => {
       delete globalThis.Erlang_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Handler;
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("waits for an exported function that waits", async () => {
@@ -10907,13 +10900,11 @@ describe("Scheduler", () => {
           };
 
           beforeEach(() => {
-            ERTS.scheduler = Scheduler;
             globalThis.Hologram.config.stacktraces = true;
           });
 
           afterEach(() => {
             globalThis.Hologram.config.stacktraces = false;
-            ERTS.scheduler = null;
           });
 
           for (const [handlerKind, define] of [
@@ -11025,14 +11016,9 @@ describe("Scheduler", () => {
           );
         }
 
-        beforeEach(() => {
-          ERTS.scheduler = Scheduler;
-        });
-
         afterEach(() => {
           delete globalThis.Erlang_Aaa_Handler;
           Scheduler.reset();
-          ERTS.scheduler = null;
         });
 
         it("gives the entry of undefined_function/3 for a missing function", () => {
@@ -11731,15 +11717,6 @@ describe("Scheduler", () => {
     const name1 = Type.atom("my_name_1");
     const name2 = Type.atom("my_name_2");
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Spawns a process that takes both names and then runs the given block.
     function spawnNamed(next) {
       return Scheduler.spawn(() => {
@@ -11805,15 +11782,6 @@ describe("Scheduler", () => {
     const requester2 = Type.atom("my_requester_2");
     const resource = Type.atom("my_resource");
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Spawns a process that takes the lock and then runs the given block.
     function spawnLocking(next) {
       return Scheduler.spawn(() => {
@@ -11868,15 +11836,6 @@ describe("Scheduler", () => {
   describe("ETS tables of ended processes", () => {
     const data = Type.atom("my_data");
     const tableName = Type.atom("my_table");
-
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function createTable(options = {}) {
       return EtsTables.create({
@@ -13331,7 +13290,6 @@ describe("Scheduler", () => {
         });
 
         it("is thrown by a pausable function JS code calls, and ends the process", () => {
-          ERTS.scheduler = Scheduler;
           Interpreter.definePausableFunction(
             "call_entry_test",
             "exit_self",
@@ -13359,7 +13317,6 @@ describe("Scheduler", () => {
             assert.throws(() => module["exit_self/0"](), ProcessExit);
           } finally {
             delete globalThis[Interpreter.moduleJsName("call_entry_test")];
-            ERTS.scheduler = null;
           }
         });
       });

@@ -957,14 +957,8 @@ describe("Erlang_Erts_Internal", () => {
       return result;
     };
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       CodeTable.reset();
     });
 
@@ -1770,16 +1764,6 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(takeMessages(), []);
     };
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("sends noconnection, and says whether there's a monitor option for spawn_opt", () => {
       for (const [options, hasMonitor] of [
         [[], false],
@@ -2089,13 +2073,11 @@ describe("Erlang_Erts_Internal", () => {
     afterEach(() => {
       StandardDevices.reset();
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     beforeEach(() => {
       StandardDevices.reset();
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     it("sets the group leader of the caller", () => {
@@ -2180,8 +2162,6 @@ describe("Erlang_Erts_Internal", () => {
     });
 
     it("sets the group leader of another process", () => {
-      ERTS.scheduler = Scheduler;
-
       const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
 
       assert.deepStrictEqual(
@@ -4279,16 +4259,6 @@ describe("Erlang_Erts_Internal", () => {
     const badtype = Type.atom("badtype");
     const saveCalls = Type.atom("save_calls");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     const setSaveCalls = (pid, value) =>
       processFlag(pid, saveCalls, Type.integer(value));
 
@@ -4398,12 +4368,10 @@ describe("Erlang_Erts_Internal", () => {
 
     beforeEach(() => {
       CodeLoader.compileModule = () => ({define: () => null, onLoad: null});
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       CodeLoader.compileModule = compileModule;
-      ERTS.scheduler = null;
     });
 
     it("returns a reference to the prepared code", () => {
@@ -4538,16 +4506,6 @@ describe("Erlang_Erts_Internal", () => {
 
       assert.deepStrictEqual(takeMessages(), []);
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends the caller true for another process", () => {
       const pid = spawnIdle();
@@ -4740,16 +4698,6 @@ describe("Erlang_Erts_Internal", () => {
         lastProcess.pid.segments[0] + 1,
       );
     };
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("returns a reference, and sends the caller the PID of the new process", () => {
       const ref = request();
@@ -5139,16 +5087,6 @@ describe("Erlang_Erts_Internal", () => {
 
       return process.pid;
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("suspends the process once more on each call", () => {
       const process = spawnIdle();

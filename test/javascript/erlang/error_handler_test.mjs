@@ -11,7 +11,6 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Error_Handler from "../../../assets/js/erlang/error_handler.mjs";
-import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -239,8 +238,6 @@ describe("Erlang_Error_Handler", () => {
           () => Type.atom("asked"),
         );
 
-        ERTS.scheduler = Scheduler;
-
         Scheduler.current().flags = new Map([
           ["error_handler", Type.atom("aaa_handler")],
         ]);
@@ -252,7 +249,6 @@ describe("Erlang_Error_Handler", () => {
           );
         } finally {
           Scheduler.reset();
-          ERTS.scheduler = null;
         }
       });
 

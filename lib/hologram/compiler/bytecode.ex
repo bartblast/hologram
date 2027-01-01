@@ -992,7 +992,7 @@ defmodule Hologram.Compiler.Bytecode do
   defp scheduler_js(context) do
     if pausable_functions(context) == [],
       do: [],
-      else: "const $ = Interpreter.scheduler(), X = $.state.x;\n"
+      else: "const $ = ERTS.scheduler, X = $.state.x;\n"
   end
 
   defp constants_js(%Context{constant_order: []}), do: []

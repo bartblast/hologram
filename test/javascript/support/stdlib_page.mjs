@@ -895,9 +895,6 @@ export async function runCase(run, module, name) {
 export function start({config, pcre2Version}, portedEntries) {
   globalThis.Hologram.config = config;
 
-  // Set before the functions are defined, since pausable ones read it then.
-  ERTS.scheduler = Scheduler;
-
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;

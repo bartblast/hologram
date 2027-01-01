@@ -180,10 +180,9 @@ defmodule Hologram.Compiler do
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
   # the Elixir modules whose manually ported functions ship only with it and the struct types it
   # builds itself (see @runtime_struct_modules). The handle is a public static of its owner, null when
-  # the module is not shipped: the runtime reads the data layer's, the dev tools', the threads' and the
-  # worker pool's through `?.` or a null check, and the scheduler's without one, since every build
-  # ships it. The bundler only follows imports, so a module no other runtime module imports is left
-  # out of a bundle whose entry file does not import it either.
+  # the module is not shipped, so the runtime reads it through `?.` or a null check. The bundler only
+  # follows imports, so a module no other runtime module imports is left out of a bundle whose entry
+  # file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -215,14 +214,6 @@ defmodule Hologram.Compiler do
       file: "dev_tools.mjs",
       handle: "devTools",
       owner: "Hologram",
-      ported_modules: [],
-      struct_modules: []
-    },
-    scheduler: %{
-      class: "Scheduler",
-      file: "erts/scheduler.mjs",
-      handle: "scheduler",
-      owner: "ERTS",
       ported_modules: [],
       struct_modules: []
     },
@@ -1954,7 +1945,6 @@ defmodule Hologram.Compiler do
       |> render_manually_ported_clause_heads(subsystems, ported_mfas)
       |> render_block()
 
-    # Set before the function definitions: pausable compiled code reads the scheduler when it's defined.
     subsystem_handles =
       subsystems
       |> Enum.map_join("\n", &"#{&1.owner}.#{&1.handle} = #{&1.class};")

@@ -38,7 +38,6 @@ describe("Elixir_IO", () => {
     const putChars = sinon.stub();
 
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
     globalThis.Erlang_Io["put_chars/2"] = putChars;
 
     try {
@@ -46,7 +45,6 @@ describe("Elixir_IO", () => {
     } finally {
       delete globalThis.Erlang_Io["put_chars/2"];
       Scheduler.reset();
-      ERTS.scheduler = null;
     }
   };
 
@@ -622,7 +620,6 @@ describe("Elixir_IO", () => {
       const putChars = sinon.stub();
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       globalThis.Erlang_Io["put_chars/2"] = putChars;
 
       try {
@@ -642,7 +639,6 @@ describe("Elixir_IO", () => {
       } finally {
         delete globalThis.Erlang_Io["put_chars/2"];
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -651,7 +647,6 @@ describe("Elixir_IO", () => {
       const consoleErrorStub = sinon.stub(console, "error");
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         Scheduler.current().groupLeader = StandardDevices.standardErrorPid;
@@ -662,7 +657,6 @@ describe("Elixir_IO", () => {
       } finally {
         consoleErrorStub.restore();
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 

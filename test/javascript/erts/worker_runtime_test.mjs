@@ -71,7 +71,6 @@ describe("WorkerRuntime", () => {
         "keptTimeOffset",
         "lastNowMicroseconds",
         "localTermHashSeed",
-        "scheduler",
         "threads",
         "workerPool",
       ],
@@ -183,7 +182,6 @@ describe("WorkerRuntime", () => {
     Scheduler.reset();
     Threads.reset();
     Threads.handlers = {};
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
     ERTS.workerPool = {maxSize: 1};
 

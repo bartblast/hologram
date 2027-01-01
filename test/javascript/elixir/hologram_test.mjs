@@ -65,7 +65,6 @@ describe("Elixir_Hologram", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       ERTS.pageOrigin = () => pageOrigin;
 
       dispatchStub = sinon.stub(ActionScheduler, "dispatchFromProcess");
@@ -75,7 +74,6 @@ describe("Elixir_Hologram", () => {
       sinon.restore();
 
       Scheduler.reset();
-      ERTS.scheduler = null;
       ERTS.pageOrigin = null;
     });
 

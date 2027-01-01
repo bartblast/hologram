@@ -271,7 +271,6 @@ describe("ActionRunner", () => {
         Interpreter.namedFunction.restore();
 
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
 
         defineFunctionFixture(moduleExName, "helper", 1, "public", [
           {
@@ -353,7 +352,6 @@ describe("ActionRunner", () => {
         PendingActions.lists.delete(PageEpochs.domEpoch);
         clock.restore();
         Scheduler.reset();
-        ERTS.scheduler = null;
         globalThis.Hologram.config.stacktraces = false;
         delete globalThis.Elixir_ActionRunnerTest_Search;
         delete globalThis.Elixir_ActionRunnerTest_Shared;
@@ -1259,7 +1257,6 @@ describe("ActionRunner", () => {
         beforeEach(() => {
           globalThis.Elixir_Task = {...Elixir_Task};
           Scheduler.reset();
-          ERTS.scheduler = Scheduler;
 
           ActionQueue.entries = [];
           registered(cid1);
@@ -1280,7 +1277,6 @@ describe("ActionRunner", () => {
 
         afterEach(() => {
           Scheduler.reset();
-          ERTS.scheduler = null;
           delete globalThis.Elixir_Task;
         });
 
@@ -3219,9 +3215,7 @@ describe("ActionRunner", () => {
     });
 
     it("queues the walk once while the scheduler is busy, and not while the page is mounting", async () => {
-      const previousScheduler = ERTS.scheduler;
-      const isBusy = sinon.stub().returns(true);
-      ERTS.scheduler = {isBusy};
+      const isBusy = sinon.stub(Scheduler, "isBusy").returns(true);
 
       try {
         PageMount.isMounting = true;
@@ -3242,7 +3236,7 @@ describe("ActionRunner", () => {
 
         sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
       } finally {
-        ERTS.scheduler = previousScheduler;
+        isBusy.restore();
       }
     });
 
@@ -3925,11 +3919,9 @@ describe("ActionRunner", () => {
 
       // As when the render of an action's result shows the component for the first time.
       it("wait while the scheduler is busy", async () => {
-        const originalScheduler = ERTS.scheduler;
-        const isBusy = sinon.stub().returns(true);
+        const isBusy = sinon.stub(Scheduler, "isBusy").returns(true);
 
         enqueueInitResult(command, page);
-        ERTS.scheduler = {isBusy};
 
         try {
           ActionRunner.run();
@@ -3943,7 +3935,7 @@ describe("ActionRunner", () => {
           sinon.assert.calledOnce(sendCommandStub);
           sinon.assert.calledOnce(goToStub);
         } finally {
-          ERTS.scheduler = originalScheduler;
+          isBusy.restore();
         }
       });
 

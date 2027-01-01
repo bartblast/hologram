@@ -5387,16 +5387,6 @@ describe("Erlang", () => {
       return mailbox.length - count;
     }
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns a new reference each time", () => {
       const ref1 = alias(options());
       const ref2 = alias(options());
@@ -13578,12 +13568,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -13719,12 +13707,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -14058,12 +14044,7 @@ describe("Erlang", () => {
     // Loads a version of the module.
     const load = (name) => finish_loading(Type.list([prepare(name)]));
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
     afterEach(() => {
-      ERTS.scheduler = null;
       CodeTable.reset();
       CodeLoader.compileModule = compileModule;
     });
@@ -17188,16 +17169,6 @@ describe("Erlang", () => {
     const processAtom = Type.atom("process");
     const reason = Type.atom("my_reason");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -17294,16 +17265,6 @@ describe("Erlang", () => {
     const info = Type.atom("info");
     const processAtom = Type.atom("process");
     const reason = Type.atom("my_reason");
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
@@ -18236,7 +18197,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -18266,7 +18226,6 @@ describe("Erlang", () => {
     });
 
     it("leaves the dictionary of another process as it was", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -18297,7 +18256,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns :undefined for a missing key, leaving the others", () => {
@@ -18355,7 +18313,6 @@ describe("Erlang", () => {
     });
 
     it("leaves the key in the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -19108,16 +19065,6 @@ describe("Erlang", () => {
     const reason = Type.atom("my_reason");
     const remotePid = Type.pid("a@host", [5, 0, 7]);
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting(trapExit = false) {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       process.trapExit = trapExit;
@@ -19489,16 +19436,6 @@ describe("Erlang", () => {
       Type.list([priority, priority]),
     ];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("sends each reason to the caller and to another process, by PID and alias, with each option", () => {
       for (const options of validOptions) {
         assertExitSignals("exit", [options], true);
@@ -19604,16 +19541,6 @@ describe("Erlang", () => {
     const kill = Type.atom("kill");
     const reason = Type.atom("my_reason");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("sends each reason to the caller and to another process, by PID and alias", () => {
       assertExitSignals("exit_signal", [], false);
     });
@@ -19677,16 +19604,6 @@ describe("Erlang", () => {
       Type.list([priority]),
       Type.list([priority, priority]),
     ];
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends each reason to the caller and to another process, by PID and alias, with each option", () => {
       for (const options of validOptions) {
@@ -22552,7 +22469,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -22587,7 +22503,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -22617,7 +22532,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns :undefined for a missing key", () => {
@@ -22667,7 +22581,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -22698,7 +22611,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -22723,7 +22635,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -22753,7 +22664,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -22795,7 +22705,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -23050,7 +22959,6 @@ describe("Erlang", () => {
     afterEach(() => {
       StandardDevices.reset();
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns the PID of the group leader", () => {
@@ -23070,8 +22978,6 @@ describe("Erlang", () => {
 
     // Client-only
     it("returns the group leader of the spawned process that calls it", () => {
-      ERTS.scheduler = Scheduler;
-
       const results = [];
 
       const pid = Erlang["spawn/1"](
@@ -23110,13 +23016,11 @@ describe("Erlang", () => {
     afterEach(() => {
       StandardDevices.reset();
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     beforeEach(() => {
       StandardDevices.reset();
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     it("sets the group leader of the caller", () => {
@@ -23183,8 +23087,6 @@ describe("Erlang", () => {
     });
 
     it("sets the group leader of another process", () => {
-      ERTS.scheduler = Scheduler;
-
       const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
 
       assertBoxedTrue(group_leader(pid1, process.pid));
@@ -23426,7 +23328,6 @@ describe("Erlang", () => {
         );
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         assertRaises();
@@ -23437,7 +23338,6 @@ describe("Erlang", () => {
         assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [atomA]);
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
   });
@@ -24497,16 +24397,6 @@ describe("Erlang", () => {
   describe("is_process_alive/1", () => {
     const is_process_alive = Erlang["is_process_alive/1"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("the process itself", () => {
       assertBoxedTrue(is_process_alive(Scheduler.current().pid));
     });
@@ -24876,16 +24766,6 @@ describe("Erlang", () => {
     const link = Erlang["link/1"];
     const remotePid = Type.pid("a@host", [5, 0, 7]);
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -25079,16 +24959,6 @@ describe("Erlang", () => {
       Type.list([priority]),
       Type.list([priority, priority]),
     ];
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function deadPid() {
       const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
@@ -32247,16 +32117,6 @@ describe("Erlang", () => {
     const remotePid = Type.pid("a@host", [5, 0, 7]);
     const timeOffset = Type.atom("time_offset");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -32606,16 +32466,6 @@ describe("Erlang", () => {
 
     const end = (process) =>
       Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("with no options is like monitor/2", () => {
       const process = spawnWaiting();
@@ -36352,16 +36202,6 @@ describe("Erlang", () => {
         }).map(([key, value]) => [Type.atom(key), Type.boolean(value)]),
       ]);
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("sets trap_exit and gives its old value", () => {
       const caller = Scheduler.current();
 
@@ -36819,13 +36659,11 @@ describe("Erlang", () => {
     beforeEach(() => {
       ERTS.callStack.reset();
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       ERTS.callStack.reset();
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     function endedPid() {
@@ -37464,7 +37302,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns :undefined for a missing key", () => {
@@ -37516,7 +37353,6 @@ describe("Erlang", () => {
     });
 
     it("leaves the dictionary of another process as it was", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let results = null;
@@ -38160,12 +37996,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -38221,12 +38055,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -38391,16 +38223,6 @@ describe("Erlang", () => {
     function waitingPid() {
       return Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("registers the process itself and returns true", () => {
       assertBoxedTrue(register(name, ERTS.INIT_PID));
@@ -38631,16 +38453,6 @@ describe("Erlang", () => {
     // The standard output devices always have a name.
     const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns the names of all processes that have one", () => {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.register(name1, Scheduler.current());
@@ -38838,16 +38650,6 @@ describe("Erlang", () => {
 
       return process.pid;
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("resumes a process that the caller suspends", () => {
       const process = spawnWaiting();
@@ -39080,16 +38882,6 @@ describe("Erlang", () => {
   describe("self/0", () => {
     const self = Erlang["self/0"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Client-only: the BEAM has no code that runs outside a process.
     it("returns the root process's PID outside a spawned process", () => {
       assert.strictEqual(self(), ERTS.INIT_PID);
@@ -39141,16 +38933,6 @@ describe("Erlang", () => {
 
       return process;
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends to the process itself", () => {
       assert.strictEqual(send(Erlang["self/0"](), message), message);
@@ -39387,16 +39169,6 @@ describe("Erlang", () => {
 
     const mailbox = () => Scheduler.current().mailbox.toArray();
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("sends to each kind of local destination, with each option", () => {
       Scheduler.register(name, Scheduler.current());
 
@@ -39609,12 +39381,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -39837,13 +39607,11 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       clock.tick(1_000);
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -40375,7 +40143,6 @@ describe("Erlang", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       // A failed process logs its error.
       sinon.stub(console, "error");
@@ -40384,7 +40151,6 @@ describe("Erlang", () => {
     afterEach(() => {
       sinon.restore();
       Scheduler.reset();
-      ERTS.scheduler = null;
       delete globalThis.Erlang_Spawn_Test;
     });
 
@@ -40606,7 +40372,6 @@ describe("Erlang", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       // A failed process logs its error.
       sinon.stub(console, "error");
@@ -40615,7 +40380,6 @@ describe("Erlang", () => {
     afterEach(() => {
       sinon.restore();
       Scheduler.reset();
-      ERTS.scheduler = null;
       delete globalThis.Erlang_Spawn_Test;
     });
 
@@ -40842,16 +40606,6 @@ describe("Erlang", () => {
     const boom = Type.atom("boom");
     const erlang = Type.atom("erlang");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("links the new process to the caller before it runs", () => {
       const parent = Scheduler.current();
       const pid = spawnLink(erlang, Type.atom("is_atom"), Type.list([atomA]));
@@ -40970,16 +40724,6 @@ describe("Erlang", () => {
     const monitor = Type.atom("monitor");
 
     const option = (key, value) => Type.tuple([Type.atom(key), value]);
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("with no options spawns the process without a link or a monitor", () => {
       const pid = spawnOpt(erlang, isAtom, args, Type.list());
@@ -41722,7 +41466,6 @@ describe("Erlang", () => {
 
     it("returns false for a spawn request, which is answered already", () => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         const ref = Erlang_Erts_Internal["spawn_request/4"](
@@ -41738,7 +41481,6 @@ describe("Erlang", () => {
         assert.equal(Scheduler.current().mailbox.length, 1);
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -41903,12 +41645,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -41996,13 +41736,11 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       clock.tick(1_000);
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -42263,7 +42001,6 @@ describe("Erlang", () => {
     });
 
     it("changes the heap defaults of the processes spawned after it", () => {
-      ERTS.scheduler = Scheduler;
       Scheduler.reset();
 
       try {
@@ -42294,7 +42031,6 @@ describe("Erlang", () => {
         }
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -42837,16 +42573,6 @@ describe("Erlang", () => {
       // Spawns a process that waits, and returns it.
       const spawnWaiting = () => spawnSetter(wallTime, off).process;
 
-      beforeEach(() => {
-        ERTS.scheduler = Scheduler;
-        Scheduler.reset();
-      });
-
-      afterEach(() => {
-        Scheduler.reset();
-        ERTS.scheduler = null;
-      });
-
       it("counts the multi_scheduling blocks of a process", () => {
         for (const [action, state] of [
           ["unblock", "enabled"],
@@ -43131,13 +42857,11 @@ describe("Erlang", () => {
     // Runs the function with a scheduler, which the items that answer in a message need.
     const withScheduler = (fun) => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         fun();
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     };
 
@@ -43589,7 +43313,6 @@ describe("Erlang", () => {
       const item = Type.atom("process_count");
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         // The root process, user and standard_error
@@ -43604,7 +43327,6 @@ describe("Erlang", () => {
         assert.deepStrictEqual(system_info(item), Type.integer(3));
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -44307,15 +44029,9 @@ describe("Erlang", () => {
     describe("a PID saved by an earlier page load", () => {
       const clientCreation = ERTS.nodeTable.clientCreation;
 
-      beforeEach(() => {
-        Scheduler.reset();
-        ERTS.scheduler = Scheduler;
-      });
-
       afterEach(() => {
         ERTS.nodeTable.clientCreation = clientCreation;
         Scheduler.reset();
-        ERTS.scheduler = null;
       });
 
       function spawnWaiting() {
@@ -45696,16 +45412,6 @@ describe("Erlang", () => {
     const send = Erlang["send/2"];
     const unalias = Erlang["unalias/1"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("takes the alias away, so messages to it are dropped", () => {
       const ref = alias(Type.list());
       send(ref, integer1);
@@ -46442,16 +46148,6 @@ describe("Erlang", () => {
     const link = Erlang["link/1"];
     const unlink = Erlang["unlink/1"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("takes the link away from both ends", () => {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -46538,16 +46234,6 @@ describe("Erlang", () => {
       );
     }
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns true and frees the name", () => {
       Scheduler.register(name, Scheduler.current());
 
@@ -46630,16 +46316,6 @@ describe("Erlang", () => {
         buildArgumentErrorMsg(1, "not an atom"),
       );
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("returns the PID of the process itself", () => {
       Scheduler.register(name, Scheduler.current());

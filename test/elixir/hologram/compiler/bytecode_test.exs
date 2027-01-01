@@ -670,7 +670,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                normalize_newlines("""
                (() => {
                const m = "pausable_test";
-               const $ = Interpreter.scheduler(), X = $.state.x;
+               const $ = ERTS.scheduler, X = $.state.x;
                const c0 = Type.atom("a_constant");
                const f0 = Interpreter.definePausableFunction(m, "a", 1, function p(S, label = 2) {
                let x0 = X[0];
@@ -1001,7 +1001,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                normalize_newlines("""
                (() => {
                const m = "group_test";
-               const $ = Interpreter.scheduler(), X = $.state.x;
+               const $ = ERTS.scheduler, X = $.state.x;
                const c0 = Type.atom("done");
                const f0g = function p(S, label) {
                let x0 = X[0], x1 = X[1];

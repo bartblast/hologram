@@ -3574,10 +3574,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sync handshake and the sync constants statement, and decides whether the build serves a
   # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or
   # the client error overlay is on (see Hologram.Compiler.live_reload?/0 and
-  # Hologram.client_error_overlay?/0), since nothing calls them with both off, the scheduler
-  # always, and the worker pool, with the channels between its threads, when its setting is on (see
-  # Hologram.worker_pool?/0). Only the runtime depends on the pool's setting, so the bundle inputs
-  # don't carry it, and flipping it rebuilds the runtime alone (see keep_runtime_bundle?/3).
+  # Hologram.client_error_overlay?/0), since nothing calls them with both off, and the worker pool,
+  # with the channels between its threads, when its setting is on (see Hologram.worker_pool?/0). Only
+  # the runtime depends on the pool's setting, so the bundle inputs don't carry it, and flipping it
+  # rebuilds the runtime alone (see keep_runtime_bundle?/3).
   defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
 
@@ -3586,7 +3586,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     worker_pool = if Hologram.worker_pool?(), do: [:threads, :worker_pool], else: []
 
-    data_layer ++ dev_tools ++ [:scheduler] ++ worker_pool
+    data_layer ++ dev_tools ++ worker_pool
   end
 
   defp compiler_enabled? do

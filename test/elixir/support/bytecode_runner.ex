@@ -1488,9 +1488,6 @@ defmodule Hologram.Test.BytecodeRunner do
     console.error = console.log;
     console.warn = console.log;
 
-    // Set first, as in a build, since the code table and the code loader hook into it.
-    ERTS.scheduler = Scheduler;
-
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     defineWaitingPorts(#{Jason.encode!(Enum.map(CallGraph.waiting_ported_mfas(), &mfa_json/1))});

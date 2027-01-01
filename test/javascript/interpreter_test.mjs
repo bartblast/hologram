@@ -654,22 +654,16 @@ describe("Interpreter", () => {
         Scheduler.waitForMessage(null),
       );
 
-      ERTS.scheduler = Scheduler;
-
-      try {
-        assertBoxedError(
-          () =>
-            Interpreter.applySync(
-              Type.atom("aaa_bbb"),
-              Type.atom("my_fun"),
-              Type.list(),
-            ),
-          "Hologram.MisuseError",
-          buildCantWaitHereErrorMsg("wait for a message"),
-        );
-      } finally {
-        ERTS.scheduler = null;
-      }
+      assertBoxedError(
+        () =>
+          Interpreter.applySync(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.list(),
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait for a message"),
+      );
     });
 
     it("raises ArgumentError for invalid args, as the apply/3 port does", () => {
@@ -839,8 +833,6 @@ describe("Interpreter", () => {
     });
 
     it("callAnonymousFunctionSync() raises for a capture of a function that waits", () => {
-      ERTS.scheduler = Scheduler;
-
       try {
         Interpreter.definePausableFunction("aaa_bbb", "my_fun", 0, () =>
           Scheduler.waitForMessage(null),
@@ -858,7 +850,6 @@ describe("Interpreter", () => {
           buildCantWaitHereErrorMsg("wait for a message"),
         );
       } finally {
-        ERTS.scheduler = null;
         delete globalThis.Erlang_Aaa_Bbb;
       }
     });
@@ -1134,7 +1125,6 @@ describe("Interpreter", () => {
       let fun;
 
       beforeEach(() => {
-        ERTS.scheduler = Scheduler;
         globalThis.Elixir_Task = Elixir_Task;
 
         const task = ERTS.registerPromise(Promise.resolve(42));
@@ -1164,7 +1154,6 @@ describe("Interpreter", () => {
 
       afterEach(() => {
         ERTS.promiseRegistry.clear();
-        ERTS.scheduler = null;
         delete globalThis.Elixir_Aaa_Bbb;
         delete globalThis.Elixir_Task;
       });
@@ -3623,12 +3612,7 @@ describe("Interpreter", () => {
         }),
     };
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
     afterEach(() => {
-      ERTS.scheduler = null;
       delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
     });
@@ -4538,7 +4522,6 @@ describe("Interpreter", () => {
       const stack = [];
       let fun;
 
-      ERTS.scheduler = Scheduler;
       globalThis.Hologram.config.stacktraces = true;
 
       try {
@@ -4549,7 +4532,6 @@ describe("Interpreter", () => {
           code,
         );
       } finally {
-        ERTS.scheduler = null;
         globalThis.Hologram.config.stacktraces = false;
       }
 
@@ -4598,15 +4580,6 @@ describe("Interpreter", () => {
 
       const define = (code, arity = 2) =>
         Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", arity, code);
-
-      beforeEach(() => {
-        ERTS.scheduler = Scheduler;
-      });
-
-      afterEach(() => {
-        ERTS.scheduler = null;
-        Scheduler.reset();
-      });
 
       it("runs the function with the args and returns the result", () => {
         const fun = define(pair);
@@ -4860,13 +4833,7 @@ describe("Interpreter", () => {
     describe("entry block of a function read from the module proxy", () => {
       const x = Scheduler.state.x;
 
-      beforeEach(() => {
-        Scheduler.reset();
-        ERTS.scheduler = Scheduler;
-      });
-
       afterEach(() => {
-        ERTS.scheduler = null;
         Scheduler.state.stack = null;
         Scheduler.reset();
       });
@@ -5025,7 +4992,6 @@ describe("Interpreter", () => {
       );
 
       register();
-      ERTS.scheduler = Scheduler;
 
       try {
         Scheduler.state.x.push(a);
@@ -5044,7 +5010,6 @@ describe("Interpreter", () => {
           Type.list([a]),
         ]);
       } finally {
-        ERTS.scheduler = null;
         Scheduler.reset();
       }
     });
@@ -5189,7 +5154,6 @@ describe("Interpreter", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (arg) => arg);
 
@@ -5200,7 +5164,6 @@ describe("Interpreter", () => {
     afterEach(() => {
       delete globalThis.Erlang_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Handler;
-      ERTS.scheduler = null;
       Scheduler.state.stack = null;
       Scheduler.reset();
     });
@@ -5659,13 +5622,11 @@ describe("Interpreter", () => {
     let port;
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
       Scheduler.reset();
       port = sinon.spy(async () => term);
     });
 
     afterEach(() => {
-      ERTS.scheduler = null;
       Scheduler.reset();
       delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
@@ -18524,14 +18485,7 @@ describe("Interpreter", () => {
         Scheduler.reset();
       });
 
-      afterEach(() => {
-        ERTS.scheduler = null;
-        Scheduler.reset();
-      });
-
       it("raises undef with the args from the registers", () => {
-        ERTS.scheduler = Scheduler;
-
         // The last register is one the caller used for something else.
         Scheduler.state.x.push(
           Type.integer(1),
@@ -21417,16 +21371,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveMarkerBind()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("binds the marker to the reference", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       const marker = Interpreter.receiveMarkerReserve();
@@ -21445,16 +21389,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveMarkerClear()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("drops the marker of the reference", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
@@ -21468,16 +21402,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveMarkerReserve()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns a marker that isn't bound", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
 
@@ -21490,16 +21414,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveMarkerUse()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("makes the receive start after the messages older than the reference", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
@@ -21513,16 +21427,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveNext()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("moves to the second message", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -21542,16 +21446,6 @@ describe("Interpreter", () => {
   });
 
   describe("receivePeek()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns the first message", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -21575,16 +21469,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveRemove()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("takes out the message the receive is at and keeps the others in order", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -21604,16 +21488,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveReset()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("makes the next receive start at the first message", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -21627,16 +21501,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveTimeout()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns an integer from 0 to 4294967295 as a number", () => {
       assert.strictEqual(Interpreter.receiveTimeout(Type.integer(0)), 0);
       assert.strictEqual(Interpreter.receiveTimeout(Type.integer(100)), 100);

@@ -178,13 +178,11 @@ describe("Erlang_Ets", () => {
   beforeEach(() => {
     ERTS.etsTables.reset();
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
   });
 
   afterEach(() => {
     ERTS.etsTables.reset();
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   // The Elixir tests look only at their own tables, since the VM has others.

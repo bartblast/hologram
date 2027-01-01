@@ -548,13 +548,11 @@ describe("unbox()", () => {
 
       beforeEach(() => {
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
         ERTS.pageOrigin = () => laterOrigin;
       });
 
       afterEach(() => {
         Scheduler.reset();
-        ERTS.scheduler = null;
         ERTS.pageOrigin = null;
       });
 
@@ -633,13 +631,11 @@ describe("unbox()", () => {
         Object.assign(() => assert.fail("made a plain call"), {entry});
 
       beforeEach(() => {
-        ERTS.scheduler = Scheduler;
         globalThis.Elixir_Task = {...Elixir_Task};
       });
 
       afterEach(() => {
         ERTS.promiseRegistry.clear();
-        ERTS.scheduler = null;
         delete globalThis.Elixir_Task;
       });
 

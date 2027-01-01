@@ -76,13 +76,11 @@ describe("EtsTables", () => {
   beforeEach(() => {
     Scheduler.reset();
     EtsTables.reset();
-    ERTS.scheduler = Scheduler;
   });
 
   afterEach(() => {
     Scheduler.reset();
     EtsTables.reset();
-    ERTS.scheduler = null;
   });
 
   it("is available as ERTS.etsTables", () => {

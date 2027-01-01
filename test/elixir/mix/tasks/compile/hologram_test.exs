@@ -8322,7 +8322,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps the optional subsystems the runtime bundle was built with", %{opts: opts} do
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
     end
 
     # The test build declares entity types, so its runtime carries the data layer: the bundle's
@@ -8347,7 +8347,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer]
       assert bundled_dev_tools_files() == []
 
       # What every build reads of live reload stays.
@@ -8362,14 +8362,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       assert bundled_dev_tools_files() == @dev_tools_files
     end
 
     test "bundles the scheduler into the runtime", %{opts: opts} do
       run(opts)
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
 
       sources = runtime_sources()
 
@@ -8379,7 +8377,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "bundles no worker pool into the runtime by default", %{opts: opts} do
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       assert bundled_worker_pool_files() == []
     end
 
@@ -8396,7 +8394,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert recorded_built.() == [[:runtime]]
 
       assert cache_state().runtime.subsystems ==
-               [:data_layer, :dev_tools, :scheduler, :threads, :worker_pool]
+               [:data_layer, :dev_tools, :threads, :worker_pool]
 
       assert bundled_worker_pool_files() == @worker_pool_files
       test_runtime_bundle(opts)
@@ -8496,7 +8494,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(Keyword.put(opts, :bundles_built, record_built))
 
       assert recorded_built.() == [[:runtime]]
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       test_runtime_bundle(opts)
     end
 

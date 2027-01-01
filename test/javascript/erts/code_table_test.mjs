@@ -109,14 +109,8 @@ const definePageScriptTwice = (fun, laterFun) => {
 };
 
 describe("CodeTable", () => {
-  beforeEach(() => {
-    Scheduler.reset();
-    ERTS.scheduler = Scheduler;
-  });
-
   afterEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = null;
     CodeTable.reset();
     CodeTable.takeModule(NAME);
     CodeTable.takeModule(OTHER_NAME);

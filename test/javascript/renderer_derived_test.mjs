@@ -3746,13 +3746,11 @@ describe("Renderer derived fields", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       ERTS.pageOrigin = () => ({epoch: 1, actorKeyChanges: 0});
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       ERTS.pageOrigin = null;
     });
 
@@ -3812,14 +3810,12 @@ describe("Renderer derived fields", () => {
         );
 
       beforeEach(() => {
-        ERTS.scheduler = Scheduler;
         globalThis.Elixir_Task = {...Elixir_Task};
         task = ERTS.registerPromise(Promise.resolve(42));
       });
 
       afterEach(() => {
         ERTS.promiseRegistry.clear();
-        ERTS.scheduler = null;
         delete globalThis.Elixir_Task;
       });
 

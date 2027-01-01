@@ -6,6 +6,7 @@
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
@@ -186,7 +187,7 @@ export function installMissingImportStubs(stubbedImports, absentImports) {
       };
 
       fun.entry = () => {
-        const scheduler = Interpreter.scheduler();
+        const scheduler = ERTS.scheduler;
 
         return scheduler.enterFunction(
           ...callFor(scheduler.state.x.slice(0, arity)),
