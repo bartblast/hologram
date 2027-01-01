@@ -37810,6 +37810,69 @@ describe("Erlang", () => {
     });
   });
 
+  describe("processes/0", () => {
+    const processes = Erlang["processes/0"];
+
+    const spawnWaiting = () => Scheduler.spawn(() => Scheduler.pause(null), []);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("lists the process that asks and another one", () => {
+      const {pid} = spawnWaiting();
+      Scheduler.run();
+
+      const result = processes();
+
+      assert.isTrue(Type.isProperList(result));
+      assert.deepInclude(Type.listToArray(result), Erlang["self/0"]());
+      assert.deepInclude(Type.listToArray(result), pid);
+    });
+
+    it("leaves out a process that has ended", () => {
+      const process = spawnWaiting();
+      Scheduler.run();
+      assert.deepInclude(Type.listToArray(processes()), process.pid);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.notDeepInclude(Type.listToArray(processes()), process.pid);
+    });
+
+    // Client-only
+    it("has as many PIDs as the process count", () => {
+      spawnWaiting();
+      spawnWaiting();
+      Scheduler.run();
+
+      const count = Erlang["system_info/1"](Type.atom("process_count"));
+
+      assert.deepStrictEqual(count, Type.integer(5));
+      assert.deepStrictEqual(Erlang["length/1"](processes()), count);
+    });
+
+    // Client-only
+    it("lists the root process and the standard output devices without a scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.deepStrictEqual(
+        processes(),
+        Type.list([
+          ERTS.INIT_PID,
+          StandardDevices.userPid,
+          StandardDevices.standardErrorPid,
+        ]),
+      );
+    });
+  });
+
   describe("put/2", () => {
     const get = Erlang["get/1"];
     const put = Erlang["put/2"];

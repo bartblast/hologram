@@ -823,6 +823,32 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # Only the args listed here run, since an iterator that goes through the process table gives the PIDs
+  # of this VM. Those are in processes_iterator_test.exs.
+  test ":erlang.processes_iterator/0 and :erlang.processes_next/1", %{tmp_dir: tmp_dir} do
+    iterators = [
+      {0, [:a]},
+      {1, [:a | :b]},
+      {:x, [1]},
+      {1_048_576, []},
+      {:x, []},
+      {0, :a},
+      {-1, []},
+      {},
+      {0, [], 1},
+      :a
+    ]
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{
+        {:processes_iterator, 0} => [[]],
+        {:processes_next, 1} => Enum.map(iterators, &[&1])
+      },
+      calls: 0,
+      only: [processes_iterator: 0, processes_next: 1]
+    )
+  end
+
   # Only the args listed here run, since the others could change the code path or the modules of this
   # VM. The calls that need a loaded module are in code_loading_test.exs.
   test ":code", %{tmp_dir: tmp_dir} do

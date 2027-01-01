@@ -1370,6 +1370,9 @@ const Erlang_Erl_Erts_Errors = {
           : [pidError];
       }
 
+      case "processes_next":
+        return args?.length === 1 ? ["invalid processes iterator"] : [];
+
       case "ref_to_list":
         return ["not_ref"];
 

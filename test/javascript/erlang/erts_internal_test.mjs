@@ -17,6 +17,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
@@ -4498,6 +4499,105 @@ describe("Erlang_Erts_Internal", () => {
       for (const term of [Type.atom("abc"), Type.bitstring([1, 0, 1])]) {
         assertBoxedError(
           () => prepare_loading(module, term),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+  });
+
+  describe("processes_next/1", () => {
+    const processesNext = Erlang_Erts_Internal["processes_next/1"];
+    const limit = Type.integer(1_048_576);
+    const none = Type.atom("none");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the next index and PIDs for the first index", () => {
+      const result = processesNext(Type.integer(0));
+
+      assert.isTrue(Type.isTupleOfSize(result, 2));
+
+      const [index, pids] = Type.tupleToArray(result);
+
+      assert.isTrue(Type.isInteger(index));
+      assert.deepInclude(Type.listToArray(pids), ERTS.INIT_PID);
+    });
+
+    it("gives each live process once until none is left", () => {
+      const spawned = [1, 2, 3].map(
+        () => Scheduler.spawn(() => Scheduler.pause(null), []).pid,
+      );
+
+      Scheduler.run();
+
+      const pids = [];
+      let result = processesNext(Type.integer(0));
+
+      while (Type.isTuple(result)) {
+        const [index, chunk] = Type.tupleToArray(result);
+        pids.push(...Type.listToArray(chunk));
+        result = processesNext(index);
+      }
+
+      assert.deepStrictEqual(result, none);
+
+      for (const pid of [ERTS.INIT_PID, ...spawned]) {
+        const matches = pids.filter((other) =>
+          Interpreter.isStrictlyEqual(other, pid),
+        );
+
+        assert.equal(matches.length, 1);
+      }
+    });
+
+    it("returns none for the process limit", () => {
+      assert.deepStrictEqual(processesNext(limit), none);
+    });
+
+    // Client-only
+    it("returns all the PIDs for the first index", () => {
+      Scheduler.spawn(() => Scheduler.pause(null), []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(
+        processesNext(Type.integer(0)),
+        Type.tuple([limit, Erlang["processes/0"]()]),
+      );
+    });
+
+    // Client-only
+    it("returns no PIDs for the other indexes below the limit", () => {
+      for (const index of [1, 1_048_575]) {
+        assert.deepStrictEqual(
+          processesNext(Type.integer(index)),
+          Type.tuple([limit, Type.list()]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the index is out of range", () => {
+      for (const index of [-1, 1_048_577, 2n ** 70n, -(2n ** 70n)]) {
+        assertBoxedError(
+          () => processesNext(Type.integer(index)),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises ArgumentError if the index is not an integer", () => {
+      for (const index of [Type.float(1.0), Type.atom("a"), none]) {
+        assertBoxedError(
+          () => processesNext(index),
           "ArgumentError",
           "argument error",
         );

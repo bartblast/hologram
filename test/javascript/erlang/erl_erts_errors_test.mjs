@@ -6037,6 +6037,29 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang processes_next/1: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("processes_next", Type.integer(1));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang processes_next/1: invalid iterator", () => {
+      const stacktrace = erlangStacktrace(
+        "processes_next",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("invalid processes iterator")],
+        ]),
+      );
+    });
+
     it("erlang read_timer/1: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "read_timer",
