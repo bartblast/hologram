@@ -511,7 +511,11 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
       ]
 
       other_modules = Enum.map(sources, &compile_erlang/1)
-      expected = run_beam(binary, calls, other_modules: other_modules)
+
+      expected =
+        binary
+        |> run_beam(calls, other_modules: other_modules)
+        |> Enum.map(&drop_repeated_frame/1)
 
       # For the funs that lists:map/2 calls. The BEAM has the module already.
       {:lists, lists, _lists_file} = :code.get_object_code(:lists)
@@ -532,6 +536,14 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
 
       Enum.map(expected, fn {:ok, result} -> result end)
     end
+
+    # The x86 JIT lists the caller's frame twice when a call of a fun fails before the fun runs.
+    # Hologram follows the BEAM's interpreter, which lists it once.
+    defp drop_repeated_frame({:ok, {class, reason, [frame, frame | callers]}} = result) do
+      if x86_jit?(), do: {:ok, {class, reason, [frame | callers]}}, else: result
+    end
+
+    defp drop_repeated_frame(result), do: result
 
     # Writes the BEAM files of the modules to the dir and puts it on the code path.
     defp add_to_code_path(binaries, dir) do
@@ -654,6 +666,17 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
             do: {:fun_top, [handler, kind, {fun_binary, [1]}]}
 
       calls ++ tail_calls
+    end
+
+    # Windows reports no chip, so any JIT that isn't ARM's is taken as x86's.
+    defp x86_jit? do
+      arm? =
+        :system_architecture
+        |> :erlang.system_info()
+        |> to_string()
+        |> String.starts_with?("aarch64")
+
+      :erlang.system_info(:emu_flavor) == :jit and not arm?
     end
 
     test "answers for calls of missing functions", %{tmp_dir: tmp_dir} do

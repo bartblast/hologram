@@ -83,7 +83,7 @@ defmodule Hologram.Compiler.PausableFunctions do
           into: MapSet.union(missing, private_calls),
           do: mfa
 
-    MapSet.difference(pausable, async_mfas)
+    MapSet.reject(pausable, &MapSet.member?(async_mfas, &1))
   end
 
   # The functions that compiled ones call or capture by their module's name. Taken from all the calls,
