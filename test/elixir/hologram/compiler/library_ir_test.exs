@@ -35,14 +35,15 @@ defmodule Hologram.Compiler.LibraryIRTest do
   defp differences(modules, lists_fun) do
     modules
     |> TaskUtils.map_concurrently(fn module ->
-      for {label, library_ir_list, full_ir_list} <- lists_fun.(module),
-          library_ir_list != full_ir_list do
-        "#{inspect(module)}#{label}: " <>
+      {library_ir_list, full_ir_list} = lists_fun.(module)
+
+      if library_ir_list != full_ir_list do
+        "#{inspect(module)}: " <>
           "missing #{shorten(full_ir_list -- library_ir_list)}, " <>
           "extra #{shorten(library_ir_list -- full_ir_list)}"
       end
     end)
-    |> List.flatten()
+    |> Enum.reject(&is_nil/1)
   end
 
   defp dropped_name?(function) do
@@ -51,8 +52,8 @@ defmodule Hologram.Compiler.LibraryIRTest do
     |> String.starts_with?("dropped_")
   end
 
-  # The differences between the call graph edges the two IRs give, with pausable execution off and on.
-  # The setting is global, so it's set once, before the modules are compared concurrently.
+  # The differences between the call graph edges the two IRs give. The client stacktraces setting is
+  # global, so it's set once, before the modules are compared concurrently.
   defp edge_differences(client_stacktraces?) do
     Application.put_env(:hologram, :client_stacktraces, client_stacktraces?)
 
@@ -61,17 +62,13 @@ defmodule Hologram.Compiler.LibraryIRTest do
       library_ir = library_ir(module, client_stacktraces?)
       full_ir = IR.for_module(module)
 
-      for pausable_execution? <- [false, true] do
-        {" (pausable execution: #{pausable_execution?})",
-         edges(module, info, library_ir, pausable_execution?),
-         edges(module, info, full_ir, pausable_execution?)}
-      end
+      {edges(module, info, library_ir), edges(module, info, full_ir)}
     end)
   end
 
   # The edges of the call graph with only the given module, built with the given definition IR.
-  defp edges(module, info, module_def, pausable_execution?) do
-    call_graph = %{CallGraph.start() | pausable_execution?: pausable_execution?}
+  defp edges(module, info, module_def) do
+    call_graph = CallGraph.start()
     CallGraph.build_beam_module(call_graph, module, info, module_def)
 
     edges =
@@ -270,7 +267,7 @@ defmodule Hologram.Compiler.LibraryIRTest do
             |> IR.for_module()
             |> clause_heads()
 
-          [{"", library_ir_heads, full_ir_heads}]
+          {library_ir_heads, full_ir_heads}
         end)
 
       assert differences == []

@@ -21,11 +21,11 @@ defmodule Hologram.Compiler.Cache do
   # JavaScript, the esbuild version, the PCRE2 version, the settings that change what is built)
   # are kept with the bundles, so that a compile whose inputs differ forgets them. Started on
   # first use and not linked to the caller, so it outlives the compile that started it. A compile
-  # that finds the module infos untrusted here (no editable modules kept), or the call graph built
-  # with pausable execution set the other way, starts from the build dir, so nothing depends on
-  # the cache for correctness. The cache also registers Hologram.Compiler.Tracer when it starts,
-  # and owns its table: the modules the tracer records are only of use to a compile that has the
-  # kept state to apply them to, so the two live and die together.
+  # that finds the module infos untrusted here (no editable modules kept) starts from the build
+  # dir, so nothing depends on the cache for correctness. The cache also registers
+  # Hologram.Compiler.Tracer when it starts, and owns its table: the modules the tracer records are
+  # only of use to a compile that has the kept state to apply them to, so the two live and die
+  # together.
 
   use GenServer
 

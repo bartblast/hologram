@@ -1241,11 +1241,10 @@ const Erlang_Erl_Stdlib_Errors = {
   // maybe_posix_message/2 helpers. The cause is {io, Reason} when the io module found the error
   // itself, and {device, Reason} when it's the device's reply.
   //
-  // The text of a POSIX error comes from OTP's erl_posix_msg. A build with pausable execution has it
-  // for this function (see Hologram.Compiler.CallGraph.add_non_discoverable_edges/1), since only a
-  // device process the app wrote answers with such an error. In other builds only a page whose code
-  // reaches it has it, like one that can raise a file error, through file:format_error/1. It's no dep
-  // of this function, because every app's error bundle has this function.
+  // The text of a POSIX error comes from OTP's erl_posix_msg. It's no dep of this function, because
+  // every app's error bundle has this function, while only a device process the app wrote answers with
+  // such an error. The code that waits for a device's answer brings it instead (see
+  // Hologram.Compiler.CallGraph.dynamic_dispatch_edges/0).
   // Start _format_io_error/3
   "_format_io_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isProperList(argsOrArity)

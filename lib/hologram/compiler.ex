@@ -631,7 +631,6 @@ defmodule Hologram.Compiler do
     # The gate and the rules are taken while the graph still holds the runtime's MFAs.
     gate = %{
       ir_plt: ir_plt,
-      pausable_execution?: call_graph.pausable_execution?,
       runtime: CallGraph.runtime_dynamic_calls(call_graph, runtime_analysis, ir_plt)
     }
 

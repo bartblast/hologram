@@ -20,19 +20,11 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
-  alias Hologram.Compiler.IR
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Framework
   alias Hologram.MisuseError
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module10
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module61
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module62
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module63
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module64
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module65
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module82
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module83
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -323,65 +315,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       enable_pausable_execution()
       assert named_arities(beam_file) == expected
-    end
-  end
-
-  describe "CallGraph" do
-    @posix_edge {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
-
-    defp has_posix_edge?(call_graph) do
-      {source, target} = @posix_edge
-      CallGraph.has_edge?(call_graph, source, target)
-    end
-
-    test "add_non_discoverable_edges/1 adds the edge to erl_posix_msg only when pausable execution is on" do
-      off_call_graph = CallGraph.start()
-      CallGraph.add_non_discoverable_edges(off_call_graph)
-
-      enable_pausable_execution()
-      on_call_graph = CallGraph.start()
-      CallGraph.add_non_discoverable_edges(on_call_graph)
-
-      refute has_posix_edge?(off_call_graph)
-      assert has_posix_edge?(on_call_graph)
-    end
-
-    test "build_beam_module/4 adds the edges to the servers and the children a function starts only when pausable execution is on" do
-      expected_edges = [
-        {{Module62, :init, 1}, CallGraph.otp_vertex(Module61)},
-        {{Module62, :init, 1}, {Module64, :start, 2}},
-        {{Module65, :my_fun_1, 1}, CallGraph.otp_vertex(Module63)},
-        {{Module65, :my_fun_1, 1}, {Module64, :start, 2}},
-        {{Module82, :start_link, 1}, CallGraph.otp_vertex(:my_server)},
-        {{Module82, :switch_server, 1}, CallGraph.otp_vertex(:my_other_server)},
-        {{Module83, :start_link, 1}, CallGraph.server_vertex(Module83)}
-      ]
-
-      build_edges = fn ->
-        module_info_plt = PLT.start()
-        call_graph = CallGraph.start(module_info_plt: module_info_plt)
-
-        for module <- [Module62, Module65, Module82, Module83] do
-          info = CompiledErlang.info(module, @erlang_js_dir)
-          CallGraph.build_beam_module(call_graph, module, info, IR.for_module(module))
-        end
-
-        CallGraph.edges(call_graph)
-      end
-
-      off_edges = build_edges.()
-      assert {{Module82, :start_link, 1}, {GenServer, :start_link, 2}} in off_edges
-      assert expected_edges -- off_edges == expected_edges
-
-      enable_pausable_execution()
-      assert expected_edges -- build_edges.() == []
-    end
-
-    test "start/1 takes the setting" do
-      refute CallGraph.start().pausable_execution?
-
-      enable_pausable_execution()
-      assert CallGraph.start().pausable_execution?
     end
   end
 

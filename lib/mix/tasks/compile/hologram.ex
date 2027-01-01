@@ -936,7 +936,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
         ir_plt: ir_plt,
-        pausable_execution?: call_graph.pausable_execution?,
         runtime: runtime_dynamic_calls
       }
 
@@ -3877,18 +3876,14 @@ defmodule Mix.Tasks.Compile.Hologram do
   # info reuse guard takes. The kept module infos are the proof that the kept IR PLT and call graph
   # are exactly in line with them, whatever another VM wrote to the build dir since, and they are
   # trusted only between two finished compiles (the cache keeps the editable modules then). Without
-  # them (the first compile in a VM, or after a failed one), or when the pausable execution setting
-  # is no longer the one the kept graph was built with, the cache is emptied and the build dir is the
-  # before picture: the graph comes from its dump and the module info dump written next to it says
+  # them (the first compile in a VM, or after a failed one), the cache is emptied and the build dir is
+  # the before picture: the graph comes from its dump and the module info dump written next to it says
   # what changed. The compile state dump next to them is the after picture, what the bundles on disk
   # were built from.
   defp load_before_state(build_dir, paths, sup) do
     kept_cache = Cache.get()
 
-    pausable_setting_changed? =
-      kept_cache.call_graph.pausable_execution? != Hologram.pausable_execution?()
-
-    if kept_cache.editable_modules == nil or pausable_setting_changed? do
+    if kept_cache.editable_modules == nil do
       :ok = Cache.reset_kept_state()
       cache = Cache.get()
 
@@ -3897,13 +3892,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       # against it would report no changes and leave the empty graph with nothing to patch. Neither
       # is a graph dump whose module info dump was deleted: diffing against no infos would report no
       # module as removed, and the graph would keep the vertices and edges of the modules deleted
-      # since the dump (see CallGraph.patch/2). Neither is a graph dump of another dump version or of
-      # the other pausable execution setting, which the graph does not load (see CallGraph.load/2).
-      # Without a graph dump every module counts as added, of which the pages and the broadcast
-      # callers are patched in, and the graph is grown from them (see
-      # Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that stopped writing
-      # them left the before picture marker (see compile/1): the graph can be from an edit the infos
-      # are from before.
+      # since the dump (see CallGraph.patch/2). Neither is a graph dump of another dump version,
+      # which the graph does not load (see CallGraph.load/2). Without a graph dump every module counts
+      # as added, of which the pages and the broadcast callers are patched in, and the graph is grown
+      # from them (see Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that
+      # stopped writing them left the before picture marker (see compile/1): the graph can be from an
+      # edit the infos are from before.
       {module_info_plt, dump_stamp} =
         with false <- paths.before_picture_pending?,
              true <- File.exists?(paths.call_graph_dump_path),

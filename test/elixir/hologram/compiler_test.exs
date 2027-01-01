@@ -673,7 +673,6 @@ defmodule Hologram.CompilerTest do
   defp closed_gate do
     %{
       ir_plt: PLT.start(),
-      pausable_execution?: false,
       runtime: %{
         exposed: %{},
         indirect_calls: [],
@@ -2010,7 +2009,7 @@ defmodule Hologram.CompilerTest do
     refute CallGraph.has_vertex?(call_graph, {Kernel, :inspect, 1})
     refute CallGraph.has_vertex?(call_graph, {Enum, :to_list, 1})
 
-    assert %{ir_plt: ^ir_plt, pausable_execution?: true} = gate
+    assert %{ir_plt: ^ir_plt} = gate
 
     # Taken before the runtime's MFAs are removed.
     assert %{exposed: %{}, indirect_calls: [_call | _calls], open: %MapSet{}} = gate.runtime
@@ -15922,7 +15921,6 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           ir_plt: PLT.start(),
-          pausable_execution?: false,
           runtime: %{
             exposed: %{},
             indirect_calls: [],
@@ -16052,7 +16050,6 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           ir_plt: PLT.start(),
-          pausable_execution?: false,
           runtime: %{
             exposed: %{},
             indirect_calls: [],

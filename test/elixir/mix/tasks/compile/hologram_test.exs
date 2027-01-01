@@ -8366,21 +8366,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert bundled_dev_tools_files() == @dev_tools_files
     end
 
-    test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, false)
-
-      run_building(opts, [])
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
-
-      sources = runtime_sources()
-
-      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
-      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
-      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/mailbox.mjs"))
-    end
-
     test "bundles the scheduler into the runtime", %{opts: opts} do
       run(opts)
 
@@ -8395,21 +8380,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
-      assert bundled_worker_pool_files() == []
-    end
-
-    test "bundles no worker pool into the runtime when pausable execution is off", %{opts: opts} do
-      on_exit(fn ->
-        Application.delete_env(:hologram, :pausable_execution)
-        Application.delete_env(:hologram, :worker_pool)
-      end)
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      Application.put_env(:hologram, :worker_pool, true)
-
-      run_building(opts, [])
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       assert bundled_worker_pool_files() == []
     end
 
@@ -8511,51 +8481,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       pages_plt = cache_state().pages_plt
       assert Module21 in PLT.get!(pages_plt, Module23).chunk_types
       refute Module21 in PLT.get!(pages_plt, Module24).chunk_types
-    end
-
-    test "the running VM builds the call graph again when pausable execution changes", %{
-      opts: opts
-    } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-
-      # One of the edges only pausable execution adds.
-      server_edge? = fn ->
-        cache_state().call_graph
-        |> CallGraph.edges()
-        |> Enum.member?({{:gen_server, :start, 3}, {:gen_server, :init_it, 6}})
-      end
-
-      run_building(opts, [])
-      assert server_edge?.()
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      run_building(opts, [])
-      refute server_edge?.()
-
-      Application.put_env(:hologram, :pausable_execution, true)
-      run_building(opts, [])
-      assert server_edge?.()
-    end
-
-    test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
-      opts: opts
-    } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      run_building(opts, [])
-      Cache.reset()
-
-      Application.put_env(:hologram, :pausable_execution, true)
-
-      assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 2 + num_chunk_bundles()
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
-      test_runtime_bundle(opts)
-
-      # The file system's script is built only with pausable execution on too.
-      assert [_digest] = load_chunk_registry_items(opts)[{:type, :file_system}]
     end
 
     test "rebuilds only the runtime when the subsystems it was built with differ",
@@ -11287,24 +11212,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
     end
 
-    test "compiles a function with a loop as pausable when pausable execution is on only", %{
-      opts: opts
-    } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+    test "compiles a function with a loop as pausable", %{opts: opts} do
+      run_building(opts, [Module1])
 
-      for pausable_execution? <- [false, true, false] do
-        Application.put_env(:hologram, :pausable_execution, pausable_execution?)
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
+      run_building(opts, [Module1])
 
-        # A change of the setting builds the call graph again, without the call added to the kept one.
-        File.rm(erlang_beam_path())
-        run_building(opts, [Module1])
-
-        call_missing_erlang_module({Module1, :template, 0})
-        write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
-        run_building(opts, [Module1])
-
-        assert pausable?(@erlang_module) == pausable_execution?
-      end
+      assert pausable?(@erlang_module)
     end
 
     test "compiles a function again when an edit of the one it calls makes it pausable or plain",
@@ -13432,36 +13347,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       removed_record = build_incrementally(page_opts)
       assert list_loading_pages.(page_opts) == []
       assert removed_record.bundles.runtime == initial_record.bundles.runtime
-    end
-
-    # Without pausable execution a port that waits for a promise only raises.
-    @tag timeout: 600_000
-    test "build no script with the file system when pausable execution is off", %{opts: opts} do
-      on_exit(fn ->
-        Application.delete_env(:hologram, :pausable_execution)
-        unload(IncrementalBuild.WaitingPage)
-      end)
-
-      Application.put_env(:hologram, :pausable_execution, false)
-
-      edit_incremental_source(
-        IncrementalBuild.WaitingPage,
-        waiting_page_source("WaitingPage", "page", "File.read(params.path)")
-      )
-
-      build_from_scratch(put_incremental_pages(opts))
-
-      assert :file_system in page_state(IncrementalBuild.WaitingPage).chunk_types
-
-      signatures = Map.keys(cache_state().chunks.bundle_infos)
-      refute MapSet.new([:file_system]) in signatures
-
-      registry_keys =
-        opts
-        |> load_chunk_registry_items()
-        |> Map.keys()
-
-      refute {:type, :file_system} in registry_keys
     end
 
     # File.Stream's implementation of Enumerable reads the file's info.
