@@ -155,6 +155,24 @@ function clearProcessState() {
   ERTS.globalNames.reset();
 }
 
+// Puts the application env back to the one Elixir's tests start with: the client's own, the timeouts
+// of ExUnit and what Elixir's test helper sets, which runs only when the suite is compiled. The env
+// outlives a case otherwise, so a case that changes it would change it for the cases after it, and a
+// case that runs again in a new browser would start with another one.
+function resetExUnitEnv() {
+  ERTS.applicationEnv.clear();
+
+  const entries = [
+    ["elixir", "ansi_enabled", Type.boolean(true)],
+    ["ex_unit", "assert_receive_timeout", Type.integer(300)],
+    ["ex_unit", "refute_receive_timeout", Type.integer(100)],
+  ];
+
+  ERTS.applicationEnv.putAll(
+    entries.map(([app, key, value]) => [Type.atom(app), Type.atom(key), value]),
+  );
+}
+
 // Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
 // init_per_group, of tuples for init_per_testcase and of pairs for init_per_suite. typeOf comes first,
 // since it takes a value that isn't a term too, like one a broken port returns.
@@ -1112,7 +1130,8 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // callbacks around it printed, only when they printed something and one of them failed or skipped by a
 // throw or an exit, or when the init callback returned no config.
 //
-// Each one clears the state the scope or the case before it left, once, before its first step.
+// Each one clears the state the scope or the case before it left, once, before its first step. For an
+// ExUnit suite the application env is put back too, before a scope is opened and before a case.
 
 // Calls the end callback of the innermost open scope and closes the scope. An ExUnit module has no end
 // callback.
@@ -1137,11 +1156,12 @@ export async function openScope(run, module, group) {
     await makeEmptyDirectory(run.privDir);
   }
 
-  return runSteps(
-    run.kind === "elixir"
-      ? openExUnitScope(run, module)
-      : openCommonTestScope(run, module, group),
-  );
+  if (run.kind === "elixir") {
+    resetExUnitEnv();
+    return runSteps(openExUnitScope(run, module));
+  }
+
+  return runSteps(openCommonTestScope(run, module, group));
 }
 
 // Runs the case with the callbacks around it.
@@ -1149,6 +1169,7 @@ export async function runCase(run, module, name) {
   clearProcessState();
 
   if (run.kind === "elixir") {
+    resetExUnitEnv();
     return runSteps(runExUnitCase(run, module, name));
   }
 

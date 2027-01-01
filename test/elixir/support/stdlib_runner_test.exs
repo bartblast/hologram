@@ -514,6 +514,21 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "starts each scope and test of an ExUnit file with the env of Elixir's tests",
+         %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/env_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               "test gets the env in setup_all": :passed,
+               "test gets the env, and changes it": :passed,
+               "test gets the env back after a test that changed it": :passed
+             ]
+    end
+
     test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir

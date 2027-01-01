@@ -16,8 +16,6 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
         {"defines a module, which the client can't do yet (#3287), and reads a file in the " <>
            "folder of a library, which the browser doesn't have",
          [:"test extract/2 with defstruct"]},
-        {"reads how long assert_receive waits from ExUnit's application env, which the page " <>
-           "doesn't have", [:"test nested records preserve side-effects order"]},
         {"define a module, which the client can't do yet (#3287)",
          [
            :"test docs metadata",
