@@ -3,6 +3,9 @@
 import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import * as ElixirErlangError from "../../../assets/js/elixir/erlang_error.mjs";
+import * as ElixirFunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import * as ElixirProtocolUndefinedError from "../../../assets/js/elixir/protocol/undefined_error.mjs";
 import ErrorPorts from "../../../assets/js/elixir/error_ports.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -20,6 +23,28 @@ describe("ErrorPorts", () => {
     "Elixir_Protocol_UndefinedError",
   ];
 
+  const ENTRIES = [
+    ["ErlangError", "normalize/2", "public", ElixirErlangError["normalize/2"]],
+    [
+      "FunctionClauseError",
+      "blame/2",
+      "public",
+      ElixirFunctionClauseError["blame/2"],
+    ],
+    [
+      "FunctionClauseError",
+      "message/1",
+      "public",
+      ElixirFunctionClauseError["message/1"],
+    ],
+    [
+      "Protocol.UndefinedError",
+      "message/1",
+      "public",
+      ElixirProtocolUndefinedError["message/1"],
+    ],
+  ];
+
   const deps = {
     Bitstring,
     HologramBoxedError,
@@ -28,9 +53,13 @@ describe("ErrorPorts", () => {
     WaitingCall,
   };
 
+  let originalEntries;
   let originals;
 
   beforeEach(() => {
+    originalEntries = ErrorPorts.entries;
+    ErrorPorts.entries = ENTRIES;
+
     originals = Object.fromEntries(
       MODULES.map((name) => [name, globalThis[name]]),
     );
@@ -39,6 +68,7 @@ describe("ErrorPorts", () => {
   });
 
   afterEach(() => {
+    ErrorPorts.entries = originalEntries;
     ErrorPorts.provideDeps(deps);
 
     MODULES.forEach((name) => {
@@ -51,7 +81,7 @@ describe("ErrorPorts", () => {
   });
 
   describe("define()", () => {
-    it("makes the ported functions callable through their Elixir modules", () => {
+    it("makes the functions of the entries callable through their Elixir modules", () => {
       ErrorPorts.define();
 
       assert.deepStrictEqual(

@@ -2,12 +2,10 @@
 
 import Inspector from "../../inspector.mjs";
 
-const Elixir_Inspect_Map = {
-  // Hand-ported, not compiled: the runtime has this code anyway, as Kernel.inspect/2 prints with it.
-  // Deps: []
-  "inspect/2": (term, opts) => {
-    return Inspector.mapImplResult(term, opts);
-  },
+// Hand-ported, not compiled: the runtime has this code anyway, as Kernel.inspect/2 prints with it.
+// Deps: []
+const inspect = (term, opts) => {
+  return Inspector.mapImplResult(term, opts);
 };
 
-export default Elixir_Inspect_Map;
+export {inspect as "inspect/2"};

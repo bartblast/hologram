@@ -6,123 +6,122 @@ import {Bitstring, Interpreter, Type} from "./error_deps.mjs";
 // info. The client has no ASTs - its clause nodes carry the source the compiler
 // rendered at build time - so message/1 is ported rather than transpiled, and
 // reads those sources in place of Macro.to_string/1 calls.
-const Elixir_FunctionClauseError = {
-  // Exception.blame_mfa/3 reads the clauses from the module's bytecode. The
-  // client reads them from the clause heads registered under the raising
-  // identity instead (see Interpreter.raiseFunctionClauseError()).
-  "blame/2": (struct, stacktrace) => {
-    // The one clause matches a map with these keys, whatever their values.
-    if (
-      !Type.isMap(struct) ||
-      ["module", "function", "arity"].some(
-        (key) => Type.mapGet(struct, Type.atom(key)) === undefined,
-      )
-    ) {
-      Interpreter.raiseFunctionClauseError("FunctionClauseError", "blame", 2, [
-        struct,
-        stacktrace,
-      ]);
-    }
 
-    const unchanged = Type.tuple([struct, stacktrace]);
+// Exception.blame_mfa/3 reads the clauses from the module's bytecode. The
+// client reads them from the clause heads registered under the raising
+// identity instead (see Interpreter.raiseFunctionClauseError()).
+const blame = (struct, stacktrace) => {
+  // The one clause matches a map with these keys, whatever their values.
+  if (
+    !Type.isMap(struct) ||
+    ["module", "function", "arity"].some(
+      (key) => Type.mapGet(struct, Type.atom(key)) === undefined,
+    )
+  ) {
+    Interpreter.raiseFunctionClauseError("FunctionClauseError", "blame", 2, [
+      struct,
+      stacktrace,
+    ]);
+  }
 
-    if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
-      return unchanged;
-    }
+  const unchanged = Type.tuple([struct, stacktrace]);
 
-    const topFrame = Type.listHead(stacktrace);
+  if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
+    return unchanged;
+  }
 
-    if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
-      return unchanged;
-    }
+  const topFrame = Type.listHead(stacktrace);
 
-    const [frameModule, frameFunction, args, location] =
-      Type.tupleToArray(topFrame);
+  if (!Type.isTuple(topFrame) || Type.tupleSize(topFrame) !== 4) {
+    return unchanged;
+  }
 
-    const module = Type.mapGet(struct, Type.atom("module"));
-    const functionTerm = Type.mapGet(struct, Type.atom("function"));
-    const arity = Type.mapGet(struct, Type.atom("arity"));
+  const [frameModule, frameFunction, args, location] =
+    Type.tupleToArray(topFrame);
 
-    if (
-      !Type.isAtom(module) ||
-      !Type.isAtom(functionTerm) ||
-      !Interpreter.isStrictlyEqual(frameModule, module) ||
-      !Interpreter.isStrictlyEqual(frameFunction, functionTerm) ||
-      !Type.isProperList(args) ||
-      !Type.isInteger(arity) ||
-      BigInt(Type.listLength(args)) !== Type.integerToBigInt(arity)
-    ) {
-      return unchanged;
-    }
+  const module = Type.mapGet(struct, Type.atom("module"));
+  const functionTerm = Type.mapGet(struct, Type.atom("function"));
+  const arity = Type.mapGet(struct, Type.atom("arity"));
 
-    let blamed = Type.mapPut(struct, Type.atom("args"), args);
+  if (
+    !Type.isAtom(module) ||
+    !Type.isAtom(functionTerm) ||
+    !Interpreter.isStrictlyEqual(frameModule, module) ||
+    !Interpreter.isStrictlyEqual(frameFunction, functionTerm) ||
+    !Type.isProperList(args) ||
+    !Type.isInteger(arity) ||
+    BigInt(Type.listLength(args)) !== Type.integerToBigInt(arity)
+  ) {
+    return unchanged;
+  }
 
-    const heads = Interpreter.functionClauseHeads(
-      Type.atomToString(module).replace(/^Elixir\./, ""),
-      Type.atomToString(functionTerm),
-      Type.integerToNumber(arity),
-    );
+  let blamed = Type.mapPut(struct, Type.atom("args"), args);
 
-    const clauses = heads
-      ? Interpreter.blameClauseHeads(heads.clauses, Type.listToArray(args))
-      : null;
+  const heads = Interpreter.functionClauseHeads(
+    Type.atomToString(module).replace(/^Elixir\./, ""),
+    Type.atomToString(functionTerm),
+    Type.integerToNumber(arity),
+  );
 
-    if (clauses !== null) {
-      const kind = heads.visibility === "private" ? "defp" : "def";
+  const clauses = heads
+    ? Interpreter.blameClauseHeads(heads.clauses, Type.listToArray(args))
+    : null;
 
-      blamed = Type.mapPut(blamed, Type.atom("clauses"), clauses);
-      blamed = Type.mapPut(blamed, Type.atom("kind"), Type.atom(kind));
-    }
+  if (clauses !== null) {
+    const kind = heads.visibility === "private" ? "defp" : "def";
 
-    // Like the server, the returned trace reports the arity in place of the
-    // args, which the struct now carries.
-    const blamedStacktrace = Type.cons(
-      Type.tuple([module, functionTerm, arity, location]),
-      Type.listTail(stacktrace),
-    );
+    blamed = Type.mapPut(blamed, Type.atom("clauses"), clauses);
+    blamed = Type.mapPut(blamed, Type.atom("kind"), Type.atom(kind));
+  }
 
-    return Type.tuple([blamed, blamedStacktrace]);
-  },
+  // Like the server, the returned trace reports the arity in place of the
+  // args, which the struct now carries.
+  const blamedStacktrace = Type.cons(
+    Type.tuple([module, functionTerm, arity, location]),
+    Type.listTail(stacktrace),
+  );
 
-  // Deps: [Exception.format_mfa/3]
-  "message/1": (struct) => {
-    const functionTerm = Type.mapGet(struct, Type.atom("function"));
+  return Type.tuple([blamed, blamedStacktrace]);
+};
 
-    if (Type.isNil(functionTerm)) {
-      return Type.bitstring("no function clause matches");
-    }
+// Deps: [Exception.format_mfa/3]
+const message = (struct) => {
+  const functionTerm = Type.mapGet(struct, Type.atom("function"));
 
-    const module = Type.mapGet(struct, Type.atom("module"));
-    const arity = Type.mapGet(struct, Type.atom("arity"));
+  if (Type.isNil(functionTerm)) {
+    return Type.bitstring("no function clause matches");
+  }
 
-    const mfa = Bitstring.toText(
-      Elixir_Exception["format_mfa/3"](module, functionTerm, arity),
-    );
+  const module = Type.mapGet(struct, Type.atom("module"));
+  const arity = Type.mapGet(struct, Type.atom("arity"));
 
-    const args = Type.mapGet(struct, Type.atom("args"));
+  const mfa = Bitstring.toText(
+    Elixir_Exception["format_mfa/3"](module, functionTerm, arity),
+  );
 
-    if (Type.isNil(args)) {
-      return Type.bitstring(`no function clause matching in ${mfa}`);
-    }
+  const args = Type.mapGet(struct, Type.atom("args"));
 
-    const functionName = Type.atomToString(functionTerm);
-    const kind = Type.mapGet(struct, Type.atom("kind"));
-    const clauses = Type.mapGet(struct, Type.atom("clauses"));
+  if (Type.isNil(args)) {
+    return Type.bitstring(`no function clause matching in ${mfa}`);
+  }
 
-    let argsText = `\n\nThe following arguments were given to ${mfa}:\n`;
-    let argNumber = 0;
+  const functionName = Type.atomToString(functionTerm);
+  const kind = Type.mapGet(struct, Type.atom("kind"));
+  const clauses = Type.mapGet(struct, Type.atom("clauses"));
 
-    for (const arg of Type.listItems(args)) {
-      argNumber += 1;
-      argsText += `\n    # ${argNumber}\n    ${indent(Interpreter.inspect(arg))}\n`;
-    }
+  let argsText = `\n\nThe following arguments were given to ${mfa}:\n`;
+  let argNumber = 0;
 
-    const clausesText = renderClauses(clauses, kind, functionName);
+  for (const arg of Type.listItems(args)) {
+    argNumber += 1;
+    argsText += `\n    # ${argNumber}\n    ${indent(Interpreter.inspect(arg))}\n`;
+  }
 
-    return Type.bitstring(
-      `no function clause matching in ${mfa}${argsText}${clausesText}`,
-    );
-  },
+  const clausesText = renderClauses(clauses, kind, functionName);
+
+  return Type.bitstring(
+    `no function clause matching in ${mfa}${argsText}${clausesText}`,
+  );
 };
 
 // Elixir shows at most this many attempted clauses, counting the rest out.
@@ -209,4 +208,4 @@ function renderNode(node) {
     : `-${source}-`;
 }
 
-export default Elixir_FunctionClauseError;
+export {blame as "blame/2", message as "message/1"};

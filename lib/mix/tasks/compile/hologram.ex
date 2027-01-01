@@ -896,6 +896,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # built has to reach the graph dump too.
       impl_types = impl_types(cache.chunks, chunk_reach)
       held_types = MapSet.intersection(row_types, impl_types)
+      ported_mfas = ported_mfas(cache.chunks, chunk_reach, call_graph)
       graph_unchanged? = graph_still_unchanged?(graph_unchanged?, chunk_reach)
 
       runtime_analysis = runtime_analysis(cache.runtime, call_graph_for_runtime, runtime_kept?)
@@ -978,6 +979,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           client_config: client_config,
           js_binding_modules: runtime_js_binding_modules,
           js_fingerprints: js_fingerprints,
+          ported_mfas: ported_mfas,
           runtime_analysis: runtime_analysis,
           static_dir: opts[:static_dir],
           subsystems: subsystems
@@ -1118,6 +1120,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           erlang_info_plt: call_graph.erlang_info_plt,
           module_info_plt: new_module_info_plt,
           module_metadata: module_metadata,
+          ported_mfas: ported_mfas,
           ref_names_by_page: ref_names_by_page,
           subsystems: subsystems
         )
@@ -1251,6 +1254,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         impl_types: impl_types,
         off_rules: off_rules,
         own_types: own_types,
+        ported_mfas: ported_mfas,
         used_regex_properties: used_regex_properties
       }
 
@@ -1403,6 +1407,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         opts: opts,
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
+        ported_function_names:
+          Compiler.list_runtime_ported_function_names(subsystems, ported_mfas),
         read_graph: nil,
         runtime_analysis: runtime_analysis,
         runtime_body_atoms: runtime_body_atoms,
@@ -1417,15 +1423,19 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The chunk registry names the chunks the kept state names until the first batch replaces
       # them, so a page served meanwhile is given chunks that are on disk.
       # What needs the file system's script goes by the code of those chunks too, and by the code of
-      # the old runtime, which is served until then as well.
+      # the old runtime, which is served until then as well. So the ported functions the registry names
+      # are the old runtime's, or none when they aren't known (see initial_ported_function_names/1).
       initial_file_system_types =
         initial_file_system_types(cache.chunks, chunks, chunks_to_build)
 
       initial_file_scripts = initial_file_scripts(cache.runtime)
 
+      initial_ported_function_names = initial_ported_function_names(cache.runtime)
+
       dump_chunk_registry_plt(bundles, %{
         batch_context
         | file_system_types: initial_file_system_types,
+          ported_function_names: initial_ported_function_names,
           runtime_file_scripts: initial_file_scripts
       })
 
@@ -1735,6 +1745,15 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp impl_types(_kept_chunks, chunk_reach) do
     Compiler.list_impl_types(chunk_reach.entries_by_type)
+  end
+
+  # The manually ported functions the app's client code can call (see
+  # Hologram.Compiler.CallGraph.list_reached_ported_mfas/2): a fact of the graph too, kept the same way.
+  # It's read from the graph that is kept between compiles, since the runtime's has no ported functions.
+  defp ported_mfas(kept_chunks, nil, _call_graph), do: kept_chunks.ported_mfas
+
+  defp ported_mfas(_kept_chunks, chunk_reach, call_graph) do
+    CallGraph.list_reached_ported_mfas(call_graph, chunk_reach)
   end
 
   # The chunk bundles among the given built ones, by the signature each was built for: a chunk's
@@ -2079,7 +2098,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # code table's, the code loader's and the file system's when the page or every page needs them, and
   # the files with the code the page shares with other pages. It also holds the digest of all the
   # bundles the given ones name and the data model bundle, so in the middle of a compile the digest
-  # covers the old bundles of the pages still to build, which are served until then.
+  # covers the old bundles of the pages still to build, which are served until then. And it names the
+  # manually ported functions that the served runtime defines, with the digest that runtime has of them,
+  # or none when they aren't known (see initial_ported_function_names/1).
   defp dump_chunk_registry_plt(bundles, context) do
     shared_types =
       Enum.concat([
@@ -2115,7 +2136,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> Enum.concat(List.wrap(context.data_model_bundle))
       |> Compiler.build_digest()
 
-    PLT.put(chunk_registry_plt, :build_digest, build_digest)
+    ported_functions_digest = Compiler.ported_functions_digest(context.ported_function_names)
+
+    chunk_registry_plt
+    |> PLT.put(:build_digest, build_digest)
+    |> PLT.put(:ported_functions, context.ported_function_names)
+    |> PLT.put(:ported_functions_digest, ported_functions_digest)
 
     PLT.dump(chunk_registry_plt, chunk_registry_plt_dump_path)
     PLT.stop(chunk_registry_plt)
@@ -2538,6 +2564,16 @@ defmodule Mix.Tasks.Compile.Hologram do
         do: key
   end
 
+  # The names of the ported functions that the runtime served until the first batch defines. No runtime
+  # is kept after a compile that failed while rebuilding it (see keep_runtime_state/4), and what the old
+  # one defines isn't known then. So none are named: a tab that lacks a named one loads every page as a
+  # new document, which would get the same old runtime.
+  defp initial_ported_function_names(nil), do: []
+
+  defp initial_ported_function_names(kept_runtime) do
+    Compiler.list_runtime_ported_function_names(kept_runtime.subsystems, kept_runtime.ported_mfas)
+  end
+
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
   # does not reach: a state per page bundle it wrote, and the runtime's inputs with its bundle and the
   # error bundle. The chunk bundles are recorded together (see keep_built_chunk_bundles/2), and the
@@ -2578,6 +2614,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           dynamic_calls: context.gate.runtime,
           error_bundle_info: Enum.find(built_bundles_info, &(&1.bundle_name == "runtime-errors")),
           js_binding_modules: context.runtime_js_binding_modules,
+          ported_mfas: context.chunk_analysis.ported_mfas,
           subsystems: context.subsystems
         })
         |> Cache.put_runtime()
@@ -2686,9 +2723,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the JS imports it registers or the app versions it names differ from the kept ones, and when a
   # module of those MFAs was edited or reaches an edited one: its functions are in the bundle, so their
   # code is too. It is rebuilt too when a file its bundle read changed (see
-  # Hologram.Compiler.js_inputs_changed?/2), and when the client config or the subsystems it ships
-  # differ from this compile's. The data model is none of its inputs: it goes into a bundle of its
-  # own (see write_data_model_bundle/2), so a data model edit leaves the runtime bundle as it is.
+  # Hologram.Compiler.js_inputs_changed?/2), and when the client config, the subsystems or the manually
+  # ported functions it ships differ from this compile's. The data model is none of its inputs: it
+  # goes into a bundle of its own (see write_data_model_bundle/2), so a data model edit leaves the
+  # runtime bundle as it is.
   # Its bundle, gzip copy and source map are all required, since nothing else in the compile would
   # recreate a missing one.
   #
@@ -2707,6 +2745,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     ) and
       kept_runtime.client_config == inputs[:client_config] and
       kept_runtime.subsystems == inputs[:subsystems] and
+      kept_runtime.ported_mfas == inputs[:ported_mfas] and
       not Enum.any?(
         bundle_infos,
         &Compiler.js_inputs_changed?(&1.js_inputs, inputs[:js_fingerprints])
@@ -3109,6 +3148,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       off_rules: chunk_analysis.off_rules,
       own_types: chunk_analysis.own_types,
+      ported_mfas: chunk_analysis.ported_mfas,
       sizes: chunk_sizes,
       used_regex_properties: chunk_analysis.used_regex_properties
     })

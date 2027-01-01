@@ -12,7 +12,7 @@ import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
 
 import ActionScheduler from "../../../assets/js/action_scheduler.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
-import Elixir_Hologram from "../../../assets/js/elixir/hologram.mjs";
+import * as Elixir_Hologram from "../../../assets/js/elixir/hologram.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";

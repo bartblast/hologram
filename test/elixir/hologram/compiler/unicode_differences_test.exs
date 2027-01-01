@@ -194,7 +194,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     File.write!(script_path, """
     import Bitstring from "#{BytecodeRunner.import_url("assets/js/bitstring.mjs")}";
     import Type from "#{BytecodeRunner.import_url("assets/js/type.mjs")}";
-    import port from "#{BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")}";
+    import * as port from "#{BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")}";
 
     const chars = [];
 
@@ -273,7 +273,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     File.write!(script_path, """
     import Bitstring from "#{BytecodeRunner.import_url("assets/js/bitstring.mjs")}";
     import Type from "#{BytecodeRunner.import_url("assets/js/type.mjs")}";
-    import port from "#{BytecodeRunner.import_url("assets/js/elixir/string.mjs")}";
+    import * as port from "#{BytecodeRunner.import_url("assets/js/elixir/string.mjs")}";
 
     const trimmed = [];
 

@@ -9,7 +9,7 @@ import {
 import {UNICODE_LITERALS} from "../../support/unicode_runs.mjs";
 
 import CallStack from "../../../../assets/js/erts/call_stack.mjs";
-import Elixir_String_Tokenizer from "../../../../assets/js/elixir/string/tokenizer.mjs";
+import * as Elixir_String_Tokenizer from "../../../../assets/js/elixir/string/tokenizer.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";

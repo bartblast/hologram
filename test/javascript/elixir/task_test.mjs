@@ -8,7 +8,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
-import Elixir_Task from "../../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 

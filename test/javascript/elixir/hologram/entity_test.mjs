@@ -8,7 +8,8 @@ import {
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
-import Elixir_Hologram_Entity, {
+import * as Elixir_Hologram_Entity from "../../../../assets/js/elixir/hologram/entity.mjs";
+import {
   datetimeServerMayAccept,
   defineStructFunctions,
   entityFieldNames,

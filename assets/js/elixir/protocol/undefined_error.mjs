@@ -5,43 +5,41 @@ import {Bitstring, Interpreter, Type} from "../error_deps.mjs";
 // Ported rather than transpiled because Elixir indents the inspected value with
 // a regex. The error bundle of every app holds this function, so the regex
 // would make every app need the regex engine.
-const Elixir_Protocol_UndefinedError = {
-  // Deps: [Kernel.inspect/2]
-  "message/1": (struct) => {
-    // The one clause matches a map with these keys, whatever their values.
-    if (
-      !Type.isMap(struct) ||
-      ["protocol", "value", "description"].some(
-        (key) => Type.mapGet(struct, Type.atom(key)) === undefined,
-      )
-    ) {
-      Interpreter.raiseFunctionClauseError(
-        "Protocol.UndefinedError",
-        "message",
-        1,
-        [struct],
-      );
-    }
-
-    const protocol = Type.mapGet(struct, Type.atom("protocol"));
-    const value = Type.mapGet(struct, Type.atom("value"));
-    const description = Type.mapGet(struct, Type.atom("description"));
-
-    const inspectedValue = inspect(
-      value,
-      Type.keywordList([[Type.atom("pretty"), Type.boolean(true)]]),
+// Deps: [Kernel.inspect/2]
+const message = (struct) => {
+  // The one clause matches a map with these keys, whatever their values.
+  if (
+    !Type.isMap(struct) ||
+    ["protocol", "value", "description"].some(
+      (key) => Type.mapGet(struct, Type.atom(key)) === undefined,
+    )
+  ) {
+    Interpreter.raiseFunctionClauseError(
+      "Protocol.UndefinedError",
+      "message",
+      1,
+      [struct],
     );
+  }
 
-    return Bitstring.concat([
-      Type.bitstring(
-        `protocol ${inspect(protocol)} not implemented for ${valueType(value)}`,
-      ),
-      renderDescription(description),
-      Type.bitstring(
-        `${renderImplementations(protocol)}\n\nGot value:\n\n${indent(inspectedValue)}\n`,
-      ),
-    ]);
-  },
+  const protocol = Type.mapGet(struct, Type.atom("protocol"));
+  const value = Type.mapGet(struct, Type.atom("value"));
+  const description = Type.mapGet(struct, Type.atom("description"));
+
+  const inspectedValue = inspect(
+    value,
+    Type.keywordList([[Type.atom("pretty"), Type.boolean(true)]]),
+  );
+
+  return Bitstring.concat([
+    Type.bitstring(
+      `protocol ${inspect(protocol)} not implemented for ${valueType(value)}`,
+    ),
+    renderDescription(description),
+    Type.bitstring(
+      `${renderImplementations(protocol)}\n\nGot value:\n\n${indent(inspectedValue)}\n`,
+    ),
+  ]);
 };
 
 // Pads only the lines with contents on them, the way Elixir's ~r/^(?=.+)/m does.
@@ -146,4 +144,4 @@ function valueType(value) {
   }
 }
 
-export default Elixir_Protocol_UndefinedError;
+export {message as "message/1"};

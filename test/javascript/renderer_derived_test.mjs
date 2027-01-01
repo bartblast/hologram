@@ -20,12 +20,12 @@ import Bitstring from "../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
-import Elixir_Hologram from "../../assets/js/elixir/hologram.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
+import * as Elixir_Hologram from "../../assets/js/elixir/hologram.mjs";
+import * as Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
-import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
+import * as ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
@@ -3820,7 +3820,7 @@ describe("Renderer derived fields", () => {
 
       beforeEach(() => {
         ERTS.scheduler = Scheduler;
-        globalThis.Elixir_Task = Elixir_Task;
+        globalThis.Elixir_Task = {...Elixir_Task};
         task = ERTS.registerPromise(Promise.resolve(42));
       });
 

@@ -269,73 +269,71 @@ const validate = (state, kind, rest) => {
   ]);
 };
 
-const Elixir_String_Tokenizer = {
-  "tokenize/1": (subject) => {
-    if (!Type.isList(subject)) {
-      Interpreter.raiseFunctionClauseError("String.Tokenizer", "tokenize", 1, [
-        subject,
-      ]);
-    }
+const tokenize = (subject) => {
+  if (!Type.isList(subject)) {
+    Interpreter.raiseFunctionClauseError("String.Tokenizer", "tokenize", 1, [
+      subject,
+    ]);
+  }
 
-    // listToArray gives an improper list's tail as its last item.
-    const improper = Type.isImproperList(subject);
-    const items = Type.listToArray(subject);
-    const terms = improper ? items.slice(0, -1) : items;
-    const tail = improper ? items.at(-1) : null;
+  // listToArray gives an improper list's tail as its last item.
+  const improper = Type.isImproperList(subject);
+  const items = Type.listToArray(subject);
+  const terms = improper ? items.slice(0, -1) : items;
+  const tail = improper ? items.at(-1) : null;
 
-    if (terms.length === 0) {
-      return errorTuple(Type.atom("empty"));
-    }
+  if (terms.length === 0) {
+    return errorTuple(Type.atom("empty"));
+  }
 
-    const head = codePointOf(terms[0]);
+  const head = codePointOf(terms[0]);
 
-    const state = {
-      acc: [terms[0]],
-      asciiLetters: true,
-      length: 1,
-      scriptSet: LATIN,
-      special: [],
-    };
+  const state = {
+    acc: [terms[0]],
+    asciiLetters: true,
+    length: 1,
+    scriptSet: LATIN,
+    special: [],
+  };
 
-    let kind = "identifier";
+  let kind = "identifier";
 
-    if (isAsciiUpper(head)) {
-      kind = "alias";
-    } else if (head === 95) {
-      state.scriptSet = EVERY_SCRIPT;
-    } else if (!isAsciiLower(head)) {
-      const normalized = unicode().normalize(head);
+  if (isAsciiUpper(head)) {
+    kind = "alias";
+  } else if (head === 95) {
+    state.scriptSet = EVERY_SCRIPT;
+  } else if (!isAsciiLower(head)) {
+    const normalized = unicode().normalize(head);
 
-      if (normalized !== head) {
-        state.acc = [Type.integer(normalized)];
-        state.special = ["nfkc"];
-      } else {
-        const characterClass = unicode().classOf(head);
+    if (normalized !== head) {
+      state.acc = [Type.integer(normalized)];
+      state.special = ["nfkc"];
+    } else {
+      const characterClass = unicode().classOf(head);
 
-        if (characterClass === "atom") {
-          kind = "atom";
-        } else if (characterClass !== "start") {
-          return errorTuple(Type.atom("empty"));
-        }
+      if (characterClass === "atom") {
+        kind = "atom";
+      } else if (characterClass !== "start") {
+        return errorTuple(Type.atom("empty"));
       }
-
-      state.asciiLetters = false;
-      state.scriptSet = unicode().scripts(normalized);
     }
 
-    const unexpected = continueTokens(terms, tail, state);
+    state.asciiLetters = false;
+    state.scriptSet = unicode().scripts(normalized);
+  }
 
-    if (unexpected !== null) {
-      return errorTuple(
-        Type.tuple([
-          Type.atom("unexpected_token"),
-          Type.list([...state.acc, unexpected]),
-        ]),
-      );
-    }
+  const unexpected = continueTokens(terms, tail, state);
 
-    return validate(state, kind, buildRest(terms.slice(state.length), tail));
-  },
+  if (unexpected !== null) {
+    return errorTuple(
+      Type.tuple([
+        Type.atom("unexpected_token"),
+        Type.list([...state.acc, unexpected]),
+      ]),
+    );
+  }
+
+  return validate(state, kind, buildRest(terms.slice(state.length), tail));
 };
 
-export default Elixir_String_Tokenizer;
+export {tokenize as "tokenize/1"};

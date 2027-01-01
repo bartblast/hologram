@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 16
+  @dump_version 18
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -72,6 +72,9 @@ defmodule Hologram.Compiler.Cache do
   # unless pausable execution is off (see Hologram.Compiler.put_file_system_chunk/1). The chunks of
   # the exception callbacks are among them too, with signatures of their own (see
   # Hologram.Compiler.CallGraph.chunk_key).
+  # The ported MFAs are the manually ported functions the app's client code can call (see
+  # Hologram.Compiler.CallGraph.list_reached_ported_mfas/2): the runtime ships them, but they're a fact of
+  # the walk that lists the chunks, so a compile without that walk finds them here.
   # A bundle info whose signature the MFAs don't have is of a chunk the app no longer has, which
   # no compile has reported yet, marked as outdated or not.
   @type chunks_state :: %{
@@ -83,6 +86,7 @@ defmodule Hologram.Compiler.Cache do
           modules: MapSet.t(module),
           off_rules: CallGraph.off_rules(),
           own_types: MapSet.t(module),
+          ported_mfas: [mfa],
           sizes: %{[mfa] => non_neg_integer},
           used_regex_properties: [String.t()]
         }
@@ -144,7 +148,8 @@ defmodule Hologram.Compiler.Cache do
 
   # The body atoms are the names of the runtime's atoms (see
   # Hologram.Compiler.list_runtime_body_atoms/3). They say whether the chunk with those names still
-  # holds the right ones, and what it registers when it's rebuilt while the runtime is kept.
+  # holds the right ones, and what it registers when it's rebuilt while the runtime is kept. The ported
+  # MFAs are the ones of the chunks' state that the bundle was built with.
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
           body_atoms: [String.t()],
@@ -157,6 +162,7 @@ defmodule Hologram.Compiler.Cache do
           error_types: MapSet.t(module),
           js_binding_modules: MapSet.t(module),
           mfas: [mfa],
+          ported_mfas: [mfa],
           shared_mfas: [mfa],
           subsystems: [atom],
           types: MapSet.t(module)

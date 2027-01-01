@@ -16,6 +16,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PortedFunctions from "./ported_functions.mjs";
 import Serializer from "./serializer.mjs";
 import Sse from "./sse.mjs";
 import Type from "./type.mjs";
@@ -150,6 +151,9 @@ export default class Client {
   //
   // The replica is named while writes of it are queued or kept on top of a page's answer, so that the
   // page says which of them its rows include (see DataLayer.queuedReplicaId).
+  //
+  // The digest of the ported functions the runtime defines tells the server whether to name its own
+  // build's in the answer, by which the tab sees that it lacks one (see Navigation.loadNewPage).
   static buildPageRequestPayload(
     isPrefetch = false,
     switchNumber = null,
@@ -181,6 +185,13 @@ export default class Client {
       Type.bitstring("instance_token"),
       Type.bitstring(App.instanceToken),
     ]);
+
+    if (PortedFunctions.digest !== null) {
+      entries.push([
+        Type.bitstring("ported_functions_digest"),
+        Type.bitstring(PortedFunctions.digest),
+      ]);
+    }
 
     const replicaId = Hologram.dataLayer?.queuedReplicaId() ?? null;
 

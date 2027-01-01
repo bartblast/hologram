@@ -939,8 +939,12 @@ export async function runCase(run, module, name) {
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
-// one.
-export function start({appVersions, config, pausableExecution, pcre2Version}) {
+// one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
+// included, since the page holds all the functions (see Compiler.render_ported_functions/2).
+export function start(
+  {appVersions, config, pausableExecution, pcre2Version},
+  portedEntries,
+) {
   globalThis.Hologram.config = config;
 
   // Set before the functions are defined, since pausable ones read it then.
@@ -953,7 +957,6 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;
 
-  // The page holds all the functions, so there is no error bundle to define these.
   ErrorPorts.provideDeps({
     Bitstring,
     HologramBoxedError,
@@ -961,8 +964,8 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
     Type,
     WaitingCall,
   });
-  ErrorPorts.define();
 
+  PortedFunctions.entries = portedEntries;
   PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);
 
