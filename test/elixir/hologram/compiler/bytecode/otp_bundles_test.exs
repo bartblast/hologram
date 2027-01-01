@@ -234,7 +234,17 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:global, :sync, 0}
     ]
 
-    assert run_js_on_reached(source, mfas, tmp_dir) == [ok: {:ok, [], [], true}]
+    # The unexpected cast is logged, so the run needs what the log handler uses.
+    results =
+      source
+      |> compile_erlang()
+      |> run_js([f: []], tmp_dir,
+        other_modules: reached_modules(mfas, elixir_modules: @logger_elixir_modules),
+        pausable: :all,
+        setup_js: ported_functions_js()
+      )
+
+    assert results == [ok: {:ok, [], [], true}]
   end
 
   # A run has every port, so it doesn't show whether the ports among these are reached.

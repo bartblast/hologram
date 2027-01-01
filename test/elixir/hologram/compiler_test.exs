@@ -10388,7 +10388,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"warning\", maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -10413,7 +10413,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"warning\", maxBatchSize: 8000000, stacktraces: false};"
              )
     end
 
@@ -10719,7 +10719,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"warning\", maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 

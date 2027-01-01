@@ -1433,10 +1433,10 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
       prefix = "[warning] The global_name_server received an unexpected message:\n"
 
-      assert String.starts_with?(call_text, prefix <> "handle_call(my_call, {<")
+      assert String.starts_with?(call_text, prefix <> "handle_call(:my_call, {#PID<")
       assert String.ends_with?(call_text, ", _)\n")
-      assert cast_text == prefix <> "handle_cast(my_cast, _)\n"
-      assert info_text == prefix <> "handle_info(my_message, _)\n"
+      assert cast_text == prefix <> "handle_cast(:my_cast, _)\n"
+      assert info_text == prefix <> "handle_info(:my_message, _)\n"
     end
   end
 
