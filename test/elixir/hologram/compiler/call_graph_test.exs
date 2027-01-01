@@ -2233,6 +2233,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert option_edges(call_graph) == [
+               {option_by_name_vertex(:logger_settings), option_vertex(:logger_settings)},
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
                {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
@@ -10183,6 +10184,46 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       for function <- [:in_call, :in_tuple], arity <- 0..8 do
         refute {Module75, function, arity} in result
+      end
+    end
+
+    test "includes the code that removes a failing log handler or filter only when the page can add one",
+         %{ir_plt: ir_plt} do
+      gated_mfas = [
+        {:logger, :internal_log, 2},
+        {:logger, :remove_handler, 1},
+        {:logger_server, :do_internal_log, 4},
+        {:logger_server, :remove_filter, 2}
+      ]
+
+      list_gated = fn mfas ->
+        result = otp_page_mfas([{:logger_backend, :log_allowed, 3} | mfas], ir_plt)
+
+        assert {:logger_backend, :call_handlers, 3} in result
+        assert {:logger_backend, :handle_filter_failed, 4} in result
+
+        Enum.filter(gated_mfas, &(&1 in result))
+      end
+
+      for mfa <- [
+            {:gen_server, :start, 3},
+            {:logger, :error, 1},
+            {:logger, :set_module_level, 2}
+          ] do
+        assert {mfa, list_gated.([mfa])} == {mfa, []}
+      end
+
+      for mfa <- [
+            {:logger, :add_handler, 3},
+            {:logger, :add_handler_filter, 3},
+            {:logger, :add_primary_filter, 2},
+            {:logger, :set_handler_config, 2},
+            {:logger, :set_handler_config, 3},
+            {:logger, :set_primary_config, 2},
+            {:logger, :update_handler_config, 2},
+            {:logger, :update_handler_config, 3}
+          ] do
+        assert {mfa, list_gated.([mfa])} == {mfa, gated_mfas}
       end
     end
 
