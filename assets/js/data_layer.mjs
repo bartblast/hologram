@@ -2,6 +2,7 @@
 
 import Batches from "./batches.mjs";
 import Client from "./client.mjs";
+import ComponentProcesses from "./component_processes.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deltas from "./deltas.mjs";
 import Durability from "./durability.mjs";
@@ -615,6 +616,9 @@ export default class DataLayer {
 
       LocalDatabase.actorKey = owner;
       LocalDatabase.actorEntityId = actorEntityId ?? null;
+
+      // The state of the components stays, and their next actions get new processes.
+      ComponentProcesses.retireAll();
 
       // The user row is read outside any render, so no page's point vouches for it, a page's that
       // mounts before the store is read included (see LocalDatabase.restore). Its numbers are read

@@ -3,6 +3,8 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
 
   test "process_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "process_SUITE"}, tmp_dir,
+      # spawn_huge_arglist spawns a function of the suite with an args list known only at run time.
+      called: [:process_SUITE],
       case_timeout: 60_000,
       failing:
         [
@@ -25,6 +27,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :processes_term_proc_list,
              :spawn_against_ei_node,
              :spawn_against_new_node,
+             :spawn_huge_arglist,
              :spawn_monitor_alias,
              :spawn_request_abandon_bif,
              :spawn_request_bif,
@@ -51,8 +54,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :t_exit_2_other_normal,
              :t_process_info
            ]},
-          {"lists the processes, which the client can't do yet (#2312)",
-           [:garbage_collect, :processes_iter, :spawn_huge_arglist]},
           {"calls the logger process, which the client doesn't have",
            [:spawn_opt_max_heap_size, :trap_exit_badarg]},
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",

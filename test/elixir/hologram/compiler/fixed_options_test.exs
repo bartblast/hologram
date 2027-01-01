@@ -61,7 +61,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     {:io_lib_format, :fwrite_bin, 2},
     {:io_lib_format, :fwrite_bin, 3},
     {:io_lib_format, :scan, 2},
-    {:io_lib_format, :unscan, 1}
+    {:io_lib_format, :unscan, 1},
+    {:logger_server, :add_filter, 2},
+    {:logger_server, :add_handler, 3},
+    {:logger_server, :set_config, 2},
+    {:logger_server, :set_config, 3},
+    {:logger_server, :update_config, 2},
+    {:logger_server, :update_config, 3}
   ]
 
   # Each function guarded by its inspect options, with the index of the arg that has them.
@@ -128,6 +134,12 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert atom_signs(@caller, :io_lib_pretty) == []
       assert atom_signs(@caller, nil) == []
       assert atom_signs(@caller, String) == []
+    end
+
+    # Code that reads the app env of :logger names it too.
+    test "the logger's modules" do
+      assert atom_signs(@caller, :logger) == []
+      assert atom_signs(@caller, :logger_server) == []
     end
 
     test "in a module of the same rule" do
@@ -255,6 +267,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
           case module do
             :erl_eval -> :qlc_query
             :erl_features -> :unknown_feature
+            :logger_server -> :logger_settings
             _io_module -> :pretty_print
           end
 
@@ -332,6 +345,18 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
     test "String.replace/4" do
       assert fixed_call_signs({String, :replace, 4}, List.duplicate(:unknown, 4)) == []
+    end
+
+    test "logger settings that can't add a handler or a filter" do
+      for {_module, _function, arity} = mfa <- [
+            {:logger_server, :remove_filter, 2},
+            {:logger_server, :remove_handler, 1},
+            {:logger_server, :set_module_level, 2},
+            {:logger_server, :update_formatter_config, 2}
+          ] do
+        args = List.duplicate(:unknown, arity)
+        assert {mfa, fixed_call_signs(mfa, args)} == {mfa, []}
+      end
     end
 
     test "a function that isn't guarded" do
@@ -546,6 +571,22 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert atom_signs({:erl_error, :format_fun, 3}, :erl_eval) == [option_by_name: :qlc_query]
     end
 
+    test "in the function that calls a log handler's formatter" do
+      from = {:hologram_logger, :try_format, 3}
+      args = [:unknown, :unknown]
+
+      assert call_signs(from, :unknown, {:fixed, :format}, args) == []
+
+      # Its own call with a format that prints with the pretty printer.
+      assert call_signs(from, {:fixed, :io_lib}, {:fixed, :format}, [
+               {:fixed, ~c"FORMATTER CRASH: ~0tp"},
+               :unknown
+             ]) == [option: :pretty_print]
+
+      assert call_signs({:hologram_logger, :log, 2}, :unknown, {:fixed, :format}, args) ==
+               [option_by_name: :pretty_print]
+    end
+
     test "in the dispatch of a protocol" do
       from = {MyProtocol, :format, 2}
       args = [:unknown, :unknown]
@@ -581,6 +622,9 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert call_signs(@caller, :unknown, {:fixed, :expr}, [:unknown, :unknown]) ==
                [option_by_name: :qlc_query]
+
+      assert call_signs(@caller, :unknown, {:fixed, :add_handler}, List.duplicate(:unknown, 3)) ==
+               [option_by_name: :logger_settings]
     end
 
     test "of String.replace/3" do
@@ -710,6 +754,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
   test "rules/0" do
     assert Enum.sort(rules()) == [
+             :logger_settings,
              :pretty_print,
              :qlc_query,
              :replace_args,
