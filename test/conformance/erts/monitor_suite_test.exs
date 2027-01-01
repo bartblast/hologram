@@ -21,8 +21,7 @@ defmodule Hologram.Conformance.ERTS.MonitorSuiteTest do
       not_run: [
         {"keeps a process running without a pause, which blocks the page until the client " <>
            "can interrupt one (#2311)", [:named_down]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

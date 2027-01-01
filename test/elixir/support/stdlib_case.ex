@@ -75,12 +75,6 @@ defmodule Hologram.Test.StdlibCase do
       shrinks once they pass. One that times out belongs in `:not_run` instead (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
       group whose init callback can't run on the client (default: none)
-    * `:own_process` - whether each case, its `init_per_testcase` and its `end_per_testcase` run in
-      a process of their own each, so that they can wait for a message. They don't share the process
-      dictionary, the mailbox or `self()`, and the ETS tables `init_per_testcase` creates are gone
-      when the case starts. The callbacks of the suite and its groups stay in the root process. Only
-      for Common Test suites, since an ExUnit test shares its process with its setup callbacks. To
-      be removed once #2996 makes it the default (default: false)
   """
   @spec assert_suite_passes({suite_kind, String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
@@ -89,20 +83,14 @@ defmodule Hologram.Test.StdlibCase do
         :case_timeout,
         called: [],
         failing: [],
-        not_run: [],
-        own_process: false
+        not_run: []
       ])
-
-    if opts[:own_process] and kind == :elixir do
-      raise ArgumentError,
-            ":own_process is only for Common Test suites, and #{name} is an ExUnit one"
-    end
 
     suite = compile!(kind, name, Path.join(tmp_dir, "beams"), opts[:called])
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
-    page = StdlibPage.build!(suite, static_dir, Keyword.take(opts, [:own_process]))
+    page = StdlibPage.build!(suite, static_dir)
 
     runner_opts = [not_run: entries(opts[:not_run])] ++ Keyword.take(opts, [:case_timeout])
     results = StdlibRunner.run(suite, page, static_dir, runner_opts)

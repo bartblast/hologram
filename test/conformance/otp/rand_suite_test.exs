@@ -14,13 +14,12 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
         [
           {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
              "and past that needs the file, which the browser doesn't have", [:doctests]},
-          {"waits for a message, which a case can't do until it runs in its own process (#2996)",
-           [:measure]}
+          {"calls :crypto.strong_rand_range_nif/1, which the client doesn't have", [:measure]}
         ] ++
           from_otp(29, [
             {"expects a draw without a seed to store one, which the client's port of rand:uniform/0 " <>
                "doesn't do by design", [:seed]},
-            {"waits for a message, which a case can't do until it runs in its own process (#2996)",
+            {"calls :crypto.strong_rand_range_nif/1, which the client doesn't have",
              [:measure_shuffle]}
           ])
     )

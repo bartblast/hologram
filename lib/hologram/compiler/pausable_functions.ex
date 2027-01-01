@@ -52,14 +52,12 @@ defmodule Hologram.Compiler.PausableFunctions do
   whose info lists no functions though it has a BEAM file (see
   `Hologram.Compiler.CompiledErlang.unlisted_info/3`).
 
-  The functions of the given async set are left out: each has one version, which waits for what it
-  calls. They still count as functions that can pause for their callers. So do the given hand ports
-  that wait for a promise (by default the ones of
-  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`), which aren't compiled, so they aren't in the
-  result either.
+  The given hand ports that wait for a promise (by default the ones of
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) count as functions that can pause for their
+  callers. They aren't compiled, so they aren't in the result.
   """
-  @spec list(PLT.t(), MapSet.t(mfa), [mfa]) :: MapSet.t(pausable)
-  def list(erlang_info_plt, async_mfas, waiting_ports \\ CallGraph.waiting_ported_mfas()) do
+  @spec list(PLT.t(), [mfa]) :: MapSet.t(pausable)
+  def list(erlang_info_plt, waiting_ports \\ CallGraph.waiting_ported_mfas()) do
     infos = PLT.get_all(erlang_info_plt)
 
     called = called_mfas(infos)
@@ -77,13 +75,10 @@ defmodule Hologram.Compiler.PausableFunctions do
     plain = plain_mfas(compiled, missing, waiting_ports)
     private_calls = MapSet.new(private, &{:call_ext, &1})
 
-    pausable =
-      for {mfa, _targets} <- compiled,
-          not is_map_key(plain, mfa),
-          into: MapSet.union(missing, private_calls),
-          do: mfa
-
-    MapSet.reject(pausable, &MapSet.member?(async_mfas, &1))
+    for {mfa, _targets} <- compiled,
+        not is_map_key(plain, mfa),
+        into: MapSet.union(missing, private_calls),
+        do: mfa
   end
 
   # The functions that compiled ones call or capture by their module's name. Taken from all the calls,

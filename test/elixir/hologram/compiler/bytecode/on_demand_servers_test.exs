@@ -2,13 +2,15 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServersTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode.OnDemandServers
 
-  @erl_signal_server_starter {:hologram_kernel, :start_erl_signal_server, 1}
-  @kernel_sup_starter {:hologram_kernel, :start_kernel_sup, 1}
+  @erl_signal_server_starter {:hologram_kernel, :start_erl_signal_server, 0}
+  @global_name_server_starter {:hologram_kernel, :start_global_name_server, 0}
+  @kernel_sup_starter {:hologram_kernel, :start_kernel_sup, 0}
 
   describe "starter/1" do
     test "names of the servers started on demand" do
       for {name, expected} <- [
             erl_signal_server: @erl_signal_server_starter,
+            global_name_server: @global_name_server_starter,
             kernel_sup: @kernel_sup_starter
           ] do
         {module, function, arity} = starter = starter(name)

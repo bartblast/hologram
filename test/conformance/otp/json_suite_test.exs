@@ -9,8 +9,7 @@ defmodule Hologram.Conformance.OTP.JsonSuiteTest do
       not_run: [
         {"finds none of the files it checks, which the page doesn't have, so it passes without " <>
            "checking anything", [:test_json_test_suite]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

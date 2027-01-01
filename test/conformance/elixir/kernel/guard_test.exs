@@ -7,21 +7,18 @@ defmodule Hologram.Conformance.Elixir.Kernel.GuardTest do
       # which calls them by a name known only at run time.
       called: [Kernel.GuardTest],
       failing: [
-        {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compile it, which the client can't do " <>
-           "yet either (#2330)",
+        {"define a module, which the client can't do yet (#3287)",
          [
            :"test defguard(p) usage defguard defines a guard from inside another macro",
            :"test defguard(p) usage does not allow multiple guard clauses",
            :"test defguard(p) usage doesn't allow matching in args",
            :"test defguard(p) usage requires a proper macro name"
          ]},
-        {"defines modules, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compiles them, which the client can't " <>
-           "do yet either (#2330), and calls ExUnit's capture server, which the page doesn't " <>
-           "start", [:"test defguard(p) compilation fails on expressions not allowed in guards"]},
+        {"defines modules, which the client can't do yet (#3287), and calls ExUnit's " <>
+           "capture server, which the page doesn't start",
+         [:"test defguard(p) compilation fails on expressions not allowed in guards"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define " <>
-           "modules, which the client can't do yet (#2330)",
+           "modules, which the client can't do yet (#3287)",
          [
            :"test defguard(p) compilation refuses to compile nonsensical code",
            :"test defguard(p) usage defguardp defines private guards that work inside and outside guard clauses",

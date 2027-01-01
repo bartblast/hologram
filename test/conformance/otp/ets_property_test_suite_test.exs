@@ -11,8 +11,7 @@ defmodule Hologram.Conformance.OTP.EtsPropertyTestSuiteTest do
              "code:get_object_code/1. The client can't do that yet (#3184), and past that it needs " <>
              "the file, which the browser doesn't have",
            [:first_case, :last_case, :next_case, :prev_case]}
-        ]),
-      own_process: true
+        ])
     )
   end
 end

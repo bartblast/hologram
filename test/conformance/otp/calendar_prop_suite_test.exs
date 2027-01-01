@@ -9,8 +9,7 @@ defmodule Hologram.Conformance.OTP.CalendarPropSuiteTest do
         before_otp(29, [
           {"fails when the clock makes it draw an hour that repeats at the end of summer time, " <>
              "which OTP 29's version of the property allows", [:local_time_system_time_symmetry]}
-        ]),
-      own_process: true
+        ])
     )
   end
 end

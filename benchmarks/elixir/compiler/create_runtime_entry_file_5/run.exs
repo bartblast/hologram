@@ -22,8 +22,6 @@ Benchee.run(
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
     mfa_sets = %{
-      async_mfas: MapSet.new(),
-      copy_mfas: MapSet.new(),
       pausable_mfas: MapSet.new(),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }

@@ -4,8 +4,7 @@ defmodule Hologram.Conformance.OTP.QueuePropertyTestSuiteTest do
   test "queue_property_test_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "queue_property_test_SUITE"}, tmp_dir,
       called: [:proper, :queue_prop],
-      case_timeout: 50_000,
-      own_process: true
+      case_timeout: 50_000
     )
   end
 end

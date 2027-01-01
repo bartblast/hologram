@@ -1281,18 +1281,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     )
   end
 
-  # An empty call graph that has EctoRepo.all/1 and :gen_tcp.connect/3 as server-only functions. The
-  # latter is compiled, like :gen_tcp.helper/1, which isn't server-only.
-  defp start_with_server_only_functions do
-    erlang_info_plt =
-      PLT.put(PLT.start(), :gen_tcp, erlang_info(%{{:connect, 3} => [], {:helper, 1} => []}))
-
-    start(
-      erlang_info_plt: erlang_info_plt,
-      server_only_functions: MapSet.new([{EctoRepo, :all, 1}, {:gen_tcp, :connect, 3}])
-    )
-  end
-
   # The pretty printer's functions that the given function of Module58 reaches, in the given graph.
   defp reached_pretty_printer_mfas(call_graph, function, arity) do
     call_graph
@@ -2022,7 +2010,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       # elixir_config starts with the first call of one of these.
       elixir_config_edges =
         for {name, arity} <- [get_and_put: 2, put: 2, serial: 1, update: 2],
-            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 1}}
+            do: {{:elixir_config, name, arity}, {:hologram_kernel, :start_elixir_config, 0}}
 
       elixir_edges = [
         {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
@@ -2040,11 +2028,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
-        {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
-        {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
-        {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
-        {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_call, 3}},
+        {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_cast, 2}},
+        {{:hologram_kernel, :start_elixir_config, 0}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_kernel, :start_erl_signal_server, 0}, {:gen_event, :init_it, 6}},
+        {{:hologram_kernel, :start_global_name_server, 0},
+         {:hologram_global_name_server, :run, 0}},
+        {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
@@ -2184,32 +2174,6 @@ defmodule Hologram.Compiler.CallGraphTest do
                {DateTime, :shift_zone_for_iso_days_utc, 5},
                {Calendar.UTCOnlyTimeZoneDatabase, :time_zone_period_from_utc_iso_days, 2}
              )
-    end
-
-    test "adds an edge from each ported Erlang function that calls callbacks to the callback call vertex",
-         %{
-           empty_call_graph: call_graph
-         } do
-      add_non_discoverable_edges(call_graph)
-
-      for mfa <- pausable_ported_erlang_mfas() do
-        assert has_edge?(call_graph, mfa, callback_call_vertex())
-      end
-
-      refute has_edge?(call_graph, {:lists, :reverse, 2}, callback_call_vertex())
-    end
-
-    test "adds an edge to the callback call vertex from no other vertex", %{
-      empty_call_graph: call_graph
-    } do
-      add_non_discoverable_edges(call_graph)
-
-      vertices =
-        for {from_vertex, to_vertex} <- edges(call_graph),
-            to_vertex == callback_call_vertex(),
-            do: from_vertex
-
-      assert Enum.sort(vertices) == Enum.sort(pausable_ported_erlang_mfas())
     end
 
     test "adds an edge from the option vertex of a ported function's rule to what the port calls",
@@ -3022,7 +2986,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       info =
         erlang_info(%{
           {:run, 1} => [
-            :callback,
             {:local, {:helper, 2}},
             {:lists, :reverse, 1},
             {Enum, :reverse, 1},
@@ -3035,7 +2998,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       expected =
         Enum.sort([
-          {{:my_module, :run, 1}, callback_call_vertex()},
           {{:my_module, :run, 1}, {:my_module, :helper, 2}},
           {{:my_module, :run, 1}, {:lists, :reverse, 1}},
           {{:my_module, :run, 1}, {Enum, :reverse, 1}},
@@ -3522,26 +3484,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       end)
 
       assert has_edge?(call_graph, {:my_module, :run, 0}, {:lists, :reverse, 1})
-    end
-
-    test "adds no edge to the callback call vertex from a protocol's functions",
-         %{empty_call_graph: call_graph} do
-      info = CompiledErlang.info(Protocol1, @erlang_js_dir)
-      assert :callback in info.compiled[{:my_fun, 1}]
-
-      build_beam_module(call_graph, Protocol1, info, nil)
-
-      assert has_edge?(call_graph, {Protocol1, :my_fun, 1}, {Protocol1, :impl_for!, 1})
-      refute has_edge?(call_graph, {Protocol1, :my_fun, 1}, callback_call_vertex())
-    end
-
-    test "adds the edges of an Elixir module to the callback call vertex",
-         %{empty_call_graph: call_graph} do
-      info = erlang_info(%{{:run, 0} => [:callback]})
-
-      build_beam_module(call_graph, MyModule, info, nil)
-
-      assert has_edge?(call_graph, {MyModule, :run, 0}, callback_call_vertex())
     end
 
     test "adds no module and no module vertex edges when the BEAM file is gone",
@@ -4309,25 +4251,23 @@ defmodule Hologram.Compiler.CallGraphTest do
              }
     end
 
+    # The calls of funs, in fun_call/2 and in the closure, add no edges.
     test "adds the edges of calls and captures, by name or not",
          %{empty_call_graph: call_graph} do
       build_compiled_module(call_graph, Module78)
 
-      callback_call = callback_call_vertex()
       closure = :"-fun_call_in_closure/1-fun-0-"
 
       assert function_targets(call_graph, Module78) == %{
-               closure => [callback_call],
                applied: [{Module46, :my_fun, 1}],
-               applied_with_unknown_args: [Module46, callback_call, {:erlang, :apply, 3}],
-               applied_with_unknown_function: [Module46, callback_call, {:erlang, :apply, 3}],
-               applied_with_unknown_module: [callback_call, {:erlang, :apply, 3}],
+               applied_with_unknown_args: [Module46, {:erlang, :apply, 3}],
+               applied_with_unknown_function: [Module46, {:erlang, :apply, 3}],
+               applied_with_unknown_module: [{:erlang, :apply, 3}],
                captured: [{Module46, :my_fun, 1}],
                captured_by_name: [{Module46, :my_fun, 1}],
                captured_with_unknown_arity: [Module46, {:erlang, :make_fun, 3}],
                captured_with_unknown_function: [Module46, {:erlang, :make_fun, 3}],
                captured_with_unknown_module: [{:erlang, :make_fun, 3}],
-               fun_call: [callback_call],
                fun_call_in_closure: [Module78, {Module78, closure, 2}],
                remote_call: [{Module46, :my_fun, 1}]
              }
@@ -4645,7 +4585,6 @@ defmodule Hologram.Compiler.CallGraphTest do
         my_module:
           erlang_info(%{
             {:run, 0} => [
-              :callback,
               {:option, :pretty_print},
               {:option_by_name, :unknown_feature},
               {:other_module, :run, 0},
@@ -4688,7 +4627,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute :known_module in built_modules
       refute :atom_module in built_modules
-      refute :"$callback_call" in built_modules
       refute :"$option" in built_modules
       refute :"$option_by_name" in built_modules
 
@@ -6116,171 +6054,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  describe "build_waiting_graph/2" do
-    test "holds the waiting and copy functions and the calls between them" do
-      mfa_sets = %{
-        async_mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}]),
-        copy_mfas: MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}]),
-        pausable_mfas: MapSet.new()
-      }
-
-      waiting_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :plain, 0})
-        |> add_edge({MyModule, :plain, 0}, {OtherModule, :fun, 2})
-        |> build_waiting_graph(mfa_sets)
-
-      assert Digraph.sorted_vertices(waiting_graph) ==
-               Enum.sort([
-                 {MyModule, :action, 3},
-                 {MyModule, :helper, 1},
-                 {OtherModule, :fun, 2},
-                 {Task, :await, 1}
-               ])
-
-      assert Digraph.sorted_edges(waiting_graph) ==
-               Enum.sort([
-                 {{MyModule, :action, 3}, {Task, :await, 1}},
-                 {{MyModule, :action, 3}, {MyModule, :helper, 1}},
-                 {{MyModule, :helper, 1}, {OtherModule, :fun, 2}}
-               ])
-    end
-
-    test "leads through gated calls" do
-      from = {OtherModule, :gate, 1}
-      to = {GatedModule, :gated, 1}
-      gated_call = gated_call_vertex(:pretty_print, from, to)
-
-      call_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, from)
-        |> add_edge(from, gated_call)
-        |> add_edge(gated_call, to)
-        |> add_edge(to, callback_call_vertex())
-
-      async_mfas = list_async_mfas(call_graph)
-      copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
-      assert copy_mfas == MapSet.new([from, to])
-
-      mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
-      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
-
-      assert Digraph.has_edge?(waiting_graph, from, to)
-      refute Digraph.has_vertex?(waiting_graph, gated_call)
-
-      heavy_page_mfas = [{MyModule, :action, 3}, from, to]
-
-      assert Compiler.list_page_copy_mfas(heavy_page_mfas, mfa_sets, waiting_graph) ==
-               MapSet.new([from, to])
-
-      light_page_mfas = [{MyModule, :action, 3}, from]
-
-      assert Compiler.list_page_copy_mfas(light_page_mfas, mfa_sets, waiting_graph) ==
-               MapSet.new([from])
-    end
-
-    test "leads through the option vertices of a manually ported function with a waiting version" do
-      port = {String, :replace, 3}
-      compiled = {String, :replace, 4}
-
-      call_graph =
-        start()
-        |> add_non_discoverable_edges()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, port)
-        |> add_edge({MyModule, :action, 3}, option_vertex(:replace_args))
-        |> add_edge({MyModule, :action, 3}, {MyModule, :by_name, 1})
-        |> add_edge({MyModule, :by_name, 1}, option_by_name_vertex(:replace_args))
-        |> add_edge(port, compiled)
-        |> add_edge(compiled, callback_call_vertex())
-
-      async_mfas = list_async_mfas(call_graph)
-      copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
-      mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
-      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
-
-      assert port in async_manually_ported_elixir_mfas()
-      assert Digraph.has_edge?(waiting_graph, {MyModule, :action, 3}, compiled)
-      assert Digraph.has_edge?(waiting_graph, {MyModule, :by_name, 1}, compiled)
-      refute Digraph.has_vertex?(waiting_graph, port)
-
-      refute waiting_graph
-             |> Digraph.vertices()
-             |> Enum.any?(&option_vertex?/1)
-
-      page_mfas = [{MyModule, :action, 3}, {MyModule, :by_name, 1}, compiled]
-
-      assert Compiler.list_page_copy_mfas(page_mfas, mfa_sets, waiting_graph) ==
-               MapSet.new([{MyModule, :by_name, 1}, compiled])
-    end
-
-    test "leads through an option vertex of a manually ported function to a compiled one that waits itself" do
-      port = {String, :replace, 3}
-      compiled = {String, :replace, 4}
-
-      call_graph =
-        start()
-        |> add_non_discoverable_edges()
-        |> add_edge({MyModule, :helper, 1}, port)
-        |> add_edge({MyModule, :helper, 1}, option_vertex(:replace_args))
-        |> add_edge({MyModule, :light_helper, 1}, port)
-        |> add_edge(port, compiled)
-        |> add_edge(compiled, {Task, :await, 1})
-
-      mfa_sets = %{
-        async_mfas: list_async_mfas(call_graph),
-        copy_mfas: MapSet.new(),
-        pausable_mfas: MapSet.new()
-      }
-
-      waiting_graph = build_waiting_graph(call_graph, mfa_sets)
-
-      assert Digraph.sorted_edges(waiting_graph) ==
-               Enum.sort([{{MyModule, :helper, 1}, compiled}, {compiled, {Task, :await, 1}}])
-    end
-
-    test "doesn't lead through a manually ported function without a waiting version" do
-      port = {IO, :inspect, 3}
-      helper = {MyModule, :helper, 1}
-
-      mfa_sets = %{
-        async_mfas: MapSet.new([{MyModule, :action, 3}]),
-        copy_mfas: MapSet.new([helper]),
-        pausable_mfas: MapSet.new()
-      }
-
-      waiting_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, port)
-        |> add_edge(port, helper)
-        |> build_waiting_graph(mfa_sets)
-
-      assert port in manually_ported_elixir_mfas()
-      refute port in async_manually_ported_elixir_mfas()
-      assert Digraph.sorted_edges(waiting_graph) == []
-    end
-
-    test "leaves out the waiting functions the graph doesn't hold" do
-      mfa_sets = %{
-        async_mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}]),
-        copy_mfas: MapSet.new([{MyModule, :helper, 1}]),
-        pausable_mfas: MapSet.new()
-      }
-
-      waiting_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> build_waiting_graph(mfa_sets)
-
-      assert Digraph.sorted_vertices(waiting_graph) ==
-               Enum.sort([{MyModule, :action, 3}, {Task, :await, 1}])
-    end
-  end
-
   test "calling_vertex/1" do
     caller = {:io_lib, :format, 2}
     gated_call = gated_call_vertex(:pretty_print, caller, {:io_lib_pretty, :print, 2})
@@ -6356,7 +6129,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {19, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {20, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -6372,7 +6145,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {19, %{modules: modules}} =
+      {20, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6387,7 +6160,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {19, %{erlang_infos: erlang_infos}} =
+      {20, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6407,7 +6180,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {19, _state} =
+      assert {20, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -6418,7 +6191,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_infos(my_handler: handler_info())
       |> dump(dump_path)
 
-      {19, %{undefined_handlers: undefined_handlers}} =
+      {20, %{undefined_handlers: undefined_handlers}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6596,1002 +6369,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "doesn't have the given vertex", %{empty_call_graph: call_graph} do
       refute has_vertex?(call_graph, :vertex)
-    end
-  end
-
-  describe "list_async_copy_mfas/2" do
-    test "lists the Elixir functions a waiting function reaches" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
-        |> add_edge({OtherModule, :fun, 2}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}])
-    end
-
-    test "doesn't list functions that call no callback, directly or through what they call" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :mapper, 2})
-        |> add_edge({MyModule, :mapper, 2}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :mapper, 2}])
-    end
-
-    test "doesn't list Erlang functions or what only an Erlang function calls without an Erlang info PLT" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, {:my_module, :run, 1})
-        |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "lists a compiled Erlang function that reaches a callback call" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      erlang_info_plt =
-        PLT.put(PLT.start(), :my_module, erlang_info(%{{:caller, 1} => [], {:plain, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {:my_module, :caller, 1})
-        |> add_edge({:my_module, :caller, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {:my_module, :plain, 1})
-        |> add_edge({:my_module, :plain, 1}, {:my_module, :helper, 0})
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{:my_module, :caller, 1}])
-    end
-
-    test "doesn't list a compiled Erlang function in the async set" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}, {:my_module, :caller, 1}])
-
-      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:caller, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {:my_module, :caller, 1})
-        |> add_edge({:my_module, :caller, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "lists what a compiled Erlang function calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:run, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {:my_module, :run, 1})
-        |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{:my_module, :run, 1}, {MyModule, :helper, 1}])
-    end
-
-    test "lists what a compiled Erlang function in the async set calls" do
-      async_mfas = MapSet.new([{:my_module, :run, 1}])
-
-      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:run, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({:my_module, :run, 1}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :helper, 1}])
-    end
-
-    test "doesn't list a compiled :erlang function or what only it calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      erlang_info_plt =
-        PLT.put(PLT.start(), :erlang, erlang_info(%{{:caller, 1} => [], {:run, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {:erlang, :caller, 1})
-        |> add_edge({:erlang, :caller, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {:erlang, :run, 1})
-        |> add_edge({:erlang, :run, 1}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "doesn't list a hand-ported Erlang function without an async version or what only it calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      erlang_info_plt = PLT.put(PLT.start(), :my_module, erlang_info(%{{:compiled, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {:my_module, :hand_ported, 1})
-        |> add_edge({:my_module, :hand_ported, 1}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :port_caller, 1})
-        |> add_edge({MyModule, :port_caller, 1}, {:my_module, :hand_ported, 1})
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "lists functions that call an async ported Erlang function" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      call_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
-        |> add_non_discoverable_edges()
-
-      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
-    end
-
-    test "doesn't list functions that reach an async port only through an Erlang function without an async version" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      call_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :plain_port_caller, 1})
-        |> add_edge({MyModule, :plain_port_caller, 1}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :async_port_caller, 1})
-        |> add_edge({MyModule, :async_port_caller, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
-        |> add_non_discoverable_edges()
-
-      assert list_async_copy_mfas(call_graph, async_mfas) ==
-               MapSet.new([{MyModule, :async_port_caller, 1}])
-    end
-
-    test "lists a compiled Erlang function that calls an async ported Erlang function" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      erlang_info_plt = PLT.put(PLT.start(), :my_erlang_module, erlang_info(%{{:fun, 1} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {:my_erlang_module, :fun, 1})
-        |> add_edge({:my_erlang_module, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
-        |> add_non_discoverable_edges()
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{:my_erlang_module, :fun, 1}])
-    end
-
-    test "lists functions built with an anonymous function call" do
-      async_mfas = MapSet.new([{Module1, :action, 3}])
-      call_graph = start()
-
-      build_beam_module(call_graph, Module1, erlang_info(%{{:my_fun, 1} => [:callback]}), nil)
-      add_edge(call_graph, {Module1, :action, 3}, {Module1, :my_fun, 1})
-
-      assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{Module1, :my_fun, 1}])
-    end
-
-    test "doesn't list functions only plain code reaches" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :plain, 1}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list the waiting functions" do
-      async_mfas =
-        MapSet.new([{MyModule, :action, 3}, {MyModule, :fetch, 1}, {Task, :await, 1}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :fetch, 1})
-        |> add_edge({MyModule, :fetch, 1}, {Task, :await, 1})
-        |> add_edge({MyModule, :fetch, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list hand-ported Erlang functions" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {:elixir_erl_pass, :no_parens_remote, 2})
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> add_non_discoverable_edges()
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list manually ported functions" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {IO, :warn_once, 3})
-        |> add_edge({IO, :warn_once, 3}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert {IO, :warn_once, 3} in manually_ported_elixir_mfas()
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list a function that reaches a callback call only through a manually ported function" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {IO, :inspect, 3})
-        |> add_edge({IO, :inspect, 3}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list what only a manually ported function calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {IO, :inspect, 3})
-        |> add_edge({IO, :inspect, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "lists what a manually ported function with a waiting version calls for some args, but not the port" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      for vertex <- [option_vertex(:replace_args), option_by_name_vertex(:replace_args)] do
-        result =
-          start()
-          |> add_non_discoverable_edges()
-          |> add_edge({MyModule, :action, 3}, {String, :replace, 3})
-          |> add_edge({MyModule, :action, 3}, vertex)
-          |> add_edge({MyModule, :action, 3}, {MyModule, :literal_caller, 1})
-          |> add_edge({MyModule, :literal_caller, 1}, {String, :replace, 3})
-          |> add_edge({String, :replace, 3}, {String, :replace, 4})
-          |> add_edge({String, :replace, 4}, callback_call_vertex())
-          |> list_async_copy_mfas(async_mfas)
-
-        assert {String, :replace, 3} in async_manually_ported_elixir_mfas()
-        assert result == MapSet.new([{String, :replace, 4}])
-      end
-    end
-
-    test "lists a function that reaches a callback call only through the option vertex of a manually ported function" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_non_discoverable_edges()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 2})
-        |> add_edge({MyModule, :helper, 2}, {String, :replace, 3})
-        |> add_edge({MyModule, :helper, 2}, option_vertex(:replace_args))
-        |> add_edge({String, :replace, 4}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :helper, 2}, {String, :replace, 4}])
-    end
-
-    test "doesn't go through the option vertices of the other rules" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, option_vertex(:pretty_print))
-        |> add_edge(option_vertex(:pretty_print), {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "lists the functions of String that call the replacement function of String.replace/3",
-         %{
-           full_call_graph: full_call_graph
-         } do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      for mfa <- @heavy_replace_mfas do
-        call_graph =
-          full_call_graph
-          |> clone()
-          |> build_compiled_module(Module84)
-          |> add_edge({MyModule, :action, 3}, mfa)
-
-        copy_mfas = list_async_copy_mfas(call_graph, async_mfas)
-
-        graph = get_graph(call_graph)
-
-        reached_in_string =
-          Digraph.reachable(graph, [{String, :replace, 4}],
-            opaque_vertex?: &(not match?({String, _function, _arity}, &1))
-          )
-
-        callback_callers =
-          for {caller, _target} <- Digraph.incoming_edges(graph, callback_call_vertex()),
-              match?({String, _function, _arity}, caller),
-              caller in reached_in_string,
-              do: caller
-
-        assert {mfa, mfa in copy_mfas} == {mfa, true}
-        assert {String, :replace, 4} in copy_mfas
-        refute {String, :replace, 3} in copy_mfas
-
-        assert callback_callers != []
-        assert Enum.all?(callback_callers, &(&1 in copy_mfas))
-      end
-    end
-
-    test "lists nothing for calls of String.replace/3 with only string literals", %{
-      full_call_graph: full_call_graph
-    } do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      for mfa <- @light_replace_mfas do
-        result =
-          full_call_graph
-          |> clone()
-          |> build_compiled_module(Module84)
-          |> add_edge({MyModule, :action, 3}, mfa)
-          |> list_async_copy_mfas(async_mfas)
-
-        assert {mfa, result} == {mfa, MapSet.new()}
-      end
-    end
-
-    test "doesn't list what only the Elixir body of Task.await/1 calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({Task, :await, 1}, {Task, :await, 2})
-        |> add_edge({Task, :await, 2}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "doesn't list server-only functions" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Hologram.DB, :sql, 3})
-        |> add_edge({Hologram.DB, :sql, 3}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert {Hologram.DB, :sql, 3} in server_only_mfas()
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list a function that reaches a callback call only through a server-only function" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {Hologram.DB, :sql, 3})
-        |> add_edge({Hologram.DB, :sql, 3}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert {Hologram.DB, :sql, 3} in server_only_mfas()
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list what only a server-only function calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Hologram.DB, :sql, 3})
-        |> add_edge({Hologram.DB, :sql, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert {Hologram.DB, :sql, 3} in server_only_mfas()
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list the functions of ServerOnlyFunctions" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start_with_server_only_functions()
-        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
-        |> add_edge({EctoRepo, :all, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :connect, 3})
-        |> add_edge({:gen_tcp, :connect, 3}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :helper, 1})
-        |> add_edge({:gen_tcp, :helper, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{:gen_tcp, :helper, 1}])
-    end
-
-    test "doesn't list a function that reaches a callback call only through a function of ServerOnlyFunctions" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start_with_server_only_functions()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :repo_caller, 1})
-        |> add_edge({MyModule, :repo_caller, 1}, {EctoRepo, :all, 1})
-        |> add_edge({EctoRepo, :all, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :socket_caller, 1})
-        |> add_edge({MyModule, :socket_caller, 1}, {:gen_tcp, :connect, 3})
-        |> add_edge({:gen_tcp, :connect, 3}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list what only a function of ServerOnlyFunctions calls" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start_with_server_only_functions()
-        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
-        |> add_edge({EctoRepo, :all, 1}, {MyModule, :repo_helper, 1})
-        |> add_edge({MyModule, :repo_helper, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {:gen_tcp, :connect, 3})
-        |> add_edge({:gen_tcp, :connect, 3}, {MyModule, :socket_helper, 1})
-        |> add_edge({MyModule, :socket_helper, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list dynamic call vertices" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-      dynamic_call = {:dynamic_call, {MyModule, :action, 3}, :fun, 1, :open}
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, dynamic_call)
-        |> add_edge(dynamic_call, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "doesn't list module vertices or follow their edges" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, OtherModule)
-        |> add_edge(OtherModule, {OtherModule, :fun, 1})
-        |> add_edge({OtherModule, :fun, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
-        |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :neighbour, 1}])
-    end
-
-    test "lists the implementations of a reached protocol" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyProtocol, :fun, 1})
-        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :__impl__, 1})
-        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
-        |> add_edge({MyProtocol.Atom, :fun, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1}])
-    end
-
-    test "lists the callers of a protocol whose implementation calls a callback" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {MyProtocol, :fun, 1})
-        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Atom, :fun, 1})
-        |> add_edge({MyProtocol, :fun, 1}, {MyProtocol.Integer, :fun, 1})
-        |> add_edge({MyProtocol.Atom, :fun, 1}, {:elixir_erl_pass, :no_parens_remote, 2})
-        |> add_non_discoverable_edges()
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result ==
-               MapSet.new([
-                 {MyModule, :helper, 1},
-                 {MyProtocol, :fun, 1},
-                 {MyProtocol.Atom, :fun, 1}
-               ])
-    end
-
-    test "doesn't list the functions of an exception module or anything reaching a callback call only through them" do
-      module_info_plt = PLT.start()
-      PLT.put(module_info_plt, MyError, %{exception?: true, struct?: true})
-
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        [module_info_plt: module_info_plt]
-        |> start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :raise_error, 1})
-        |> add_edge({MyModule, :raise_error, 1}, {MyError, :exception, 1})
-        |> add_edge({MyError, :exception, 1}, {MyError, :message, 1})
-        |> add_edge({MyError, :message, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "doesn't list Exception functions or anything reaching a callback call only through them" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :format, 1})
-        |> add_edge({MyModule, :format, 1}, {Exception, :format_banner, 3})
-        |> add_edge({Exception, :format_banner, 3}, {Exception, :format_exit, 1})
-        |> add_edge({Exception, :format_exit, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "doesn't list struct building functions or anything reaching a callback call only through them" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :new, 1})
-        |> add_edge({MyModule, :new, 1}, {MyStruct, :__struct__, 1})
-        |> add_edge({MyStruct, :__struct__, 1}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :new_checked, 1})
-        |> add_edge({MyModule, :new_checked, 1}, {Kernel, :struct!, 2})
-        |> add_edge({Kernel, :struct!, 2}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :new_plain, 1})
-        |> add_edge({MyModule, :new_plain, 1}, {Kernel, :struct, 2})
-        |> add_edge({Kernel, :struct, 2}, callback_call_vertex())
-        |> add_edge({MyModule, :action, 3}, {MyModule, :default, 0})
-        |> add_edge({MyModule, :default, 0}, {MyStruct, :__struct__, 0})
-        |> add_edge({MyStruct, :__struct__, 0}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "lists a function that reaches a callback call through error building code and another path" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {Kernel, :struct!, 2})
-        |> add_edge({Kernel, :struct!, 2}, callback_call_vertex())
-        |> add_edge({MyModule, :helper, 1}, {MyModule, :mapper, 2})
-        |> add_edge({MyModule, :mapper, 2}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new([{MyModule, :helper, 1}, {MyModule, :mapper, 2}])
-    end
-
-    test "does not copy the graph out of the agent" do
-      call_graph =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, callback_call_vertex())
-
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-
-      result = call_without_copying_graph(fn -> list_async_copy_mfas(call_graph, async_mfas) end)
-
-      assert result == MapSet.new([{MyModule, :helper, 1}])
-    end
-
-    test "doesn't list OTP vertices, what leads to a callback call only through one, or what only one leads to" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-      otp_vertex = otp_vertex(OtherModule)
-
-      # The edge right to the OTP vertex is there for the walks to meet it without the module vertex,
-      # which stops them too.
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :start, 0})
-        |> add_edge({MyModule, :start, 0}, OtherModule)
-        |> add_edge({MyModule, :start, 0}, otp_vertex)
-        |> add_edge(OtherModule, otp_vertex)
-        |> add_edge(otp_vertex, {OtherModule, :init, 1})
-        |> add_edge({OtherModule, :init, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-
-    test "doesn't list server vertices, what leads to a callback call only through one, or what only one leads to" do
-      async_mfas = MapSet.new([{MyModule, :action, 3}])
-      server_vertex = server_vertex(OtherModule)
-
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :start, 0})
-        |> add_edge({MyModule, :start, 0}, server_vertex)
-        |> add_edge(server_vertex, {OtherModule, :init, 1})
-        |> add_edge({OtherModule, :init, 1}, callback_call_vertex())
-        |> list_async_copy_mfas(async_mfas)
-
-      assert result == MapSet.new()
-    end
-  end
-
-  describe "list_async_mfas/1" do
-    test "returns empty set when Task.await/1 is not in the graph" do
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new()
-    end
-
-    test "returns MFAs that directly call Task.await/1" do
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-    end
-
-    test "returns MFAs that transitively call Task.await/1" do
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result ==
-               MapSet.new([
-                 {MyModule, :action, 3},
-                 {MyModule, :fetch_data, 1},
-                 {Task, :await, 1}
-               ])
-    end
-
-    test "excludes MFAs that do not reach Task.await/1" do
-      result =
-        start()
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {OtherModule, :sync_helper, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-    end
-
-    test "excludes module vertices (non-MFA)" do
-      result =
-        start()
-        |> add_edge(MyModule, {MyModule, :action, 3})
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-    end
-
-    test "does not mark MFAs as async when they only reach Task.await/1 through a module vertex" do
-      result =
-        start()
-        |> add_edge({MyModule, :my_fun, 1}, OtherModule)
-        |> add_edge(OtherModule, {OtherModule, :fetch_data, 1})
-        |> add_edge({OtherModule, :fetch_data, 1}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{OtherModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "excludes Erlang functions and what reaches Task.await/1 only through one without an Erlang info PLT" do
-      result =
-        start()
-        |> add_edge({:my_module, :direct, 0}, {Task, :await, 1})
-        |> add_edge({:my_module, :indirect, 0}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {:my_module, :indirect, 0})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "includes compiled Erlang functions and what reaches Task.await/1 through one" do
-      erlang_info_plt =
-        PLT.put(PLT.start(), :my_module, erlang_info(%{{:direct, 0} => [], {:indirect, 0} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({:my_module, :direct, 0}, {Task, :await, 1})
-        |> add_edge({:my_module, :indirect, 0}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {:my_module, :indirect, 0})
-        |> list_async_mfas()
-
-      assert result ==
-               MapSet.new([
-                 {:my_module, :direct, 0},
-                 {:my_module, :indirect, 0},
-                 {MyModule, :fetch_data, 1},
-                 {OtherModule, :action, 3},
-                 {Task, :await, 1}
-               ])
-    end
-
-    test "excludes compiled :erlang functions and what reaches Task.await/1 only through one" do
-      erlang_info_plt =
-        PLT.put(PLT.start(), :erlang, erlang_info(%{{:direct, 0} => [], {:indirect, 0} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({:erlang, :direct, 0}, {Task, :await, 1})
-        |> add_edge({:erlang, :indirect, 0}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {:erlang, :indirect, 0})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "goes through gated calls and leaves them out" do
-      from = {MyModule, :from, 0}
-      to = {MyModule, :to, 0}
-      gated_call = gated_call_vertex(:pretty_print, from, to)
-
-      result =
-        start()
-        |> add_edge(from, gated_call)
-        |> add_edge(gated_call, to)
-        |> add_edge(to, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([from, to, {Task, :await, 1}])
-    end
-
-    test "excludes hand-ported Erlang functions and what reaches Task.await/1 only through one" do
-      erlang_info_plt =
-        PLT.put(PLT.start(), :my_module, erlang_info(%{{:compiled, 0} => []}))
-
-      result =
-        [erlang_info_plt: erlang_info_plt]
-        |> start()
-        |> add_edge({:my_module, :hand_ported, 0}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {:my_module, :hand_ported, 0})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "goes through the option vertices of a manually ported function with a waiting version, but excludes them and the port" do
-      result =
-        start()
-        |> add_non_discoverable_edges()
-        |> add_edge({MyModule, :helper, 1}, {String, :replace, 3})
-        |> add_edge({MyModule, :helper, 1}, option_vertex(:replace_args))
-        |> add_edge({MyModule, :by_name, 1}, option_by_name_vertex(:replace_args))
-        |> add_edge({MyModule, :light_helper, 1}, {String, :replace, 3})
-        |> add_edge({String, :replace, 3}, {String, :replace, 4})
-        |> add_edge({String, :replace, 4}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert {String, :replace, 3} in async_manually_ported_elixir_mfas()
-
-      assert result ==
-               MapSet.new([
-                 {MyModule, :by_name, 1},
-                 {MyModule, :helper, 1},
-                 {String, :replace, 4},
-                 {Task, :await, 1}
-               ])
-    end
-
-    # IO.ANSI.format_fragment/2 would be async here. The port of the color codes calls no compiled code.
-    test "excludes the functions that print with syntax_colors when a String.Chars implementation awaits",
-         %{full_call_graph: full_call_graph} do
-      impl = {String.Chars.MyModule, :to_string, 1}
-
-      result =
-        full_call_graph
-        |> clone()
-        |> build_compiled_module(Module88)
-        |> add_edge({String.Chars, :to_string, 1}, impl)
-        |> add_edge(impl, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert {IO.ANSI, :format_fragment, 2} in result
-
-      # The calls by a name alone can call any function, and Inspect.Opts.new/1 is compiled and has
-      # its own way to String.Chars.
-      for mfa <- [
-            {Module88, :heavy_capture, 0},
-            {Module88, :heavy_colors, 1},
-            {Module88, :heavy_empty_colors, 1},
-            {Module88, :heavy_io_inspect, 2},
-            {Module88, :heavy_io_inspect, 3},
-            {Module88, :heavy_opts, 2},
-            {Module88, :heavy_struct_update, 2}
-          ] do
-        assert {mfa, mfa in result} == {mfa, false}
-      end
-    end
-
-    # String.replace/4 goes over a list pattern with Enum.
-    test "includes a caller of String.replace/3 when an Enumerable implementation awaits, unless its args are string literals",
-         %{full_call_graph: full_call_graph} do
-      reduce = {Enumerable.MyModule, :reduce, 3}
-
-      result =
-        full_call_graph
-        |> clone()
-        |> build_compiled_module(Module84)
-        |> add_edge({Enumerable, :reduce, 3}, reduce)
-        |> add_edge(reduce, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert {String, :replace, 4} in result
-      assert {Module84, :heavy_list, 1} in result
-      assert Enum.filter(@light_replace_mfas, &(&1 in result)) == []
-    end
-
-    test "excludes manually ported functions and what reaches Task.await/1 only through one" do
-      result =
-        start()
-        |> add_edge({IO, :inspect, 3}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {IO, :inspect, 3})
-        |> list_async_mfas()
-
-      assert {IO, :inspect, 3} in manually_ported_elixir_mfas()
-      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "excludes server-only functions and what reaches Task.await/1 only through one" do
-      result =
-        start()
-        |> add_edge({Hologram.DB, :sql, 3}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({OtherModule, :action, 3}, {Hologram.DB, :sql, 3})
-        |> list_async_mfas()
-
-      assert {Hologram.DB, :sql, 3} in server_only_mfas()
-      assert result == MapSet.new([{MyModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "excludes the functions of ServerOnlyFunctions and what reaches Task.await/1 only through one" do
-      result =
-        start_with_server_only_functions()
-        |> add_edge({MyModule, :fetch_data, 1}, {Task, :await, 1})
-        |> add_edge({EctoRepo, :all, 1}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :repo_caller, 1}, {EctoRepo, :all, 1})
-        |> add_edge({:gen_tcp, :connect, 3}, {MyModule, :fetch_data, 1})
-        |> add_edge({MyModule, :socket_caller, 1}, {:gen_tcp, :connect, 3})
-        |> add_edge({:gen_tcp, :helper, 1}, {MyModule, :fetch_data, 1})
-        |> list_async_mfas()
-
-      assert result ==
-               MapSet.new([{:gen_tcp, :helper, 1}, {MyModule, :fetch_data, 1}, {Task, :await, 1}])
-    end
-
-    test "includes a function that calls one of ServerOnlyFunctions and reaches Task.await/1 another way" do
-      result =
-        start_with_server_only_functions()
-        |> add_edge({MyModule, :action, 3}, {EctoRepo, :all, 1})
-        |> add_edge({EctoRepo, :all, 1}, {Task, :await, 1})
-        |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-    end
-
-    test "does not copy the graph out of the agent" do
-      call_graph = add_edge(start(), {MyModule, :action, 3}, {Task, :await, 1})
-
-      async_mfas = call_without_copying_graph(fn -> list_async_mfas(call_graph) end)
-
-      assert async_mfas == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
-    end
-
-    test "does not mark MFAs as async when they only name a module whose OTP callback awaits" do
-      result =
-        otp_call_graph_fixture()
-        |> add_edge({MyModule, :start, 0}, Module61)
-        |> add_edge({OtherModule, :start, 0}, otp_vertex(Module61))
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{Module61, :handle_call, 3}, {Task, :await, 1}])
-    end
-
-    test "does not mark MFAs as async when they only start a server whose OTP callback awaits" do
-      server_vertex = server_vertex(OtherModule)
-
-      result =
-        start()
-        |> add_edge({MyModule, :start, 0}, server_vertex)
-        |> add_edge(server_vertex, {OtherModule, :init, 1})
-        |> add_edge({OtherModule, :init, 1}, {Task, :await, 1})
-        |> list_async_mfas()
-
-      assert result == MapSet.new([{OtherModule, :init, 1}, {Task, :await, 1}])
-    end
-
-    test "does not mark a supervisor as async when a callback of its child awaits" do
-      call_graph = otp_call_graph_fixture()
-      build_module(call_graph, Module62)
-
-      assert has_edge?(call_graph, {Module62, :init, 1}, otp_vertex(Module61))
-
-      assert list_async_mfas(call_graph) ==
-               MapSet.new([{Module61, :handle_call, 3}, {Task, :await, 1}])
     end
   end
 
@@ -11612,44 +10389,6 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert defined_module_names == ported_module_names
   end
 
-  describe "async_manually_ported_elixir_mfas/0" do
-    test "lists manually ported functions" do
-      result = async_manually_ported_elixir_mfas()
-
-      assert {String, :replace, 3} in result
-      assert result -- manually_ported_elixir_mfas() == []
-    end
-
-    # A port listed here without its waiting version in PortedFunctions would run its plain version.
-    test "lists the functions whose waiting version is registered" do
-      ported_functions_js =
-        [Reflection.root_dir(), "assets", "js", "ported_functions.mjs"]
-        |> Path.join()
-        |> File.read!()
-
-      registered =
-        ~r/ManuallyPorted\w+\["([^"]+)@async\/(\d+)"\]/
-        |> Regex.scan(ported_functions_js, capture: :all_but_first)
-        |> Enum.map(fn [function, arity] -> {function, String.to_integer(arity)} end)
-
-      listed =
-        Enum.map(async_manually_ported_elixir_mfas(), fn {_module, function, arity} ->
-          {to_string(function), arity}
-        end)
-
-      assert Enum.sort(registered) == Enum.sort(listed)
-    end
-  end
-
-  test "async_ported_erlang_mfas/0" do
-    result = async_ported_erlang_mfas()
-
-    assert {:erlang, :apply, 2} in result
-    assert {:elixir_erl_pass, :no_parens_remote, 2} in result
-    refute {:lists, :foldr, 3} in result
-    refute {:file, :format_error, 1} in result
-  end
-
   test "manually_ported_elixir_mfas/0" do
     result = manually_ported_elixir_mfas()
 
@@ -12707,15 +11446,13 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   test "pausable_ported_erlang_mfas/0" do
-    result = pausable_ported_erlang_mfas()
-
-    assert Enum.sort(result) ==
-             Enum.sort([
-               {:error_handler, :undefined_function, 3},
-               {:error_handler, :undefined_lambda, 3},
-               {:file, :format_error, 1}
-               | async_ported_erlang_mfas()
-             ])
+    assert pausable_ported_erlang_mfas() == [
+             {:elixir_erl_pass, :no_parens_remote, 2},
+             {:erlang, :apply, 2},
+             {:error_handler, :undefined_function, 3},
+             {:error_handler, :undefined_lambda, 3},
+             {:file, :format_error, 1}
+           ]
   end
 
   describe "protocol_dispatch_dependency_vertices/4" do
@@ -13331,18 +12068,6 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new(),
                module_info_plt_fixture()
              ) == [{Module5, :my_fun, 0}]
-    end
-
-    test "drops the callback call vertex" do
-      graph = Digraph.add_edge(Digraph.new(), {Module5, :my_fun, 0}, callback_call_vertex())
-
-      assert reachable_mfas(
-               graph,
-               [{Module5, :my_fun, 0}],
-               MapSet.new(),
-               module_info_plt_fixture()
-             ) ==
-               [{Module5, :my_fun, 0}]
     end
 
     test "drops OTP vertices and keeps what they lead to" do

@@ -352,11 +352,20 @@ const Erlang_Erl_Stdlib_Errors = {
       );
     } catch (error) {
       // A JavaScript failure is passed on
-      if (error instanceof HologramBoxedError) {
-        return formatFailed;
+      if (!(error instanceof HologramBoxedError)) {
+        throw error;
       }
 
-      throw error;
+      // Hologram's own misuse error doesn't say that formatting failed. The client raises it for a
+      // function that waits, which can't wait here, while on the BEAM it can. A misuse error that the
+      // function raises itself isn't told apart from that one.
+      if (
+        !HologramBoxedError.isError(error) ||
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        !Type.isStruct(error.value, "Hologram.MisuseError")
+      ) {
+        return formatFailed;
+      }
     }
 
     return [

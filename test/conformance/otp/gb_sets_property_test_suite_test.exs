@@ -4,8 +4,7 @@ defmodule Hologram.Conformance.OTP.GbSetsPropertyTestSuiteTest do
   test "gb_sets_property_test_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "gb_sets_property_test_SUITE"}, tmp_dir,
       called: [:gb_sets_prop, :proper],
-      case_timeout: 50_000,
-      own_process: true
+      case_timeout: 50_000
     )
   end
 end

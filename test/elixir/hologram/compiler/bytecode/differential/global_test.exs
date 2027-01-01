@@ -2,12 +2,20 @@ defmodule Hologram.Compiler.Bytecode.Differential.GlobalTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.Differential
 
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Reflection
   alias Hologram.Test.MadeFun
 
   @moduletag :tmp_dir
 
+  @ported CompiledErlang.hand_ported_functions(
+            :global,
+            Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+          )
+
   # No generated calls: they would take random locks on the name server of the test VM. Only the
-  # functions of locks, since the others talk to that server too or, like disconnect/0, change the VM.
+  # functions of locks and sync/0,1, which has a test of its own. disconnect/0 and stop/0 would change
+  # the VM, and info/0 gives the internal state of OTP's server, so OtpServersTest covers those.
   #
   # Each call has a resource ID of its own, since the client runs them all in one process. The BEAM's
   # node is another node on the client, so the node lists here don't name it, and only set_lock/1,
@@ -88,6 +96,32 @@ defmodule Hologram.Compiler.Bytecode.Differential.GlobalTest do
           {:global, :del_lock, 2},
           {:global, :set_lock_on_nodes, 2}
         ]
+      )
+
+    # A call that reached a function the client lacks wasn't compared.
+    assert run.skipped_calls == %{}
+  end
+
+  # sync/1 gets no nodes, since on a BEAM without distribution another node crashes the process that
+  # OTP's server syncs with, and the call waits forever.
+  test "sync of :global", %{tmp_dir: tmp_dir} do
+    run =
+      assert_module_runs_like_beam(:global, tmp_dir,
+        args: %{{:sync, 0} => [[]], {:sync, 1} => [[[]]]},
+        calls: 0,
+        only: [sync: 0, sync: 1],
+        other_modules: [
+          :gen,
+          :gen_server,
+          :global_group,
+          :hologram_global_name_server,
+          :hologram_kernel,
+          :logger,
+          :proc_lib,
+          :sys
+        ],
+        pausable: :all,
+        ported: for({name, arity} <- @ported, do: {:global, name, arity})
       )
 
     # A call that reached a function the client lacks wasn't compared.

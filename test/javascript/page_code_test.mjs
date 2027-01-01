@@ -15,7 +15,6 @@ import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Inspector from "../../assets/js/inspector.mjs";
-import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -720,19 +719,7 @@ describe("PageCode", () => {
   });
 
   describe("outdateScripts()", () => {
-    let holdSpy, releaseSpy;
-
-    beforeEach(() => {
-      holdSpy = sinon.spy(Interpreter, "holdScriptCopies");
-      releaseSpy = sinon.spy(Interpreter, "releaseScriptCopies");
-    });
-
-    afterEach(() => {
-      holdSpy.restore();
-      releaseSpy.restore();
-    });
-
-    it("outdates every script the tab knows and lets go of its copies, once", () => {
+    it("outdates every script the tab knows", () => {
       arrive("AAAAAAAA");
       PageCode.requestChunks(["BBBBBBBB"]);
 
@@ -740,24 +727,6 @@ describe("PageCode", () => {
 
       assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
       assert.isTrue(ScriptRegistry.isOutdated("BBBBBBBB"));
-      assert.deepStrictEqual(releaseSpy.args, [["AAAAAAAA"], ["BBBBBBBB"]]);
-
-      PageCode.outdateScripts();
-
-      sinon.assert.calledTwice(releaseSpy);
-      sinon.assert.notCalled(holdSpy);
-    });
-
-    it("holds again the copies of a forgotten script that was set aside, and not of one the tab still has", () => {
-      arrive("AAAAAAAA");
-      PageCode.requestChunks(["BBBBBBBB"]);
-      PageCode.outdateScripts();
-      arrive("BBBBBBBB");
-
-      PageCode.outdateScripts();
-      PageCode.outdateScripts();
-
-      sinon.assert.calledOnceWithExactly(holdSpy, "BBBBBBBB");
     });
 
     // The other tests have no pool.
@@ -853,24 +822,18 @@ describe("PageCode", () => {
       assert.deepStrictEqual(chunkScripts(), []);
     });
 
-    it("defines a chunk that was set aside before it returns, leaving it outdated, with its copies let go", () => {
+    it("defines a chunk that was set aside before it returns, leaving it outdated", () => {
       const define = sinon.spy();
-      const holdSpy = sinon.spy(Interpreter, "holdScriptCopies");
 
-      try {
-        PageCode.requestChunks(["AAAAAAAA"]);
-        PageCode.outdateScripts();
-        arrive("AAAAAAAA", define);
+      PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.outdateScripts();
+      arrive("AAAAAAAA", define);
 
-        sinon.assert.notCalled(define);
+      sinon.assert.notCalled(define);
 
-        PageCode.requestChunks(["AAAAAAAA"]);
+      PageCode.requestChunks(["AAAAAAAA"]);
 
-        sinon.assert.calledOnce(define);
-        sinon.assert.notCalled(holdSpy);
-      } finally {
-        holdSpy.restore();
-      }
+      sinon.assert.calledOnce(define);
 
       assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
       assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
@@ -990,33 +953,7 @@ describe("PageCode", () => {
       sinon.assert.calledOnce(define);
     });
 
-    it("holds the copies of the outdated chunks before any is defined, also of one still on its way", () => {
-      const events = [];
-      arrive("AAAAAAAA", () => events.push("define AAAAAAAA"));
-      PageCode.requestChunks(["BBBBBBBB"]);
-      PageCode.outdateScripts();
-      arrive("CCCCCCCC");
-      events.length = 0;
-
-      const holdStub = sinon
-        .stub(Interpreter, "holdScriptCopies")
-        .callsFake((digest) => events.push(`hold ${digest}`));
-
-      try {
-        PageCode.requestPageChunks(["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"]);
-      } finally {
-        holdStub.restore();
-      }
-
-      assert.deepStrictEqual(events, [
-        "hold AAAAAAAA",
-        "hold BBBBBBBB",
-        "define AAAAAAAA",
-      ]);
-    });
-
-    it("holds the copies of an outdated chunk that failed and of a forgotten one, and fetches both", () => {
-      const holdSpy = sinon.spy(Interpreter, "holdScriptCopies");
+    it("fetches an outdated chunk that failed and a forgotten one", () => {
       arrive("AAAAAAAA");
       ScriptRegistry.statuses.set("BBBBBBBB", "failed");
 
@@ -1024,13 +961,7 @@ describe("PageCode", () => {
         PageCode.outdateScripts();
       }
 
-      try {
-        PageCode.requestPageChunks(["AAAAAAAA", "BBBBBBBB"]);
-
-        assert.deepStrictEqual(holdSpy.args, [["AAAAAAAA"], ["BBBBBBBB"]]);
-      } finally {
-        holdSpy.restore();
-      }
+      PageCode.requestPageChunks(["AAAAAAAA", "BBBBBBBB"]);
 
       assert.deepStrictEqual(scriptPaths(), [
         "/hologram/chunk-AAAAAAAA.js",

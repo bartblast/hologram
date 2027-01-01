@@ -14,8 +14,7 @@ defmodule Hologram.Conformance.OTP.ArraySuiteTest do
       not_run:
         from_otp(29, [
           {"skips itself without QuickCheck, since PropEr can't run its model", [:array_eqc_test]}
-        ]),
-      own_process: true
+        ])
     )
   end
 end

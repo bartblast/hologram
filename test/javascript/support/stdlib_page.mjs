@@ -20,10 +20,12 @@ import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 import {
   callRaw,
   encodeOutcome,
@@ -44,6 +46,7 @@ export const deps = {
   MemoryStorage,
   Type,
   Utils,
+  WaitingCall,
 };
 
 const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
@@ -118,13 +121,13 @@ const TIME_ZONE = "Europe/Warsaw";
 // runs, and how many times PropEr has started a check in it.
 const propertySeed = {checks: 0, module: "", name: ""};
 
-// The scopes and the cases of a suite share the page and its root process, while on the BEAM each
-// callback of a scope, and each case with its callbacks, runs in a new process. This clears what that
-// process would leave, like its dictionary, its mailbox, its tables, its global names and its global
-// locks. The tables are dropped without giving them to their heirs, since an heir can be the root
-// process itself.
+// The scopes and the cases of a suite share the page, and with pausable execution off its root process
+// too, while on the BEAM each callback of a scope, and each case with its callbacks, runs in a new
+// process. This clears what the ones before left, like tables, global names, global locks, and the
+// dictionary and the mailbox of the root process. The tables are dropped without giving them to their
+// heirs, since an heir can be the root process itself.
 //
-// With pausable execution on it also ends every other process, with its tables and its names.
+// With pausable execution on it ends every other process, with its tables and its names.
 // The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
 // fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
 // it out of the suite's cases).
@@ -609,49 +612,133 @@ function defineTraceSessions() {
   );
 }
 
-// Calls the function as callRaw does, but in a new process, which can wait for a message, and returns
-// once that process has ended. One that waits forever never returns, so the runner's time limit ends it.
-// A function that can't pause has no entry, so it gets one here. The page's function stays without it,
-// since compiled code that can't pause calls it directly.
-async function callInOwnProcess(proxy, name, args) {
-  const key = `${name}/${args.length}`;
-
-  // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
-  if (!(key in proxy)) {
-    return callRaw(proxy, name, args, true);
-  }
-
-  const fun = proxy[key];
-  const entry = fun.entry ?? plainEntry(fun, args.length);
-
-  const process = Scheduler.spawn(entry, args);
-  Scheduler.run();
-
-  while (["runnable", "running", "waiting"].includes(process.status)) {
-    await new Promise((resolve) => setTimeout(resolve, 1));
-  }
-
-  try {
-    // An async function has no entry of its own, and its process ends with a promise.
-    return {returned: await finishedResult(process)};
-  } catch (error) {
-    return {thrown: error};
-  }
+// The steps of a case or a scope are written as a generator, which runSteps() runs. It yields each call
+// to make as {module, name, args}, with the names as strings, and gets the call's outcome back, as
+// callRaw returns it. What it returns is the result of the run.
+//
+// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. With
+// pausable execution off there is no scheduler, so they run in the root process, where a step that has
+// to wait fails.
+function runSteps(steps) {
+  return ERTS.scheduler === null
+    ? runStepsInRootProcess(steps)
+    : runStepsInProcess(steps);
 }
 
-// Calls the function in a process of its own or in the root process, and returns the outcome as callRaw
-// does.
-function callStep(module, name, args, ownProcess) {
+// Gives the generator the outcome of its last step, if any. Returns the next call it yields, or the
+// result it returns when it's over.
+function resumeSteps(steps, outcome) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const {done, value} = steps.next(outcome);
+
+  return {isOver: done, yielded: value};
+}
+
+function runStepsInRootProcess(steps) {
+  let {isOver, yielded} = resumeSteps(steps);
+
+  while (!isOver) {
+    const {module, name, args} = yielded;
+    const outcome = callRaw(moduleProxy(module), name, args);
+    ({isOver, yielded} = resumeSteps(steps, outcome));
+  }
+
+  return yielded;
+}
+
+// Runs the steps in a new process, and returns once it has ended. One that waits forever never ends, so
+// the runner's time limit ends the run.
+//
+// A step can end the process too, with an exit signal or an error that blocks can't catch. The step's
+// outcome is then the process's own, and a new process goes on with the next step, as Common Test runs
+// end_per_testcase in a new process when the one of the case has died (but not when it was killed: the
+// page runs it then too). It fails such a case even when the process ended normally, as one that
+// hibernated does, so the same goes for a step here.
+async function runStepsInProcess(steps) {
+  // isOver tells whether the generator has returned or thrown. outcome is the one of the last step, or
+  // of the whole run at the end.
+  const run = {isOver: false, outcome: undefined, steps};
+
+  while (!run.isOver) {
+    const process = Scheduler.spawn((stack) => enterNextStep(stack, run), []);
+    Scheduler.run();
+
+    while (["runnable", "running", "waiting"].includes(process.status)) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+
+    try {
+      const returned = finishedResult(process);
+
+      if (!run.isOver) {
+        throw new ProcessExit(Type.atom("normal"));
+      }
+
+      run.outcome = {returned};
+    } catch (error) {
+      run.outcome = {thrown: error};
+    }
+  }
+
+  if ("thrown" in run.outcome) {
+    throw run.outcome.thrown;
+  }
+
+  return run.outcome.returned;
+}
+
+// Ends a block of the steps' process with the call of the next step, or with the result of the run when
+// there is none. The generator runs in the process too. The run waits on the stack for the call's
+// outcome, below everything the call pushes.
+function enterNextStep(stack, run) {
+  const x = ERTS.scheduler.state.x;
+
+  // Set first, so that it's right when the generator throws.
+  run.isOver = true;
+  const {isOver, yielded} = resumeSteps(run.steps, run.outcome);
+  run.isOver = isOver;
+
+  if (isOver) {
+    x[0] = yielded;
+    return stack.pop();
+  }
+
+  const {module, name, args} = yielded;
   const proxy = moduleProxy(module);
+  const key = `${name}/${args.length}`;
+  const fun = proxy[key];
 
-  return ownProcess
-    ? callInOwnProcess(proxy, name, args)
-    : callRaw(proxy, name, args, true);
+  // Asked with in, since the proxy gives a stub with an entry for a function it doesn't have. A function
+  // that can't pause has no entry, so it gets one here. The page's function stays without it, since
+  // compiled code that can't pause calls it directly.
+  const entry =
+    (key in proxy ? fun.entry : undefined) ?? plainEntry(fun, args.length);
+
+  args.forEach((arg, index) => {
+    x[index] = arg;
+  });
+
+  // A function that catches errors is always pushed with a label. This one doesn't read it.
+  stack.push(run, leaveStep, 0);
+
+  return entry;
 }
 
-// Calls the function and returns its result, or throws what it throws.
-async function callOrThrow(module, name, args) {
-  const outcome = await callRaw(moduleProxy(module), name, args, true);
+// The continuation of a step's call, which gets its result or the error it ended with.
+function leaveStep(stack, _label, thrown) {
+  const run = stack.pop();
+
+  run.outcome =
+    thrown === undefined ? {returned: ERTS.scheduler.state.x[0]} : {thrown};
+
+  return enterNextStep(stack, run);
+}
+
+leaveStep.catches = true;
+
+// A step that calls the function and returns its result, or throws what it throws.
+function* callOrThrow(module, name, args) {
+  const outcome = yield {module, name, args};
 
   if ("thrown" in outcome) {
     throw outcome.thrown;
@@ -685,12 +772,12 @@ function isFailure(outcome, json, failureTags) {
 
 // Calls the end callback when the suite has it. Returns its result as JSON when it failed (see
 // isFailure()), and undefined otherwise.
-async function runEnd(callbacks, module, name, args, failureTags, ownProcess) {
+function* runEnd(callbacks, module, name, args, failureTags) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return undefined;
   }
 
-  const outcome = await callStep(module, name, args, ownProcess);
+  const outcome = yield {module, name, args};
   const json = resultJson(encodeOutcome(outcome));
 
   return isFailure(outcome, json, failureTags) ? json : undefined;
@@ -699,12 +786,12 @@ async function runEnd(callbacks, module, name, args, failureTags, ownProcess) {
 // Calls the init callback, whose last arg is the config, when the suite has it. Returns the config
 // to go on with, which is the given one without the callback, or the callback's result as JSON when
 // it returned no config.
-async function runInit(callbacks, module, name, args, ownProcess) {
+function* runInit(callbacks, module, name, args) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return {config: args.at(-1)};
   }
 
-  const outcome = await callStep(module, name, args, ownProcess);
+  const outcome = yield {module, name, args};
 
   return "thrown" in outcome || !isConfig(outcome.returned, name)
     ? {result: resultJson(encodeOutcome(outcome))}
@@ -712,9 +799,9 @@ async function runInit(callbacks, module, name, args, ownProcess) {
 }
 
 // The context ExUnit's runner starts a module's setup_all callbacks with.
-async function moduleContext(module) {
-  const testModule = await callOrThrow(module, "__ex_unit__", []);
-  const config = await callOrThrow(module, "__ex_unit__", [
+function* moduleContext(module) {
+  const testModule = yield* callOrThrow(module, "__ex_unit__", []);
+  const config = yield* callOrThrow(module, "__ex_unit__", [
     Type.atom("config"),
   ]);
 
@@ -730,26 +817,24 @@ async function moduleContext(module) {
 // Seeds the random numbers as ExUnit's runner does before each test, with 0 as the seed of the run, as
 // in mix test --seed 0, so that each run draws the same numbers. The draws in these tests then go
 // through the compiled functions of :rand, not the Math.random() path an app's draws take without a
-// seed. It works because a test runs in the process that is seeded here. Once each test has a process
-// of its own (#2996), the seed has to be set in that one.
-async function seedRandomNumbers(module, name) {
+// seed. The seed is in the dictionary of the process, which the setup callbacks and the test share.
+function* seedRandomNumbers(module, name) {
   const seed = Type.tuple([
-    await callOrThrow("erlang", "phash2", [Type.atom(module)]),
-    await callOrThrow("erlang", "phash2", [Type.atom(name)]),
+    yield* callOrThrow("erlang", "phash2", [Type.atom(module)]),
+    yield* callOrThrow("erlang", "phash2", [Type.atom(name)]),
     Type.integer(0),
   ]);
 
-  await callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
+  yield* callOrThrow("rand", "seed", [Type.atom("exsss"), seed]);
 }
 
-// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. The
-// test_pid is the same for every test until each has a process of its own (#2996). Two things ExUnit
-// does are left out:
+// The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. Two
+// things ExUnit does are left out:
 // - tmp_dir keeps the value of the tag instead of a path, since the client can't create one yet (#3180).
 // - capture_log has no effect.
-async function testContext(module, name, context) {
-  const testModule = await callOrThrow(module, "__ex_unit__", []);
-  const config = await callOrThrow(module, "__ex_unit__", [
+function* testContext(module, name, context) {
+  const testModule = yield* callOrThrow(module, "__ex_unit__", []);
+  const config = yield* callOrThrow(module, "__ex_unit__", [
     Type.atom("config"),
   ]);
   const isAsync = Type.mapGet(config, Type.atom("async?"));
@@ -780,16 +865,16 @@ async function testContext(module, name, context) {
   return Type.mapPut(
     Type.mapMerge(context, tags),
     Type.atom("test_pid"),
-    await callOrThrow("erlang", "self", []),
+    yield* callOrThrow("erlang", "self", []),
   );
 }
 
-// Runs the module's callbacks of the kind, setup_all or setup, with the context the function gives.
-// Returns the context to go on with, or the result as JSON when there is none.
-async function runSetup(module, kind, buildContext) {
+// Runs the module's callbacks of the kind, setup_all or setup, with the context the generator function
+// gives. Returns the context to go on with, or the result as JSON when there is none.
+function* runSetup(module, kind, buildContext) {
   try {
-    const context = await buildContext();
-    const returned = await callOrThrow(module, "__ex_unit__", [
+    const context = yield* buildContext();
+    const returned = yield* callOrThrow(module, "__ex_unit__", [
       Type.atom(kind),
       context,
     ]);
@@ -805,10 +890,8 @@ async function runSetup(module, kind, buildContext) {
 
 // Runs the setup_all callbacks of the ExUnit module, and opens its scope with the context they
 // returned. Without one the scope stays closed.
-async function openExUnitScope({configs}, module) {
-  clearProcessState();
-
-  const {context, result} = await runSetup(module, "setup_all", () =>
+function* openExUnitScope({configs}, module) {
+  const {context, result} = yield* runSetup(module, "setup_all", () =>
     moduleContext(module),
   );
 
@@ -822,25 +905,88 @@ async function openExUnitScope({configs}, module) {
 // Runs the test as ExUnit does, after the setup callbacks of its module and its describe block, which
 // share a process with it. Without a context from them the test doesn't run.
 //
-// The state is cleared before the setup callbacks, which also drops the tables setup_all made. On the
-// BEAM those live until the module's tests are done, so a test that needs one fails here.
-async function runExUnitCase({configs}, module, name) {
-  clearProcessState();
-
-  const {context, result} = await runSetup(module, "setup", async () => {
-    await seedRandomNumbers(module, name);
-    return testContext(module, name, configs.at(-1));
+// The tables setup_all made are gone by now, since its process has ended and the state is cleared before
+// the setup callbacks. On the BEAM they live until the module's tests are done, so a test that needs one
+// fails here.
+function* runExUnitCase({configs}, module, name) {
+  const {context, result} = yield* runSetup(module, "setup", function* () {
+    yield* seedRandomNumbers(module, name);
+    return yield* testContext(module, name, configs.at(-1));
   });
 
   if (result !== undefined) {
     return JSON.stringify({init: result});
   }
 
-  return JSON.stringify({
-    case: resultJson(
-      encodeOutcome(await callRaw(moduleProxy(module), name, [context], true)),
-    ),
-  });
+  const outcome = yield {module, name, args: [context]};
+
+  return JSON.stringify({case: resultJson(encodeOutcome(outcome))});
+}
+
+// Calls end_per_group with the config, or end_per_suite when the group is null.
+function* closeCommonTestScope(callbacks, module, group, config) {
+  const [name, args] =
+    group === null
+      ? ["end_per_suite", [config]]
+      : ["end_per_group", [Type.atom(group), config]];
+
+  const end = yield* runEnd(callbacks, module, name, args, FAILURE_TAGS);
+
+  return JSON.stringify({end});
+}
+
+// Calls init_per_group with the config of the innermost open scope, or init_per_suite when the group
+// is null, and opens the scope with the config it returned. Without one the scope stays closed.
+function* openCommonTestScope({callbacks, configs}, module, group) {
+  const [name, args] =
+    group === null
+      ? ["init_per_suite", [configs.at(-1)]]
+      : ["init_per_group", [Type.atom(group), configs.at(-1)]];
+
+  const {config, result} = yield* runInit(callbacks, module, name, args);
+
+  if (result === undefined) {
+    configs.push(config);
+  }
+
+  return JSON.stringify({init: result});
+}
+
+// Runs the case as Common Test does, between init_per_testcase, which gets the config of the
+// innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
+// init_per_testcase returned, and don't run without one. Returns the result of each step that has
+// something to tell, as JSON, and whether the runner may count the case as failed.
+function* runCommonTestCase({callbacks, configs}, module, name) {
+  const nameAtom = Type.atom(name);
+
+  const {config, result} = yield* runInit(
+    callbacks,
+    module,
+    "init_per_testcase",
+    [nameAtom, configs.at(-1)],
+  );
+
+  if (result !== undefined) {
+    return {init: result, hasFailed: true};
+  }
+
+  const outcome = yield {module, name, args: [config]};
+  const caseResult = resultJson(encodeOutcome(outcome));
+
+  const end = yield* runEnd(
+    callbacks,
+    module,
+    "end_per_testcase",
+    [nameAtom, config],
+    END_PER_TESTCASE_FAILURE_TAGS,
+  );
+
+  return {
+    case: caseResult,
+    end,
+    hasFailed:
+      end !== undefined || isFailure(outcome, caseResult, FAILURE_TAGS),
+  };
 }
 
 // The functions below take the state of the suite's run:
@@ -849,8 +995,6 @@ async function runExUnitCase({configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
-// - ownProcess: whether each case of a Common Test suite, its init_per_testcase and its
-//   end_per_testcase run in a process of their own each.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
@@ -862,70 +1006,45 @@ async function runExUnitCase({configs}, module, name) {
 // callbacks around it printed, only when they printed something and one of them failed or skipped by a
 // throw or an exit, or when the init callback returned no config.
 //
-// The steps are awaited, since they can be compiled as async. They run in the root process, where a
-// step that has to wait for a message fails. Only a case and the callbacks around it run in processes of
-// their own, and only with ownProcess, until #2996 makes that the default.
+// Each one clears the state the scope or the case before it left, once, before its first step.
 
-// Calls end_per_group with the config of the innermost open scope, or end_per_suite when the group
-// is null, and closes the scope. An ExUnit module has no end callback.
-export async function closeScope({callbacks, configs, kind}, module, group) {
+// Calls the end callback of the innermost open scope and closes the scope. An ExUnit module has no end
+// callback.
+export async function closeScope(run, module, group) {
   clearProcessState();
 
+  const {callbacks, configs, kind} = run;
   const config = configs.pop();
 
-  if (kind === "elixir") {
-    return JSON.stringify({});
-  }
-
-  const [name, args] =
-    group === null
-      ? ["end_per_suite", [config]]
-      : ["end_per_group", [Type.atom(group), config]];
-
-  const end = await runEnd(callbacks, module, name, args, FAILURE_TAGS, false);
-
-  return JSON.stringify({end});
+  return kind === "elixir"
+    ? JSON.stringify({})
+    : runSteps(closeCommonTestScope(callbacks, module, group, config));
 }
 
-// Calls init_per_group with the config of the innermost open scope, or init_per_suite when the group
-// is null, and opens the scope with the config it returned. Without one the scope stays closed.
+// Calls the init callback of the scope, or the setup_all callbacks of an ExUnit module, and opens the
+// scope.
 export async function openScope(run, module, group) {
-  if (run.kind === "elixir") {
-    return openExUnitScope(run, module);
-  }
-
   clearProcessState();
 
-  const {callbacks, configs} = run;
-
-  const [name, args] =
-    group === null
-      ? ["init_per_suite", [configs.at(-1)]]
-      : ["init_per_group", [Type.atom(group), configs.at(-1)]];
-
-  const {config, result} = await runInit(callbacks, module, name, args, false);
-
-  if (result === undefined) {
-    configs.push(config);
-  }
-
-  return JSON.stringify({init: result});
+  return runSteps(
+    run.kind === "elixir"
+      ? openExUnitScope(run, module)
+      : openCommonTestScope(run, module, group),
+  );
 }
 
-// Runs the case as Common Test does, between init_per_testcase, which gets the config of the
-// innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
-// init_per_testcase returned, and don't run without one. Common Test runs all three in one process. With
-// ownProcess each gets a new one here, so what a callback leaves in its process is gone in the next step.
+// Runs the case with the callbacks around it.
 export async function runCase(run, module, name) {
+  clearProcessState();
+
   if (run.kind === "elixir") {
-    return runExUnitCase(run, module, name);
+    return runSteps(runExUnitCase(run, module, name));
   }
 
-  clearProcessState();
   Object.assign(propertySeed, {checks: 0, module, name});
 
   const {output, result} = await recordOutput(() =>
-    runCaseSteps(run, module, name),
+    runSteps(runCommonTestCase(run, module, name)),
   );
 
   const {hasFailed, ...steps} = result;
@@ -934,44 +1053,6 @@ export async function runCase(run, module, name) {
     ...steps,
     output: hasFailed && output !== "" ? cutOutput(output) : undefined,
   });
-}
-
-// Calls init_per_testcase, the case and end_per_testcase. Returns the result of each step that has
-// something to tell, as JSON, and whether the runner may count the case as failed.
-async function runCaseSteps(run, module, name) {
-  const {callbacks, configs, ownProcess} = run;
-  const nameAtom = Type.atom(name);
-
-  const {config, result} = await runInit(
-    callbacks,
-    module,
-    "init_per_testcase",
-    [nameAtom, configs.at(-1)],
-    ownProcess,
-  );
-
-  if (result !== undefined) {
-    return {init: result, hasFailed: true};
-  }
-
-  const outcome = await callStep(module, name, [config], ownProcess);
-  const caseResult = resultJson(encodeOutcome(outcome));
-
-  const end = await runEnd(
-    callbacks,
-    module,
-    "end_per_testcase",
-    [nameAtom, config],
-    END_PER_TESTCASE_FAILURE_TAGS,
-    ownProcess,
-  );
-
-  return {
-    case: caseResult,
-    end,
-    hasFailed:
-      end !== undefined || isFailure(outcome, caseResult, FAILURE_TAGS),
-  };
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
@@ -990,7 +1071,13 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   ERTS.pcre2Version = pcre2Version;
 
   // The page holds all the functions, so there is no error bundle to define these.
-  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+  ErrorPorts.provideDeps({
+    Bitstring,
+    HologramBoxedError,
+    Interpreter,
+    Type,
+    WaitingCall,
+  });
   ErrorPorts.define();
 
   PortedFunctions.define();

@@ -12,7 +12,7 @@ const Erlang_Compile = {
   // Hand-ported, not compiled: OTP's version calls most compiler passes by a module name in a
   // variable, so they aren't on the page, and it returns an error instead of raising. It would also
   // add over 600 KB gzipped to every page that can reach it.
-  // TODO: run the compiler here, once the client has it (#2330).
+  // TODO: run the compiler here, once the client has it (#3298).
   // Start noenv_forms/2
   "noenv_forms/2": (forms, options) =>
     // Not raiseUndefinedFunctionError(), which would leave the port's own frame in the stacktrace.

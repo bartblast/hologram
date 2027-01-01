@@ -198,7 +198,7 @@ describe("CodeLoader", () => {
       assert.throws(
         () => CodeLoader.compileModule(Type.bitstring("")),
         HologramInterpreterError,
-        /:erts_internal\.prepare_loading\/2 is not yet ported for BEAM files \(see https:\/\/github\.com\/bartblast\/hologram\/issues\/2330\)/,
+        /:erts_internal\.prepare_loading\/2 is not yet ported for BEAM files \(see https:\/\/github\.com\/bartblast\/hologram\/issues\/3297\)/,
       );
     });
   });

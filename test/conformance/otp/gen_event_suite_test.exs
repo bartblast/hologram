@@ -12,8 +12,7 @@ defmodule Hologram.Conformance.OTP.GenEventSuiteTest do
         {"need the logger's process, handlers and table, which the client doesn't have (#3219)",
          [:error_format_status, :undef_handle_info]},
         {"upgrades code while it runs, which a browser never does", [:undef_code_change]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

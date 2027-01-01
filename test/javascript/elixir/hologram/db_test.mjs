@@ -5,7 +5,6 @@ import {
   assertBatchLimit,
   assertBoxedError,
   assertWriteRefusedInProcess,
-  buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
@@ -3681,29 +3680,7 @@ describe("Elixir_Hologram_DB", () => {
       );
     });
 
-    it("raises for a function that waits, and takes back its writes", () => {
-      assertBoxedError(
-        () =>
-          transaction(
-            fun(async () => {
-              creating("alpha");
-
-              return Type.atom("ok");
-            }),
-            noOpts,
-          ),
-        "Hologram.MisuseError",
-        buildCantWaitErrorMsg(
-          "the anonymous function in MyModule",
-          "it was called from Hologram.DB.transaction/2, which can't wait for it",
-        ),
-      );
-
-      assert.deepStrictEqual(Batches.current().writes, []);
-      assert.isNull(LocalDatabase.getRow(TASK, ID_1));
-    });
-
-    it("raises for compiled code that waits, and takes back its writes", async () => {
+    it("raises for a function that waits, and takes back its writes", async () => {
       const waitingCallback = fun(() => {
         creating("alpha");
 

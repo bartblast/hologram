@@ -125,7 +125,7 @@ export default class ScriptRegistry {
 
       ranDigests.push(digest);
 
-      // The waiting copies the script defines remember it (see Interpreter.releaseScriptCopies()).
+      // The code table reads it, to tell when a script defines its modules (see erts/code_table.mjs).
       Interpreter.definingScriptDigest = digest;
 
       try {

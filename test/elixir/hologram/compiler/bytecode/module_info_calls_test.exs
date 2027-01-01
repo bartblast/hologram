@@ -228,7 +228,6 @@ defmodule Hologram.Compiler.Bytecode.ModuleInfoCallsTest do
     refute module_info_call?({:m, :get_module_info, 1})
     refute module_info_call?({MyModule, :__info__, 2})
     refute module_info_call?({:local, {:__info__, 1}})
-    refute module_info_call?(:callback)
   end
 
   # These are on many pages, and none of them may bring a module's info along.

@@ -8,8 +8,7 @@ defmodule Hologram.Conformance.ERTS.HashPropertyTestSuiteTest do
       not_run: [
         {"starts another node, which the client can't do",
          [:test_phash2_no_diff_between_versions]}
-      ],
-      own_process: true
+      ]
     )
   end
 end
