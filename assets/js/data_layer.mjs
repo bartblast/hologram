@@ -1912,7 +1912,15 @@ export default class DataLayer {
 
     return Model.boxResult(
       kept.term,
-      QueryKernel.runIds(kept.term, kept.rootIds),
+      QueryKernel.runIds(
+        kept.term,
+        kept.rootIds,
+        new Set(),
+        [],
+        null,
+        kept.rootIds,
+        kept.values,
+      ),
     );
   }
 

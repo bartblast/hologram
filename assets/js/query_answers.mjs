@@ -77,6 +77,7 @@ export default class QueryAnswers {
       LocalDatabase.queryOwnBatches(key),
       answer?.page ?? null,
       answer?.rootIds,
+      LocalDatabase.queryValues(key),
     );
   }
 
@@ -100,6 +101,7 @@ export default class QueryAnswers {
           LocalDatabase.queryRootIds(key),
           batches,
           LocalDatabase.queryOwnBatches(key),
+          LocalDatabase.queryValues(key),
         ),
         batches,
       );

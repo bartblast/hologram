@@ -8,6 +8,7 @@ import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
+import SyncStream from "../../assets/js/sync_stream.mjs";
 
 import derivedModel from "./support/fixtures/derived_model.mjs";
 
@@ -2823,6 +2824,563 @@ describe("QueryKernel", () => {
           ),
           ["t2", "t1"],
         );
+      });
+    });
+  });
+
+  describe("derived fields the server states", () => {
+    const NOTE = "MyApp.Note";
+    const POST = "MyApp.Post";
+    const ROOM = "MyApp.Room";
+
+    let originalDigest, originalSync;
+
+    const term = (overrides = {}) => ({
+      cardinality: "set",
+      entity: ROOM,
+      filter: [["open", "==", true]],
+      include: {},
+      skip: null,
+      sort: [
+        ["name", "asc"],
+        ["id", "asc"],
+      ],
+      take: null,
+      ...overrides,
+    });
+
+    const counted = term({include: {post_count: null}});
+
+    const notesTerm = (overrides = {}) =>
+      term({
+        entity: NOTE,
+        filter: [["open", "==", true]],
+        sort: [["id", "asc"]],
+        ...overrides,
+      });
+
+    const roomsOfNotes = notesTerm({
+      include: {room: {...counted, filter: [], sort: []}},
+    });
+
+    const stating = (counts) => ({
+      [ROOM]: Object.fromEntries(
+        Object.entries(counts).map(([id, count]) => [id, {post_count: count}]),
+      ),
+    });
+
+    const answer = (queried, ids, values, ownIds = [], ownBatches = []) =>
+      QueryKernel.runIds(
+        queried,
+        ids,
+        new Set(ownIds),
+        ownBatches,
+        null,
+        ids,
+        values,
+      );
+
+    const counts = (nodes) => nodes.map((node) => node.includes.post_count);
+
+    const ids = (nodes) => nodes.map((node) => node.row.id);
+
+    const pushed = (write) => {
+      const batch = new Batch("rooms");
+
+      batch.append({
+        entity_type: ROOM,
+        stamp: 1_756_100_000_123 * 1000,
+        ...write,
+      });
+      Overlay.push(batch);
+
+      return batch;
+    };
+
+    const create = (id, data, type = ROOM) =>
+      pushed({entity_id: id, entity_type: type, new_data: data, op: "create"});
+
+    const update = (id, data, type = ROOM) =>
+      pushed({entity_id: id, entity_type: type, new_data: data, op: "update"});
+
+    const changes = (queried, rootIds, values, ...batches) =>
+      [
+        ...QueryKernel.ownChanges(queried, rootIds, batches, [], values).keys(),
+      ].sort();
+
+    beforeEach(() => {
+      originalDigest = SyncStream.servedDataModelDigest;
+      originalSync = globalThis.Hologram.sync;
+
+      const entity = (attributes, overrides = {}) => ({
+        attributes: {id: "id", open: "boolean", ...attributes},
+        constraints: {},
+        defaults: {},
+        derived: {},
+        enumValues: {},
+        frameworkFields: [],
+        inverses: {},
+        relationships: {},
+        serverOnly: [],
+        ...overrides,
+      });
+
+      const inverse = (type) => ({
+        forward: "room",
+        reference: true,
+        sort: [],
+        toMany: true,
+        type,
+      });
+
+      globalThis.Hologram.sync = {
+        dataModelDigest: "d1",
+        lazyTypes: [POST],
+        model: {
+          [NOTE]: entity(
+            {},
+            {
+              derived: {
+                room_post_count: {
+                  definition: {name: ["room", "post_count"]},
+                  kind: "scalar",
+                  type: "integer",
+                },
+              },
+              relationships: {room: {toMany: false, type: ROOM}},
+            },
+          ),
+          [POST]: entity(
+            {},
+            {relationships: {room: {toMany: false, type: ROOM}}},
+          ),
+          [ROOM]: entity(
+            {name: "string"},
+            {
+              derived: {
+                post_count: {
+                  definition: {
+                    query: term({
+                      cardinality: "count",
+                      entity: POST,
+                      filter: [],
+                      sort: [],
+                      source: {chain: ["posts"], owner: ROOM},
+                    }),
+                  },
+                  kind: "scalar",
+                  type: "integer",
+                },
+              },
+              inverses: {notes: inverse(NOTE), posts: inverse(POST)},
+              relationships: {
+                parent: {toMany: false, type: ROOM},
+                rooms: {toMany: true, type: ROOM},
+              },
+            },
+          ),
+        },
+      };
+
+      LocalDatabase.reset();
+      Model.reset();
+      Overlay.reset();
+
+      LocalDatabase.markAllSynced();
+
+      LocalDatabase.putRow(ROOM, {id: "r1", name: "ada", open: true});
+      LocalDatabase.putRow(ROOM, {id: "r2", name: "bob", open: true});
+      LocalDatabase.putRow(ROOM, {id: "r3", name: "cleo", open: false});
+      LocalDatabase.putRow(POST, {id: "p1", open: true, room_id: "r1"});
+      LocalDatabase.putRow(NOTE, {id: "n1", open: true, room_id: "r1"});
+      LocalDatabase.putRow(NOTE, {id: "n2", open: false, room_id: "r2"});
+    });
+
+    afterEach(() => {
+      SyncStream.servedDataModelDigest = originalDigest;
+      globalThis.Hologram.sync = originalSync;
+
+      Model.reset();
+      Overlay.reset();
+    });
+
+    describe("in an answer", () => {
+      it("reads the stated value rather than counting the held rows", () => {
+        const nodes = answer(counted, ["r1", "r2"], stating({r1: 42, r2: 7}));
+
+        assert.deepEqual(counts(nodes), [42, 7]);
+      });
+
+      it("reads a stated null", () => {
+        const nodes = answer(counted, ["r1"], stating({r1: null}));
+
+        assert.deepEqual(counts(nodes), [null]);
+      });
+
+      it("reads a stated integer past a Number's exact range as a BigInt", () => {
+        const nodes = answer(
+          counted,
+          ["r1"],
+          stating({r1: "9007199254740993"}),
+        );
+
+        assert.deepEqual(counts(nodes), [9007199254740993n]);
+      });
+
+      it("counts the held rows of a row with no stated value", () => {
+        const nodes = answer(counted, ["r1", "r2"], stating({r2: 7}));
+
+        assert.deepEqual(counts(nodes), [1, 7]);
+      });
+
+      it("counts the held rows when no values are given", () => {
+        assert.deepEqual(counts(QueryKernel.runIds(counted, ["r1"])), [1]);
+      });
+
+      it("ignores a value given for a field the server doesn't state", () => {
+        globalThis.Hologram.sync.lazyTypes = [];
+
+        const nodes = answer(counted, ["r1"], stating({r1: 42}));
+
+        assert.deepEqual(counts(nodes), [1]);
+      });
+
+      it("reads a value stated before the tab was served across models", () => {
+        SyncStream.servedDataModelDigest = "d2";
+
+        const nodes = answer(counted, ["r1"], stating({r1: 42}));
+
+        assert.deepEqual(counts(nodes), [42]);
+      });
+
+      it("reads the stated value of an included row", () => {
+        const [node] = answer(roomsOfNotes, ["n1"], stating({r1: 42}));
+
+        assert.equal(node.includes.room.includes.post_count, 42);
+      });
+
+      it("reads the stated value a field with no stated one is computed from", () => {
+        const [node] = answer(
+          notesTerm({include: {room_post_count: null}}),
+          ["n1"],
+          stating({r1: 42}),
+        );
+
+        assert.equal(node.includes.room_post_count, 42);
+      });
+
+      it("filters and sorts an included set by the stated values", () => {
+        LocalDatabase.putRow(ROOM, {id: "r4", name: "dan", open: true});
+        LocalDatabase.replaceFacts(ROOM, "rooms", "r4", ["r1", "r2", "r3"]);
+
+        const queried = term({
+          include: {
+            rooms: term({
+              filter: [["post_count", ">", 1]],
+              sort: [
+                ["post_count", "desc"],
+                ["id", "asc"],
+              ],
+            }),
+          },
+        });
+
+        const [node] = answer(queried, ["r4"], stating({r1: 1, r2: 5, r3: 9}));
+
+        assert.deepEqual(ids(node.includes.rooms), ["r3", "r2"]);
+      });
+
+      it("reads the stated values of a page's rows, answered or not", () => {
+        const nodes = QueryKernel.runIds(
+          counted,
+          ["r1", "r2"],
+          new Set(),
+          [],
+          {
+            isAnswered: (_type, id) => id === "r1",
+            isForeignInverse: () => false,
+            isLeftOut: () => false,
+          },
+          ["r1"],
+          stating({r1: 42, r2: 7}),
+        );
+
+        assert.deepEqual(counts(nodes), [42, 7]);
+      });
+    });
+
+    describe("with this client's own writes", () => {
+      const busy = (overrides = {}) =>
+        term({
+          filter: [
+            ["open", "==", true],
+            ["post_count", ">", 1],
+          ],
+          ...overrides,
+        });
+
+      it("leaves out a row whose match reads a stated value", () => {
+        const values = stating({r1: 42, r3: 9});
+        const batch = update("r3", {open: true});
+
+        assert.deepEqual(changes(busy(), ["r1"], values, batch), []);
+      });
+
+      it("keeps a row of the answer whose match reads a stated value", () => {
+        const values = stating({r1: 42});
+        const batch = create("p2", {open: true, room_id: "r1"}, POST);
+
+        assert.deepEqual(changes(busy(), ["r1"], values, batch), []);
+      });
+
+      it("takes out a row of the answer whatever its stated value is", () => {
+        const values = stating({r1: 42});
+        const batch = update("r1", {open: false});
+
+        assert.deepEqual(changes(busy(), ["r1"], values, batch), ["r1"]);
+      });
+
+      it("leaves the rows where they are in an order by stated values", () => {
+        const sorted = counted.sort;
+
+        const queried = {...counted, sort: [["post_count", "asc"], ...sorted]};
+        const batch = create("r4", {name: "dan", open: true});
+
+        const nodes = answer(
+          queried,
+          ["r2", "r1"],
+          stating({r1: 42, r2: 7}),
+          ["r4"],
+          [batch],
+        );
+
+        assert.deepEqual(ids(nodes), ["r2", "r1"]);
+      });
+
+      it("adds an existing row whose included field has a stated value", () => {
+        const values = stating({r1: 42, r3: 9});
+        const batch = update("r3", {open: true});
+
+        assert.deepEqual(changes(counted, ["r1"], values, batch), ["r3"]);
+
+        const nodes = answer(counted, ["r1"], values, ["r3"], [batch]);
+
+        assert.deepEqual(ids(nodes), ["r1", "r3"]);
+        assert.deepEqual(counts(nodes), [42, 9]);
+      });
+
+      it("adds an existing row with a field not stated yet computed from the held rows", () => {
+        LocalDatabase.putRow(POST, {id: "p3", open: true, room_id: "r3"});
+
+        const values = stating({r1: 42});
+        const batch = update("r3", {open: true});
+
+        assert.deepEqual(changes(counted, ["r1"], values, batch), ["r3"]);
+
+        const nodes = answer(counted, ["r1"], values, ["r3"], [batch]);
+
+        assert.deepEqual(ids(nodes), ["r1", "r3"]);
+        assert.deepEqual(counts(nodes), [42, 1]);
+      });
+
+      it("adds a row this client created, with its field computed from the held rows", () => {
+        const values = stating({r1: 42});
+
+        const batches = [
+          create("r4", {name: "dan", open: true}),
+          create("p2", {open: true, room_id: "r4"}, POST),
+        ];
+
+        assert.deepEqual(changes(counted, ["r1"], values, ...batches), ["r4"]);
+
+        const nodes = answer(counted, ["r1"], values, ["r4"], batches);
+
+        assert.deepEqual(ids(nodes), ["r1", "r4"]);
+        assert.deepEqual(counts(nodes), [42, 1]);
+      });
+
+      describe("over an included row with no stated value", () => {
+        const roomCounts = (nodes) =>
+          nodes.map((node) => node.includes.room.includes.post_count);
+
+        const values = stating({r1: 42});
+
+        beforeEach(() => {
+          LocalDatabase.putRow(POST, {id: "p2", open: true, room_id: "r2"});
+        });
+
+        it("adds a row this client created", () => {
+          const batch = create("n3", {open: true, room_id: "r2"}, NOTE);
+
+          assert.deepEqual(changes(roomsOfNotes, ["n1"], values, batch), [
+            "n3",
+          ]);
+
+          const nodes = answer(roomsOfNotes, ["n1"], values, ["n3"], [batch]);
+
+          assert.deepEqual(ids(nodes), ["n1", "n3"]);
+          assert.deepEqual(roomCounts(nodes), [42, 1]);
+        });
+
+        it("keeps a listed row pointed at it", () => {
+          const batch = update("n1", {room_id: "r2"}, NOTE);
+
+          assert.deepEqual(changes(roomsOfNotes, ["n1"], values, batch), []);
+
+          const nodes = answer(roomsOfNotes, ["n1"], values, [], [batch]);
+
+          assert.deepEqual(ids(nodes), ["n1"]);
+          assert.deepEqual(roomCounts(nodes), [1]);
+        });
+
+        it("adds an existing row", () => {
+          const batch = update("n2", {open: true}, NOTE);
+
+          assert.deepEqual(changes(roomsOfNotes, ["n1"], values, batch), [
+            "n2",
+          ]);
+
+          const nodes = answer(roomsOfNotes, ["n1"], values, ["n2"], [batch]);
+
+          assert.deepEqual(ids(nodes), ["n1", "n2"]);
+          assert.deepEqual(roomCounts(nodes), [42, 1]);
+        });
+      });
+
+      it("leaves out a row whose match reads the stated value of a row this client created", () => {
+        const queried = notesTerm({
+          filter: [
+            ["open", "==", true],
+            [["room", "post_count"], "<", 1],
+          ],
+        });
+
+        const values = stating({r4: 5});
+
+        const batches = [
+          create("r4", {name: "dan", open: true}),
+          update("n2", {open: true, room_id: "r4"}, NOTE),
+        ];
+
+        assert.deepEqual(changes(queried, [], values, ...batches), []);
+        assert.deepEqual(answer(queried, [], values, ["n2"], batches), []);
+      });
+
+      it("reads only the rows a derived field surely holds when a stated value filters them", () => {
+        globalThis.Hologram.sync.model[ROOM].derived.shown_rooms = {
+          definition: {
+            query: term({
+              filter: [
+                {or: [[["post_count", ">", 1]], [["name", "==", "ada"]]]},
+              ],
+              source: {chain: ["rooms"], owner: ROOM},
+            }),
+          },
+          entity: ROOM,
+          kind: "set",
+        };
+
+        Model.reset();
+
+        LocalDatabase.markTypesSynced([ROOM]);
+        LocalDatabase.replaceFacts(ROOM, "rooms", "r3", ["r1", "r2"]);
+
+        const showing = (name) =>
+          term({
+            filter: [
+              ["open", "==", true],
+              {
+                filter: [["name", "==", name]],
+                quantifier: "any",
+                source: ["shown_rooms"],
+              },
+            ],
+          });
+
+        const values = stating({r1: 0, r2: 7});
+        const batch = update("r3", {open: true});
+
+        assert.deepEqual(changes(showing("ada"), [], values, batch), ["r3"]);
+        assert.deepEqual(changes(showing("bob"), [], values, batch), []);
+      });
+
+      describe("over a count of rows filtered by a stated value", () => {
+        const busy = ["post_count", ">", 1];
+        const closed = ["open", "==", false];
+
+        // A room matches when it counts no related room matching the filter.
+        const countingNone = (filter) => {
+          globalThis.Hologram.sync.model[ROOM].derived.room_count = {
+            definition: {
+              query: term({
+                cardinality: "count",
+                filter,
+                sort: [],
+                source: {chain: ["rooms"], owner: ROOM},
+              }),
+            },
+            kind: "scalar",
+            type: "integer",
+          };
+
+          Model.reset();
+
+          return term({
+            filter: [
+              ["open", "==", true],
+              ["room_count", "==", 0],
+            ],
+          });
+        };
+
+        beforeEach(() => {
+          LocalDatabase.markTypesSynced([ROOM]);
+          LocalDatabase.replaceFacts(ROOM, "rooms", "r3", ["r2"]);
+        });
+
+        for (const [order, filter] of [
+          ["the value first", [busy, closed]],
+          ["the value last", [closed, busy]],
+        ]) {
+          it(`adds a row whose count another condition settles, ${order}`, () => {
+            const batch = update("r3", {open: true});
+
+            assert.deepEqual(
+              changes(countingNone(filter), ["r1"], stating({r2: 7}), batch),
+              ["r3"],
+            );
+          });
+        }
+
+        it("adds a row whose count a condition on the row itself settles", () => {
+          const named = ["name", "==", {attribute: {name: "name", outer: 1}}];
+
+          const batch = update("r3", {open: true});
+
+          assert.deepEqual(
+            changes(
+              countingNone([busy, named]),
+              ["r1"],
+              stating({r2: 7}),
+              batch,
+            ),
+            ["r3"],
+          );
+        });
+
+        for (const [order, filter] of [
+          ["the value first", [busy, ["open", "==", true]]],
+          ["the value last", [["open", "==", true], busy]],
+        ]) {
+          it(`leaves out a row whose count the value decides, ${order}`, () => {
+            const batch = update("r3", {open: true});
+
+            assert.deepEqual(
+              changes(countingNone(filter), ["r1"], stating({r2: 0}), batch),
+              [],
+            );
+          });
+        }
       });
     });
   });

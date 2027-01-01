@@ -1257,6 +1257,63 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
       });
 
+      it("shows the last ready answer with the values the server stated with it", () => {
+        const model = globalThis.Hologram.sync.model;
+
+        model[TASK].derived = {
+          child_count: {
+            definition: {
+              query: {
+                ...DataLayer.normalizeQuery(Type.alias(TASK)),
+                cardinality: "count",
+                source: {chain: ["children"], owner: TASK},
+              },
+            },
+            kind: "scalar",
+            type: "integer",
+          },
+        };
+
+        model[TASK].inverses = {
+          children: {
+            forward: "parent",
+            reference: true,
+            sort: [],
+            toMany: true,
+            type: TASK,
+          },
+        };
+
+        model[TASK].relationships = {parent: {toMany: false, type: TASK}};
+
+        Model.reset();
+
+        const counted = (done) => ({
+          ...doneTasks(done),
+          include: {child_count: null},
+        });
+
+        LocalDatabase.readyQuery(
+          QuerySpelling.spell(counted(false)),
+          ["t1"],
+          null,
+          {[TASK]: {t1: {child_count: 42}}},
+        );
+
+        answer(CID, counted(false));
+
+        const result = answer(CID, counted(true));
+
+        assert.isFalse(result.ready);
+
+        assert.deepStrictEqual(
+          result.value.data.map(
+            (task) => task.data[Type.encodeMapKey(Type.atom("child_count"))][1],
+          ),
+          [Type.integer(42)],
+        );
+      });
+
       it("swaps the new answer in at once when the new query is ready", () => {
         carry(doneTasks(false), ["t1"]);
         answer(CID, doneTasks(false));
