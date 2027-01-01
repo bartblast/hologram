@@ -398,21 +398,12 @@ defmodule Hologram.Test.Helpers do
   """
   @spec eval_on_peer(Macro.t()) :: any
   def eval_on_peer(quoted) do
-    {:ok, peer, _node} =
-      :peer.start_link(%{
-        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1]),
-        connection: :standard_io,
-        wait_boot: 45_000
-      })
-
-    try do
-      {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir], 30_000)
-      {result, _binding} = :peer.call(peer, Code, :eval_quoted, [quoted], 30_000)
+    with_peer([args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])], fn call ->
+      {:ok, _apps} = call.(:application, :ensure_all_started, [:elixir])
+      {result, _binding} = call.(Code, :eval_quoted, [quoted])
 
       result
-    after
-      :peer.stop(peer)
-    end
+    end)
   end
 
   @doc """
@@ -1154,6 +1145,33 @@ defmodule Hologram.Test.Helpers do
       true ->
         :timer.sleep(1)
         wait_until(fun, timeout_ms - 1)
+    end
+  end
+
+  @doc """
+  Starts a fresh node with the given options of `:peer.start_link/1`, like `:args` and `:env`, calls
+  `fun` with a function that calls the node, stops the node, and returns what `fun` returned.
+
+  The node gets 45 seconds to boot and 30 seconds per call, since the defaults of `:peer`, 15 and 5
+  seconds, run out on a busy Windows CI runner. Together they pass the default 60 seconds a test has,
+  so a test that uses this needs a `@tag timeout` above the sum: 45 seconds plus 30 per call. A test
+  that runs on Windows CI also belongs in an `async: false` module, since even 45 seconds ran out
+  while other tests loaded the machine.
+
+  ## Examples
+
+      iex> with_peer([args: [~c"+T", ~c"9"]], fn call -> call.(:erlang, :abs, [-1]) end)
+      1
+  """
+  @spec with_peer(keyword, ((module, atom, [any] -> any) -> result)) :: result when result: any
+  def with_peer(opts, fun) do
+    start_opts = Map.merge(%{connection: :standard_io, wait_boot: 45_000}, Map.new(opts))
+    {:ok, peer, _node} = :peer.start_link(start_opts)
+
+    try do
+      fun.(&:peer.call(peer, &1, &2, &3, 30_000))
+    after
+      :peer.stop(peer)
     end
   end
 

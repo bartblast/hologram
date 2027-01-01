@@ -174,7 +174,8 @@ defmodule Hologram.Test.Differential do
           different: [difference],
           known: [difference],
           skipped_functions: %{{atom, arity} => skip_reason},
-          skipped_calls: %{(:beam_limit | {:missing, mfa}) => pos_integer}
+          skipped_calls: %{(:beam_limit | {:missing, mfa}) => pos_integer},
+          limited_calls: [{atom, [term]}]
         }
 
   @doc """
@@ -597,7 +598,8 @@ defmodule Hologram.Test.Differential do
       different: [],
       known: [],
       skipped_functions: Map.merge(prepared.skipped_functions, no_passing_value),
-      skipped_calls: if(limit_hits > 0, do: %{beam_limit: limit_hits}, else: %{})
+      skipped_calls: if(limit_hits > 0, do: %{beam_limit: limit_hits}, else: %{}),
+      limited_calls: limited_calls
     }
 
     compared

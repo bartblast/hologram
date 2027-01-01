@@ -352,15 +352,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   # gave. The depth holds for the whole node, so on this one it would cut the stacktraces of the tests
   # that run at the same time.
   defp set_backtrace_depths_on_peer(depths) do
-    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io, wait_boot: 45_000})
-
-    try do
+    with_peer([], fn call ->
       for depth <- depths do
-        :peer.call(peer, :erlang, :system_flag, [:backtrace_depth, depth])
+        call.(:erlang, :system_flag, [:backtrace_depth, depth])
       end
-    after
-      :peer.stop(peer)
-    end
+    end)
   end
 
   # Sets the flags of the {flag, value, ...} tuples one after another, and returns what each call gives.
@@ -12725,6 +12721,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.function_exported(Module2, :public_fun, 256) == false
     end
+
+    test "returns false for the highest small integer arity" do
+      assert :erlang.function_exported(:erlang, :abs, Integer.pow(2, 59) - 1) == false
+    end
+
+    test "returns false for the lowest small integer arity" do
+      assert :erlang.function_exported(:erlang, :abs, -Integer.pow(2, 59)) == false
+    end
   end
 
   describe "function_exported/3, errors" do
@@ -12744,6 +12748,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "not an integer"),
                    {:erlang, :function_exported, [:erlang, :abs, 2.0]}
+    end
+
+    test "raises ArgumentError if arity is above the small integer range" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :function_exported, [:erlang, :abs, Integer.pow(2, 59)]}
+    end
+
+    test "raises ArgumentError if arity is below the small integer range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :function_exported, [:erlang, :abs, -Integer.pow(2, 59) - 1]}
+    end
+
+    test "raises ArgumentError for such an arity if the module doesn't exist" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :function_exported, [:nonexistent_module, :foo, Integer.pow(2, 59)]}
     end
   end
 

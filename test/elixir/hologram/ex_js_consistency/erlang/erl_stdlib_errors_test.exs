@@ -33,6 +33,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     |> Map.new(fn {key, text} -> {key, IO.chardata_to_string(text)} end)
   end
 
+  defp format_json_error(reason, cause \\ nil) do
+    error_info = if cause, do: %{cause: cause}, else: %{}
+
+    stacktrace = [
+      {:json, :decode, ["[1, 2"], [error_info: Map.put(error_info, :module, :erl_stdlib_errors)]}
+    ]
+
+    # OTP gives the text as nested chardata, and the client gives it as a binary.
+    reason
+    |> :erl_stdlib_errors.format_error(stacktrace)
+    |> Map.new(fn {key, text} -> {key, IO.chardata_to_string(text)} end)
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -1886,6 +1899,64 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
           format_io_error(name, args, {:device, {:foo, 1}})
         end
       end
+    end
+
+    test "json decode: a printable byte" do
+      assert format_json_error({:invalid_byte, 97}, %{position: 5}) == %{
+               general: "invalid byte 16#61 'a' at byte position 5"
+             }
+    end
+
+    test "json decode: a byte that isn't printable" do
+      assert format_json_error({:invalid_byte, 255}, %{position: 5}) == %{
+               general: "invalid byte 16#FF at byte position 5"
+             }
+    end
+
+    test "json decode: the last byte before the printable ones" do
+      assert format_json_error({:invalid_byte, 31}, %{position: 5}) == %{
+               general: "invalid byte 16#1F at byte position 5"
+             }
+    end
+
+    test "json decode: the first printable byte" do
+      assert format_json_error({:invalid_byte, 32}, %{position: 5}) == %{
+               general: "invalid byte 16#20 ' ' at byte position 5"
+             }
+    end
+
+    test "json decode: the last printable byte" do
+      assert format_json_error({:invalid_byte, 126}, %{position: 5}) == %{
+               general: "invalid byte 16#7E '~' at byte position 5"
+             }
+    end
+
+    test "json decode: the first byte after the printable ones" do
+      assert format_json_error({:invalid_byte, 127}, %{position: 5}) == %{
+               general: "invalid byte 16#7F at byte position 5"
+             }
+    end
+
+    test "json decode: a byte with one hex digit" do
+      assert format_json_error({:invalid_byte, 10}, %{position: 5}) == %{
+               general: "invalid byte 16#0A at byte position 5"
+             }
+    end
+
+    test "json decode: another reason" do
+      assert format_json_error({:unexpected_sequence, "\\ud800"}, %{position: 5}) == %{}
+    end
+
+    test "json decode: a reason that isn't a tuple" do
+      assert format_json_error(:unexpected_end, %{position: 5}) == %{}
+    end
+
+    test "json decode: no cause" do
+      assert format_json_error({:invalid_byte, 97}) == %{}
+    end
+
+    test "json decode: a cause with no position" do
+      assert format_json_error({:invalid_byte, 97}, %{}) == %{}
     end
 
     test "lists keyfind: bad position" do
