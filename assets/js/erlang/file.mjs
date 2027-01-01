@@ -83,6 +83,36 @@ const Erlang_File = {
   // End _path_text/1
   // Deps: [:file._name_chars/1]
 
+  // Gives the bytes of iodata, or null for a term that isn't iodata, for which the file module gives badarg.
+  // Start _iodata_bytes/1
+  "_iodata_bytes/1": (data) => {
+    try {
+      return Bitstring.toBytes(Erlang["iolist_to_binary/1"](data));
+    } catch (error) {
+      // A JavaScript failure, like one to allocate the result, is passed on.
+      if (!(error instanceof HologramBoxedError)) {
+        throw error;
+      }
+
+      return null;
+    }
+  },
+  // End _iodata_bytes/1
+  // Deps: [:erlang.iolist_to_binary/1]
+
+  // Gives the first {error, Reason} of the options, a JS array of terms, or undefined. The BEAM checks
+  // options the way it checks paths, so it takes such a tuple for an error and returns it.
+  // Start _find_error/1
+  "_find_error/1": (items) =>
+    items.find(
+      (item) =>
+        Type.isTuple(item) &&
+        Type.tupleSize(item) === 2 &&
+        Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom("error")),
+    ),
+  // End _find_error/1
+  // Deps: []
+
   // Calls the function with the path's text, or gives the error of a path that can't name anything.
   // Start _with_path/2
   "_with_path/2": async (path, fun) => {
@@ -594,13 +624,7 @@ const Erlang_File = {
     const items = Type.listToArray(opts);
     const tail = Type.isProperList(opts) ? null : items.pop();
 
-    // The BEAM checks the options the way it checks paths, so it takes such a tuple for an error.
-    const error = items.find(
-      (item) =>
-        Type.isTuple(item) &&
-        Type.tupleSize(item) === 2 &&
-        Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom("error")),
-    );
+    const error = Erlang_File["_find_error/1"](items);
 
     if (error !== undefined) {
       return Promise.resolve(error);
@@ -618,7 +642,7 @@ const Erlang_File = {
     );
   },
   // End read_file/2
-  // Deps: [:file._with_path/2]
+  // Deps: [:file._find_error/1, :file._with_path/2]
 
   // Start read_file_info/1
   // No file is open on the client, so a PID or a file descriptor isn't one.
@@ -704,16 +728,9 @@ const Erlang_File = {
 
   // Start write_file/2
   "write_file/2": (path, data) => {
-    let binary;
+    const bytes = Erlang_File["_iodata_bytes/1"](data);
 
-    try {
-      binary = Erlang["iolist_to_binary/1"](data);
-    } catch (error) {
-      // A JavaScript failure, like one to allocate the result, is passed on.
-      if (!(error instanceof HologramBoxedError)) {
-        throw error;
-      }
-
+    if (bytes === null) {
       // A path that can't be one gives badarg too, so it doesn't matter which is checked first.
       return Promise.resolve(
         Type.tuple([Type.atom("error"), Type.atom("badarg")]),
@@ -721,11 +738,153 @@ const Erlang_File = {
     }
 
     return Erlang_File["_with_path_status/2"](path, (text) =>
-      ERTS.fileSystem.writeFile(text, Bitstring.toBytes(binary)),
+      ERTS.fileSystem.writeFile(text, bytes),
     );
   },
   // End write_file/2
-  // Deps: [:erlang.iolist_to_binary/1, :file._with_path_status/2]
+  // Deps: [:file._iodata_bytes/1, :file._with_path_status/2]
+
+  // Start write_file/3
+  "write_file/3": (path, data, modes) => {
+    if (!Type.isList(modes)) {
+      Interpreter.raiseFunctionClauseError("file", "write_file", 3, [
+        path,
+        data,
+        modes,
+      ]);
+    }
+
+    const error = (reason) =>
+      Promise.resolve(Type.tuple([Type.atom("error"), Type.atom(reason)]));
+
+    // It raises for an improper list, unless it finds the mode before the tail.
+    const isRaw = Type.isTrue(
+      Erlang_Lists["member/2"](Type.atom("raw"), modes),
+    );
+
+    const bytes = Erlang_File["_iodata_bytes/1"](data);
+
+    if (bytes === null) {
+      return error("badarg");
+    }
+
+    // The modes that the BEAM opens the file with.
+    const openModes = Type.cons(
+      Type.atom("binary"),
+      Type.cons(Type.atom("write"), modes),
+    );
+
+    const items = Type.listToArray(modes);
+    const isProper = Type.isProperList(modes);
+
+    if (!isProper) {
+      // The last item is the improper tail, not an option.
+      items.pop();
+    }
+
+    const hasMode = (...names) =>
+      items.some(
+        (item) => Type.isAtom(item) && names.includes(Type.atomToString(item)),
+      );
+
+    const isRam = hasMode("ram");
+    const caller = {module: "file", function: "do_write_file", arityOrArgs: 3};
+
+    // On the BEAM file:open/2 looks for the ram mode with lists:member/2.
+    if (!isRam && !isProper) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "lists",
+        "member",
+        [Type.atom("ram"), openModes],
+        undefined,
+        null,
+        [{module: "file", function: "open", arityOrArgs: 2}, caller],
+      );
+    }
+
+    if (isRaw && isRam) {
+      Interpreter.raiseBifError(
+        "badarg",
+        "file",
+        "open",
+        [path, openModes],
+        null,
+        null,
+        caller,
+      );
+    }
+
+    // From here on the list is proper, as an improper one gets past the first lookup only with raw.
+    const hasTaggedMode = (tag) =>
+      items.some(
+        (item) =>
+          Type.isTuple(item) &&
+          Type.tupleSize(item) === 2 &&
+          Interpreter.isStrictlyEqual(Type.tupleGet(item, 0), Type.atom(tag)),
+      );
+
+    // The BEAM writes to memory and drops it. It takes the path for the first content of that memory.
+    if (isRam) {
+      const isValid =
+        items.every(
+          (item) =>
+            Type.isAtom(item) &&
+            ["binary", "ram", "read", "write"].includes(
+              Type.atomToString(item),
+            ),
+        ) && Erlang_File["_iodata_bytes/1"](path) !== null;
+
+      return isValid ? Promise.resolve(Type.atom("ok")) : error("badarg");
+    }
+
+    if (!isRaw) {
+      if (!Type.isBinary(path) && Erlang_File["_name_chars/1"](path) === null) {
+        return error("badarg");
+      }
+
+      const errorMode = Erlang_File["_find_error/1"](items);
+
+      if (errorMode !== undefined) {
+        return Promise.resolve(errorMode);
+      }
+
+      if (hasMode("latin1", "unicode") || hasTaggedMode("encoding")) {
+        Interpreter.raiseNotYetPortedError(
+          "file",
+          "write_file",
+          3,
+          "encodings",
+        );
+      }
+    }
+
+    if (hasMode("compressed", "compressed_one") || hasTaggedMode("zstd")) {
+      Interpreter.raiseNotYetPortedError(
+        "file",
+        "write_file",
+        3,
+        "compressed files",
+      );
+    }
+
+    // The mode is there to read a folder, so the system refuses it for writing, whatever the path is.
+    if (hasMode("directory")) {
+      return error(
+        Erlang_File["_path_text/1"](path) === null ? "badarg" : "einval",
+      );
+    }
+
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.writeFile(text, bytes, {
+        append: hasMode("append"),
+        exclusive: hasMode("exclusive"),
+        keep: hasMode("read"),
+      }),
+    );
+  },
+  // End write_file/3
+  // Deps: [:file._find_error/1, :file._iodata_bytes/1, :file._name_chars/1, :file._path_text/1, :file._with_path_status/2, :lists.member/2]
 };
 
 export default Erlang_File;

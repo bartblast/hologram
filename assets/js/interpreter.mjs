@@ -4084,14 +4084,19 @@ export default class Interpreter {
   // function that calls the raising one on the server, where its frame is in the trace too: the
   // running function itself, or one that it tail-calls, which takes its place. It has a module too
   // when that isn't the running function's. The own frame then stays under the raising one, with
-  // these fields. When the running function is a private port that raises for the public port that
+  // these fields. It can also be an array of such callers, the innermost first, when the running
+  // function makes the calls of several functions itself. When the running function is a private port that raises for the public port that
   // called it, the public port's own frame goes too, as the raising frame stands for it. With frame
   // tracking disabled there is no own frame, so the raising frame stands alone.
   static #raiseInPlaceOfOwnFrame(error, raisingFrame, caller = null) {
     const [ownFrame, ...outerFrames] = error.stacktrace;
 
     if (caller !== null && ownFrame) {
-      outerFrames.unshift({...ownFrame, ...caller});
+      const callers = Array.isArray(caller) ? caller : [caller];
+
+      outerFrames.unshift(
+        ...callers.map((fields) => ({...ownFrame, ...fields})),
+      );
     } else if (
       Interpreter.#isRaisedForCaller(raisingFrame, ownFrame, outerFrames[0])
     ) {

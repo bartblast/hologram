@@ -1231,6 +1231,7 @@ describe("Erlang_File", () => {
         "read_file/2",
         "read_file_info/2",
         "read_link_info/2",
+        "write_file/3",
       ]) {
         const [name, arity] = key.split("/");
         originals[key] = Erlang_File[key];
@@ -1286,6 +1287,64 @@ describe("Erlang_File", () => {
           stacktrace.map((frame) => `${frame.module}:${frame.function}`),
           frames,
         );
+      });
+    }
+
+    // The modes that the BEAM opens the file with.
+    const openModes = (...modes) =>
+      Type.improperList([
+        Type.atom("binary"),
+        Type.atom("write"),
+        ...modes.map((mode) => Type.atom(mode)),
+      ]);
+
+    const writeCases = [
+      [
+        ["append"],
+        [
+          Type.atom("raw"),
+          Type.improperList([Type.atom("append"), Type.atom("b")]),
+        ],
+        ["lists:member/2", "file:write_file/3"],
+      ],
+      [
+        ["raw"],
+        [Type.atom("ram"), openModes("raw", "b")],
+        ["lists:member/2", "file:open/2", "file:do_write_file/3"],
+      ],
+      [
+        ["raw", "ram"],
+        [Type.bitstring("a.txt"), openModes("raw", "ram", "b")],
+        ["file:open/2", "file:do_write_file/3"],
+      ],
+    ];
+
+    for (const [modes, args, frames] of writeCases) {
+      it(`write_file/3, ${modes.join(" and ")}`, () => {
+        const wrongModes = Type.improperList(
+          [...modes, "b"].map((mode) => Type.atom(mode)),
+        );
+
+        const {stacktrace} = raiseWithFrames(() =>
+          Erlang_File["write_file/3"](
+            Type.bitstring("a.txt"),
+            Type.bitstring("x"),
+            wrongModes,
+          ),
+        );
+
+        assert.deepStrictEqual(
+          stacktrace.map(({module, function: name, arityOrArgs}) => {
+            const arity = Type.isList(arityOrArgs)
+              ? Type.listLength(arityOrArgs)
+              : arityOrArgs;
+
+            return `${module}:${name}/${arity}`;
+          }),
+          frames,
+        );
+
+        assert.deepStrictEqual(stacktrace[0].arityOrArgs, Type.list(args));
       });
     }
   });
@@ -1532,6 +1591,325 @@ describe("Erlang_File", () => {
       );
 
       assert.deepStrictEqual(result, error("erofs"));
+    });
+  });
+
+  describe("write_file/3", () => {
+    const write_file = Erlang_File["write_file/3"];
+    const path = Type.bitstring("dir/b.txt");
+    const newPath = Type.bitstring("dir/new.txt");
+    const data = Type.bitstring("x");
+
+    const modes = (...names) => Type.list(names.map((name) => Type.atom(name)));
+
+    const assertContent = async (writtenPath, bytes) =>
+      assert.deepStrictEqual(
+        await Erlang_File["read_file/1"](writtenPath),
+        ok(Bitstring.fromBytes(bytes)),
+      );
+
+    const assertMissing = async (missingPath) =>
+      assert.deepStrictEqual(
+        await Erlang_File["read_file/1"](missingPath),
+        error("enoent"),
+      );
+
+    // The modes, then the content of an existing file afterwards, which was <<98, 0, 255>>.
+    const writingModes = [
+      ["no modes", modes(), [120]],
+      ["append", modes("append"), [98, 0, 255, 120]],
+      ["read", modes("read"), [120, 0, 255]],
+      ["read and append", modes("read", "append"), [98, 0, 255, 120]],
+      ["raw", modes("raw"), [120]],
+      ["raw and append", modes("raw", "append"), [98, 0, 255, 120]],
+      ["binary and write", modes("binary", "write"), [120]],
+      [
+        "modes that don't matter",
+        modes("delayed_write", "read_ahead", "sync"),
+        [120],
+      ],
+      [
+        "terms that aren't modes",
+        Type.list([
+          Type.atom("abc"),
+          Type.integer(1),
+          Type.tuple([Type.atom("abc"), Type.integer(1)]),
+        ]),
+        [120],
+      ],
+      [
+        "raw and an error tuple",
+        Type.list([Type.atom("raw"), error("my_reason")]),
+        [120],
+      ],
+      [
+        "raw and an encoding",
+        Type.list([
+          Type.atom("raw"),
+          Type.tuple([Type.atom("encoding"), Type.atom("abc")]),
+        ]),
+        [120],
+      ],
+    ];
+
+    for (const [label, writingMode, content] of writingModes) {
+      it(`${label}, existing file`, async () => {
+        const result = await write_file(path, data, writingMode);
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertContent(path, content);
+      });
+
+      it(`${label}, new file`, async () => {
+        const result = await write_file(newPath, data, writingMode);
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertContent(newPath, [120]);
+      });
+    }
+
+    it("exclusive, new file", async () => {
+      const result = await write_file(newPath, data, modes("exclusive"));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(newPath, [120]);
+    });
+
+    it("exclusive, existing file", async () => {
+      const result = await write_file(path, data, modes("exclusive"));
+
+      assert.deepStrictEqual(result, error("eexist"));
+      await assertContent(path, [98, 0, 255]);
+    });
+
+    it("exclusive and append, existing file", async () => {
+      const result = await write_file(path, data, modes("exclusive", "append"));
+
+      assert.deepStrictEqual(result, error("eexist"));
+      await assertContent(path, [98, 0, 255]);
+    });
+
+    it("iolist data", async () => {
+      const iolist = Type.list([Type.integer(97), Type.bitstring("bc")]);
+      const result = await write_file(path, iolist, modes("raw"));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(path, [97, 98, 99]);
+    });
+
+    it("directory mode", async () => {
+      const result = await write_file(newPath, data, modes("directory"));
+
+      assert.deepStrictEqual(result, error("einval"));
+      await assertMissing(newPath);
+    });
+
+    it("directory mode, before an empty path", async () => {
+      const result = await write_file(
+        Type.bitstring(""),
+        data,
+        modes("directory"),
+      );
+
+      assert.deepStrictEqual(result, error("einval"));
+    });
+
+    it("directory mode, after a path with a null character", async () => {
+      const result = await write_file(
+        Type.bitstring("a\0"),
+        data,
+        modes("directory"),
+      );
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    for (const ramModes of [["ram"], ["ram", "read", "write", "binary"]]) {
+      it(`nothing written with ${ramModes.join(", ")}`, async () => {
+        const result = await write_file(newPath, data, modes(...ramModes));
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        await assertMissing(newPath);
+      });
+    }
+
+    it("ram, empty path", async () => {
+      const result = await write_file(Type.bitstring(""), data, modes("ram"));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+    });
+
+    it("ram, path that isn't iodata", async () => {
+      const result = await write_file(Type.atom("abc"), data, modes("ram"));
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    it("ram with a mode it doesn't take", async () => {
+      const result = await write_file(newPath, data, modes("ram", "append"));
+
+      assert.deepStrictEqual(result, error("badarg"));
+      await assertMissing(newPath);
+    });
+
+    it("ram and raw", () => {
+      assertBoxedError(
+        () => write_file(path, data, modes("ram", "raw")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error tuple in the modes", async () => {
+      const result = await write_file(
+        Type.bitstring(""),
+        data,
+        Type.list([
+          Type.tuple([Type.atom("encoding"), Type.atom("abc")]),
+          error("my_reason"),
+          error("other_reason"),
+        ]),
+      );
+
+      assert.deepStrictEqual(result, error("my_reason"));
+    });
+
+    it("error tuple in the modes, after a term that can't be a path", async () => {
+      const result = await write_file(
+        Type.integer(1),
+        data,
+        Type.list([error("my_reason")]),
+      );
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    const pathErrors = [
+      ["directory", Type.bitstring("dir"), "eisdir"],
+      [
+        "path in a directory that doesn't exist",
+        Type.bitstring("dir/nonexistent/new.txt"),
+        "enoent",
+      ],
+      ["empty path", Type.bitstring(""), "enoent"],
+      ["term that can't be a path", Type.integer(1), "badarg"],
+    ];
+
+    for (const [label, wrongPath, reason] of pathErrors) {
+      for (const mode of ["append", "raw"]) {
+        it(`${label}, ${mode}`, async () => {
+          const result = await write_file(wrongPath, data, modes(mode));
+
+          assert.deepStrictEqual(result, error(reason));
+        });
+      }
+    }
+
+    it("directory, exclusive", async () => {
+      const result = await write_file(
+        Type.bitstring("dir"),
+        data,
+        modes("exclusive"),
+      );
+
+      assert.deepStrictEqual(result, error("eexist"));
+    });
+
+    for (const mode of ["append", "raw", "ram"]) {
+      it(`term that isn't iodata, ${mode}`, async () => {
+        const result = await write_file(path, Type.atom("abc"), modes(mode));
+
+        assert.deepStrictEqual(result, error("badarg"));
+        await assertContent(path, [98, 0, 255]);
+      });
+    }
+
+    it("term that isn't iodata, before an error tuple in the modes", async () => {
+      const result = await write_file(
+        path,
+        Type.atom("abc"),
+        Type.list([error("my_reason")]),
+      );
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    it("modes that aren't a list, before a term that isn't iodata", () => {
+      const args = [path, Type.atom("abc"), Type.atom("append")];
+
+      assertBoxedError(
+        () => write_file(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":file.write_file/3", args),
+      );
+    });
+
+    it("improper list of modes, before a term that isn't iodata", () => {
+      const wrongModes = Type.improperList([
+        Type.atom("append"),
+        Type.atom("abc"),
+      ]);
+
+      assertBoxedError(
+        () => write_file(path, Type.atom("abc"), wrongModes),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a proper list"),
+      );
+    });
+
+    it("improper list of modes with raw", () => {
+      const wrongModes = Type.improperList([
+        Type.atom("raw"),
+        Type.atom("abc"),
+      ]);
+
+      assertBoxedError(
+        () => write_file(path, data, wrongModes),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a proper list"),
+      );
+    });
+
+    it("improper list of modes with raw, after a term that isn't iodata", async () => {
+      const wrongModes = Type.improperList([
+        Type.atom("raw"),
+        Type.atom("abc"),
+      ]);
+
+      const result = await write_file(path, Type.atom("abc"), wrongModes);
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    // Client-only, with no Elixir consistency twin - a server has no such place.
+    it("path that can't be changed", async () => {
+      const result = await write_file(
+        Type.bitstring("/$hologram/drops/new.txt"),
+        data,
+        modes("append"),
+      );
+
+      assert.deepStrictEqual(result, error("erofs"));
+    });
+
+    // Client-only, with no Elixir consistency twin - the BEAM supports these modes.
+    describe("modes that aren't ported", () => {
+      const cases = [
+        ["encodings", Type.atom("unicode")],
+        ["encodings", Type.tuple([Type.atom("encoding"), Type.atom("utf8")])],
+        ["compressed files", Type.atom("compressed")],
+        ["compressed files", Type.tuple([Type.atom("zstd"), Type.map()])],
+      ];
+
+      for (const [unportedCase, mode] of cases) {
+        it(Interpreter.inspect(mode), () => {
+          assert.throw(
+            () => write_file(path, data, Type.list([mode])),
+            HologramInterpreterError,
+            `Function :file.write_file/3 is not yet ported for ${unportedCase}.`,
+          );
+        });
+      }
     });
   });
 });

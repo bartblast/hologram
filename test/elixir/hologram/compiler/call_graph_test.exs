@@ -16798,7 +16798,8 @@ defmodule Hologram.Compiler.CallGraphTest do
              {:file, :read_link_info, 1},
              {:file, :read_link_info, 2},
              {:file, :set_cwd, 1},
-             {:file, :write_file, 2}
+             {:file, :write_file, 2},
+             {:file, :write_file, 3}
            ]
   end
 end
