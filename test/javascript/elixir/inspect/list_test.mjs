@@ -12,7 +12,7 @@ import {
   sinon,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_List from "../../../../assets/js/elixir/inspect/list.mjs";
+import * as Elixir_Inspect_List from "../../../../assets/js/elixir/inspect/list.mjs";
 import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";

@@ -26,7 +26,7 @@ import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 
 import ERTS from "../../assets/js/erts.mjs";
-import Elixir_String_Tokenizer from "../../assets/js/elixir/string/tokenizer.mjs";
+import * as Elixir_String_Tokenizer from "../../assets/js/elixir/string/tokenizer.mjs";
 import Type from "../../assets/js/type.mjs";
 
 const FIRST_CODE_POINT = 0x80;

@@ -379,43 +379,45 @@ function upcaseText(text, mode) {
   ).toUpperCase();
 }
 
-const Elixir_String_Unicode = {
-  // Elixir has it since 1.20.4. That version alone has U+055F as not ignorable, so there a capital sigma
-  // after a letter and that sign is downcased to a final sigma here with :greek, but not on the server.
-  // That's accepted, because it's one sign in one patch release.
-  "case_context/1": (codePoint) => {
-    return Type.atom(contextOf(String.fromCodePoint(Number(codePoint))));
-  },
-
-  // Deps: [:erlang.iolist_to_binary/1]
-  "downcase/3": (string, acc, mode) => {
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String.Unicode", "downcase", 3, [
-        string,
-        acc,
-        mode,
-      ]);
-    }
-
-    return convert(string, acc, DOWNCASE_PREFIXES, (text) =>
-      downcaseText(text, Type.isAtom(mode) ? Type.atomToString(mode) : null),
-    );
-  },
-
-  // Deps: [:erlang.iolist_to_binary/1]
-  "upcase/3": (string, acc, mode) => {
-    if (!Type.isBinary(string)) {
-      Interpreter.raiseFunctionClauseError("String.Unicode", "upcase", 3, [
-        string,
-        acc,
-        mode,
-      ]);
-    }
-
-    return convert(string, acc, UPCASE_PREFIXES, (text) =>
-      upcaseText(text, Type.isAtom(mode) ? Type.atomToString(mode) : null),
-    );
-  },
+// Elixir has it since 1.20.4. That version alone has U+055F as not ignorable, so there a capital sigma
+// after a letter and that sign is downcased to a final sigma here with :greek, but not on the server.
+// That's accepted, because it's one sign in one patch release.
+const caseContext = (codePoint) => {
+  return Type.atom(contextOf(String.fromCodePoint(Number(codePoint))));
 };
 
-export default Elixir_String_Unicode;
+// Deps: [:erlang.iolist_to_binary/1]
+const downcase = (string, acc, mode) => {
+  if (!Type.isBinary(string)) {
+    Interpreter.raiseFunctionClauseError("String.Unicode", "downcase", 3, [
+      string,
+      acc,
+      mode,
+    ]);
+  }
+
+  return convert(string, acc, DOWNCASE_PREFIXES, (text) =>
+    downcaseText(text, Type.isAtom(mode) ? Type.atomToString(mode) : null),
+  );
+};
+
+// Deps: [:erlang.iolist_to_binary/1]
+const upcase = (string, acc, mode) => {
+  if (!Type.isBinary(string)) {
+    Interpreter.raiseFunctionClauseError("String.Unicode", "upcase", 3, [
+      string,
+      acc,
+      mode,
+    ]);
+  }
+
+  return convert(string, acc, UPCASE_PREFIXES, (text) =>
+    upcaseText(text, Type.isAtom(mode) ? Type.atomToString(mode) : null),
+  );
+};
+
+export {
+  caseContext as "case_context/1",
+  downcase as "downcase/3",
+  upcase as "upcase/3",
+};

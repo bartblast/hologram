@@ -7,6 +7,7 @@ import {
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
   registerWebApis,
   runInProcess,
@@ -27,9 +28,9 @@ import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../assets/js/elixir/task.mjs";
 import ERTS from "../../assets/js/erts.mjs";
-import Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
+import * as Elixir_Hologram_DB from "../../assets/js/elixir/hologram/db.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -128,6 +129,14 @@ describe("ActionRunner", () => {
       return cid;
     };
 
+    // The action of a Hologram.dispatchAction call, taken before its timer fires, which needs
+    // fake timers.
+    const dispatched = (...args) => {
+      ActionScheduler.dispatch(...args);
+
+      return PendingActions.list(PageEpochs.domEpoch).at(-1).action;
+    };
+
     // Whatever the action wrote, as a DB verb would leave it on the open batch.
     const writing = (id) =>
       callNamedFunctionStub.callsFake((_module, _fun, _args, _context) => {
@@ -149,6 +158,332 @@ describe("ActionRunner", () => {
         "ArgumentError",
         'invalid action target, there is no component with CID: "nonexistent"',
       );
+    });
+
+    describe("for a target the registry does not hold, with an action's name that can be a cid", () => {
+      let clock;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+      });
+
+      afterEach(() => {
+        PendingActions.lists.delete(PageEpochs.domEpoch);
+        clock.restore();
+      });
+
+      it("says that the arguments look swapped when the call from JavaScript has a cid as the name", () => {
+        registered(Type.bitstring("page"));
+
+        assertBoxedError(
+          () => ActionRunner.execute(dispatched("increment", "page")),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "increment". The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "increment", params)',
+        );
+      });
+
+      it("doesn't say it when the action isn't from JavaScript", () => {
+        registered(Type.bitstring("page"));
+
+        const action = Type.actionStruct({
+          name: Type.atom("page"),
+          params: Type.map(),
+          target: Type.bitstring("increment"),
+        });
+
+        assertBoxedError(
+          () => ActionRunner.execute(action),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "increment"',
+        );
+      });
+
+      it("doesn't say it when the name is no cid", () => {
+        registered(Type.bitstring("page"));
+
+        assertBoxedError(
+          () => ActionRunner.execute(dispatched("nonexistent", "increment")),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "nonexistent"',
+        );
+      });
+
+      it("doesn't say it when the call has no name", () => {
+        assertBoxedError(
+          () => ActionRunner.execute(dispatched("nonexistent")),
+          "ArgumentError",
+          'invalid action target, there is no component with CID: "nonexistent"',
+        );
+      });
+    });
+
+    describe("for a target whose module has no action of the name", () => {
+      const moduleExName = "ActionRunnerTest.Search";
+      const missingModuleExName = "ActionRunnerTest.WithoutAction";
+      const sharedModuleExName = "ActionRunnerTest.Shared";
+
+      const hint =
+        'The arguments of Hologram.dispatchAction look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("page", "search", params)';
+
+      let clock;
+
+      // Runs the action and returns the error it raises.
+      const errorOf = (action) => {
+        try {
+          ActionRunner.execute(action);
+        } catch (error) {
+          return error;
+        }
+
+        assert.fail("nothing was raised");
+      };
+
+      const registeredAs = (cidText, moduleName) => {
+        const cid = Type.bitstring(cidText);
+
+        ComponentRegistry.putEntry(
+          cid,
+          Type.map([
+            [Type.atom("module"), Type.alias(moduleName)],
+            [
+              Type.atom("struct"),
+              Type.componentStruct({nextAction: Type.nil()}),
+            ],
+          ]),
+        );
+
+        ComponentRegistry.putComponentDerived(cid, Type.map());
+      };
+
+      const clause = (name, body) => ({
+        params: (_context) => [
+          Type.atom(name),
+          Type.matchPlaceholder(),
+          Type.matchPlaceholder(),
+        ],
+        guards: [],
+        body,
+      });
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers();
+        callNamedFunctionStub.restore();
+
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+
+        defineFunctionFixture(moduleExName, "helper", 1, "public", [
+          {
+            params: (_context) => [Type.atom("known")],
+            guards: [],
+            body: (_context) => Type.atom("ok"),
+          },
+        ]);
+
+        // None of these functions has a clause for the action's name.
+        for (const [functionName, arity] of [
+          ["action", 2],
+          ["action", 3],
+          ["helper", 3],
+        ]) {
+          defineFunctionFixture(
+            sharedModuleExName,
+            functionName,
+            arity,
+            "public",
+            [
+              {
+                params: (_context) => [
+                  Type.atom("known"),
+                  ...Array.from({length: arity - 1}, () =>
+                    Type.matchPlaceholder(),
+                  ),
+                ],
+                guards: [],
+                body: (_context) => Type.atom("ok"),
+              },
+            ],
+          );
+        }
+
+        // A clause that calls the function of the shared module with the action's own name first.
+        const handingOver = (name, functionName, arity) =>
+          clause(name, (_context) =>
+            globalThis.Elixir_ActionRunnerTest_Shared[
+              `${functionName}/${arity}`
+            ](...[Type.atom(name), Type.map(), Type.nil()].slice(0, arity)),
+          );
+
+        defineFunctionFixture(moduleExName, "action", 3, "public", [
+          handingOver("handing_over", "action", 3),
+          handingOver("calling_action_2", "action", 2),
+          handingOver("calling_helper_3", "helper", 3),
+          // Raises another reason from the frame that action/3 has when it lacks the clause.
+          clause("raising_badarg", (_context) =>
+            Interpreter.raiseBifError(
+              "badarg",
+              moduleExName,
+              "action",
+              [Type.atom("raising_badarg"), Type.map(), Type.nil()],
+              null,
+            ),
+          ),
+          clause("calling_helper", (_context) =>
+            globalThis.Elixir_ActionRunnerTest_Search["helper/1"](
+              Type.atom("page"),
+            ),
+          ),
+          clause("calling_action", (_context) =>
+            globalThis.Elixir_ActionRunnerTest_Search["action/3"](
+              Type.atom("page"),
+              Type.map(),
+              Type.nil(),
+            ),
+          ),
+        ]);
+
+        defineFunctionFixture(missingModuleExName, "other", 0, "public", []);
+
+        registeredAs("page", missingModuleExName);
+        registeredAs("search", moduleExName);
+      });
+
+      afterEach(() => {
+        PendingActions.lists.delete(PageEpochs.domEpoch);
+        clock.restore();
+        Scheduler.reset();
+        ERTS.scheduler = null;
+        globalThis.Hologram.config.stacktraces = false;
+        delete globalThis.Elixir_ActionRunnerTest_Search;
+        delete globalThis.Elixir_ActionRunnerTest_Shared;
+        delete globalThis.Elixir_ActionRunnerTest_WithoutAction;
+      });
+
+      for (const stacktraces of [true, false]) {
+        describe(`with client stacktraces ${stacktraces ? "on" : "off"}`, () => {
+          beforeEach(() => {
+            globalThis.Hologram.config.stacktraces = stacktraces;
+          });
+
+          it("says that the arguments look swapped when action/3 has no clause for the name", () => {
+            const error = errorOf(dispatched("search", "page"));
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.equal(error.type, "FunctionClauseError");
+
+            assert.match(
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              error.text,
+              /^no function clause matching in ActionRunnerTest\.Search\.action\/3\n/,
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.isTrue(error.text.endsWith(`\n\n${hint}\n`));
+            assert.isTrue(Object.hasOwn(error, "message"));
+            assert.include(error.message, hint);
+          });
+
+          it("says it when there is no action/3", () => {
+            registeredAs("search", missingModuleExName);
+
+            const error = errorOf(dispatched("search", "page"));
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.equal(error.type, "UndefinedFunctionError");
+
+            assert.match(
+              // eslint-disable-next-line hologram/no-term-field-access -- not a term
+              error.text,
+              /^function ActionRunnerTest\.WithoutAction\.action\/3 is undefined/,
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            assert.include(error.text, `\n\n${hint}`);
+            assert.include(error.message, hint);
+          });
+        });
+      }
+
+      it("says it when the action handed over to another module's action/3", () => {
+        registeredAs("handing_over", moduleExName);
+
+        const error = errorOf(dispatched("search", "handing_over"));
+
+        assert.match(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.text,
+          /^no function clause matching in ActionRunnerTest\.Shared\.action\/3\n/,
+        );
+
+        assert.include(
+          error.message,
+          'look swapped. Since Hologram 0.14 the target comes first: Hologram.dispatchAction("handing_over", "search", params)',
+        );
+      });
+
+      const assertNoHint = (action, type) => {
+        const error = errorOf(action);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.type, type);
+        assert.notInclude(error.message, "look swapped");
+      };
+
+      it("doesn't say it when the action isn't from JavaScript", () => {
+        const action = Type.actionStruct({
+          name: Type.atom("page"),
+          params: Type.map(),
+          target: Type.bitstring("search"),
+        });
+
+        assertNoHint(action, "FunctionClauseError");
+      });
+
+      it("doesn't say it when the name is no cid", () => {
+        assertNoHint(dispatched("search", "unknown"), "FunctionClauseError");
+      });
+
+      it("doesn't say it when a function the action called has no clause", () => {
+        registeredAs("calling_helper", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_helper"),
+          "FunctionClauseError",
+        );
+      });
+
+      it("doesn't say it when another function with 3 args, the name first, has no clause", () => {
+        registeredAs("calling_helper_3", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_helper_3"),
+          "FunctionClauseError",
+        );
+      });
+
+      it("doesn't say it when an action function with 2 args has no clause", () => {
+        registeredAs("calling_action_2", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_action_2"),
+          "FunctionClauseError",
+        );
+      });
+
+      it("doesn't say it when action/3 raised another reason", () => {
+        registeredAs("raising_badarg", moduleExName);
+
+        assertNoHint(dispatched("search", "raising_badarg"), "ArgumentError");
+      });
+
+      it("doesn't say it when the action called action/3 with another name", () => {
+        registeredAs("calling_action", moduleExName);
+
+        assertNoHint(
+          dispatched("search", "calling_action"),
+          "FunctionClauseError",
+        );
+      });
     });
 
     it("doesn't dispatch to a target the registry does not hold", () => {
@@ -942,7 +1277,7 @@ describe("ActionRunner", () => {
         };
 
         beforeEach(() => {
-          globalThis.Elixir_Task = Elixir_Task;
+          globalThis.Elixir_Task = {...Elixir_Task};
           Scheduler.reset();
           ERTS.scheduler = Scheduler;
 
@@ -3922,7 +4257,7 @@ describe("ActionRunner", () => {
         };
 
         try {
-          ActionScheduler.dispatch("booting_action", "page");
+          ActionScheduler.dispatch("page", "booting_action");
 
           // What the first mount's ingestMountData does.
           LocalDatabase.actorKey = "user-1";

@@ -1151,7 +1151,8 @@ defmodule Hologram.Compiler.CallGraph do
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
   # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). In code that
   # can't wait, a call of one raises. The compiler registers the Erlang ones with
-  # Interpreter.defineWaitingPort(). The JS file that registers an Elixir one has to call it itself.
+  # Interpreter.defineWaitingPort(). No Elixir one is listed yet: its entry (see
+  # Compiler.render_ported_functions/2) would have to register it that way too.
   @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
 
   # These functions are transpiled manually for at least one of the following reasons:
@@ -1301,6 +1302,19 @@ defmodule Hologram.Compiler.CallGraph do
     {Task, :await, 1}
   ]
 
+  # The manually ported Elixir functions that only error reporting needs, which the error bundle defines
+  # instead of the runtime (see Compiler.build_error_bundle_js/4).
+  @error_manually_ported_elixir_mfas [
+    {ErlangError, :normalize, 2},
+    {FunctionClauseError, :blame, 2},
+    {FunctionClauseError, :message, 1},
+    {Protocol.UndefinedError, :message, 1}
+  ]
+
+  # The manually ported Elixir functions that are private in their module, so the client leaves them out
+  # of the module's exports.
+  @private_manually_ported_elixir_mfas [{String.Unicode, :case_context, 1}]
+
   # What the port of an Elixir function calls that is too large for the runtime of every app. The
   # vertices of ported functions are taken out of the graph the bundles are built from (see
   # remove_ported_vertices/1), so each caller of the port gets the edge in its place. What a port
@@ -1310,6 +1324,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{IO, :warn, 2}, {String, :to_charlist, 1}},
     {{String, :contains?, 2}, {:binary, :match, 2}}
   ]
+
+  # The manually ported Elixir functions that the port of another one calls by name, so the runtime must
+  # define them too. They aren't runtime entries, and the call gives them no args that need what
+  # @manually_ported_elixir_mfa_edges has for them.
+  @manually_ported_elixir_mfas_called_by_name %{{IO, :warn_once, 3} => [{IO, :warn, 2}]}
 
   # The modules whose functions only build error messages. With the message/1 and the blame/2 of every
   # exception module, their functions are the ones the runtime's eager walk stops at (see
@@ -1405,6 +1424,8 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     interpreter_class: [
       {Enum, :to_list, 1},
+      # Renders the stacktrace of an uncaught error, for :logger too.
+      {Exception, :format_stacktrace, 1},
       {Macro, :inspect_atom, 3},
       # Interpreter.applySync, the apply/3 of compiled code for a function that can't pause.
       {:erlang, :apply, 3},
@@ -1516,6 +1537,7 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_erlang_error_module:
       [
         {IO, :chardata_to_string, 1},
+        {Kernel, :inspect, 1},
         {String.Chars, :to_string, 1},
         {:erl_erts_errors, :format_bs_fail, 2},
         {:erl_erts_errors, :format_error, 2},
@@ -2177,6 +2199,13 @@ defmodule Hologram.Compiler.CallGraph do
   def erlang_mfa_edges, do: @erlang_mfa_edges
 
   @doc """
+  Returns the list of manually ported Elixir MFAs that only error reporting needs, which the error
+  bundle defines instead of the runtime.
+  """
+  @spec error_manually_ported_elixir_mfas :: [mfa]
+  def error_manually_ported_elixir_mfas, do: @error_manually_ported_elixir_mfas
+
+  @doc """
   Returns the list of the ported MFAs that use the class for the client's files.
   """
   @spec file_system_mfas :: [mfa]
@@ -2771,6 +2800,55 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Lists the manually ported Elixir functions the client code of the app can call, sorted: the ones among
+  the runtime's entries (see `list_runtime_entry_mfas/0`), and the ones with a caller that the client
+  walk of build_reach/2 or of build_chunk_reach/4 reached. What only server code calls doesn't count, and
+  neither do the calls a server-only function makes (see `server_only_mfas/1`), since the client code
+  that reaches one never runs its body.
+
+  Takes what build_chunk_reach/4 returned, and reads the reach build_reach/2 kept, so both must have
+  walked the graph since it last changed. The graph must still hold the ported functions (see
+  `remove_manually_ported_mfas/1`).
+
+  A ported function that only another ported one calls isn't listed: the walks don't go through ported
+  functions, and the JavaScript of the one imports that of the other. One that the JavaScript calls by
+  name is listed with its caller.
+  """
+  @spec list_reached_ported_mfas(t, chunk_reach) :: [mfa]
+  def list_reached_ported_mfas(%{pid: pid} = call_graph, chunk_reach) do
+    # The chunks' reach is compared outside the agent, so that it isn't copied there.
+    calls =
+      Agent.get(
+        pid,
+        fn %{graph: graph, reach: reach} ->
+          for ported_mfa <- @manually_ported_elixir_mfas,
+              {from_vertex, _ported_mfa} <- Digraph.incoming_edges(graph, ported_mfa) do
+            caller = calling_vertex(from_vertex)
+            {ported_mfa, caller, MapSet.member?(reach.reached_vertices, caller)}
+          end
+        end,
+        :infinity
+      )
+
+    chunk_vertices = chunk_reach.reach.reached_vertices
+    server_only_mfas = server_only_mfas(call_graph)
+
+    called_mfas =
+      for {ported_mfa, caller, reached?} <- calls,
+          reached? or MapSet.member?(chunk_vertices, caller),
+          not MapSet.member?(server_only_mfas, caller) do
+        ported_mfa
+      end
+
+    list_runtime_entry_mfas()
+    |> Enum.filter(&(&1 in @manually_ported_elixir_mfas))
+    |> Enum.concat(called_mfas)
+    |> Enum.flat_map(&[&1 | Map.get(@manually_ported_elixir_mfas_called_by_name, &1, [])])
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  @doc """
   Lists entry runtime MFAs, which include MFAs used by the client runtime JS classes, the ones they
   use only to report an error among them, and client MFAs used by all pages and components.
   The returned MFAs are sorted.
@@ -3241,6 +3319,12 @@ defmodule Hologram.Compiler.CallGraph do
 
     call_graph
   end
+
+  @doc """
+  Returns the list of manually ported Elixir MFAs that are private in their module.
+  """
+  @spec private_manually_ported_elixir_mfas :: [mfa]
+  def private_manually_ported_elixir_mfas, do: @private_manually_ported_elixir_mfas
 
   @doc """
   Returns the vertices needed by the dispatch mechanism of the protocol functions

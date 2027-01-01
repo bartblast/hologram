@@ -12,9 +12,9 @@ import {
 import Batches from "../../../../assets/js/batches.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
-import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
-import Elixir_Hologram_Job from "../../../../assets/js/elixir/hologram/job.mjs";
-import Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
+import * as Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
+import * as Elixir_Hologram_Job from "../../../../assets/js/elixir/hologram/job.mjs";
+import * as Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/hologram/query/stage.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import Type from "../../../../assets/js/type.mjs";

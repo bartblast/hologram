@@ -11,7 +11,7 @@ import {
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
-import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import * as Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";

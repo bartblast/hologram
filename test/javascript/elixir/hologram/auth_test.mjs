@@ -9,7 +9,8 @@ import {
   sinon,
 } from "../../support/helpers.mjs";
 
-import Elixir_Hologram_Auth, {
+import * as Elixir_Hologram_Auth from "../../../../assets/js/elixir/hologram/auth.mjs";
+import {
   deriveGrantId,
   grantEntry,
   grantId,
@@ -21,7 +22,7 @@ import Elixir_Hologram_Auth, {
 import Batches from "../../../../assets/js/batches.mjs";
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Clock from "../../../../assets/js/clock.mjs";
-import Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
+import * as Elixir_Hologram_DB from "../../../../assets/js/elixir/hologram/db.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";

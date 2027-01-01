@@ -17,7 +17,7 @@ defmodule HologramFeatureTests.ContentSecurityPolicy.Page3 do
       Result: <strong id="result">{@result}</strong>
     </p>
     <script id="page_3_script">
-      Hologram.dispatchAction("put_result", "page", \{result: "page 3 inline script ran"\});
+      Hologram.dispatchAction("page", "put_result", \{result: "page 3 inline script ran"\});
     </script>
     """
   end

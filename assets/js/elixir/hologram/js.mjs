@@ -418,207 +418,212 @@ function evaluate(code) {
 // That JS can call back into Elixir from a listener, a callback or a promise, where an error can
 // escape to the browser without passing through the caller. They're wrapped whole, as boxing and
 // unboxing can run getters too.
-const Elixir_Hologram_JS = {
-  "call/4": (receiver, method, args, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsReceiver = resolveBinding(receiver, callerModule);
-      const methodName = Type.atomToString(method);
 
-      const jsMethod = JsError.run(() => {
-        assertNotNullish(
-          jsReceiver,
-          "read properties of",
-          "reading",
-          methodName,
-        );
+const call = (receiver, method, args, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsReceiver = resolveBinding(receiver, callerModule);
+    const methodName = Type.atomToString(method);
 
-        const value = jsReceiver[methodName];
-        assertCallable(value, methodText(receiver, methodName));
+    const jsMethod = JsError.run(() => {
+      assertNotNullish(jsReceiver, "read properties of", "reading", methodName);
 
-        return value.bind(jsReceiver);
-      });
+      const value = jsReceiver[methodName];
+      assertCallable(value, methodText(receiver, methodName));
 
-      const jsArgs = unbox(args, callerModule);
+      return value.bind(jsReceiver);
+    });
 
-      return JsError.run(() => box(jsMethod(...jsArgs)));
-    }),
+    const jsArgs = unbox(args, callerModule);
 
-  // JS.call/2, which has no receiver. It's not call/4 with a nil receiver, as that one is JS null.
-  "call_function/3": (fun, args, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsFunction = resolveBinding(fun, callerModule);
+    return JsError.run(() => box(jsMethod(...jsArgs)));
+  });
 
-      JsError.run(() => assertCallable(jsFunction, nameText(fun, jsFunction)));
+// JS.call/2, which has no receiver. It's not call/4 with a nil receiver, as that one is JS null.
+const callFunction = (fun, args, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsFunction = resolveBinding(fun, callerModule);
 
-      const jsArgs = unbox(args, callerModule);
+    JsError.run(() => assertCallable(jsFunction, nameText(fun, jsFunction)));
 
-      return JsError.run(() => box(jsFunction(...jsArgs)));
-    }),
+    const jsArgs = unbox(args, callerModule);
 
-  "delete/3": (receiver, property, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsReceiver = resolveBinding(receiver, callerModule);
-      const jsPropertyName = Type.atomToString(property);
+    return JsError.run(() => box(jsFunction(...jsArgs)));
+  });
 
-      JsError.run(() => {
-        assertNotNullish(
-          jsReceiver,
-          "delete properties of",
-          "deleting",
-          jsPropertyName,
-        );
+const delete3 = (receiver, property, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsReceiver = resolveBinding(receiver, callerModule);
+    const jsPropertyName = Type.atomToString(property);
 
-        delete jsReceiver[jsPropertyName];
-      });
-
-      return receiver;
-    }),
-
-  "dispatch_event/5": (target, eventType, eventName, opts, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsTarget = resolveBinding(target, callerModule);
-      const EventClass = resolveBinding(eventType, callerModule);
-      const jsEventName = Bitstring.toText(eventName);
-
-      JsError.run(() => {
-        assertNotNullish(
-          jsTarget,
-          "dispatch events on",
-          "dispatching",
-          jsEventName,
-        );
-
-        assertConstructor(EventClass, nameText(eventType, EventClass));
-      });
-
-      const jsOpts = unbox(opts, callerModule);
-
-      return JsError.run(() => {
-        const targetView = Dom.wrap(jsTarget);
-        const dispatchEvent = targetView.dispatchEvent;
-        assertCallable(dispatchEvent, methodText(target, "dispatchEvent"));
-
-        const event = new EventClass(jsEventName, jsOpts);
-
-        return box(Reflect.apply(dispatchEvent, targetView, [event]));
-      });
-    }),
-
-  // A native value is returned as it is, so code that takes a ref or an element alike can pass
-  // either here. :window and :document name the window and the document, which no template
-  // renders.
-  "element/1": (ref) => {
-    if (Type.isNativeValueStruct(ref)) {
-      return ref;
-    }
-
-    if (Type.isAtom(ref) && Type.atomToString(ref) === "window") {
-      return box(window);
-    }
-
-    if (Type.isAtom(ref) && Type.atomToString(ref) === "document") {
-      return box(document);
-    }
-
-    const result = Identifier.check(ref);
-
-    if (result !== null) {
-      const hint = Type.isReference(ref) ? ELIXIR_REFERENCE_HINT : result.hint;
-
-      Interpreter.raiseMisuseError(
-        Identifier.message(ELEMENT_EXPECTATION, ref, hint),
-      );
-    }
-
-    const element = ElementRefRegistry.get(ref);
-
-    if (element === null) {
-      Interpreter.raiseMisuseError(
-        `no element is rendered under the ref ${Interpreter.inspect(ref)}${ElementRefRegistry.missingElementHint(ref)}`,
-      );
-    }
-
-    return box(element);
-  },
-
-  "eval/1": (expression) =>
-    HologramBoxedError.withoutDeferring(() =>
-      evaluate("return (" + Bitstring.toText(expression) + ")"),
-    ),
-
-  "exec/1": (code) =>
-    HologramBoxedError.withoutDeferring(() => evaluate(Bitstring.toText(code))),
-
-  "get/3": (receiver, property, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsReceiver = resolveBinding(receiver, callerModule);
-      const jsPropertyName = Type.atomToString(property);
-
-      return JsError.run(() => {
-        assertNotNullish(
-          jsReceiver,
-          "read properties of",
-          "reading",
-          jsPropertyName,
-        );
-
-        return box(jsReceiver[jsPropertyName]);
-      });
-    }),
-
-  "instanceof/3": (value, className, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsValue = resolveBinding(value, callerModule);
-      const jsClass = resolveBinding(className, callerModule);
-
-      return JsError.run(() => {
-        assertClass(jsClass, nameText(className, jsClass));
-
-        return box(jsValue instanceof jsClass);
-      });
-    }),
-
-  "new/3": (className, args, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsClass = resolveBinding(className, callerModule);
-
-      JsError.run(() =>
-        assertConstructor(jsClass, nameText(className, jsClass)),
+    JsError.run(() => {
+      assertNotNullish(
+        jsReceiver,
+        "delete properties of",
+        "deleting",
+        jsPropertyName,
       );
 
-      const jsArgs = unbox(args, callerModule);
+      delete jsReceiver[jsPropertyName];
+    });
 
-      return JsError.run(() => box(new jsClass(...jsArgs)));
-    }),
+    return receiver;
+  });
 
-  "set/4": (receiver, property, value, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsReceiver = resolveBinding(receiver, callerModule);
-      const jsPropertyName = Type.atomToString(property);
+const dispatchEvent = (target, eventType, eventName, opts, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsTarget = resolveBinding(target, callerModule);
+    const EventClass = resolveBinding(eventType, callerModule);
+    const jsEventName = Bitstring.toText(eventName);
 
-      const jsValue = unbox(value, callerModule);
+    JsError.run(() => {
+      assertNotNullish(
+        jsTarget,
+        "dispatch events on",
+        "dispatching",
+        jsEventName,
+      );
 
-      JsError.run(() => {
-        assertNotNullish(
-          jsReceiver,
-          "set properties of",
-          "setting",
-          jsPropertyName,
-        );
+      assertConstructor(EventClass, nameText(eventType, EventClass));
+    });
 
-        jsReceiver[jsPropertyName] = jsValue;
-      });
+    const jsOpts = unbox(opts, callerModule);
 
-      return receiver;
-    }),
+    return JsError.run(() => {
+      const targetView = Dom.wrap(jsTarget);
+      const dispatchEvent = targetView.dispatchEvent;
+      assertCallable(dispatchEvent, methodText(target, "dispatchEvent"));
 
-  "typeof/2": (value, callerModule) =>
-    HologramBoxedError.withoutDeferring(() => {
-      const jsValue = unbox(value, callerModule);
+      const event = new EventClass(jsEventName, jsOpts);
 
-      return box(typeof jsValue);
-    }),
+      return box(Reflect.apply(dispatchEvent, targetView, [event]));
+    });
+  });
+
+// A native value is returned as it is, so code that takes a ref or an element alike can pass
+// either here. :window and :document name the window and the document, which no template
+// renders.
+const element = (ref) => {
+  if (Type.isNativeValueStruct(ref)) {
+    return ref;
+  }
+
+  if (Type.isAtom(ref) && Type.atomToString(ref) === "window") {
+    return box(window);
+  }
+
+  if (Type.isAtom(ref) && Type.atomToString(ref) === "document") {
+    return box(document);
+  }
+
+  const result = Identifier.check(ref);
+
+  if (result !== null) {
+    const hint = Type.isReference(ref) ? ELIXIR_REFERENCE_HINT : result.hint;
+
+    Interpreter.raiseMisuseError(
+      Identifier.message(ELEMENT_EXPECTATION, ref, hint),
+    );
+  }
+
+  const element = ElementRefRegistry.get(ref);
+
+  if (element === null) {
+    Interpreter.raiseMisuseError(
+      `no element is rendered under the ref ${Interpreter.inspect(ref)}${ElementRefRegistry.missingElementHint(ref)}`,
+    );
+  }
+
+  return box(element);
 };
 
+const eval1 = (expression) =>
+  HologramBoxedError.withoutDeferring(() =>
+    evaluate("return (" + Bitstring.toText(expression) + ")"),
+  );
+
+const exec = (code) =>
+  HologramBoxedError.withoutDeferring(() => evaluate(Bitstring.toText(code)));
+
+const get = (receiver, property, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsReceiver = resolveBinding(receiver, callerModule);
+    const jsPropertyName = Type.atomToString(property);
+
+    return JsError.run(() => {
+      assertNotNullish(
+        jsReceiver,
+        "read properties of",
+        "reading",
+        jsPropertyName,
+      );
+
+      return box(jsReceiver[jsPropertyName]);
+    });
+  });
+
+const instanceof3 = (value, className, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsValue = resolveBinding(value, callerModule);
+    const jsClass = resolveBinding(className, callerModule);
+
+    return JsError.run(() => {
+      assertClass(jsClass, nameText(className, jsClass));
+
+      return box(jsValue instanceof jsClass);
+    });
+  });
+
+const new3 = (className, args, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsClass = resolveBinding(className, callerModule);
+
+    JsError.run(() => assertConstructor(jsClass, nameText(className, jsClass)));
+
+    const jsArgs = unbox(args, callerModule);
+
+    return JsError.run(() => box(new jsClass(...jsArgs)));
+  });
+
+const set = (receiver, property, value, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsReceiver = resolveBinding(receiver, callerModule);
+    const jsPropertyName = Type.atomToString(property);
+
+    const jsValue = unbox(value, callerModule);
+
+    JsError.run(() => {
+      assertNotNullish(
+        jsReceiver,
+        "set properties of",
+        "setting",
+        jsPropertyName,
+      );
+
+      jsReceiver[jsPropertyName] = jsValue;
+    });
+
+    return receiver;
+  });
+
+const typeof2 = (value, callerModule) =>
+  HologramBoxedError.withoutDeferring(() => {
+    const jsValue = unbox(value, callerModule);
+
+    return box(typeof jsValue);
+  });
+
 export {resolveBinding, unbox};
-export default Elixir_Hologram_JS;
+export {
+  call as "call/4",
+  callFunction as "call_function/3",
+  delete3 as "delete/3",
+  dispatchEvent as "dispatch_event/5",
+  element as "element/1",
+  eval1 as "eval/1",
+  exec as "exec/1",
+  get as "get/3",
+  instanceof3 as "instanceof/3",
+  new3 as "new/3",
+  set as "set/4",
+  typeof2 as "typeof/2",
+};

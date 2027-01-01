@@ -48,7 +48,7 @@ import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
-import Elixir_Task from "../../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../../assets/js/elixir/task.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
@@ -41245,7 +41245,7 @@ describe("Erlang", () => {
 
     // Client-only: a process that awaits a JS promise.
     it("runs Task.await/1 as pausable code", async () => {
-      globalThis.Elixir_Task = Elixir_Task;
+      globalThis.Elixir_Task = {...Elixir_Task};
 
       try {
         const pid = spawn(

@@ -10,7 +10,7 @@ import {
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_Tuple from "../../../../assets/js/elixir/inspect/tuple.mjs";
+import * as Elixir_Inspect_Tuple from "../../../../assets/js/elixir/inspect/tuple.mjs";
 import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";

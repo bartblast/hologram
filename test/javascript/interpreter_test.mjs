@@ -30,7 +30,7 @@ import {types} from "node:util";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
-import Elixir_Task from "../../assets/js/elixir/task.mjs";
+import * as Elixir_Task from "../../assets/js/elixir/task.mjs";
 import Erlang from "../../assets/js/erlang/erlang.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";

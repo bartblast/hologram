@@ -13,7 +13,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
-import Elixir_Inspect_Any from "../../../../assets/js/elixir/inspect/any.mjs";
+import * as Elixir_Inspect_Any from "../../../../assets/js/elixir/inspect/any.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Inspector from "../../../../assets/js/inspector.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";

@@ -10,7 +10,7 @@ import {
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
-import Elixir_Inspect_Float from "../../../../assets/js/elixir/inspect/float.mjs";
+import * as Elixir_Inspect_Float from "../../../../assets/js/elixir/inspect/float.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 

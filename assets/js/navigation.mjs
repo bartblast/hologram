@@ -13,6 +13,7 @@ import LiveReload from "./live_reload.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageTransition from "./page_transition.mjs";
 import PageUser from "./page_user.mjs";
+import PortedFunctions from "./ported_functions.mjs";
 
 // Gets the next page and decides whether the app or the browser shows it.
 export default class Navigation {
@@ -103,11 +104,12 @@ export default class Navigation {
 
   // How the tab leaves this document for a page it can't show in-app: a response a page's
   // middleware wrote itself, a target outside the app, a page whose held code a live reload has
-  // replaced, a page from a server of another build, or any page once the server stopped serving
-  // this tab after a deploy or serves it across models, the next page being another build's code.
-  // Only a stopped tab shows the reload notice. Nothing the person was doing is lost, once what they
-  // wrote is in the store, which is waited for first, up to a deadline (see DataLayer.saved). A
-  // navigation begun meanwhile takes over.
+  // replaced, a page from a server of another data model or protocol, a page of a build whose runtime
+  // defines a ported function this one lacks, or any page once the server stopped serving this tab
+  // after a deploy or serves it across models, the next page being another build's code. Only a
+  // stopped tab shows the reload notice. Nothing the person was doing is lost, once what they wrote is
+  // in the store, which is waited for first, up to a deadline (see DataLayer.saved). A navigation
+  // begun meanwhile takes over.
   //
   // A page meant for the history entry the browser is on goes into that entry rather than a new
   // one, so the browser lands where the server sent it rather than asking for a redirect again.
@@ -175,6 +177,12 @@ export default class Navigation {
       // Running the held copy would show the page as it was before the edit, so the browser loads
       // the page afresh instead.
       if (LiveReload.holdsOldPageBundle(pageModule, payload.pageDigest)) {
+        return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
+      }
+
+      // The server runs another build, whose page code can call a ported function that only that
+      // build's runtime defines. The server sends the names only when its runtime's differ.
+      if (PortedFunctions.lacksAny(payload.portedFunctions ?? [])) {
         return $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       }
     } catch (error) {

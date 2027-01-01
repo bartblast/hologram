@@ -12,9 +12,8 @@ import {
 } from "../../../support/helpers.mjs";
 
 import Bitstring from "../../../../../assets/js/bitstring.mjs";
-import Elixir_Hologram_Query_Stage, {
-  structFromTerm,
-} from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
+import * as Elixir_Hologram_Query_Stage from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
+import {structFromTerm} from "../../../../../assets/js/elixir/hologram/query/stage.mjs";
 import Inspector from "../../../../../assets/js/inspector.mjs";
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Model from "../../../../../assets/js/model.mjs";

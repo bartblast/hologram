@@ -37,7 +37,7 @@ defmodule Hologram.Compiler.CompileInputs do
   # Also bumped when a dump that the app's boot reads gets a new key the server requires, like the
   # chunk registry's :build_digest. That same VM writes the dump without the key, and the next one
   # would skip the compile that adds it.
-  @dump_version 5
+  @dump_version 6
 
   # The version of the manifests Elixir 1.20 writes (see manifest_content/1).
   @elixir_1_20_manifest_version 35

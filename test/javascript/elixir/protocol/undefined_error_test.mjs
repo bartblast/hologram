@@ -13,7 +13,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
-import Elixir_Protocol_UndefinedError from "../../../../assets/js/elixir/protocol/undefined_error.mjs";
+import * as Elixir_Protocol_UndefinedError from "../../../../assets/js/elixir/protocol/undefined_error.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Type from "../../../../assets/js/type.mjs";
 

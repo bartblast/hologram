@@ -5,10 +5,12 @@ import ActionScheduler from "./action_scheduler.mjs";
 import AwaitingActions from "./awaiting_actions.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import CallStack from "./erts/call_stack.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import ERTS from "./erts.mjs";
 import Hologram from "./hologram.mjs";
+import HologramBoxedError from "./errors/boxed_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
@@ -99,8 +101,11 @@ export default class ActionRunner {
     // answers for now. A target that does not resolve is therefore a cid that page never held, not
     // a dispatch that outlived its own page - raised boxed, the way the error overlay reads it.
     if (!ComponentRegistry.isCidRegistered(target)) {
+      const message = `invalid action target, there is no component with CID: ${Interpreter.inspect(target)}`;
+      const hint = $.#swappedArgumentsHint(action);
+
       Interpreter.raiseArgumentError(
-        `invalid action target, there is no component with CID: ${Interpreter.inspect(target)}`,
+        hint === null ? message : `${message}. ${hint}`,
       );
     }
 
@@ -136,6 +141,15 @@ export default class ActionRunner {
       // the whole of putting them back. The error goes on to UncaughtErrors.handle as it always
       // did.
       Hologram.dataLayer?.discardBatch(batch);
+
+      // Both errors it's for come before the action can wait, so a promise never rejects with one.
+      if ($.#isUnhandledActionError(error, name)) {
+        const hint = $.#swappedArgumentsHint(action);
+
+        if (hint !== null) {
+          error.addNote(hint);
+        }
+      }
 
       throw error;
     }
@@ -714,6 +728,36 @@ export default class ActionRunner {
     Hologram.dataLayer?.flush();
   }
 
+  // Whether the action failed because an action/3 has no clause for its name, or doesn't exist. The
+  // raising frame tells such an error from the same one raised by another function the action called,
+  // or by an action/3 that was called with another name. The frame's module can be another one than the
+  // component's, whose action/3 can hand over to the action/3 of a module it shares with others.
+  static #isUnhandledActionError(error, name) {
+    if (!HologramBoxedError.isError(error)) {
+      return false;
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const reason = error.value;
+
+    if (
+      !Type.isAtom(reason) ||
+      !["function_clause", "undef"].includes(Type.atomToString(reason))
+    ) {
+      return false;
+    }
+
+    const frame = CallStack.unboxTopFrame(Interpreter.boxStacktrace(error));
+
+    return (
+      frame !== null &&
+      Interpreter.isStrictlyEqual(frame.function, Type.atom("action")) &&
+      Type.isProperList(frame.arityOrArgs) &&
+      Type.listLength(frame.arityOrArgs) === 3 &&
+      Interpreter.isStrictlyEqual(Type.listHead(frame.arityOrArgs), name)
+    );
+  }
+
   // An action with no target goes to the component whose action put it.
   // Deps: [:maps.get/2, :maps.put/3]
   static #putNextAction(nextAction, target, epoch, actorKeyChanges) {
@@ -896,6 +940,20 @@ export default class ActionRunner {
       $.#isProcessTimerSet = false;
       $.runForProcess();
     });
+  }
+
+  // What to tell about an action that failed when the Hologram.dispatchAction call it came from looks
+  // like one with swapped arguments (see ActionScheduler.swappedArgumentsHint), or null.
+  // Deps: [:maps.get/2]
+  static #swappedArgumentsHint(action) {
+    if (!ActionScheduler.isFromJsInterop(action)) {
+      return null;
+    }
+
+    return ActionScheduler.swappedArgumentsHint(
+      Type.atomToString(Erlang_Maps["get/2"](Type.atom("name"), action)),
+      Erlang_Maps["get/2"](Type.atom("target"), action),
+    );
   }
 
   // Says why an action was dropped rather than run. Only once for the actions of one origin, since a

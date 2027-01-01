@@ -7,7 +7,7 @@ import {
 } from "../../../support/helpers.mjs";
 
 import AssetPathRegistry from "../../../../../assets/js/asset_path_registry.mjs";
-import Elixir_Hologram_Router_Helpers from "../../../../../assets/js/elixir/hologram/router/helpers.mjs";
+import * as Elixir_Hologram_Router_Helpers from "../../../../../assets/js/elixir/hologram/router/helpers.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();

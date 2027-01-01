@@ -46,7 +46,9 @@ defmodule Hologram.Assets.ChunkRegistry do
     impl().ets_table_name()
     |> plt()
     |> PLT.get_all()
-    |> Enum.any?(fn {_key, value} -> is_list(value) and digest in value end)
+    |> Enum.any?(fn {key, value} ->
+      key != :ported_functions and is_list(value) and digest in value
+    end)
   end
 
   @doc """
@@ -101,6 +103,28 @@ defmodule Hologram.Assets.ChunkRegistry do
     impl().ets_table_name()
     |> plt()
     |> PLT.get!({:page, page_module})
+  end
+
+  @doc """
+  Returns the names of the manually ported Elixir functions that the build's runtime defines (see
+  `Hologram.Compiler.list_runtime_ported_function_names/2`).
+  """
+  @spec lookup_ported_functions :: [String.t()]
+  def lookup_ported_functions do
+    impl().ets_table_name()
+    |> plt()
+    |> PLT.get!(:ported_functions)
+  end
+
+  @doc """
+  Returns the digest of the names `lookup_ported_functions/0` returns (see
+  `Hologram.Compiler.ported_functions_digest/1`), which the build's runtime has too.
+  """
+  @spec lookup_ported_functions_digest :: String.t()
+  def lookup_ported_functions_digest do
+    impl().ets_table_name()
+    |> plt()
+    |> PLT.get!(:ported_functions_digest)
   end
 
   @doc """

@@ -108,7 +108,12 @@ defmodule Hologram.Compiler.BodyAtoms do
     compiled_modules = strings("(?m:^)const m = (#{@string});", js)
     functions = strings("#{@define_erlang}(?:m|#{@string}),\\s*(#{@string})", js)
 
-    erlang_modules ++ compiled_modules ++ functions
+    # The entries that Hologram.Compiler.render_ported_functions/2 writes name a function like "map/2".
+    ported_functions =
+      for key <- strings("\\[#{@string}, (#{@string}), \"(?:public|private)\", ", js),
+          do: String.replace(key, ~r'/\d+\z', "")
+
+    erlang_modules ++ compiled_modules ++ functions ++ ported_functions
   end
 
   # The atoms in the constants of compiled modules, and the names of the modules and functions.

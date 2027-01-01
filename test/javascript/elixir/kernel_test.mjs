@@ -6,7 +6,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
-import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
+import * as Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();

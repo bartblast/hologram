@@ -329,8 +329,7 @@ describe("WorkerRuntime", () => {
       delete globalThis.Hologram.sync;
 
       WorkerRuntime.dataLayer = {
-        defineManuallyPortedFunctions: () =>
-          events.push("define data layer functions"),
+        prepareRuntime: () => events.push("prepare data layer"),
       };
 
       start({scripts: [scriptB, scriptA]});
@@ -339,7 +338,7 @@ describe("WorkerRuntime", () => {
         `import ${DATA_MODEL_PATH}`,
         "define data model",
         "define ported functions",
-        "define data layer functions",
+        "prepare data layer",
         `import ${scriptB.path} ${scriptA.path}`,
         "define b BBBBBBBB",
         "define a AAAAAAAA",
@@ -367,7 +366,7 @@ describe("WorkerRuntime", () => {
 
       delete globalThis.Hologram.sync;
       WorkerRuntime.dataLayer = {
-        defineManuallyPortedFunctions: defineStructFunctions,
+        prepareRuntime: defineStructFunctions,
       };
 
       try {
@@ -1334,9 +1333,9 @@ describe("WorkerRuntime", () => {
 
       delete globalThis.Hologram.sync;
 
-      // The rest of the data layer's functions would stay defined for the other test files.
+      // The rest of the data layer's set-up would stay in place for the other test files.
       WorkerRuntime.dataLayer = {
-        defineManuallyPortedFunctions: defineStructFunctions,
+        prepareRuntime: defineStructFunctions,
         enforceRules: DataLayer.enforceRules,
       };
     });

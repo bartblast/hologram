@@ -6,7 +6,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
-import Elixir_String_Unicode from "../../../../assets/js/elixir/string/unicode.mjs";
+import * as Elixir_String_Unicode from "../../../../assets/js/elixir/string/unicode.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
