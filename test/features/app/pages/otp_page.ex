@@ -20,6 +20,7 @@ defmodule HologramFeatureTests.OtpPage do
       <button $click="use_gen_server"> Use GenServer </button>
       <button $click="use_global_lock"> Use global lock </button>
       <button $click="use_global_name"> Use global name </button>
+      <button $click="use_name_server"> Use name server </button>
       <button $click="use_supervisor"> Use supervisor </button>
     </p>
     <p>
@@ -111,6 +112,14 @@ defmodule HologramFeatureTests.OtpPage do
       :result,
       {cast_result, count, registered?, stop_result, :global.whereis_name("counter")}
     )
+  end
+
+  def action(:use_name_server, _params, component) do
+    sync_result = :global.sync()
+    disconnect_result = :global.disconnect()
+    info = GenServer.call(:global_name_server, :info)
+
+    put_state(component, :result, {sync_result, disconnect_result, info})
   end
 
   # The supervisor gets the exit signal of the killed child before the action gets the DOWN message, so
