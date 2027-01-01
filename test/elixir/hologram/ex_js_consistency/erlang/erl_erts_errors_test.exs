@@ -1215,10 +1215,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
     end
 
-    test "erlang is_integer/3: non-integer bound" do
-      stacktrace = [{:erlang, :is_integer, [5, 1, :a], @error_info}]
+    # is_integer/3 is new in OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "erlang is_integer/3: non-integer bound" do
+        stacktrace = [{:erlang, :is_integer, [5, 1, :a], @error_info}]
 
-      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+      end
     end
 
     test "erlang is_map_key: not a map" do
