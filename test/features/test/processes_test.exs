@@ -155,6 +155,22 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_printed_text("(RuntimeError) my linked crash")
   end
 
+  # The page's actions share a process, so a flag left on would turn the second crash into a message too.
+  feature "a crash of a linked process fails an action after one that trapped exits", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+      |> click(button("Catch linked crash"))
+      |> assert_text(css("#result"), ~s'{:trapped, "my linked crash", true}')
+
+    assert_js_error(session, "(exit) {:my_linked_crash, ", fn ->
+      click(session, button("Crash linked process"))
+    end)
+  end
+
   feature "exit/1 in an action is reported as an uncaught error", %{session: session} do
     session = visit(session, ProcessesPage)
 

@@ -110,13 +110,19 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   def action(:catch_linked_crash, _params, component) do
-    Process.flag(:trap_exit, true)
+    # The flag would stay on for the page's later actions.
+    previous_flag = Process.flag(:trap_exit, true)
     pid = spawn_link(fn -> raise "my linked crash" end)
 
-    receive do
-      {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
-        put_state(component, :result, {:trapped, message, is_list(stacktrace)})
-    end
+    result =
+      receive do
+        {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
+          {:trapped, message, is_list(stacktrace)}
+      end
+
+    Process.flag(:trap_exit, previous_flag)
+
+    put_state(component, :result, result)
   end
 
   def action(:click_button_in_process, _params, component) do
