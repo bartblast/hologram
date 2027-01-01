@@ -9437,7 +9437,7 @@ callback = fn x -> x * 2 end
 JS.call(:helpers, :mapArray, [[1, 2, 3], callback])  # [2, 4, 6]
 ```
 
-A callback that JavaScript calls after the action has ended, like an event listener, doesn't run in the component's process. `self()` is another process there, with a dictionary of its own, and an ETS table the callback creates doesn't belong to the component. To work in the component's process, run an action from the callback with `Hologram.dispatch_action/3` (see Actions).
+A callback that JavaScript calls while no action runs, like an event listener for a click, doesn't run in the component's process. `self()` is another process there, with a dictionary of its own, and an ETS table the callback creates doesn't belong to the component. When an action makes JavaScript call the callback at once, like by dispatching an event, it runs in that action's process. To work in the component's process at any time, run an action from the callback with `Hologram.dispatch_action/3` (see Actions).
 
 ##### JS.new/2 - Instantiate a Class
 
