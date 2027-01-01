@@ -446,7 +446,8 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
   end
 
   defp chosen_calls(:erlang) do
-    calls = process_calls() ++ process_flag_calls() ++ other_erlang_calls()
+    calls =
+      existing_atom_calls() ++ process_calls() ++ process_flag_calls() ++ other_erlang_calls()
 
     for {function, args} <- calls, do: [:erlang, function, args]
   end
@@ -647,8 +648,29 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     for {name, arity} <- exports(module) -- without_random_calls,
         args <- ErrorArgs.random_args({module, name, arity}, @calls_per_function, @markers),
         not too_big?(module, name, args),
+        not existing_atom_text?(name, args),
         do: [module, name, args]
   end
+
+  # The calls that existing_atom_text?/2 leaves out, with a name that no code makes an atom of.
+  defp existing_atom_calls do
+    [
+      binary_to_existing_atom: ["hologram missing atom"],
+      binary_to_existing_atom: [<<255>>],
+      binary_to_existing_atom: ["hologram missing atom", :latin1],
+      binary_to_existing_atom: ["hologram missing atom", :utf8],
+      binary_to_existing_atom: [<<255>>, :utf8],
+      binary_to_existing_atom: ["hologram missing atom", :bogus],
+      list_to_existing_atom: [~c"hologram missing atom"]
+    ]
+  end
+
+  # Whether the result depends on the atoms that the BEAM has, which other tests can add to.
+  defp existing_atom_text?(:binary_to_existing_atom, [text | _encoding]), do: is_binary(text)
+
+  defp existing_atom_text?(:list_to_existing_atom, [text]), do: :io_lib.char_list(text)
+
+  defp existing_atom_text?(_name, _args), do: false
 
   # Whether the BEAM runs out of memory on the call.
   defp too_big?(:lists, :duplicate, [count, _term]), do: is_integer(count) and count > 1_000
