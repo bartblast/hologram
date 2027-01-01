@@ -2408,7 +2408,7 @@ defmodule Hologram.Compiler do
           list(mfa),
           PLT.t(),
           mfa_sets,
-          keyword(String.t()),
+          keyword(term),
           T.opts()
         ) :: T.file_path()
   def create_runtime_entry_file(runtime_mfas, ir_plt, mfa_sets, app_versions, opts) do
