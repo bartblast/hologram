@@ -4159,6 +4159,7 @@ describe("Scheduler", () => {
 
   for (const [nameText, trapsExits] of [
     ["elixir_config", false],
+    ["elixir_sup", true],
     ["erl_signal_server", true],
     ["global_name_server", true],
     ["kernel_sup", true],
@@ -4201,7 +4202,7 @@ describe("Scheduler", () => {
       });
 
       it("isn't there when its module doesn't have the function that starts it", () => {
-        Interpreter.definePausableFunction("hologram_kernel", "run", 0, pauser);
+        Interpreter.definePausableFunction("hologram_kernel", "run", 2, pauser);
 
         assert.isNull(Scheduler.lookupName(name));
         assert.isFalse(Scheduler.sendToName(name, message));
@@ -4358,6 +4359,7 @@ describe("Scheduler", () => {
   it("each server started on demand starts while the others live", () => {
     const names = [
       "elixir_config",
+      "elixir_sup",
       "erl_signal_server",
       "global_name_server",
       "kernel_sup",
