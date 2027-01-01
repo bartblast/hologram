@@ -2293,7 +2293,8 @@ defmodule Hologram.CompilerTest do
                Hologram.WriteBatchTooLargeError,
                Hologram.WriteError,
                Time
-             ]
+             ],
+             used_mfas: []
            }
 
     assert subsystems[:dev_tools] == %{
@@ -2302,7 +2303,8 @@ defmodule Hologram.CompilerTest do
              handle: "devTools",
              owner: "Hologram",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: []
            }
 
     assert subsystems[:scheduler] == %{
@@ -2311,7 +2313,8 @@ defmodule Hologram.CompilerTest do
              handle: "scheduler",
              owner: "ERTS",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: []
            }
 
     assert subsystems[:threads] == %{
@@ -2320,7 +2323,8 @@ defmodule Hologram.CompilerTest do
              handle: "threads",
              owner: "ERTS",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: [{:erlang, :_process_info, 3}]
            }
 
     assert subsystems[:worker_pool] == %{
@@ -2329,7 +2333,8 @@ defmodule Hologram.CompilerTest do
              handle: "workerPool",
              owner: "ERTS",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: []
            }
   end
 
@@ -10950,6 +10955,24 @@ defmodule Hologram.CompilerTest do
         """)
 
       assert String.ends_with?(js, expected_end)
+    end
+
+    test "defines the ported Erlang functions that a subsystem calls, once, only when the build ships it" do
+      count_definitions = fn runtime_mfas, subsystems ->
+        runtime_mfas
+        |> build_runtime_js(PLT.start(), @mfa_sets, [],
+          erlang_info_plt: PLT.start(),
+          js_dir: @js_dir,
+          subsystems: subsystems
+        )
+        |> String.split(~s/defineErlangFunction("erlang", "_process_info", 3,/)
+        |> length()
+        |> Kernel.-(1)
+      end
+
+      assert count_definitions.([], [:scheduler]) == 0
+      assert count_definitions.([], [:scheduler, :threads]) == 1
+      assert count_definitions.([{:erlang, :_process_info, 3}], [:scheduler, :threads]) == 1
     end
 
     test "imports no optional subsystem the build does not ship" do

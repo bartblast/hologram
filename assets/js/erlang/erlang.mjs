@@ -2962,6 +2962,134 @@ const Erlang = {
   // End _process_flag_value/2
   // Deps: [:erlang._next_heap_size/1]
 
+  // What process_info/2 returns for a process of this thread, given args that it has checked, with ported
+  // items only. A PID of any other process gives undefined. isAsked is a JS boolean: true when the slot of
+  // the process calls this for another slot that asks, see RemoteProcesses.askHandlers.
+  // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
+  // initial_call, reductions and stack_size, which are the same for every process here.
+  // The links come in the order they were made, while the BEAM gives them in the order of its own
+  // link table.
+  // Start _process_info/3
+  "_process_info/3": (pid, itemOrItems, isAsked) => {
+    const scheduler = ERTS.scheduler;
+
+    const lookupProcess = () => {
+      if (scheduler !== null) {
+        return scheduler.lookup(pid);
+      }
+
+      if (!Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
+        return null;
+      }
+
+      // Without a scheduler the function answers only for the root process, since the standard
+      // output devices have a PID but aren't in a process table then. Nothing can link to the root
+      // process, register it, send it a message or set its flags.
+      return {
+        links: null,
+        mailbox: {length: 0, toArray: () => []},
+        registeredName: null,
+        status: "running",
+        trapExit: false,
+      };
+    };
+
+    const isCurrent = (process) =>
+      scheduler === null || process === scheduler.current();
+
+    const dictionaryOf = (process) =>
+      isCurrent(process)
+        ? ERTS.processDictionary.current()
+        : process.dictionary;
+
+    const getters = {
+      current_function: (_process) => Type.atom("undefined"),
+      // Empty with client stacktraces off, since there are no frames then.
+      current_stacktrace: (process) => {
+        if (isCurrent(process)) {
+          ERTS.callStack.hideErlangFrame("_process_info");
+        }
+
+        // A standard output device never has frames, since no Erlang code runs in it.
+        const frames = isCurrent(process)
+          ? ERTS.callStack.frames()
+          : (process.frames ?? []);
+
+        return ERTS.callStack.boxFrames(ERTS.callStack.snapshot(frames));
+      },
+      dictionary: (process) =>
+        Type.list(
+          ERTS.processDictionary
+            .entries(dictionaryOf(process))
+            .map((entry) => Type.tuple(entry)),
+        ),
+      heap_size: (_process) => Type.integer(0),
+      initial_call: (_process) =>
+        Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      links: (process) =>
+        Type.list(
+          [...(process.links?.values() ?? [])]
+            .filter(({unlinkId}) => unlinkId === null)
+            .map(({pid}) => pid),
+        ),
+      message_queue_len: (process) => Type.integer(process.mailbox.length),
+      messages: (process) => Type.list(process.mailbox.toArray()),
+      reductions: (_process) => Type.integer(0),
+      registered_name: (process) => process.registeredName ?? Type.list(),
+      stack_size: (_process) => Type.integer(0),
+      // The root process always has the running status, but it has nothing to run while another
+      // process runs. The handler of an ask runs as the root process, which the asker mustn't see.
+      status: (process) => {
+        if (isCurrent(process) && !isAsked) {
+          return Type.atom("running");
+        }
+
+        if (process.suspendedBy !== null) {
+          return Type.atom("suspended");
+        }
+
+        return Type.atom(
+          process.status === "running" ? "waiting" : process.status,
+        );
+      },
+      trap_exit: (process) => Type.boolean(process.trapExit),
+    };
+
+    // A PID of the client's node from another creation has no process, as on the BEAM.
+    const process = lookupProcess();
+
+    if (process === null) {
+      return Type.atom("undefined");
+    }
+
+    const infoOf = (item) => {
+      // {dictionary, Key}, with any term as the key.
+      if (Type.isTuple(item)) {
+        const value = ERTS.processDictionary.get(
+          Type.tupleGet(item, 1),
+          dictionaryOf(process),
+        );
+
+        return Type.tuple([item, value ?? Type.atom("undefined")]);
+      }
+
+      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+    };
+
+    if (Type.isList(itemOrItems)) {
+      return Type.list(Type.listToArray(itemOrItems).map(infoOf));
+    }
+
+    // Only without a list, a process with no name gives [] instead of {registered_name, []}.
+    return Type.isAtom(itemOrItems) &&
+      Type.atomToString(itemOrItems) === "registered_name" &&
+      process.registeredName === null
+      ? Type.list()
+      : infoOf(itemOrItems);
+  },
+  // End _process_info/3
+  // Deps: []
+
   // Returns the names of the nodes of the given type or list of types, without duplicates and with
   // the client's own node last, or null when the term is neither. The client never connects to other
   // nodes, so there are no visible, hidden or connected ones.
@@ -3415,8 +3543,11 @@ const Erlang = {
   // false if the reference has no active timer. options is a boxed term, or JS null when the public
   // function takes none. With {async, true} the result is sent to the caller as a message, and with
   // {info, false}, which only cancel_timer takes, it's left out. Both return ok.
-  // Start _stop_or_read_timer/3
-  "_stop_or_read_timer/3": (functionName, ref, options) => {
+  // canWait is the JS boolean that the public function gets (see Interpreter.defineAskingPort()), since
+  // the slot in the reference has the timer. That slot sends the message of {async, true} itself, so the
+  // caller needn't wait then.
+  // Start _stop_or_read_timer/4
+  "_stop_or_read_timer/4": (functionName, ref, options, canWait) => {
     const scheduler = Interpreter.scheduler();
     const isCancel = functionName === "cancel_timer";
 
@@ -3468,6 +3599,31 @@ const Erlang = {
       raiseBadarg();
     }
 
+    const slot = scheduler.remoteSlotOfReference(ref);
+
+    // A slot that can't have a process has made no reference, so there is no such timer.
+    if (slot !== null && ERTS.threads.canHaveProcess(slot)) {
+      if (isAsync) {
+        scheduler.requestTimer(slot, ref, isCancel, hasInfo);
+        return Type.atom("ok");
+      }
+
+      if (!canWait) {
+        Interpreter.raisePortCantWaitError(
+          "erlang",
+          functionName,
+          options === null ? 1 : 2,
+        );
+      }
+
+      return scheduler.remoteAsk(
+        slot,
+        isCancel ? "cancelTimer" : "readTimer",
+        [ref],
+        (result) => (hasInfo ? result : Type.atom("ok")),
+      );
+    }
+
     const timeLeft = isCancel
       ? scheduler.cancelTimer(ref)
       : scheduler.readTimer(ref);
@@ -3491,7 +3647,7 @@ const Erlang = {
 
     return Type.atom("ok");
   },
-  // End _stop_or_read_timer/3
+  // End _stop_or_read_timer/4
   // Deps: []
 
   // The text that system_info/1 gives for the dist, info, loaded and procs items, in the BEAM's format.
@@ -5867,18 +6023,23 @@ const Erlang = {
   // Deps: []
 
   // Start cancel_timer/1
-  "cancel_timer/1": (ref) => {
-    return Erlang["_stop_or_read_timer/3"]("cancel_timer", ref, null);
+  "cancel_timer/1": (ref, canWait = false) => {
+    return Erlang["_stop_or_read_timer/4"]("cancel_timer", ref, null, canWait);
   },
   // End cancel_timer/1
-  // Deps: [:erlang._stop_or_read_timer/3]
+  // Deps: [:erlang._stop_or_read_timer/4]
 
   // Start cancel_timer/2
-  "cancel_timer/2": (ref, options) => {
-    return Erlang["_stop_or_read_timer/3"]("cancel_timer", ref, options);
+  "cancel_timer/2": (ref, options, canWait = false) => {
+    return Erlang["_stop_or_read_timer/4"](
+      "cancel_timer",
+      ref,
+      options,
+      canWait,
+    );
   },
   // End cancel_timer/2
-  // Deps: [:erlang._stop_or_read_timer/3]
+  // Deps: [:erlang._stop_or_read_timer/4]
 
   // Runs the on_load function of a module whose loading waits for it, and returns its result.
   // Start call_on_load_function/1
@@ -9492,12 +9653,8 @@ const Erlang = {
   // End process_flag/2
   // Deps: [:erlang._process_flag_value/2]
 
-  // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
-  // initial_call, reductions and stack_size, which are the same for every process here.
-  // The links come in the order they were made, while the BEAM gives them in the order of its own
-  // link table.
   // Start process_info/2
-  "process_info/2": (pid, itemOrItems) => {
+  "process_info/2": (pid, itemOrItems, canWait = false) => {
     const scheduler = ERTS.scheduler;
 
     const raiseBadarg = () =>
@@ -9505,6 +9662,23 @@ const Erlang = {
         pid,
         itemOrItems,
       ]);
+
+    // The ones that _process_info/3 has a getter for.
+    const portedItems = [
+      "current_function",
+      "current_stacktrace",
+      "dictionary",
+      "heap_size",
+      "initial_call",
+      "links",
+      "message_queue_len",
+      "messages",
+      "reductions",
+      "registered_name",
+      "stack_size",
+      "status",
+      "trap_exit",
+    ];
 
     // Valid on the BEAM, but not ported.
     const otherItems = [
@@ -9537,103 +9711,14 @@ const Erlang = {
       "trace",
     ];
 
-    const lookupProcess = () => {
-      if (scheduler !== null) {
-        return scheduler.lookup(pid);
-      }
-
-      if (!Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
-        return null;
-      }
-
-      // Without a scheduler the function answers only for the root process, since the standard
-      // output devices have a PID but aren't in a process table then. Nothing can link to the root
-      // process, register it, send it a message or set its flags.
-      return {
-        links: null,
-        mailbox: {length: 0, toArray: () => []},
-        registeredName: null,
-        status: "running",
-        trapExit: false,
-      };
-    };
-
-    const isCurrent = (process) =>
-      scheduler === null || process === scheduler.current();
-
-    const dictionaryOf = (process) =>
-      isCurrent(process)
-        ? ERTS.processDictionary.current()
-        : process.dictionary;
-
-    const getters = {
-      current_function: (_process) => Type.atom("undefined"),
-      // Empty with client stacktraces off, since there are no frames then.
-      current_stacktrace: (process) => {
-        if (isCurrent(process)) {
-          // The BEAM gives no frame for process_info/2 itself.
-          ERTS.callStack.hideErlangFrame("process_info");
-        }
-
-        // A standard output device never has frames, since no Erlang code runs in it.
-        const frames = isCurrent(process)
-          ? ERTS.callStack.frames()
-          : (process.frames ?? []);
-
-        return ERTS.callStack.boxFrames(ERTS.callStack.snapshot(frames));
-      },
-      dictionary: (process) =>
-        Type.list(
-          ERTS.processDictionary
-            .entries(dictionaryOf(process))
-            .map((entry) => Type.tuple(entry)),
-        ),
-      heap_size: (_process) => Type.integer(0),
-      initial_call: (_process) =>
-        Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
-      links: (process) =>
-        Type.list(
-          [...(process.links?.values() ?? [])]
-            .filter(({unlinkId}) => unlinkId === null)
-            .map(({pid}) => pid),
-        ),
-      message_queue_len: (process) => Type.integer(process.mailbox.length),
-      messages: (process) => Type.list(process.mailbox.toArray()),
-      reductions: (_process) => Type.integer(0),
-      registered_name: (process) => process.registeredName ?? Type.list(),
-      stack_size: (_process) => Type.integer(0),
-      // The root process always has the running status, but it has nothing to run while another
-      // process runs.
-      status: (process) => {
-        if (isCurrent(process)) {
-          return Type.atom("running");
-        }
-
-        if (process.suspendedBy !== null) {
-          return Type.atom("suspended");
-        }
-
-        return Type.atom(
-          process.status === "running" ? "waiting" : process.status,
-        );
-      },
-      trap_exit: (process) => Type.boolean(process.trapExit),
-    };
-
-    const isPortedAtom = (item) =>
-      Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
+    const isAtomOf = (names, item) =>
+      Type.isAtom(item) && names.includes(Type.atomToString(item));
 
     // {dictionary, Key}, with any term as the key.
     const isDictionaryKeyItem = (item) =>
       Type.isTuple(item) &&
       Type.tupleSize(item) === 2 &&
-      Type.isAtom(Type.tupleGet(item, 0)) &&
-      Type.atomToString(Type.tupleGet(item, 0)) === "dictionary";
-
-    const isValidItem = (item) =>
-      isPortedAtom(item) ||
-      isDictionaryKeyItem(item) ||
-      (Type.isAtom(item) && otherItems.includes(Type.atomToString(item)));
+      isAtomOf(["dictionary"], Type.tupleGet(item, 0));
 
     if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
       raiseBadarg();
@@ -9647,53 +9732,58 @@ const Erlang = {
 
     const items = isList ? Type.listToArray(itemOrItems) : [itemOrItems];
 
+    const otherItem = items.find((item) => isAtomOf(otherItems, item));
+
     // The BEAM checks the items first, also for a process that has ended.
-    if (!items.every(isValidItem)) {
+    if (
+      !items.every(
+        (item) =>
+          isAtomOf(portedItems, item) ||
+          isAtomOf(otherItems, item) ||
+          isDictionaryKeyItem(item),
+      )
+    ) {
       raiseBadarg();
     }
 
-    // A PID of the client's node from another creation has no process, as on the BEAM.
-    const process = lookupProcess();
+    // An item that isn't ported matters only for a live process. No items at all tell whether it's one.
+    const askedItems = otherItem === undefined ? itemOrItems : Type.list();
 
-    if (process === null) {
-      return Type.atom("undefined");
-    }
-
-    const infos = items.map((item) => {
-      if (isDictionaryKeyItem(item)) {
-        const value = ERTS.processDictionary.get(
-          Type.tupleGet(item, 1),
-          dictionaryOf(process),
-        );
-
-        return Type.tuple([item, value ?? Type.atom("undefined")]);
-      }
-
-      if (!isPortedAtom(item)) {
+    const finish = (info) => {
+      if (otherItem !== undefined && Type.isList(info)) {
         Interpreter.raiseNotYetPortedError(
           "erlang",
           "process_info",
           2,
-          `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} item`,
+          `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(otherItem))} item`,
         );
       }
 
-      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
-    });
+      return info;
+    };
 
-    if (isList) {
-      return Type.list(infos);
+    const slot = scheduler === null ? null : scheduler.remoteSlotOf(pid);
+
+    if (slot === null) {
+      // The BEAM gives no frame for process_info/2 itself.
+      ERTS.callStack.hideErlangFrame("process_info");
+
+      return finish(Erlang["_process_info/3"](pid, askedItems, false));
     }
 
-    // Only without a list, a process with no name gives [] instead of {registered_name, []}.
-    return Type.isAtom(itemOrItems) &&
-      Type.atomToString(itemOrItems) === "registered_name" &&
-      process.registeredName === null
-      ? Type.list()
-      : infos[0];
+    // No process can have the PID, so nobody is asked.
+    if (!ERTS.threads.canHaveProcess(slot)) {
+      return Type.atom("undefined");
+    }
+
+    if (!canWait) {
+      Interpreter.raisePortCantWaitError("erlang", "process_info", 2);
+    }
+
+    return scheduler.remoteAsk(slot, "processInfo", [pid, askedItems], finish);
   },
   // End process_info/2
-  // Deps: []
+  // Deps: [:erlang._process_info/3]
 
   // Start put/2
   "put/2": (key, value) => {
@@ -9777,18 +9867,18 @@ const Erlang = {
   // Deps: []
 
   // Start read_timer/1
-  "read_timer/1": (ref) => {
-    return Erlang["_stop_or_read_timer/3"]("read_timer", ref, null);
+  "read_timer/1": (ref, canWait = false) => {
+    return Erlang["_stop_or_read_timer/4"]("read_timer", ref, null, canWait);
   },
   // End read_timer/1
-  // Deps: [:erlang._stop_or_read_timer/3]
+  // Deps: [:erlang._stop_or_read_timer/4]
 
   // Start read_timer/2
-  "read_timer/2": (ref, options) => {
-    return Erlang["_stop_or_read_timer/3"]("read_timer", ref, options);
+  "read_timer/2": (ref, options, canWait = false) => {
+    return Erlang["_stop_or_read_timer/4"]("read_timer", ref, options, canWait);
   },
   // End read_timer/2
-  // Deps: [:erlang._stop_or_read_timer/3]
+  // Deps: [:erlang._stop_or_read_timer/4]
 
   // Start ref_to_list/1
   "ref_to_list/1": (reference) => {

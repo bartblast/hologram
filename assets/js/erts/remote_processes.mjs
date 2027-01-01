@@ -18,6 +18,11 @@ const UNINSPECTABLE_TEXT = "a term that can't be inspected";
 // What goes in place of the text of a thrown value that can't be read.
 const UNREADABLE_ERROR_TEXT = "an error that can't be read";
 
+// The result of erlang:cancel_timer/1 and erlang:read_timer/1 for what Scheduler.cancelTimer() and
+// Scheduler.readTimer() return.
+const timerResult = (timeLeft) =>
+  timeLeft === null ? Type.boolean(false) : Type.integer(timeLeft);
+
 const serialize = (term) => Serializer.serialize(term, "client");
 
 // What processes on different slots do to each other, over the channels between the threads. Threads hands
@@ -47,6 +52,8 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
 // - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
 //   "paused" when it was suspended, or "resumed".
+// - "timerRequest": the process from cancels or reads the receiving slot's timer ref, as isCancel, and doesn't
+//   wait. The slot sends it the result as a message, unless hasInfo is false.
 //
 // These are about links, monitors and exit signals (see the header of Scheduler). number is the process
 // they're for, and from the number of the one that they come from:
@@ -78,11 +85,23 @@ export default class RemoteProcesses {
   // threads that ask each other both get their answers. Like the handlers below, it runs as code of the root
   // process, and has to name its slot in what it posts.
   static askHandlers = {
+    cancelTimer: ([ref]) => timerResult(ERTS.scheduler.cancelTimer(ref)),
+
     isAlive: ([pid]) => Type.boolean(ERTS.scheduler.lookup(pid) !== null),
 
     // Does what a "link" body does, but tells the asker whether the process is there, in place of a "linkExit".
     link: ([pid, fromPid]) =>
       Type.boolean(ERTS.scheduler.acceptLink(pid, fromPid)),
+
+    // Not the public port, which would ask again for a process of an adopted slot. The asker has checked the
+    // items. The thread may have loaded no page that has this function, so the runtime of a build with the
+    // pool has it (see @optional_runtime_subsystems in lib/hologram/compiler.ex).
+    //
+    // Deps: [:erlang._process_info/3]
+    processInfo: ([pid, itemOrItems]) =>
+      Erlang["_process_info/3"](pid, itemOrItems, true),
+
+    readTimer: ([ref]) => timerResult(ERTS.scheduler.readTimer(ref)),
   };
 
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
@@ -134,6 +153,8 @@ export default class RemoteProcesses {
     spawn: RemoteProcesses.handleSpawn,
 
     timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
+
+    timerRequest: RemoteProcesses.handleTimerRequest,
 
     unlink: ({from, id, number}) =>
       ERTS.scheduler.handleUnlink(number, from, id),
@@ -233,6 +254,18 @@ export default class RemoteProcesses {
     });
   }
 
+  // Handles a "timerRequest" body.
+  static handleTimerRequest({from, hasInfo, isCancel, ref}, _peerSlot, slot) {
+    const [refTerm] = $.#read(ref);
+    const op = isCancel ? "cancelTimer" : "readTimer";
+    const result = $.askHandlers[op]([refTerm]);
+
+    if (hasInfo) {
+      const tag = Type.atom(isCancel ? "cancel_timer" : "read_timer");
+      $.send(from, Type.tuple([tag, refTerm, result]), false, slot);
+    }
+  }
+
   // Links the process with the number to the process from, which lives on another slot.
   static link(number, from) {
     $.#postPairBody({type: "link", number: number, from: from});
@@ -252,6 +285,22 @@ export default class RemoteProcesses {
 
     return () =>
       $.#postMessage(homeSlot, number, serializedMessage, false, slot);
+  }
+
+  // Has another slot, which must be one that can have a process, cancel or read its timer ref. The given slot is
+  // the one of the process from. See Scheduler.requestTimer().
+  static requestTimer(peerSlot, ref, {from, hasInfo, isCancel}, slot) {
+    $.#post(
+      peerSlot,
+      {
+        type: "timerRequest",
+        from: from,
+        hasInfo: hasInfo,
+        isCancel: isCancel,
+        ref: serialize(ref),
+      },
+      slot,
+    );
   }
 
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops

@@ -2423,6 +2423,657 @@ describe("RemoteProcesses", () => {
     });
   });
 
+  // Defines the port of the erlang module as the page's bundle does, until the test ends. Returns what starts a
+  // process that lives on the slot and calls the port with the args. Before that it calls fun.
+  const askingPort = (name, arity) => {
+    const key = `${name}/${arity}`;
+    const originalPort = Erlang[key];
+
+    const port = Interpreter.defineAskingPort(
+      "erlang",
+      name,
+      arity,
+      originalPort,
+    );
+
+    Erlang[key] = originalPort;
+
+    return (slot, args, fun = () => {}) => {
+      const process = actingFor(slot, () =>
+        Scheduler.spawn(() => {
+          fun();
+          return port.entry;
+        }, args),
+      );
+
+      Scheduler.run();
+
+      return process;
+    };
+  };
+
+  const resultOf = async (process) => {
+    await waitUntil(() => process.exitReason !== null);
+    assert.strictEqual(process.status, "done");
+
+    return process.result;
+  };
+
+  const failureOf = async (process) => {
+    await waitUntil(() => process.exitReason !== null);
+    assert.strictEqual(process.status, "failed");
+
+    return process.error;
+  };
+
+  describe("erlang:process_info/2", () => {
+    const undefinedAtom = Type.atom("undefined");
+    const links = Type.atom("links");
+    const status = Type.atom("status");
+    const waiting = Type.tuple([status, Type.atom("waiting")]);
+
+    let startAsking;
+
+    beforeEach(() => {
+      startAsking = askingPort("process_info", 2);
+    });
+
+    it("answers for a process of the slot's own without a pause", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+        const process = startAsking(slot, [target.pid, status]);
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, waiting);
+
+        kill(target);
+
+        assert.deepStrictEqual(
+          startAsking(slot, [target.pid, status]).result,
+          undefinedAtom,
+        );
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`asks slot ${targetSlot} from slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot, () =>
+          ERTS.processDictionary.put(a, b),
+        );
+
+        const process = startAsking(slot, [target.pid, status]);
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(await resultOf(process), waiting);
+
+        const items = Type.list([
+          Type.atom("dictionary"),
+          Type.tuple([Type.atom("dictionary"), a]),
+          links,
+        ]);
+
+        assert.deepStrictEqual(
+          await resultOf(startAsking(slot, [target.pid, items])),
+          Type.list([
+            Type.tuple([
+              Type.atom("dictionary"),
+              Type.list([Type.tuple([a, b])]),
+            ]),
+            Type.tuple([Type.tuple([Type.atom("dictionary"), a]), b]),
+            Type.tuple([links, Type.list()]),
+          ]),
+        );
+
+        kill(target);
+
+        assert.deepStrictEqual(
+          await resultOf(startAsking(slot, [target.pid, status])),
+          undefinedAtom,
+        );
+      });
+    }
+
+    it("has every ported item answered by another slot", async () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1);
+
+      const names = [
+        "current_function",
+        "current_stacktrace",
+        "dictionary",
+        "heap_size",
+        "initial_call",
+        "links",
+        "message_queue_len",
+        "messages",
+        "reductions",
+        "registered_name",
+        "stack_size",
+        "status",
+        "trap_exit",
+      ];
+
+      const infos = await resultOf(
+        startAsking(0, [pid, Type.list(names.map((name) => Type.atom(name)))]),
+      );
+
+      assert.deepStrictEqual(
+        Type.listToArray(infos).map((info) =>
+          Type.atomToString(Type.tupleGet(info, 0)),
+        ),
+        names,
+      );
+    });
+
+    it("gives an empty list for the name of a process without one", async () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        await resultOf(
+          startAsking(0, [startOn(1).pid, Type.atom("registered_name")]),
+        ),
+        Type.list(),
+      );
+    });
+
+    it("comes after the message that the asker has sent", async () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1);
+
+      const process = startAsking(
+        0,
+        [pid, Type.atom("message_queue_len")],
+        () => Scheduler.send(pid, a),
+      );
+
+      assert.deepStrictEqual(
+        await resultOf(process),
+        Type.tuple([Type.atom("message_queue_len"), Type.integer(1)]),
+      );
+    });
+
+    it("asks a worker and gives its answer", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const process = startAsking(0, [pid, status]);
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(body.type, "ask");
+      assert.strictEqual(body.op, "processInfo");
+
+      assert.deepStrictEqual(
+        body.args.map((arg) => Deserializer.deserialize(arg)),
+        [pid, status],
+      );
+
+      postFrom(1, {
+        type: "answer",
+        id: body.id,
+        status: "ok",
+        content: Serializer.serialize(waiting, "client"),
+      });
+
+      assert.deepStrictEqual(await resultOf(process), waiting);
+    });
+
+    it("answers a worker that asks", async () => {
+      const received = connectWorker(1);
+      const {pid} = startOn(0);
+
+      postFrom(1, {
+        type: "ask",
+        id: 7,
+        op: "processInfo",
+        args: [pid, status].map((arg) => Serializer.serialize(arg, "client")),
+      });
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(body.type, "answer");
+      assert.strictEqual(body.id, 7);
+      assert.strictEqual(body.status, "ok");
+      assert.deepStrictEqual(Deserializer.deserialize(body.content), waiting);
+    });
+
+    it("gives the root process of another slot as waiting, though it answers", async () => {
+      adoptSlot(1);
+
+      const dictionary = Type.atom("dictionary");
+      ERTS.processDictionary.put(a, b);
+
+      const items = Type.list([status, Type.tuple([dictionary, a])]);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(1, [ERTS.INIT_PID, items])),
+        Type.list([waiting, Type.tuple([Type.tuple([dictionary, a]), b])]),
+      );
+    });
+
+    it("gives the root process of another slot as suspended", async () => {
+      adoptSlot(1);
+
+      runIn(startOn(0), () =>
+        Scheduler.suspend(Scheduler.current(), Scheduler.lookup(ERTS.INIT_PID)),
+      );
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(1, [ERTS.INIT_PID, status])),
+        Type.tuple([status, Type.atom("suspended")]),
+      );
+    });
+
+    it("counts a made-up PID of a slot that can't have a process as ended, and asks nobody", () => {
+      const ask = sinon.spy(RemoteProcesses, "ask");
+      const process = startAsking(0, [remotePid(5), status]);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, undefinedAtom);
+
+      assert.deepStrictEqual(
+        Erlang["process_info/2"](remotePid(5), status),
+        undefinedAtom,
+      );
+
+      sinon.assert.notCalled(ask);
+    });
+
+    it("gives undefined for a PID of a started slot that no process has", async () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, [remotePid(1, 999), status])),
+        undefinedAtom,
+      );
+    });
+
+    it("checks the items before it asks", async () => {
+      const ask = sinon.spy(RemoteProcesses, "ask");
+      adoptSlot(1);
+
+      for (const pid of [startOn(1).pid, remotePid(5)]) {
+        const error = await failureOf(startAsking(0, [pid, a]));
+        assert.deepStrictEqual(error.value, Type.atom("badarg"));
+      }
+
+      sinon.assert.notCalled(ask);
+    });
+
+    it("raises in the asker for an item that isn't ported, only when the process lives", async () => {
+      const reportErrorStub = sinon.stub(globalThis, "reportError");
+      adoptSlot(1);
+
+      const target = startOn(1);
+      const items = Type.list([status, Type.atom("memory")]);
+
+      for (const item of [Type.atom("memory"), items]) {
+        const error = await failureOf(startAsking(0, [target.pid, item]));
+
+        assert.isTrue(error.isUnported);
+        assert.include(error.message, "for the :memory item");
+      }
+
+      sinon.assert.notCalled(reportErrorStub);
+      kill(target);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, [target.pid, items])),
+        undefinedAtom,
+      );
+    });
+
+    it("fails the asker when a value of the dictionary can't be written", async () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1, () =>
+        ERTS.processDictionary.put(a, unwritableFun()),
+      );
+
+      const item = Type.tuple([Type.atom("dictionary"), a]);
+      const error = await failureOf(startAsking(0, [pid, item]));
+
+      assert.instanceOf(error, HologramRuntimeError);
+
+      // The home goes on.
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, [pid, status])),
+        waiting,
+      );
+    });
+
+    it("fails the asker when the key can't be written, with nothing posted", async () => {
+      const received = connectWorker(1);
+      const item = Type.tuple([Type.atom("dictionary"), unwritableFun()]);
+
+      await failureOf(startAsking(0, [remotePid(1), item]));
+
+      assert.deepStrictEqual(await bodiesSoFar(received), []);
+    });
+
+    it("raises in code that can't wait, for a process of another slot only", () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        Erlang["process_info/2"](startOn(0).pid, status),
+        waiting,
+      );
+
+      const {pid} = startOn(1);
+
+      assert.throws(
+        () => Erlang["process_info/2"](pid, status),
+        /wait for :erlang\.process_info\/2/,
+      );
+    });
+  });
+
+  describe("erlang:cancel_timer/1,2 and erlang:read_timer/1,2", () => {
+    const falseTerm = Type.boolean(false);
+    const ok = Type.atom("ok");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.boolean(value)]);
+
+    const isAsync = option("async", true);
+    const noInfo = option("info", false);
+
+    let clock, startAsking, target;
+
+    // Sets a timer of the slot to the target, which lives on slot 0, and returns its reference.
+    const startTimerOn = (slot) =>
+      actingFor(slot, () => {
+        const ref = ERTS.uniqueReference();
+        Scheduler.startTimer(ref, target.pid, a, 100);
+
+        return ref;
+      });
+
+    // Starts a process on the slot that calls the port with the args and then waits for messages.
+    const startAsyncAsking = (slot, name, ref, ...options) => {
+      const key = `${name}/2`;
+      let result;
+
+      const process = startOn(slot, () => {
+        result = Erlang[key](ref, Type.list(options));
+      });
+
+      assert.deepStrictEqual(result, ok);
+
+      return process;
+    };
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      startAsking = {
+        cancel_timer: [
+          askingPort("cancel_timer", 1),
+          askingPort("cancel_timer", 2),
+        ],
+        read_timer: [askingPort("read_timer", 1), askingPort("read_timer", 2)],
+      };
+
+      target = startOn(0);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      clock.restore();
+    });
+
+    for (const name of ["cancel_timer", "read_timer"]) {
+      const timeLeftAfter = name === "cancel_timer" ? null : 100;
+      const op = name === "cancel_timer" ? "cancelTimer" : "readTimer";
+
+      describe(name, () => {
+        it("answers for a timer of the slot's own without a pause", () => {
+          adoptSlot(1);
+
+          for (const slot of [0, 1]) {
+            const ref = startTimerOn(slot);
+            const process = startAsking[name][0](slot, [ref]);
+
+            assert.strictEqual(process.status, "done");
+            assert.deepStrictEqual(process.result, Type.integer(100));
+            assert.strictEqual(Scheduler.readTimer(ref), timeLeftAfter);
+          }
+        });
+
+        for (const [slot, timerSlot] of [
+          [0, 1],
+          [1, 0],
+        ]) {
+          it(`asks slot ${timerSlot} from slot ${slot}, both of this thread`, async () => {
+            adoptSlot(1);
+
+            for (const args of [[], [Type.list()]]) {
+              const ref = startTimerOn(timerSlot);
+              const start = startAsking[name][args.length];
+              const process = start(slot, [ref, ...args]);
+
+              assert.strictEqual(process.status, "waiting");
+              assert.deepStrictEqual(
+                await resultOf(process),
+                Type.integer(100),
+              );
+              assert.strictEqual(Scheduler.readTimer(ref), timeLeftAfter);
+            }
+          });
+        }
+
+        it("gives false for a timer of another slot that fired", async () => {
+          adoptSlot(1);
+
+          const ref = startTimerOn(1);
+          clock.tick(101);
+
+          assert.deepStrictEqual(
+            await resultOf(startAsking[name][0](0, [ref])),
+            falseTerm,
+          );
+        });
+
+        it("gives false for a reference of another slot that has no timer", async () => {
+          adoptSlot(1);
+
+          assert.deepStrictEqual(
+            await resultOf(startAsking[name][0](0, [referenceOf(1)])),
+            falseTerm,
+          );
+        });
+
+        it("asks a worker and gives its answer", async () => {
+          const received = connectWorker(1);
+          const ref = referenceOf(1);
+          const process = startAsking[name][0](0, [ref]);
+
+          const [{body}] = await receive(received, 1);
+
+          assert.strictEqual(process.status, "waiting");
+          assert.strictEqual(body.type, "ask");
+          assert.strictEqual(body.op, op);
+
+          assert.deepStrictEqual(
+            body.args.map((arg) => Deserializer.deserialize(arg)),
+            [ref],
+          );
+
+          postFrom(1, {
+            type: "answer",
+            id: body.id,
+            status: "ok",
+            content: Serializer.serialize(Type.integer(42), "client"),
+          });
+
+          assert.deepStrictEqual(await resultOf(process), Type.integer(42));
+        });
+
+        it("gives false for a made-up reference of a slot that can't have a process, and asks nobody", () => {
+          const ask = sinon.spy(RemoteProcesses, "ask");
+          const post = sinon.spy(Threads, "post");
+          const ref = referenceOf(5);
+
+          assert.deepStrictEqual(
+            startAsking[name][0](0, [ref]).result,
+            falseTerm,
+          );
+
+          assert.deepStrictEqual(Erlang[`${name}/1`](ref), falseTerm);
+
+          const process = startAsyncAsking(0, name, ref, isAsync);
+
+          assert.deepStrictEqual(process.mailbox.toArray(), [
+            Type.tuple([Type.atom(name), ref, falseTerm]),
+          ]);
+
+          sinon.assert.notCalled(ask);
+          sinon.assert.notCalled(post);
+        });
+
+        it("has the other slot send the result with the async option, without waiting", async () => {
+          adoptSlot(1);
+
+          for (const [slot, timerSlot] of [
+            [0, 1],
+            [1, 0],
+          ]) {
+            const ref = startTimerOn(timerSlot);
+            const process = startAsyncAsking(slot, name, ref, isAsync);
+
+            assert.deepStrictEqual(process.mailbox.toArray(), []);
+            await waitUntil(() => process.mailbox.length === 1);
+
+            assert.deepStrictEqual(process.mailbox.toArray(), [
+              Type.tuple([Type.atom(name), ref, Type.integer(100)]),
+            ]);
+
+            assert.strictEqual(Scheduler.readTimer(ref), timeLeftAfter);
+          }
+        });
+
+        it("posts to a worker with the async option", async () => {
+          const received = connectWorker(1);
+          const ref = referenceOf(1);
+          const process = startAsyncAsking(0, name, ref, isAsync);
+
+          assert.deepStrictEqual(await bodiesSoFar(received), [
+            {
+              type: "timerRequest",
+              from: process.id,
+              hasInfo: true,
+              isCancel: name === "cancel_timer",
+              ref: Serializer.serialize(ref, "client"),
+            },
+          ]);
+        });
+
+        it("answers the request of a worker with a message", async () => {
+          const received = connectWorker(1);
+          const ref = startTimerOn(0);
+          const from = ProcessNumber.encode(1, 1, 3);
+
+          postFrom(1, {
+            type: "timerRequest",
+            from: from,
+            hasInfo: true,
+            isCancel: name === "cancel_timer",
+            ref: Serializer.serialize(ref, "client"),
+          });
+
+          const [{body}] = await receive(received, 1);
+
+          assert.strictEqual(body.type, "message");
+          assert.strictEqual(body.number, from);
+
+          assert.deepStrictEqual(
+            Deserializer.deserialize(body.message),
+            Type.tuple([Type.atom(name), ref, Type.integer(100)]),
+          );
+        });
+
+        it("raises in code that can't wait, for a timer of another slot only", () => {
+          adoptSlot(1);
+
+          assert.deepStrictEqual(
+            Erlang[`${name}/1`](startTimerOn(0)),
+            Type.integer(100),
+          );
+
+          const ref = startTimerOn(1);
+
+          assert.throws(
+            () => Erlang[`${name}/1`](ref),
+            new RegExp(`wait for :erlang\\.${name}/1`),
+          );
+
+          assert.throws(
+            () => Erlang[`${name}/2`](ref, Type.list()),
+            new RegExp(`wait for :erlang\\.${name}/2`),
+          );
+
+          assert.strictEqual(Scheduler.readTimer(ref), 100);
+        });
+      });
+    }
+
+    it("leave the result out with the info option", async () => {
+      adoptSlot(1);
+
+      const ref = startTimerOn(1);
+
+      const process = startAsking.cancel_timer[1](0, [
+        ref,
+        Type.list([noInfo]),
+      ]);
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+      assert.deepStrictEqual(await resultOf(process), ok);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("send no message with the async option and no info", async () => {
+      adoptSlot(1);
+
+      const ref = startTimerOn(1);
+      const process = startAsyncAsking(0, "cancel_timer", ref, isAsync, noInfo);
+
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+      await settle(0, 1);
+      await settle(1, 0);
+
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+    });
+
+    it("tell the home of the process that the timer was for, from the slot of the timer", async () => {
+      adoptSlot(1);
+      target = startOn(0);
+
+      const ref = startTimerOn(1);
+      await settle(1, 0);
+      assert.strictEqual(target.remoteTimers.size, 1);
+
+      await resultOf(startAsking.cancel_timer[0](0, [ref]));
+      await settle(1, 0);
+
+      assert.strictEqual(target.remoteTimers.size, 0);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+  });
+
   describe("links and exit signals", () => {
     const killAtom = Type.atom("kill");
     const killed = Type.atom("killed");
@@ -2451,7 +3102,7 @@ describe("RemoteProcesses", () => {
     const linksOf = (process) =>
       Type.listToArray(
         Type.tupleGet(
-          Erlang["process_info/2"](process.pid, Type.atom("links")),
+          Erlang["_process_info/3"](process.pid, Type.atom("links"), false),
           1,
         ),
       );

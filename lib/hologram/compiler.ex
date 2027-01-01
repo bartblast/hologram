@@ -178,13 +178,15 @@ defmodule Hologram.Compiler do
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
   # the js dir, its class, the handle the runtime reads it through, the class that owns the handle,
-  # the Elixir modules whose manually ported functions ship only with it and the struct types it
-  # builds itself (see @runtime_struct_modules). The handle is a public static of its owner, null when
-  # the module is not shipped: the runtime reads the data layer's, the dev tools', the threads' and the
-  # worker pool's through `?.` or a null check, and gets the scheduler's from
-  # Interpreter.scheduler(), which throws when it is null. The bundler only follows imports, so a
-  # module no other runtime module imports is left out of a bundle whose entry file does not import
-  # it either.
+  # the Elixir modules whose manually ported functions ship only with it, the struct types it
+  # builds itself (see @runtime_struct_modules) and the ported Erlang functions it calls that the
+  # other builds don't need in the runtime, which call no function themselves. A page's own
+  # scripts define those too, so the pages don't depend on the shipped subsystems. The handle is
+  # a public static of its owner, null when the module is not shipped: the runtime reads the data
+  # layer's, the dev tools', the threads' and the worker pool's through `?.` or a null check, and
+  # gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The bundler
+  # only follows imports, so a module no other runtime module imports is left out of a bundle
+  # whose entry file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
@@ -209,7 +211,8 @@ defmodule Hologram.Compiler do
         Hologram.WriteBatchTooLargeError,
         Hologram.WriteError,
         Time
-      ]
+      ],
+      used_mfas: []
     },
     dev_tools: %{
       class: "DevTools",
@@ -217,7 +220,8 @@ defmodule Hologram.Compiler do
       handle: "devTools",
       owner: "Hologram",
       ported_modules: [],
-      struct_modules: []
+      struct_modules: [],
+      used_mfas: []
     },
     scheduler: %{
       class: "Scheduler",
@@ -225,7 +229,8 @@ defmodule Hologram.Compiler do
       handle: "scheduler",
       owner: "ERTS",
       ported_modules: [],
-      struct_modules: []
+      struct_modules: [],
+      used_mfas: []
     },
     threads: %{
       class: "Threads",
@@ -233,7 +238,8 @@ defmodule Hologram.Compiler do
       handle: "threads",
       owner: "ERTS",
       ported_modules: [],
-      struct_modules: []
+      struct_modules: [],
+      used_mfas: [{:erlang, :_process_info, 3}]
     },
     worker_pool: %{
       class: "WorkerPool",
@@ -241,7 +247,8 @@ defmodule Hologram.Compiler do
       handle: "workerPool",
       owner: "ERTS",
       ported_modules: [],
-      struct_modules: []
+      struct_modules: [],
+      used_mfas: []
     }
   ]
 
@@ -688,7 +695,8 @@ defmodule Hologram.Compiler do
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
   static the runtime reads it through, the runtime class that owns the static, the Elixir modules
-  whose manually ported functions ship only with it and the struct types it builds itself.
+  whose manually ported functions ship only with it, the struct types it builds itself and the ported
+  Erlang functions that the runtime script defines for it.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
@@ -697,7 +705,8 @@ defmodule Hologram.Compiler do
             handle: String.t(),
             owner: String.t(),
             ported_modules: [module],
-            struct_modules: [module]
+            struct_modules: [module],
+            used_mfas: [mfa]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
 
@@ -1870,9 +1879,9 @@ defmodule Hologram.Compiler do
       of their modules only (default: every manually ported function).
     * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
       `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
-      through, the manually ported functions that ship with it, their clause heads and the field
-      names of the struct types it builds itself (required). Raises `ArgumentError` for a key that is
-      not an optional runtime subsystem.
+      through, the manually ported functions that ship with it, their clause heads, the field
+      names of the struct types it builds itself and the ported Erlang functions it calls
+      (required). Raises `ArgumentError` for a key that is not an optional runtime subsystem.
   """
   @spec build_runtime_js(
           list(mfa),
@@ -1939,7 +1948,11 @@ defmodule Hologram.Compiler do
       |> render_block()
 
     function_defs =
-      render_function_defs(runtime_mfas, ir_plt, mfa_sets, opts)
+      subsystems
+      |> Enum.flat_map(& &1.used_mfas)
+      |> Enum.concat(runtime_mfas)
+      |> Enum.uniq()
+      |> render_function_defs(ir_plt, mfa_sets, opts)
 
     module_metadata_registration =
       runtime_mfas

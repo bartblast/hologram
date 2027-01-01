@@ -117,8 +117,8 @@ import WaitingCall from "./waiting_call.mjs";
 //    can wait. The port then returns its result, and the process doesn't pause, or a RemoteAsk
 //    (erts/remote_ask.mjs) with the question, which the block asks. The call stack frame is there only
 //    while the process waits for the answer. Elsewhere the port is called like any other, without that
-//    argument. When the answer is in another slot it then raises, or does what it can without one, like
-//    link/1,2 and is_process_alive/1.
+//    argument. When the answer is in another slot it then raises, like process_info/2, or does what it can
+//    without one, like link/1,2 and is_process_alive/1.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -336,7 +336,8 @@ import WaitingCall from "./waiting_call.mjs";
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires. A
 // timer lives on the slot that set it, also one to a process on another slot, which tells it when the
-// process ends, is suspended or goes on (see erts/remote_processes.mjs).
+// process ends, is suspended or goes on (see erts/remote_processes.mjs). Code on another slot finds that
+// slot in the reference, and asks it to cancel or read the timer.
 //
 // suspend() keeps another process from running until unsuspend() has taken the suspend away. A
 // process can suspend another one more than once, and several processes can suspend the same one: it
@@ -2847,15 +2848,11 @@ export default class Scheduler {
   // Like in sendToAlias(), the process's own slot looks the alias up. Throws like exitSignal().
   static exitAlias(ref, reason, isPriority) {
     const {id, pid} = Scheduler.current();
-    const slot = ownSlot();
+    const homeSlot = Scheduler.remoteSlotOfReference(ref);
 
-    if (ERTS.threads !== null && NodeTable.isLocal(ref.node, ref.creation)) {
-      const homeSlot = ERTS.referenceSlot(ref);
-
-      if (homeSlot !== slot) {
-        sendRemoteExit({from: id, ref, reason, isPriority, slot: homeSlot});
-        return;
-      }
+    if (homeSlot !== null) {
+      sendRemoteExit({from: id, ref, reason, isPriority, slot: homeSlot});
+      return;
     }
 
     const alias = Scheduler.lookupAlias(ref);
@@ -3502,6 +3499,19 @@ export default class Scheduler {
     return pidSlot === slot ? null : pidSlot;
   }
 
+  // The slot that made the reference, when that isn't the one the running code acts for. That slot has the alias
+  // or the message timer of the reference, if there is one. Null when it's the acting one, and for a
+  // reference that wasn't made here.
+  static remoteSlotOfReference(ref) {
+    if (ERTS.threads === null || !NodeTable.isLocal(ref.node, ref.creation)) {
+      return null;
+    }
+
+    const slot = ERTS.referenceSlot(ref);
+
+    return slot === ownSlot() ? null : slot;
+  }
+
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
   // String.replace/4, which calls it as a block, so it can wait for a message. With any other
   // replacement, and in code that can't pause, it calls the port. Like the port, it leaves no frame of
@@ -3525,6 +3535,18 @@ export default class Scheduler {
     return (
       entry ??
       finishPlainCall(Elixir_String["replace/3"](subject, pattern, replacement))
+    );
+  }
+
+  // Has another slot, which can have a process, cancel or read its message timer with the given reference, and
+  // send the result to the current process as the message that erlang:cancel_timer/2 or erlang:read_timer/2
+  // gives with {async, true}. With hasInfo false it sends nothing.
+  static requestTimer(slot, ref, isCancel, hasInfo) {
+    ERTS.threads.remoteProcesses.requestTimer(
+      slot,
+      ref,
+      {from: Scheduler.current().id, hasInfo: hasInfo, isCancel: isCancel},
+      ownSlot(),
     );
   }
 
@@ -3733,22 +3755,18 @@ export default class Scheduler {
   // process's own slot does all this, so for a process on another one the message is only sent there, and
   // raises when it can't be written.
   static sendToAlias(ref, message, isPriority = false) {
-    const slot = ownSlot();
+    const homeSlot = Scheduler.remoteSlotOfReference(ref);
 
-    if (ERTS.threads !== null && NodeTable.isLocal(ref.node, ref.creation)) {
-      const homeSlot = ERTS.referenceSlot(ref);
+    if (homeSlot !== null) {
+      ERTS.threads.remoteProcesses.sendToAlias(
+        homeSlot,
+        ref,
+        message,
+        isPriority,
+        ownSlot(),
+      );
 
-      if (homeSlot !== slot) {
-        ERTS.threads.remoteProcesses.sendToAlias(
-          homeSlot,
-          ref,
-          message,
-          isPriority,
-          slot,
-        );
-
-        return;
-      }
+      return;
     }
 
     Scheduler.deliverToAlias(ref, message, isPriority);

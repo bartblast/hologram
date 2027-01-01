@@ -2311,9 +2311,14 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   test "asking_ported_mfas/0" do
     assert asking_ported_mfas() == [
+             {:erlang, :cancel_timer, 1},
+             {:erlang, :cancel_timer, 2},
              {:erlang, :is_process_alive, 1},
              {:erlang, :link, 1},
-             {:erlang, :link, 2}
+             {:erlang, :link, 2},
+             {:erlang, :process_info, 2},
+             {:erlang, :read_timer, 1},
+             {:erlang, :read_timer, 2}
            ]
   end
 

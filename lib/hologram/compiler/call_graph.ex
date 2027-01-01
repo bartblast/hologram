@@ -729,8 +729,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_term, 1}, {:erlang, :_decode_external_term, 3}},
     {{:erlang, :binary_to_term, 2}, {:erlang, :_decode_external_term, 3}},
     {{:erlang, :binary_to_term, 2}, {:erlang, :_existing_atom, 1}},
-    {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
-    {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 4}},
+    {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 4}},
     {{:erlang, :crc32, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :crc32, 1}, {:zlib, :_crc32, 2}},
     {{:erlang, :crc32, 2}, {:erlang, :_uint32, 1}},
@@ -807,8 +807,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :port_info, 1}, {:erts_internal, :port_info, 1}},
     {{:erlang, :port_info, 2}, {:erts_internal, :port_info, 2}},
     {{:erlang, :process_flag, 2}, {:erlang, :_process_flag_value, 2}},
-    {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
-    {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :process_info, 2}, {:erlang, :_process_info, 3}},
+    {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 4}},
+    {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 4}},
     {{:erlang, :send, 2}, {:erlang, :_send, 3}},
     {{:erlang, :send, 3}, {:erlang, :_send, 3}},
     {{:erlang, :send_after, 3}, {:erlang, :_start_timer, 5}},
@@ -1195,9 +1196,14 @@ defmodule Hologram.Compiler.CallGraph do
   # can without an answer, like link/1,2 and is_process_alive/1. The compiler registers them with
   # Interpreter.defineAskingPort(), whether the build has the pool or not.
   @asking_ported_mfas [
+    {:erlang, :cancel_timer, 1},
+    {:erlang, :cancel_timer, 2},
     {:erlang, :is_process_alive, 1},
     {:erlang, :link, 1},
-    {:erlang, :link, 2}
+    {:erlang, :link, 2},
+    {:erlang, :process_info, 2},
+    {:erlang, :read_timer, 1},
+    {:erlang, :read_timer, 2}
   ]
 
   # These functions are transpiled manually for at least one of the following reasons:

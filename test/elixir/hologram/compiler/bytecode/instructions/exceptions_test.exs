@@ -522,10 +522,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       -module(exceptions_test_pausable_js_error).
       -export([h/1]).
       h(X) -> try [g(X)] catch _:_ -> caught end.
-      g(X) -> [erlang:process_info(X, status)].
+      g(X) -> [erlang:system_info(X)].
       """
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2);/
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "system_info", 1);/
 
       assert [{:crash, message}] =
                run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir,
