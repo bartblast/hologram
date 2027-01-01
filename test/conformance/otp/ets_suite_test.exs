@@ -1,5 +1,5 @@
 defmodule Hologram.Conformance.OTP.EtsSuiteTest do
-  use Hologram.Test.StdlibCase, async: false, ci_job: :slow
+  use Hologram.Test.StdlibCase, async: false, ci_job: :slow_1
 
   # All the cases together take several minutes, and one that hangs runs again in a new browser, so
   # it takes twice its case_timeout.

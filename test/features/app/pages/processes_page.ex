@@ -142,9 +142,9 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   def action(:crash_gen_server, _params, component) do
-    {:ok, pid} = GenServer.start(CrashServerFixture, %ThrowingStruct{value: 1})
+    {:ok, pid} = GenServer.start(CrashServerFixture, :my_state)
     ref = Process.monitor(pid)
-    GenServer.cast(pid, :crash)
+    GenServer.cast(pid, {:crash, %ThrowingStruct{value: 1}})
 
     receive do
       {:DOWN, ^ref, :process, ^pid, {reason, _stacktrace}} ->
