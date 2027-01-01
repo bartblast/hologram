@@ -6,7 +6,6 @@ import {
   assertTermRefused,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
-  buildKeyErrorMsg,
   defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
@@ -58,13 +57,13 @@ describe("Elixir_Inspect_Integer", () => {
       );
     });
 
-    it("raises KeyError for an %Inspect.Opts{} without its fields", () => {
-      const opts = Type.struct("Inspect.Opts", []);
+    it("raises FunctionClauseError for an %Inspect.Opts{} without its fields", () => {
+      const args = [Type.integer(255), Type.struct("Inspect.Opts", [])];
 
       assertBoxedError(
-        () => inspect(Type.integer(255), opts),
-        "KeyError",
-        buildKeyErrorMsg(Type.atom("base"), opts),
+        () => inspect(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Integer.inspect/2", args),
       );
     });
 

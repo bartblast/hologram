@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertTermRefused,
+  buildBadMapErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   inspectOptsFixture,
@@ -205,6 +206,38 @@ describe("Elixir_Inspect_Regex", () => {
       );
     });
 
+    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
+      const args = [Type.bitstring("~r/a/"), atom("regex"), list()];
+
+      assertTermRefused("Inspect.Regex", inspect, [regexFixture("a"), list()], {
+        errorType: "FunctionClauseError",
+        message: buildFunctionClauseErrorMsg(
+          "Inspect.Algebra.color_doc/3",
+          args,
+        ),
+        frames: [
+          ["Inspect.Algebra", "color_doc", args],
+          ["my_module", "my_fun", 1],
+        ],
+      });
+    });
+
+    // Without the engine a regex prints as a map, so it's refused like one
+    it("raises BadMapError for options that aren't a map without the regex engine", () => {
+      const originalEngine = ERTS.regex;
+      ERTS.regex = null;
+
+      try {
+        assertBoxedError(
+          () => inspect(regexFixture("a"), list()),
+          "BadMapError",
+          buildBadMapErrorMsg(list()),
+        );
+      } finally {
+        ERTS.regex = originalEngine;
+      }
+    });
+
     describe("raises FunctionClauseError", () => {
       const originalEngine = ERTS.regex;
 
@@ -223,7 +256,6 @@ describe("Elixir_Inspect_Regex", () => {
             [atom("a"), inspectOptsFixture()],
             [Type.map(), inspectOptsFixture()],
             [regexFixture("a", atom("a")), inspectOptsFixture()],
-            [regexFixture("a"), list()],
           ]) {
             assertBoxedError(
               () => inspect(...args),
@@ -265,30 +297,33 @@ describe("Elixir_Inspect_Regex", () => {
     it("refuses query terms with their structs in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         const opts = inspectOptsFixture();
-        const regex = regexFixture("a");
+        const boxedArgs = [struct, opts];
 
-        for (const [args, boxedArgs] of [
-          [
-            [term, opts],
-            [struct, opts],
+        const colorDocArgs = [Type.bitstring("~r/a/"), atom("regex"), struct];
+
+        assertTermRefused("Inspect.Regex", inspect, [term, opts], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Regex.inspect/2",
+            boxedArgs,
+          ),
+          frames: [
+            ["Inspect.Regex", "inspect", boxedArgs],
+            ["my_module", "my_fun", 1],
           ],
-          [
-            [regex, term],
-            [regex, struct],
+        });
+
+        assertTermRefused("Inspect.Regex", inspect, [regexFixture("a"), term], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            colorDocArgs,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", colorDocArgs],
+            ["my_module", "my_fun", 1],
           ],
-        ]) {
-          assertTermRefused("Inspect.Regex", inspect, args, {
-            errorType: "FunctionClauseError",
-            message: buildFunctionClauseErrorMsg(
-              "Inspect.Regex.inspect/2",
-              boxedArgs,
-            ),
-            frames: [
-              ["Inspect.Regex", "inspect", boxedArgs],
-              ["my_module", "my_fun", 1],
-            ],
-          });
-        }
+        });
       });
     });
   });

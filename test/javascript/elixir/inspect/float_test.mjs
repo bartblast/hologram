@@ -2,7 +2,6 @@
 
 import {
   assert,
-  assertBoxedError,
   assertTermRefused,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -44,12 +43,23 @@ describe("Elixir_Inspect_Float", () => {
     });
 
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [Type.float(1), Type.list()];
+      const args = [Type.bitstring("1.0"), Type.atom("number"), Type.list()];
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Float.inspect/2", args),
+      assertTermRefused(
+        "Inspect.Float",
+        inspect,
+        [Type.float(1), Type.list()],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", args],
+            ["my_module", "my_fun", 1],
+          ],
+        },
       );
     });
 

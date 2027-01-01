@@ -14,6 +14,7 @@ import {
   buildCantWaitHereErrorMsg,
   buildCaseClauseErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildKeyErrorMsg,
   buildMatchErrorMsg,
   buildUndefinedFunctionErrorMsg,
   clauseFunFixture,
@@ -10314,6 +10315,67 @@ describe("Interpreter", () => {
         [],
       );
     });
+  });
+
+  it("raiseFromFunction()", () => {
+    const callerFrame = {
+      module: "MyModule",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line: 11,
+      errorInfo: null,
+    };
+
+    const ownFrame = {
+      module: "MyPort",
+      function: "my_port",
+      arityOrArgs: 2,
+      file: null,
+      line: null,
+      errorInfo: null,
+    };
+
+    const map = Type.map([[Type.atom("b"), Type.integer(1)]]);
+
+    CallStack.reset();
+    CallStack.push(callerFrame);
+    CallStack.push(ownFrame);
+
+    let caught;
+
+    try {
+      Interpreter.raiseFromFunction(
+        ["badkey", Type.atom("a"), map],
+        "MyServerModule",
+        "my_server_fun",
+        3,
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    CallStack.reset();
+
+    assertBoxedError(
+      () => {
+        throw caught;
+      },
+      "KeyError",
+      buildKeyErrorMsg(Type.atom("a"), map),
+    );
+
+    assert.deepStrictEqual(caught.stacktrace, [
+      {
+        module: "MyServerModule",
+        function: "my_server_fun",
+        arityOrArgs: 3,
+        file: null,
+        line: null,
+        errorInfo: null,
+      },
+      callerFrame,
+    ]);
   });
 
   describe("raiseFunCallError()", () => {

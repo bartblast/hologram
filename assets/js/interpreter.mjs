@@ -1993,6 +1993,25 @@ export default class Interpreter {
     throw error;
   }
 
+  // Raises the reason from the server's function with the given identity, whose frame stands in place of
+  // the port function's own, like in raiseFunctionClauseError(). It's for an error that isn't about the
+  // args of the function, so the frame has only the arity. The reason is given unboxed, as in
+  // raiseBifError().
+  static raiseFromFunction(reason, module, functionName, arity) {
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
+
+    Interpreter.#raiseInPlaceOfOwnFrame(error, {
+      module,
+      function: functionName,
+      arityOrArgs: arity,
+      file: null,
+      line: null,
+      errorInfo: null,
+    });
+  }
+
   // Raises the error of a call of fun with the args (a JS array of terms) that canCallFun()
   // rejects: badarity for a fun of another arity, else badfun, as fun isn't a fun or comes from
   // another version of its module.

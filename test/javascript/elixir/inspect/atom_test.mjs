@@ -2,7 +2,6 @@
 
 import {
   assert,
-  assertBoxedError,
   assertTermRefused,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
@@ -48,12 +47,23 @@ describe("Elixir_Inspect_Atom", () => {
     });
 
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [Type.atom("a b"), Type.list()];
+      const args = [Type.bitstring(':"a b"'), Type.atom("atom"), Type.list()];
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Atom.inspect/2", args),
+      assertTermRefused(
+        "Inspect.Atom",
+        inspect,
+        [Type.atom("a b"), Type.list()],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", args],
+            ["my_module", "my_fun", 1],
+          ],
+        },
       );
     });
 

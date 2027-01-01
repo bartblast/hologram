@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertTermRefused,
   buildFunctionClauseErrorMsg,
+  buildMatchErrorMsg,
   defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
@@ -12,6 +13,7 @@ import {
 } from "../../support/helpers.mjs";
 
 import Elixir_Inspect_List from "../../../../assets/js/elixir/inspect/list.mjs";
+import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
@@ -136,13 +138,114 @@ describe("Elixir_Inspect_List", () => {
       }
     });
 
-    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [Type.list([Type.integer(1), Type.integer(2)]), Type.list()];
+    it("raises MatchError for options that aren't an %Inspect.Opts{}", () => {
+      for (const term of [Type.list([Type.integer(1)]), Type.atom("a")]) {
+        assertBoxedError(
+          () => inspect(term, Type.list()),
+          "MatchError",
+          buildMatchErrorMsg(Type.list()),
+        );
+      }
+    });
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.List.inspect/2", args),
+    it("raises FunctionClauseError for an empty list and options that aren't an %Inspect.Opts{}", () => {
+      const args = [Type.bitstring("[]"), Type.atom("list"), Type.list()];
+
+      assertTermRefused("Inspect.List", inspect, [Type.list(), Type.list()], {
+        errorType: "FunctionClauseError",
+        message: buildFunctionClauseErrorMsg(
+          "Inspect.Algebra.color_doc/3",
+          args,
+        ),
+        frames: [
+          ["Inspect.Algebra", "color_doc", args],
+          ["my_module", "my_fun", 1],
+        ],
+      });
+    });
+
+    it("raises FunctionClauseError for an %Inspect.Opts{} without a limit", () => {
+      const opts = Erlang_Maps["remove/2"](
+        Type.atom("limit"),
+        inspectOptsFixture(),
+      );
+
+      const args = [
+        Type.compiledFunction(
+          Type.alias("Inspect.List"),
+          "keyword",
+          2,
+          0,
+          0,
+          [],
+          Interpreter.PENDING_LAMBDA,
+        ),
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        opts,
+      ];
+
+      assertTermRefused(
+        "Inspect.List",
+        inspect,
+        [Type.keywordList([[Type.atom("a"), Type.integer(1)]]), opts],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.call_container_fun/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "call_container_fun", args],
+            ["Inspect.Algebra", "container_each", 5],
+          ],
+        },
+      );
+    });
+
+    it("raises for the color of a key from the function that prints the item", () => {
+      const optsWithoutColors = (limit) =>
+        Erlang_Maps["remove/2"](
+          Type.atom("syntax_colors"),
+          inspectOptsFixture({limit: Type.integer(limit)}),
+        );
+
+      // The options it gives back apply from the second key on
+      const inspectFun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        2,
+        0,
+        12345,
+        [],
+        () => Type.tuple([Type.bitstring("x"), optsWithoutColors(10)]),
+      );
+
+      const term = Type.keywordList([
+        [Type.atom("a"), Type.integer(1)],
+        [Type.atom("b"), Type.integer(2)],
+      ]);
+
+      const args = [
+        Type.bitstring("b:"),
+        Type.atom("atom"),
+        optsWithoutColors(9),
+      ];
+
+      assertTermRefused(
+        "Inspect.List",
+        inspect,
+        [term, inspectOptsFixture({inspect_fun: inspectFun})],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", args],
+            ["Inspect.List", "keyword", 2],
+          ],
+        },
       );
     });
 
