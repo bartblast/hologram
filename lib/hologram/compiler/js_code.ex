@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.JsCode do
 
   alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
+  alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.CallGraph
   alias Hologram.Reflection
 
@@ -24,6 +25,34 @@ defmodule Hologram.Compiler.JsCode do
   # costs more than escaping a short atom. So it is built once and kept where every process can
   # read it.
   @escapable_chars_pattern_key {__MODULE__, :escapable_chars_pattern}
+
+  @doc """
+  Encodes the versions of the given applications (see `Hologram.Compiler.build_app_versions/1`) as the
+  JavaScript expression of the table that `ERTS.appVersions` holds: a `Map` from the application name to
+  the version as a boxed term.
+
+  The map is empty when client stacktraces are disabled, as no module metadata is registered then
+  either (see `encode_module_metadata_registration/2`). Raises
+  `Hologram.Compiler.Bytecode.UnsupportedError` for a version that has no JavaScript form, like a PID.
+
+  ## Examples
+
+      iex> encode_app_versions(my_app: ~c"0.1")
+      ~S|new Map([["my_app", Type.list([48, 46, 49])]])|
+  """
+  @spec encode_app_versions(keyword(term)) :: String.t()
+  def encode_app_versions(app_versions) do
+    entries =
+      if Hologram.client_stacktraces?() do
+        Enum.map_join(app_versions, ", ", fn {app, vsn} ->
+          "[#{encode_as_string(app)}, #{Constant.encode(vsn)}]"
+        end)
+      else
+        ""
+      end
+
+    "new Map([#{entries}])"
+  end
 
   @doc """
   Encodes Elixir or Erlang alias as JavaScript class name.

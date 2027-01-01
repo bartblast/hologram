@@ -9756,7 +9756,7 @@ Some code can't wait for a task. `Task.await/1` raises a `Hologram.MisuseError` 
 - Callbacks that JavaScript calls, like one you pass to `JS.call/3`. This isn't supported yet.
 - Callbacks you pass to a function that can't wait, like `DB.transaction/2`. Await the task before you call the function.
 
-The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places, and so does reading a file, with `File.read/1` for example.
+The error comes only when the code reaches the await, so one in a branch that never runs does no harm. Waiting for a message, with `receive` or `Process.sleep/1`, raises in the same places, and so does reading or changing a file, with `File.read/1` or `File.write/2` for example.
 
 ##### Task Limits
 
@@ -10743,14 +10743,20 @@ Both match the same texts as the regex above, and reject the long sentence at on
 
 #### Files
 
-Elixir's `File` functions can read files in the browser. They work on a file system of the browser's own and never see the server's files. It has two folders:
+Elixir's `File` functions can read, write and delete files in the browser. They work on a file system of the browser's own and never see the server's files. It has two folders:
 
-- `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them. The folder is empty for now, because the functions that write files don't work in the browser yet.
+- `/$hologram/files` holds your app's own files. They stay after a reload, and all the tabs a browser has open on your app share them.
 - `/$hologram/drops` holds the files and folders the user dropped on the page. They're read-only, exist only in the tab they were dropped in, and are gone after a reload. See Dropped Files in the Events documentation.
 
-A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}`.
+A path that doesn't start with `/` starts at the working directory. That's `/$hologram/files` until you change it with `File.cd/1`, so `"notes.txt"` is `/$hologram/files/notes.txt`. The path `/notes.txt` is outside both folders, so reading it returns `{:error, :enoent}` and writing it returns `{:error, :eacces}`.
 
 ```elixir
+def action(:save_notes, _params, component) do
+  result = File.write("notes.txt", component.state.notes)
+
+  put_state(component, :save_result, result)
+end
+
 def action(:load_notes, _params, component) do
   case File.read("notes.txt") do
     {:ok, text} -> put_state(component, :notes, text)
@@ -10759,20 +10765,39 @@ def action(:load_notes, _params, component) do
 end
 ```
 
-The functions that work are `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1`, `File.cwd/0`, `File.cd/1`, `File.cd!/2`, `Path.wildcard/2`, and the `!` versions of those that have one. `File.read/1` loads the whole file into memory.
+These functions work, and so do the `!` versions of those that have one:
 
-The browser reads files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads a file. Read it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
+- Reading: `File.read/1`, `File.ls/1`, `File.stat/1`, `File.lstat/1`, `File.exists?/1`, `File.regular?/1`, `File.dir?/1` and `Path.wildcard/2`
+- Writing: `File.write/2` and `File.write/3`, also with modes like `:append`, `:exclusive` and `:compressed`
+- Folders: `File.mkdir/1` and `File.mkdir_p/1`
+- Deleting: `File.rm/1`, `File.rmdir/1` and `File.rm_rf/1`
+- The working directory: `File.cwd/0`, `File.cd/1` and `File.cd!/2`
+
+`File.read/1` loads the whole file into memory.
+
+You can change only what's inside `/$hologram/files`. Writing or deleting in `/$hologram/drops` returns `{:error, :erofs}`, and so does deleting `/$hologram/files` itself. To keep a dropped file, write its contents to a file of your app, as in `File.write(Path.basename(file.path), File.read!(file.path))`.
+
+The files belong to the browser, not to a user of your app. They stay when a user signs out, so delete any that hold the user's data. They're gone when the user clears the site's data, and the browser can also delete them when the device runs low on space. Keep anything you can't lose on the server.
+
+The browser reads and changes files asynchronously, so the action waits for the result, as it does with `Task.await/1`. Code that can't wait, like a template or `init/2`, raises a `Hologram.MisuseError` when it reads or changes a file. Do it in an action and put the result in state. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait. `File.cwd/0` and `Path.expand/1` don't wait, so they work in templates too.
 
 ##### Differences From the Server
 
-- Each tab has its own working directory, even though the tabs share the files. It starts at `/$hologram/files` and goes back there after a full page load. `File.cd/1` checks that the folder exists, but nothing checks it again if another tab removes the folder later.
+- Each tab has its own working directory, even though the tabs share the files. It starts at `/$hologram/files` and goes back there after a full page load. `File.cd/1` checks that the folder exists. If your code or another tab removes it later, calls with a relative path return `{:error, :enoent}` until the folder is there again or you change to another one.
 - `File.stat/1` gives the time of the last change as the access, modification and change time. A folder has the size 0 and a time of January 1, 1970.
-- There are no links. `File.read_link/1` returns `{:error, :einval}` for every valid path, even when nothing is there. The server returns `{:error, :enoent}` for a missing path.
-- The browser gives access to `/$hologram/files` only over HTTPS or on `localhost`. On a page loaded over plain HTTP from any other host, reading there returns `{:error, :enotsup}`. Dropped files can still be read.
+- There are no links. `File.ln/2` and `File.ln_s/2` return `{:error, :enotsup}`. `File.read_link/1` returns `{:error, :einval}` for every valid path, even when nothing is there. The server returns `{:error, :enoent}` for a missing path.
+- The browser gives access to `/$hologram/files` only over HTTPS or on `localhost`. On a page loaded over plain HTTP from any other host, reading and writing there return `{:error, :enotsup}`. Dropped files can still be read.
+- Writing a file needs Safari 26 or later. In older versions it returns `{:error, :enotsup}`.
+- The browser limits how much space your site can use. A write that goes over the limit returns `{:error, :enospc}`.
+- A write that fails leaves the file as it was, with its old contents. If the file is new, it isn't created.
+- Writing with `:append` copies the whole file first. So it takes longer the bigger the file is, and needs free space for a second copy of it.
+- In Safari on macOS, names that differ only in case, like `Notes.txt` and `notes.txt`, are the same file. In Chrome and Firefox they're two files.
 
 ##### What Doesn't Work Yet
 
-- Writing, creating, copying, renaming and deleting files and folders, like `File.write/2`, `File.mkdir/1` and `File.rm/1`
+- Copying files and folders, with `File.cp/2`, `File.cp_r/2` or `File.copy/2`
+- Renaming and moving them, with `File.rename/2`
+- Changing a file's time, mode or owner, like `File.touch/1` and `File.chmod/2`
 - Opening files with `File.open/2`, and reading them in parts with `File.stream!/2`
 - Getting a URL for a file, for example to show a dropped picture in an `<img>`
 

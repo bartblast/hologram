@@ -61,7 +61,7 @@ describe("UncaughtErrorOverlay", () => {
     });
 
     afterEach(() => {
-      ERTS.appVersions = {};
+      ERTS.appVersions = new Map();
       ERTS.moduleMetadata = {};
       showStub.restore();
     });
@@ -158,7 +158,7 @@ describe("UncaughtErrorOverlay", () => {
 
     it("names the application a frame the app owns came from", () => {
       ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
-      ERTS.appVersions = {my_app: "1.2.3"};
+      ERTS.appVersions = new Map([["my_app", Type.charlist("1.2.3")]]);
 
       const frames = [
         frame(Type.alias("MyModule"), "my_fun", 1, [
@@ -176,7 +176,7 @@ describe("UncaughtErrorOverlay", () => {
 
     it("reads a frame from outside the app in one tone throughout", () => {
       ERTS.moduleMetadata = {"Hologram.Runtime": {app: "hologram"}};
-      ERTS.appVersions = {hologram: "0.9.3"};
+      ERTS.appVersions = new Map([["hologram", Type.charlist("0.9.3")]]);
 
       const frames = [
         frame(Type.alias("Hologram.Runtime"), "run", 1, [

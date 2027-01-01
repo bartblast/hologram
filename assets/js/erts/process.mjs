@@ -39,13 +39,16 @@ import Mailbox from "./mailbox.mjs";
 //   never had any, and once it has ended. A flag that isn't there has the BEAM's own default. The
 //   monitor_nodes flag has a counter for each set of options, under a name of its own (see
 //   :erlang.process_flag/2).
-// - links: the processes it's linked to, as a map of {pid, priority} entries by the PID's map key,
-//   with priority whether this process's side of the link has the priority option. The other process
-//   has this one in its links too. Null until the first link, and once it has ended.
+// - links: the processes it's linked to, as a map of {pid, priority, unlinkId, relinkedId} entries by the
+//   PID's map key, with priority whether this process's side of the link has the priority option. unlinkId is
+//   null, or the id of the unlink that waits for the answer of a process on another slot: then they aren't
+//   linked anymore. relinkedId is null, or the id of such an unlink when they were linked again after it.
+//   The other process has this one in its links too. Null until the first link, and once it has ended.
 // - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
 //   their reference. Null until the first one, and once it has ended.
-// - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its
-//   owner's monitors too. Null until the first one, and once it has ended.
+// - monitoredBy: the monitors that watch it, oldest first, as a map by the map key of their reference. One of a
+//   process on its slot has the monitor entry, which is in its owner's monitors too. One of a process on another
+//   slot has {key, owner, ownerNumber}, with owner null. Null until the first one, and once it has ended.
 // - aliases: the set of the map keys of its aliases' references. The aliases themselves are the
 //   scheduler's entries. Null until the first one, and once it has ended.
 // - suspending: the processes it suspends, as a map from each Process to how many times it does. Each
@@ -63,6 +66,8 @@ import Mailbox from "./mailbox.mjs";
 //   Null when it doesn't wait in a receive, and when the receive has no timeout.
 // - timers: the set of the scheduler's entries for the active message timers that send to it. Null
 //   until the first one is set, and once it has ended.
+// - remoteTimers: the message timers on other slots that send to it, as a map from the timer's key there to
+//   the slot. Null until the first one is set, and once it has ended.
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
 //   of a process that has ended.
@@ -115,6 +120,7 @@ export default class Process {
     this.receiveTimer = null;
     this.timeoutNext = null;
     this.timers = null;
+    this.remoteTimers = null;
     this.registeredName = null;
     this.groupLeader = null;
     this.origin = null;

@@ -98,17 +98,23 @@ describe("Threads", () => {
 
   const handledNames = () => handled.map(([_slot, _peerSlot, name]) => name);
 
+  // Makes this thread a new one with the slot, whose root process lives on that slot.
+  const becomeThread = (slot) => {
+    Scheduler.reset();
+    Threads.reset();
+    Threads.ownSlot = slot;
+  };
+
   // Calls the function in a process whose home is the given slot.
   const runOnSlot = (slot, fun) => {
-    const ownSlot = Threads.ownSlot;
-    Threads.ownSlot = slot;
+    const stub = sinon.stub(Threads, "actingSlot").get(() => slot);
 
     Scheduler.spawn((stack) => {
       fun();
       return stack.pop();
     }, []);
 
-    Threads.ownSlot = ownSlot;
+    stub.restore();
     Scheduler.run();
   };
 
@@ -119,8 +125,8 @@ describe("Threads", () => {
     Scheduler.reset();
     Threads.reset();
 
-    const handler = ({name}, peerSlot) =>
-      handled.push([Threads.actingSlot, peerSlot, name]);
+    const handler = ({name}, peerSlot, slot) =>
+      handled.push([slot, peerSlot, name]);
 
     Threads.handlers = {entry: handler, message: handler, spawn: handler};
 
@@ -150,7 +156,7 @@ describe("Threads", () => {
     it("is the thread's own slot outside a spawned process", () => {
       assert.strictEqual(Threads.actingSlot, 0);
 
-      Threads.ownSlot = 3;
+      becomeThread(3);
 
       assert.strictEqual(Threads.actingSlot, 3);
     });
@@ -179,13 +185,40 @@ describe("Threads", () => {
       assert.strictEqual(ref.idWords[1] & 0x3ffff, 3);
     });
 
-    it("is the slot an envelope was sent to while its body is handled", async () => {
+    it("stays the thread's own slot while an envelope for another one is handled", async () => {
       const peer = connectPeer(1, 3);
+      let actingSlot, ref;
+
+      Threads.handlers.message = () => {
+        actingSlot = Threads.actingSlot;
+        ref = ERTS.uniqueReference();
+      };
 
       await peer.send(message("a"));
 
-      assert.deepStrictEqual(handled, [[3, 1, "a"]]);
-      assert.strictEqual(Threads.actingSlot, 0);
+      assert.strictEqual(actingSlot, 0);
+      assert.strictEqual(ERTS.referenceSlot(ref), 0);
+    });
+  });
+
+  describe("canHaveProcess()", () => {
+    it("is true for the page and the started slots", () => {
+      Threads.slotStates.set(2, "starting");
+
+      assert.isTrue(Threads.canHaveProcess(0));
+      assert.isTrue(Threads.canHaveProcess(2));
+      assert.isFalse(Threads.canHaveProcess(3));
+    });
+
+    it("is true for an unstarted slot once a spawn to it is known", async () => {
+      await connectPeer(1).send(message("m"), {spawns: [[pair(1, 3), 1]]});
+
+      assert.isTrue(Threads.canHaveProcess(3));
+      assert.isFalse(Threads.canHaveProcess(2));
+    });
+
+    it("is false for a number that is no slot's", () => {
+      assert.isFalse(Threads.canHaveProcess(0x3ffff));
     });
   });
 
@@ -314,6 +347,24 @@ describe("Threads", () => {
       assert.lengthOf(pagePeer.received, 0);
     });
 
+    it("sends from the given slot", async () => {
+      const pagePeer = connectPeer(1, 0);
+      const standInPeer = connectPeer(1, 3);
+
+      Threads.post(1, spawn("a"), 3);
+      Threads.post(1, message("b"));
+
+      const [envelope1] = await standInPeer.receive(1);
+      const [envelope2] = await pagePeer.receive(1);
+
+      assert.strictEqual(envelope1.body.name, "a");
+
+      assert.deepStrictEqual(envelope2.knows, {
+        entries: [],
+        spawns: [[pair(3, 1), 1]],
+      });
+    });
+
     it("sends only the counts that changed since the last envelope to the peer", async () => {
       const peer1 = connectPeer(1);
       const peer2 = connectPeer(2);
@@ -385,8 +436,7 @@ describe("Threads", () => {
       );
 
       // Plays the peer.
-      Threads.reset();
-      Threads.ownSlot = 1;
+      becomeThread(1);
       const sender = connectPeer(0, 1);
 
       for (const {body, knows} of envelopes) {
@@ -409,8 +459,7 @@ describe("Threads", () => {
       assert.deepStrictEqual(messageEnvelope.knows.entries, [[0, 1]]);
 
       // Plays the thread that has both slots, and gets the message first.
-      Threads.reset();
-      Threads.ownSlot = 1;
+      becomeThread(1);
       const sender1 = connectPeer(0, 1);
       const sender2 = connectPeer(0, 2);
 
@@ -440,8 +489,7 @@ describe("Threads", () => {
       );
 
       // Plays the peer, which gets what slot 0 sent first.
-      Threads.reset();
-      Threads.ownSlot = 1;
+      becomeThread(1);
       const pageSender = connectPeer(0, 1);
       const standInSender = connectPeer(3, 1);
 
@@ -727,8 +775,7 @@ describe("Threads", () => {
     ].forEach(({how, reachSlot3}) => {
       it(`doesn't block a new slot with the kept entries of two workers that have seen each other's, in a slot they ${how}`, async () => {
         const becomeSlot = (slot, peerSlots) => {
-          Threads.reset();
-          Threads.ownSlot = slot;
+          becomeThread(slot);
           Threads.slotStates = new Map([
             [1, "ready"],
             [2, "ready"],
@@ -1007,7 +1054,6 @@ describe("Threads", () => {
 
         assert.deepStrictEqual(handledNames(), ["a"]);
         sinon.assert.calledOnceWithExactly(globalThis.reportError, error);
-        assert.strictEqual(Threads.actingSlot, 0);
       } finally {
         globalThis.reportError = originalReportError;
       }
@@ -1170,11 +1216,11 @@ describe("Threads", () => {
 
     const handler = Threads.handlers.message;
 
-    Threads.handlers.message = (body, peerSlot) => {
-      handler(body, peerSlot);
+    Threads.handlers.message = (body, peerSlot, slot) => {
+      handler(body, peerSlot, slot);
 
       if (body.name === "b") {
-        Threads.post(peerSlot, message("c"));
+        Threads.post(peerSlot, message("c"), slot);
       }
     };
 
@@ -1189,9 +1235,59 @@ describe("Threads", () => {
     ]);
   });
 
+  describe("requestStart()", () => {
+    const originalWorkerPool = ERTS.workerPool;
+
+    beforeEach(() => {
+      ERTS.workerPool = {startSlot: sinon.spy()};
+    });
+
+    afterEach(() => {
+      ERTS.workerPool = originalWorkerPool;
+    });
+
+    it("starts the slot at once on the page", () => {
+      Threads.requestStart(2);
+
+      sinon.assert.calledOnceWithExactly(ERTS.workerPool.startSlot, 2);
+    });
+
+    it("asks the page's own slot for it on an adopted slot", async () => {
+      const page = connectPeer(0, 3);
+      runOnSlot(3, () => Threads.requestStart(2));
+      const [envelope] = await page.receive(1);
+
+      assert.deepStrictEqual(envelope.body, {type: "start", slot: 2});
+      sinon.assert.notCalled(ERTS.workerPool.startSlot);
+    });
+
+    it("asks the page for it in a worker", async () => {
+      Threads.ownSlot = 1;
+      const page = connectPeer(0, 1);
+      Threads.requestStart(2);
+      const [envelope] = await page.receive(1);
+
+      assert.deepStrictEqual(envelope.body, {type: "start", slot: 2});
+      sinon.assert.notCalled(ERTS.workerPool.startSlot);
+    });
+
+    it("does nothing for a started slot and for the page's own", async () => {
+      Threads.ownSlot = 1;
+      Threads.slotStates.set(2, "starting");
+      const page = connectPeer(0, 1);
+
+      Threads.requestStart(0);
+      Threads.requestStart(2);
+      await waitForEventLoop();
+
+      assert.lengthOf(page.received, 0);
+    });
+  });
+
   describe("reset()", () => {
     it("closes the channels and forgets the counts", async () => {
       const peer = connectPeer(1);
+      Threads.nextSpawnSlot = 1;
       Threads.ownSlot = 2;
       Threads.slotStates.set(1, "ready");
       Threads.makeEntry({});
@@ -1201,6 +1297,7 @@ describe("Threads", () => {
       Threads.reset();
 
       assert.strictEqual(Threads.clock, 0);
+      assert.isNull(Threads.nextSpawnSlot);
       assert.strictEqual(Threads.ownSlot, 0);
       assert.strictEqual(Threads.slotStates.size, 0);
       assert.throws(() => Threads.post(1, message("b")), TypeError);
@@ -1222,8 +1319,7 @@ describe("Threads", () => {
       const snapshot = Threads.snapshot();
 
       // Plays the new thread.
-      Threads.reset();
-      Threads.ownSlot = 2;
+      becomeThread(2);
       Threads.restore(snapshot);
 
       assert.strictEqual(Threads.clock, 7);
@@ -1247,8 +1343,7 @@ describe("Threads", () => {
       const snapshot = Threads.snapshot();
 
       // Plays the new thread.
-      Threads.reset();
-      Threads.ownSlot = 3;
+      becomeThread(3);
       Threads.restore(snapshot);
 
       const peer = connectPeer(2, 3);
@@ -1272,6 +1367,25 @@ describe("Threads", () => {
         slotStates: new Map(),
         spawnCounts: new Map(),
       });
+    });
+  });
+
+  describe("takeSpawnSlot()", () => {
+    it("returns the slot set for the next spawn, once", () => {
+      Threads.nextSpawnSlot = 2;
+
+      assert.strictEqual(Threads.takeSpawnSlot(), 2);
+      assert.strictEqual(Threads.takeSpawnSlot(), 0);
+    });
+
+    it("returns the acting slot when none is set", () => {
+      let slot;
+
+      runOnSlot(3, () => {
+        slot = Threads.takeSpawnSlot();
+      });
+
+      assert.strictEqual(slot, 3);
     });
   });
 
@@ -1312,8 +1426,7 @@ describe("Threads", () => {
       sinon.stub(performance, "now").returns(200);
 
       const integers = [0, 1, 255].flatMap((slot) => {
-        Threads.reset();
-        Threads.ownSlot = slot;
+        becomeThread(slot);
 
         return [Threads.uniqueInteger(), Threads.uniqueInteger()];
       });

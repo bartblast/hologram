@@ -2,17 +2,13 @@ defmodule Hologram.Conformance.Elixir.PathTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"create directories, which the client can't do yet (#3180)",
-     [
-       :"test wildcard with UTF-8",
-       :"test wildcard/2",
-       :"test wildcard/2 follows .."
-     ]}
+    {"touches a file, which the client can't do yet (#3291)", [:"test wildcard/2 follows .."]}
   ]
 
   # The test file of Elixir 1.19 doesn't have this test.
   @failing_since_1_20 [
-    {"creates a directory, which the client can't do yet (#3180)",
+    {"expects no working directory once its folder is deleted, but the " <>
+       "client always gives one",
      [:"test relative_to_cwd/2 returns a binary even when cwd cannot be retrieved"]}
   ]
 

@@ -1425,6 +1425,36 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_io_error/3
   // Deps: [:erl_stdlib_errors._unicode_char_data/1]
 
+  // Mirrors OTP's private format_json_error/4. Like OTP's, it only reads the reason and the cause, a
+  // map with the position of the byte.
+  // Start _format_json_error/4
+  "_format_json_error/4": (_fun, _argsOrArity, reason, cause) => {
+    const position = Type.isMap(cause)
+      ? Type.mapGet(cause, Type.atom("position"))
+      : undefined;
+
+    if (
+      !Type.isRecordTuple(reason, "invalid_byte", 2) ||
+      position === undefined
+    ) {
+      return [""];
+    }
+
+    const byte = Type.integerToNumber(Type.tupleGet(reason, 1));
+    const hex = byte.toString(16).toUpperCase().padStart(2, "0");
+
+    const char =
+      byte >= 32 && byte < 127 ? ` '${String.fromCharCode(byte)}'` : "";
+
+    return [
+      {
+        general: `invalid byte 16#${hex}${char} at byte position ${Type.integerToBigInt(position)}`,
+      },
+    ];
+  },
+  // End _format_json_error/4
+  // Deps: []
+
   // Mirrors OTP's private format_lists_error/2. The keymember and keysearch
   // clauses delegate to the keyfind clause, like OTP's do. The increment
   // fragments are literal texts, like OTP's binaries. All other lists
@@ -2280,6 +2310,15 @@ const Erlang_Erl_Stdlib_Errors = {
         );
         break;
 
+      case "json":
+        fragments = Erlang_Erl_Stdlib_Errors["_format_json_error/4"](
+          frame.function,
+          frame.arityOrArgs,
+          reason,
+          cause,
+        );
+        break;
+
       case "lists":
         fragments = Erlang_Erl_Stdlib_Errors["_format_lists_error/2"](
           frame.function,
@@ -2327,7 +2366,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End format_error/2
-  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_io_error/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
+  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_io_error/3, :erl_stdlib_errors._format_json_error/4, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
 };
 
 export default Erlang_Erl_Stdlib_Errors;

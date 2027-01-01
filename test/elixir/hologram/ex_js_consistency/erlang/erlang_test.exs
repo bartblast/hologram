@@ -10,6 +10,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module3
+  alias Hologram.Test.Helpers
 
   @moduletag :consistency
 
@@ -278,19 +279,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     )
   end
 
+  # Evaluates the quoted code on a fresh node, where it can use a function as the variable process_entry.
+  # The function takes a pid and returns the lines of its entry in a new report on all processes. The
+  # report covers every process of the node, and the VM stands still while it's built, so on this node a
+  # process of another test with a deep stack of big terms could make it take minutes.
+  defp eval_on_process_report_peer(quoted) do
+    eval_on_peer(
+      quote do
+        process_entry = fn pid ->
+          report = :erlang.system_info(:procs)
+          [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
+
+          rest
+          |> String.split("\n=")
+          |> hd()
+          |> String.split("\n")
+        end
+
+        unquote(quoted)
+      end
+    )
+  end
+
   # Sets the given backtrace depths one after another on a fresh node, and returns what each call
   # gave. The depth holds for the whole node, so on this one it would cut the stacktraces of the tests
   # that run at the same time.
   defp set_backtrace_depths_on_peer(depths) do
-    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io, wait_boot: 45_000})
-
-    try do
+    with_peer([], fn call ->
       for depth <- depths do
-        :peer.call(peer, :erlang, :system_flag, [:backtrace_depth, depth])
+        call.(:erlang, :system_flag, [:backtrace_depth, depth])
       end
-    after
-      :peer.stop(peer)
-    end
+    end)
   end
 
   # Sets the flags of the {flag, value, ...} tuples one after another, and returns what each call gives.
@@ -12230,6 +12249,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.function_exported(Module2, :public_fun, 256) == false
     end
 
+    test "returns false for the highest small integer arity" do
+      assert :erlang.function_exported(:erlang, :abs, Integer.pow(2, 59) - 1) == false
+    end
+
+    test "returns false for the lowest small integer arity" do
+      assert :erlang.function_exported(:erlang, :abs, -Integer.pow(2, 59)) == false
+    end
+
     # Errors
 
     test "raises ArgumentError if module is not an atom" do
@@ -12248,6 +12275,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "not an integer"),
                    {:erlang, :function_exported, [:erlang, :abs, 2.0]}
+    end
+
+    test "raises ArgumentError if arity is above the small integer range" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :function_exported, [:erlang, :abs, Integer.pow(2, 59)]}
+    end
+
+    test "raises ArgumentError if arity is below the small integer range" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "out of range"),
+                   {:erlang, :function_exported, [:erlang, :abs, -Integer.pow(2, 59) - 1]}
+    end
+
+    test "raises ArgumentError for such an arity if the module doesn't exist" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :function_exported, [:nonexistent_module, :foo, Integer.pow(2, 59)]}
     end
 
     test "error frame carries args and error_info" do
@@ -25247,35 +25292,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     # The BEAM gives more lines for each process.
+    @tag timeout: 120_000
     test "returns the processes" do
-      pid =
-        spawn_link(fn ->
-          receive do
-            :stop -> :ok
+      {own_entry, pid_entry, own_pid_text, pid_text, ref_text} =
+        eval_on_process_report_peer(
+          quote do
+            pid =
+              spawn_link(fn ->
+                receive do
+                  :stop -> :ok
+                end
+              end)
+
+            Process.register(pid, :"system info report")
+            ref = Process.monitor(pid)
+            send(pid, :unknown)
+
+            Helpers.wait_until(fn ->
+              Process.info(pid, :status) == {:status, :waiting}
+            end)
+
+            {
+              process_entry.(self()),
+              process_entry.(pid),
+              :erlang.pid_to_list(self()),
+              :erlang.pid_to_list(pid),
+              :erlang.ref_to_list(ref)
+            }
           end
-        end)
-
-      Process.register(pid, :"system info report")
-      ref = Process.monitor(pid)
-      send(pid, :unknown)
-
-      wait_until(fn -> Process.info(pid, :status) == {:status, :waiting} end)
-
-      report = :erlang.system_info(:procs)
-
-      entry = fn pid ->
-        [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
-
-        rest
-        |> String.split("\n=")
-        |> hd()
-        |> String.split("\n")
-      end
-
-      own_entry = entry.(self())
-      pid_entry = entry.(pid)
-
-      send(pid, :stop)
+        )
 
       assert "State: Running" in own_entry
       assert "State: Waiting" in pid_entry
@@ -25284,90 +25329,102 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Enum.any?(pid_entry, &(&1 =~ ~r/^Reductions: \d+$/))
 
       links = Enum.find(own_entry, &String.starts_with?(&1, "Link list: ["))
-      assert links =~ "#{:erlang.pid_to_list(pid)}"
-      assert links =~ "{to,#{:erlang.pid_to_list(pid)},#{:erlang.ref_to_list(ref)}}"
+      assert links =~ "#{pid_text}"
+      assert links =~ "{to,#{pid_text},#{ref_text}}"
 
       pid_links = Enum.find(pid_entry, &String.starts_with?(&1, "Link list: ["))
-      assert pid_links =~ "{from,#{:erlang.pid_to_list(self())},#{:erlang.ref_to_list(ref)}}"
+      assert pid_links =~ "{from,#{own_pid_text},#{ref_text}}"
     end
 
+    @tag timeout: 120_000
     test "returns an empty link list for a process with only an alias" do
-      test_pid = self()
+      {aliased_entry, unaliased_entry} =
+        eval_on_process_report_peer(
+          quote do
+            parent = self()
 
-      pid =
-        spawn(fn ->
-          alias_ref = :erlang.alias()
-          send(test_pid, :aliased)
+            pid =
+              spawn(fn ->
+                alias_ref = :erlang.alias()
+                send(parent, :aliased)
 
-          receive do
-            :unalias -> :erlang.unalias(alias_ref)
+                receive do
+                  :unalias -> :erlang.unalias(alias_ref)
+                end
+
+                send(parent, :unaliased)
+
+                receive do
+                  :stop -> :ok
+                end
+              end)
+
+            receive do
+              :aliased -> :ok
+            end
+
+            aliased_entry = process_entry.(pid)
+
+            send(pid, :unalias)
+
+            receive do
+              :unaliased -> :ok
+            end
+
+            {aliased_entry, process_entry.(pid)}
           end
+        )
 
-          send(test_pid, :unaliased)
-
-          receive do
-            :stop -> :ok
-          end
-        end)
-
-      has_link_list? = fn ->
-        report = :erlang.system_info(:procs)
-        [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
-
-        rest
-        |> String.split("\n=")
-        |> hd()
-        |> String.contains?("\nLink list: []\n")
-      end
-
-      assert_receive :aliased
-      assert has_link_list?.()
-
-      send(pid, :unalias)
-      assert_receive :unaliased
-      refute has_link_list?.()
-
-      send(pid, :stop)
+      assert "Link list: []" in aliased_entry
+      refute "Link list: []" in unaliased_entry
     end
 
+    @tag timeout: 120_000
     test "returns an empty link list for a process with only the monitor_nodes flag" do
-      test_pid = self()
+      entries =
+        eval_on_process_report_peer(
+          quote do
+            parent = self()
 
-      for flag <- [:monitor_nodes, {:monitor_nodes, %{nodedown_reason: true}}] do
-        pid =
-          spawn(fn ->
-            :erlang.process_flag(flag, true)
-            send(test_pid, :flag_on)
+            for flag <- [:monitor_nodes, {:monitor_nodes, %{nodedown_reason: true}}] do
+              pid =
+                spawn(fn ->
+                  :erlang.process_flag(flag, true)
+                  send(parent, :flag_on)
 
-            receive do
-              :turn_off -> :erlang.process_flag(flag, false)
+                  receive do
+                    :turn_off -> :erlang.process_flag(flag, false)
+                  end
+
+                  send(parent, :flag_off)
+
+                  receive do
+                    :stop -> :ok
+                  end
+                end)
+
+              receive do
+                :flag_on -> :ok
+              end
+
+              flag_on_entry = process_entry.(pid)
+
+              send(pid, :turn_off)
+
+              receive do
+                :flag_off -> :ok
+              end
+
+              {flag_on_entry, process_entry.(pid)}
             end
+          end
+        )
 
-            send(test_pid, :flag_off)
+      assert length(entries) == 2
 
-            receive do
-              :stop -> :ok
-            end
-          end)
-
-        has_link_list? = fn ->
-          report = :erlang.system_info(:procs)
-          [_before, rest] = String.split(report, "=proc:#{:erlang.pid_to_list(pid)}\n")
-
-          rest
-          |> String.split("\n=")
-          |> hd()
-          |> String.contains?("\nLink list: []\n")
-        end
-
-        assert_receive :flag_on
-        assert has_link_list?.()
-
-        send(pid, :turn_off)
-        assert_receive :flag_off
-        refute has_link_list?.()
-
-        send(pid, :stop)
+      for {flag_on_entry, flag_off_entry} <- entries do
+        assert "Link list: []" in flag_on_entry
+        refute "Link list: []" in flag_off_entry
       end
     end
 
