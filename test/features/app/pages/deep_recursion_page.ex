@@ -1,5 +1,6 @@
 defmodule HologramFeatureTests.DeepRecursionPage do
   use Hologram.Page
+  use Hologram.JS
 
   # Deep enough to overflow the JavaScript stack in code that takes a stack frame per call.
   @count 50_000
@@ -18,11 +19,11 @@ defmodule HologramFeatureTests.DeepRecursionPage do
     put_state(component, items: [], result: "none")
   end
 
-  # The actions don't await a task, since code that waits still uses the JavaScript stack.
   def template do
     ~HOLO"""
     <p>
       <button $click="render_list"> Render list </button>
+      <button $click="run_awaiting_filter"> Run awaiting filter </button>
       <button $click="run_enum"> Run Enum </button>
       <button $click="run_list"> Run List </button>
       <button $click="run_map"> Run Map </button>
@@ -42,6 +43,18 @@ defmodule HologramFeatureTests.DeepRecursionPage do
 
   def action(:render_list, _params, component) do
     put_state(component, :items, Enum.to_list(1..@rendered_count))
+  end
+
+  # The callback waits once for each item.
+  def action(:run_awaiting_filter, _params, component) do
+    result =
+      filter_result(fn number ->
+        :Promise
+        |> JS.call(:resolve, [rem(number, 3) == 0])
+        |> Task.await()
+      end)
+
+    put_state(component, :result, result)
   end
 
   def action(:run_enum, _params, component) do
@@ -100,6 +113,13 @@ defmodule HologramFeatureTests.DeepRecursionPage do
       with_index: Enum.with_index(list),
       zip: Enum.zip(list, list)
     )
+  end
+
+  def filter_result(fun) do
+    list = for number <- 1..@count, do: number
+    filtered = Enum.filter(list, fun)
+
+    "count: #{length(filtered)}, hash: #{:erlang.phash2(filtered)}"
   end
 
   def list_result do

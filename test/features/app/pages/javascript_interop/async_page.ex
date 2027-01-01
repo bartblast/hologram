@@ -89,6 +89,9 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
       <button $click={:await_module_in_variable, module: __MODULE__}> Await module in variable </button>
     </p>
     <p>
+      <button $click={:await_module_in_private_function, module: __MODULE__}> Await module in private function </button>
+    </p>
+    <p>
       <button $click="await_stored_task_fun"> Await stored task fun </button>
     </p>
     <p>
@@ -210,6 +213,14 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
     result = apply(__MODULE__, :awaited_sum, params.args)
 
     put_state(component, :result, {result, is_integer(result)})
+  end
+
+  def action(:await_module_in_private_function, params, component) do
+    # Explicit call to have Hologram include load/0 in the bundle.
+    # TODO: replace with MFA whitelisting once it's supported in Hologram.
+    load()
+
+    put_state(component, :result, load_through(params.module))
   end
 
   # The module comes from the event, as the Elixir compiler makes a plain call out of one whose module
@@ -551,6 +562,15 @@ defmodule HologramFeatureTests.JavaScriptInterop.AsyncPage do
 
   defp await_sum(a, b) do
     awaited_sum(a, b)
+  end
+
+  def load, do: await_sum(19, 23)
+
+  # The call isn't the last one, so the function goes on after the wait.
+  defp load_through(handler) do
+    result = handler.load()
+
+    {result, true}
   end
 
   defp twice(fun, x) do

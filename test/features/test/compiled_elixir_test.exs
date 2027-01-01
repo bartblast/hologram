@@ -68,15 +68,46 @@ defmodule HologramFeatureTests.CompiledElixirTest do
     |> assert_text(css("#result"), expected)
   end
 
-  feature "List functions give the server's results on 50,000 items in an action that waits", %{
+  feature "list functions give the server's results on 50,000 items in an action that waits", %{
     session: session
   } do
     expected = KernelUtils.inspect(CompiledElixirPage.long_lists_result())
 
     session
     |> visit(CompiledElixirPage)
-    |> click(button("Run List functions after waiting"))
+    |> click(button("Run list functions after waiting"))
     |> assert_text(css("#result"), expected)
+  end
+
+  feature "functions named the same but for an @async ending", %{session: session} do
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run functions named alike"))
+    |> assert_text(
+      css("#result"),
+      "{{:echo, 1}, {:echo_async, 2}, {:echo, 3}, {:echo_async, 4}}"
+    )
+  end
+
+  feature "Macro.inspect_atom/3 with an escape function that awaits a task", %{session: session} do
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run awaiting escape"))
+    |> assert_text(css("#result"), KernelUtils.inspect(~s/:"escaped a b"/))
+  end
+
+  feature "message of an error whose formatter awaits a task", %{session: session} do
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run awaiting formatter"))
+    |> assert_text(css("#result"), ~s("errors were found at the given arguments: not a number"))
+  end
+
+  feature "evaluated code that waits for a message", %{session: session} do
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run waiting evaluated code"))
+    |> assert_text(css("#result"), "{43, [n: 1]}")
   end
 
   describe "dot without parentheses" do
