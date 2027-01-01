@@ -6,6 +6,7 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
   """
   use Hologram.Test.BasicCase, async: true, group: :default_inspect_fun
   import ExUnit.CaptureIO
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
   alias Hologram.Query
   alias Hologram.Test.Fixtures.Entity.Module5, as: EntityModule5
@@ -25,11 +26,59 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
 
   @char_lists_warning "the :char_lists inspect option is deprecated, use :charlists instead"
 
+  # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
+  @deep_nesting 50_000
+
+  # How wrap_deeply/2 can wrap a term. "mix" goes through all of them in turn.
+  @deep_shapes [
+    "list with an alias key",
+    "improper list",
+    "improper list tail",
+    "keyword list",
+    "list",
+    "map key",
+    "map value",
+    "tuple"
+  ]
+
   # The order of a map's atom keys on the server depends on the VM.
   @sorted_maps [custom_options: [sort_maps: true]]
 
   # A query with a filter on a list of integers and a take.
   @filtered_query %Query{entity: MyApp.Task, filter: [{:priority, :in, [255]}], take: 20}
+
+  defp assert_inspected_in_tuples(leaf, leaf_text) do
+    for depth <- [99, 100, 101, 200] do
+      {term, expected} = nest_deeply(["tuple"], depth, leaf, leaf_text)
+
+      assert Kernel.inspect(term, limit: :infinity) == expected
+    end
+  end
+
+  # Loads an Erlang module with the given function, which takes one argument and gives a fun, and gives
+  # the fun.
+  defp build_erlang_fun(module_source, function_source) do
+    binary =
+      compile_erlang("""
+      -module(#{module_source}).
+      -compile(export_all).
+      #{function_source}
+      """)
+
+    {:ok, {module, [exports: exports]}} = :beam_lib.chunks(binary, [:exports])
+    on_exit(fn -> unload_module(module) end)
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+
+    [{function, 1}] = Keyword.delete(exports, :module_info)
+
+    apply(module, function, [1])
+  end
+
+  defp expected_fun_text(fun, place) do
+    info = Function.info(fun)
+
+    "#Function<#{info[:new_index]}.#{info[:uniq]}/1 in #{place}>"
+  end
 
   # Gives the text of the term and the text of each char_lists warning. Other tests can write to the
   # same device in the meantime.
@@ -65,6 +114,46 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
 
   defp inspect_marking_integers(term, opts), do: Inspect.inspect(term, opts)
 
+  # Nests the leaf in the given shapes, which are taken in turn from the inside. Gives the term and its
+  # text.
+  defp nest_deeply(shapes, depth, leaf, leaf_text) do
+    {term, text} =
+      shapes
+      |> Stream.cycle()
+      |> Enum.take(depth)
+      |> Enum.reduce({leaf, leaf_text}, fn shape, {term, text} ->
+        {wrapped_term, before_text, after_text} = wrap_deeply(shape, term)
+
+        {wrapped_term, [before_text, text, after_text]}
+      end)
+
+    {term, IO.iodata_to_binary(text)}
+  end
+
+  defp unload_module(module) do
+    :code.purge(module)
+    :code.delete(module)
+    :code.purge(module)
+  end
+
+  # Gives the wrapped term, and the texts before and after the term's own text.
+  defp wrap_deeply("list with an alias key", term), do: {[{Aaa, term}], "[{Aaa, ", "}]"}
+
+  defp wrap_deeply("improper list", term), do: {[term | 1], "[", " | 1]"}
+
+  # The tuple keeps the tail from being the rest of the list
+  defp wrap_deeply("improper list tail", term), do: {[1 | {term}], "[1 | {", "}]"}
+
+  defp wrap_deeply("keyword list", term), do: {[a: term, b: 1], "[a: ", ", b: 1]"}
+
+  defp wrap_deeply("list", term), do: {[term, 1], "[", ", 1]"}
+
+  defp wrap_deeply("map key", term), do: {%{term => 1}, "%{", " => 1}"}
+
+  defp wrap_deeply("map value", term), do: {%{a: term}, "%{a: ", "}"}
+
+  defp wrap_deeply("tuple", term), do: {{2, term, 3}, "{2, ", ", 3}"}
+
   # The call is put in a list, so that it isn't a tail call.
   @char_lists_line __ENV__.line + 2
   defp inspect_with_char_lists_from_caller do
@@ -76,21 +165,104 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     x + y * x
   end
 
-  test "anonymous function, non-capture" do
+  test "anonymous function, compiled fun, defined in a function definition of an Elixir module" do
     anon_fun = fn x, y -> x + y * x end
     info = Function.info(anon_fun)
 
     expected =
       "#Function<#{info[:new_index]}.#{info[:uniq]}/2 in " <>
-        ~s(Hologram.ExJsConsistency.Interpreter.InspectTest."test anonymous function, non-capture"/1>)
+        ~s(Hologram.ExJsConsistency.Interpreter.InspectTest."test anonymous function, compiled fun, defined in a function definition of an Elixir module"/1>)
 
     assert Kernel.inspect(anon_fun, []) == expected
   end
 
-  # Case not possible on the server - every fun there is defined inside a function definition.
-  # test "anonymous function, non-capture, defined outside of a function definition"
+  test "anonymous function, compiled fun, defined in a function definition of an Erlang module" do
+    fun = build_erlang_fun("inspect_test_erlang", "a(_) -> fun(X) -> X end.")
 
-  test "anonymous function, local function capture" do
+    assert Kernel.inspect(fun, []) == expected_fun_text(fun, ":inspect_test_erlang.a/1")
+  end
+
+  test "anonymous function, compiled fun, defined in a function definition whose name needs quoting" do
+    fun = build_erlang_fun("inspect_test_quoted_fun", "'my fun'(_) -> fun(X) -> X end.")
+
+    assert Kernel.inspect(fun, []) ==
+             expected_fun_text(fun, ~s(:inspect_test_quoted_fun."my fun"/1))
+  end
+
+  test "anonymous function, compiled fun, defined in a function definition whose name holds a slash" do
+    fun = build_erlang_fun("inspect_test_slash", "'a/b'(_) -> fun(X) -> X end.")
+
+    assert Kernel.inspect(fun, []) == expected_fun_text(fun, ~s(:inspect_test_slash."a/b"/1))
+  end
+
+  test "anonymous function, compiled fun, in a module whose name needs quoting" do
+    fun = build_erlang_fun("'inspect test quoted module'", "a(_) -> fun(X) -> X end.")
+
+    assert Kernel.inspect(fun, []) ==
+             expected_fun_text(fun, ~s(:"inspect test quoted module".a/1))
+  end
+
+  test "anonymous function, compiled fun, named fun" do
+    fun =
+      build_erlang_fun(
+        "inspect_test_named_fun",
+        "named(_) -> fun Fact(0) -> 1; Fact(N) -> N * Fact(N - 1) end."
+      )
+
+    assert Kernel.inspect(fun, []) ==
+             expected_fun_text(fun, ~s(:inspect_test_named_fun."-named/1-Fact/1-0-"))
+  end
+
+  test "anonymous function, compiled fun, whose code the page doesn't hold" do
+    <<131, pid::binary>> = :erlang.term_to_binary(self())
+    module = "inspect_test_no_code"
+
+    # NEW_FUN_EXT of a fun of a module that isn't loaded
+    fun =
+      :erlang.binary_to_term(
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, byte_size(module), module::binary, 97, 0,
+          97, 123, pid::binary>>
+      )
+
+    assert Kernel.inspect(fun, []) == "#Function<0.123/1 in :inspect_test_no_code>"
+  end
+
+  test "anonymous function, compiled fun, made before its code was known, once the code is there" do
+    module = :inspect_test_late_code
+    function = :a
+
+    binary =
+      compile_erlang("""
+      -module(inspect_test_late_code).
+      -export([a/1]).
+      a(_) -> fun(X) -> X end.
+      """)
+
+    on_exit(fn -> unload_module(module) end)
+
+    # Another process makes the fun, as purging the module's code ends the processes that hold its funs
+    encoded_fun =
+      fn ->
+        {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+
+        module
+        |> apply(function, [1])
+        |> :erlang.term_to_binary()
+      end
+      |> Task.async()
+      |> Task.await()
+
+    unload_module(module)
+    fun = :erlang.binary_to_term(encoded_fun)
+
+    assert Kernel.inspect(fun, []) =~ ~r/^#Function<\d+\.\d+\/1 in :inspect_test_late_code>$/
+
+    {:module, ^module} = :code.load_binary(module, ~c"nofile", binary)
+
+    assert Kernel.inspect(fun, []) == expected_fun_text(fun, ":inspect_test_late_code.a/1")
+  end
+
+  test "anonymous function, compiled fun, whose lambda is a function of the module" do
     info = Function.info(&my_local_fun/2)
 
     expected =
@@ -198,7 +370,26 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     assert Kernel.inspect("a\x01b") == "<<97, 1, 98>>"
   end
 
-  # TODO: bitstring / bytes (see client-side Interpreter.inspect() tests)
+  test "bitstring, bytes, that can be encoded as text" do
+    assert Kernel.inspect(<<97, 98, 99>>, []) == ~s'"abc"'
+  end
+
+  test "bitstring, bytes, byte-aligned, single" do
+    assert Kernel.inspect(<<255>>, []) == "<<255>>"
+  end
+
+  test "bitstring, bytes, byte-aligned, multiple" do
+    assert Kernel.inspect(<<255, 254>>, []) == "<<255, 254>>"
+  end
+
+  test "bitstring, bytes, not byte-aligned, single" do
+    assert Kernel.inspect(<<0b11::size(2)>>, []) == "<<3::size(2)>>"
+  end
+
+  test "bitstring, bytes, not byte-aligned, multiple" do
+    assert Kernel.inspect(<<0b11001100, 0b10101010, 0b11::size(2)>>, []) ==
+             "<<204, 170, 3::size(2)>>"
+  end
 
   test "float, integer-representable" do
     assert Kernel.inspect(123.0, []) == "123.0"
@@ -331,56 +522,73 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     assert Kernel.inspect(%{9 => "xyz", "abc" => 2.3}, []) == ~s'%{9 => "xyz", "abc" => 2.3}'
   end
 
-  # TODO: maps / sort_maps opt (see client-side Interpreter.inspect() tests)
+  test "map, sort_maps opt is not defined" do
+    assert Kernel.inspect(%{__struct__: 2, __exception__: 1}, []) in [
+             "%{__struct__: 2, __exception__: 1}",
+             "%{__exception__: 1, __struct__: 2}"
+           ]
+  end
 
-  test "map, range, step == 1" do
+  test "map, sort_maps opt is set to true" do
+    assert Kernel.inspect(%{__struct__: 2, __exception__: 1}, custom_options: [sort_maps: true]) ==
+             "%{__exception__: 1, __struct__: 2}"
+  end
+
+  test "map, sort_maps opt is set to false" do
+    assert Kernel.inspect(%{__struct__: 2, __exception__: 1}, custom_options: [sort_maps: false]) in [
+             "%{__struct__: 2, __exception__: 1}",
+             "%{__exception__: 1, __struct__: 2}"
+           ]
+  end
+
+  test "map, structs, range, step == 1" do
     assert Kernel.inspect(123..234, []) == "123..234"
   end
 
-  test "map, range, step == 1, first == last" do
+  test "map, structs, range, step == 1, first == last" do
     assert Kernel.inspect(1..1, []) == "1..1"
   end
 
-  test "map, range, step == 1, first > last" do
+  test "map, structs, range, step == 1, first > last" do
     assert Kernel.inspect(10..1//1, []) == "10..1//1"
   end
 
-  test "map, range, step > 1" do
+  test "map, structs, range, step > 1" do
     assert Kernel.inspect(123..234//345, []) == "123..234//345"
   end
 
-  test "map, range, step == -1, first > last" do
+  test "map, structs, range, step == -1, first > last" do
     assert Kernel.inspect(10..1//-1, []) == "10..1//-1"
   end
 
-  test "map, range, step == -1, first < last" do
+  test "map, structs, range, step == -1, first < last" do
     assert Kernel.inspect(1..10//-1, []) == "1..10//-1"
   end
 
-  test "map, range, step < -1" do
+  test "map, structs, range, step < -1" do
     assert Kernel.inspect(10..1//-2, []) == "10..1//-2"
   end
 
-  test "map, range, missing key" do
+  test "map, structs, range, missing key" do
     term = Map.delete(1..10, :step)
 
     assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
              "%{__struct__: Range, first: 1, last: 10}"
   end
 
-  test "map, range, extra key" do
+  test "map, structs, range, extra key" do
     term = Map.put(1..10, :extra, 2)
 
     assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
              "%{__struct__: Range, extra: 2, first: 1, last: 10, step: 1}"
   end
 
-  test "map, query, only the entity" do
+  test "map, structs, query, only the entity" do
     assert Kernel.inspect(%Query{entity: MyApp.Task}, []) ==
              "%Hologram.Query{entity: MyApp.Task}"
   end
 
-  test "map, query, every field set" do
+  test "map, structs, query, every field set" do
     term = %Query{
       cardinality: :count,
       entity: MyApp.Task,
@@ -397,12 +605,12 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
              "%Hologram.Query{cardinality: :count, entity: MyApp.Task, filter: [{:priority, :in, [255]}], include: %{comments: nil}, skip: 10, sort: [title: :asc], source: :my_source, take: 20, trust: true}"
   end
 
-  test "map, query, skip 0" do
+  test "map, structs, query, skip 0" do
     assert Kernel.inspect(%Query{entity: MyApp.Task, skip: 0}, []) ==
              "%Hologram.Query{entity: MyApp.Task, skip: 0}"
   end
 
-  test "map, query, nested query in include" do
+  test "map, structs, query, nested query in include" do
     term = %Query{
       entity: MyApp.Task,
       include: %{comments: %Query{entity: MyApp.Comment, take: 3}}
@@ -412,59 +620,59 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
              "%Hologram.Query{entity: MyApp.Task, include: %{comments: %Hologram.Query{entity: MyApp.Comment, take: 3}}}"
   end
 
-  test "map, query, nil in include" do
+  test "map, structs, query, nil in include" do
     assert Kernel.inspect(%Query{entity: MyApp.Task, include: %{project: nil}}, []) ==
              "%Hologram.Query{entity: MyApp.Task, include: %{project: nil}}"
   end
 
-  test "map, query, missing key" do
+  test "map, structs, query, missing key" do
     term = Map.delete(%Query{entity: MyApp.Task}, :trust)
 
     assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
              "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil}"
   end
 
-  test "map, query, extra key" do
+  test "map, structs, query, extra key" do
     term = Map.put(%Query{entity: MyApp.Task}, :extra, 1)
 
     assert Kernel.inspect(term, custom_options: [sort_maps: true]) ==
              "%{__struct__: Hologram.Query, cardinality: :set, entity: MyApp.Task, extra: 1, filter: [], include: %{}, skip: nil, sort: [], source: nil, take: nil, trust: false}"
   end
 
-  test "map, struct with an implementation" do
+  test "map, structs, struct with an implementation" do
     assert Kernel.inspect(%Module4{value: {1, "a"}}, []) == ~s'#Module4<{1, "a"}>'
   end
 
-  test "map, struct without an implementation, prints the fields in the order of defstruct" do
+  test "map, structs, struct without an implementation, prints the fields in the order of defstruct" do
     assert Kernel.inspect(%Module3{b: 1}, []) ==
              "%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1, a: 2}"
   end
 
-  test "map, exception" do
+  test "map, structs, exception" do
     assert Kernel.inspect(%RuntimeError{message: "abc"}, []) ==
              ~s'%RuntimeError{message: "abc"}'
   end
 
-  test "map, struct, missing key" do
+  test "map, structs, struct, missing key" do
     term = Map.delete(%Module3{}, :b)
 
     assert Kernel.inspect(term, @sorted_maps) ==
              "%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3, a: 2}"
   end
 
-  test "map, struct, extra key" do
+  test "map, structs, struct, extra key" do
     term = Map.put(%Module3{b: 1}, :c, 3)
 
     assert Kernel.inspect(term, @sorted_maps) ==
              "%{__struct__: Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3, a: 2, b: 1, c: 3}"
   end
 
-  test "map, struct of an unknown type" do
+  test "map, structs, struct of an unknown type" do
     assert Kernel.inspect(%{__struct__: MyApp.Unknown, a: 1}, @sorted_maps) ==
              "%{__struct__: MyApp.Unknown, a: 1}"
   end
 
-  test "map, structs in other terms" do
+  test "map, structs, structs in other terms" do
     struct = %Module4{value: 1}
     term = [struct, {struct}, %{a: struct}, %{struct => struct}, [b: struct], [2 | struct]]
 
@@ -472,28 +680,28 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
              "[#Module4<1>, {#Module4<1>}, %{a: #Module4<1>}, %{#Module4<1> => #Module4<1>}, [b: #Module4<1>], [2 | #Module4<1>]]"
   end
 
-  test "map, structs in structs" do
+  test "map, structs, structs in structs" do
     term = %Module3{b: %Module4{value: %Module3{b: 1..2}}, a: [%Module4{}]}
 
     assert Kernel.inspect(term, []) ==
              "%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: #Module4<%Hologram.Test.Fixtures.ExJsConsistency.Interpreter.Module3{b: 1..2, a: 2}>, a: [#Module4<nil>]}"
   end
 
-  test "map, struct in a query" do
+  test "map, structs, struct in a query" do
     term = %Query{entity: MyApp.Task, filter: [{:due_on, :>, ~D[2026-01-02]}]}
 
     assert Kernel.inspect(term, []) ==
              "%Hologram.Query{entity: MyApp.Task, filter: [{:due_on, :>, ~D[2026-01-02]}]}"
   end
 
-  test "map, entity" do
+  test "map, structs, entity" do
     term = %EntityModule5{a_id: "a1", id: "e1", server_created_seq: 1, server_updated_seq: 2}
 
     assert Kernel.inspect(term, []) ==
              ~s'%Hologram.Test.Fixtures.Entity.Module5{__meta__: #Hologram.Entity.Metadata<>, a: %Hologram.Entity.NotIncluded{__meta__: %{field: :a}}, a_id: "a1", b: %Hologram.Entity.NotIncluded{__meta__: %{field: :b}}, b_id: nil, created_at: nil, id: "e1", server_created_at: nil, server_created_seq: 1, server_updated_at: nil, server_updated_seq: 2, updated_at: nil}'
   end
 
-  test "map, struct whose implementation gives changed options, which what comes next follows" do
+  test "map, structs, struct whose implementation gives changed options, which what comes next follows" do
     changing = %Module5{result: :hex}
 
     for {term, expected} <- [
@@ -510,7 +718,7 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     end
   end
 
-  test "map, struct whose implementation gives the empty document" do
+  test "map, structs, struct whose implementation gives the empty document" do
     empty = %Module5{result: []}
 
     for {term, expected} <- [
@@ -532,7 +740,7 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
   end
 
   # The client's messages have the arguments
-  test "map, struct whose implementation gives something else than a document" do
+  test "map, structs, struct whose implementation gives something else than a document" do
     wrong = %Module5{result: :foo}
 
     for {term, expected_mfa} <- [
@@ -555,7 +763,7 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     end
   end
 
-  test "PID" do
+  test "PID, local node" do
     result =
       "0.11.222"
       |> pid()
@@ -564,7 +772,16 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     assert result == "#PID<0.11.222>"
   end
 
-  test "port" do
+  # The number of a remote node on the server depends on the VM
+  test "PID, remote node" do
+    # NEW_PID_EXT
+    pid =
+      :erlang.binary_to_term(<<131, 88, 119, 15, "my_node@my_host", 11::32, 222::32, 3::32>>)
+
+    assert Kernel.inspect(pid) =~ ~r/^#PID<[1-9]\d*\.11\.222>$/
+  end
+
+  test "port, local node" do
     result =
       "0.11"
       |> port()
@@ -573,7 +790,49 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     assert result == "#Port<0.11>"
   end
 
-  test "reference" do
+  # The number of a remote node on the server depends on the VM
+  test "port, remote node" do
+    # V4_PORT_EXT
+    port =
+      :erlang.binary_to_term(<<131, 120, 119, 15, "my_node@my_host", 11::64, 3::32>>)
+
+    assert Kernel.inspect(port) =~ ~r/^#Port<[1-9]\d*\.11>$/
+  end
+
+  # OTP 28 has no native records.
+  if String.to_integer(System.otp_release()) >= 29 do
+    defp native_record(x, y) do
+      :records.create(:nr, :point, [x: x, y: y], %{is_exported: true})
+    end
+
+    test "native record, on its own" do
+      term = native_record(1, "a")
+
+      assert Kernel.inspect(term) == ~s'#nr:point{x = 1,y = <<"a">>}'
+    end
+
+    test "native record, inside a list" do
+      assert Kernel.inspect([native_record(1, 2), 3]) == "[#nr:point{x = 1,y = 2}, 3]"
+    end
+
+    test "native record, inside a list, over 80 chars" do
+      text_a = String.duplicate("a", 40)
+      text_b = String.duplicate("b", 40)
+
+      assert Kernel.inspect([native_record(text_a, text_b), 1]) ==
+               ~s'[#nr:point{x = <<"#{text_a}">>,\n          y = <<"#{text_b}">>}, 1]'
+    end
+
+    test "native record, inside a map" do
+      assert Kernel.inspect(%{a: native_record(1, 2)}) == "%{a: #nr:point{x = 1,y = 2}}"
+    end
+
+    test "deeply nested terms, native record around the 100th level" do
+      assert_inspected_in_tuples(native_record(1, 2), "#nr:point{x = 1,y = 2}")
+    end
+  end
+
+  test "reference, local node" do
     result =
       "0.1.2.3"
       |> ref()
@@ -582,12 +841,79 @@ defmodule Hologram.ExJsConsistency.Interpreter.InspectTest do
     assert result == "#Reference<0.1.2.3>"
   end
 
+  # The number of a remote node on the server depends on the VM
+  test "reference, remote node" do
+    # NEWER_REFERENCE_EXT
+    ref =
+      :erlang.binary_to_term(
+        <<131, 90, 3::16, 119, 15, "my_node@my_host", 7::32, 6::32, 5::32, 4::32>>
+      )
+
+    assert Kernel.inspect(ref) =~ ~r/^#Reference<[1-9]\d*\.4\.5\.6>$/
+  end
+
   test "tuple, empty" do
     assert Kernel.inspect({}, []) == "{}"
   end
 
   test "tuple, non-empty" do
     assert Kernel.inspect({1, 2, 3}, []) == "{1, 2, 3}"
+  end
+
+  for {name, shapes} <- [{"mix", @deep_shapes} | Enum.map(@deep_shapes, &{&1, [&1]})] do
+    test "deeply nested terms, #{name}" do
+      {term, expected} = nest_deeply(unquote(shapes), @deep_nesting, 5, "5")
+
+      # Not assert ==, as a failure would print both texts
+      equal? = Kernel.inspect(term, limit: :infinity) == expected
+      assert equal?
+    end
+
+    test "deeply nested terms, #{name}, around the 100th level" do
+      for depth <- [99, 100, 101, 102, 200, 201] do
+        {term, expected} = nest_deeply(unquote(shapes), depth, 5, "5")
+
+        assert Kernel.inspect(term, limit: :infinity) == expected
+      end
+    end
+  end
+
+  test "deeply nested terms, every kind of term around the 100th level" do
+    for {leaf, leaf_text} <- [
+          {[], "[]"},
+          {{}, "{}"},
+          {%{}, "%{}"},
+          {[97], ~s'~c"a"'},
+          {1..5//2, "1..5//2"},
+          {"a", ~s'"a"'},
+          {1.5, "1.5"},
+          {Function.capture(MyModule, :my_fun, 2), "&MyModule.my_fun/2"}
+        ] do
+      assert_inspected_in_tuples(leaf, leaf_text)
+    end
+  end
+
+  test "deeply nested terms, range with a deep step" do
+    {term, expected} = nest_deeply(@deep_shapes, 250, 5, "5")
+    range = Map.put(1..5, :step, term)
+
+    assert Kernel.inspect(range, limit: :infinity) == "1..5//#{expected}"
+  end
+
+  test "deeply nested terms, the same nested term in several places" do
+    {term, expected} = nest_deeply(@deep_shapes, 250, 5, "5")
+
+    assert Kernel.inspect([term, {term}, term], limit: :infinity) ==
+             "[#{expected}, {#{expected}}, #{expected}]"
+  end
+
+  test "deeply nested terms, opts reach the nested terms" do
+    leaf = %{__exception__: 1, __struct__: 2}
+
+    {term, expected} =
+      nest_deeply(@deep_shapes, 250, leaf, "%{__exception__: 1, __struct__: 2}")
+
+    assert Kernel.inspect(term, [limit: :infinity] ++ @sorted_maps) == expected
   end
 
   test "limit option, counts the items of a list" do

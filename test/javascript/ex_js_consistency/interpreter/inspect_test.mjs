@@ -321,9 +321,6 @@ describe("inspect()", () => {
       });
     });
 
-    // Case not possible on the client - function captures are always encoded as remote function captures.
-    // it("local function capture")
-
     it("remote function capture", () => {
       const anonFun = Type.functionCapture("MyModule", "my_fun", 2, context);
 
@@ -435,7 +432,7 @@ describe("inspect()", () => {
         assert.equal(result, '"abc"');
       });
 
-      // Client-only, Elixir can't build a string holding a lone surrogate
+      // Client-only: Elixir can't build a string holding a lone surrogate.
       it("lone surrogate", () => {
         const result = Interpreter.inspect(Type.bitstring("\uD83D"));
         assert.equal(result, '"\uFFFD"');
@@ -556,6 +553,7 @@ describe("inspect()", () => {
       assert.equal(result, "-0.0");
     });
 
+    // Client-only: the server has no non-finite floats.
     it("non-finite floats", () => {
       assert.equal(Interpreter.inspect(Type.float(Infinity)), "Infinity");
       assert.equal(Interpreter.inspect(Type.float(-Infinity)), "-Infinity");
@@ -791,6 +789,14 @@ describe("inspect()", () => {
     });
 
     describe("structs", () => {
+      // The keys are sorted, as their order on the server depends on the VM
+      const sortedMaps = Type.keywordList([
+        [
+          Type.atom("custom_options"),
+          Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+        ],
+      ]);
+
       describe("range", () => {
         it("step == 1", () => {
           const result = Interpreter.inspect(Type.range(123, 234, 1));
@@ -831,7 +837,7 @@ describe("inspect()", () => {
           const term = Type.mapDelete(Type.range(1, 10, 1), Type.atom("step"));
 
           assert.equal(
-            Interpreter.inspect(term),
+            Interpreter.inspect(term, sortedMaps),
             "%{__struct__: Range, first: 1, last: 10}",
           );
         });
@@ -844,19 +850,11 @@ describe("inspect()", () => {
           );
 
           assert.equal(
-            Interpreter.inspect(term),
-            "%{__struct__: Range, first: 1, last: 10, step: 1, extra: 2}",
+            Interpreter.inspect(term, sortedMaps),
+            "%{__struct__: Range, extra: 2, first: 1, last: 10, step: 1}",
           );
         });
       });
-
-      // The keys are sorted, as their order on the server depends on the VM
-      const sortedMaps = Type.keywordList([
-        [
-          Type.atom("custom_options"),
-          Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
-        ],
-      ]);
 
       const atom = Type.atom;
       const integer = Type.integer;
@@ -930,7 +928,7 @@ describe("inspect()", () => {
         );
       });
 
-      // Client-only, as the test above.
+      // Client-only: on the server every implementation is loaded.
       it("struct whose implementation is loaded without inspect/2", () => {
         const term = Type.struct("MyApp.NotLoaded", [[atom("a"), integer(1)]]);
 
@@ -1165,14 +1163,6 @@ describe("inspect()", () => {
       });
 
       describe("query", () => {
-        // The keys are sorted, as their order on the server depends on the VM
-        const sortedMaps = Type.keywordList([
-          [
-            Type.atom("custom_options"),
-            Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
-          ],
-        ]);
-
         it("only the entity", () => {
           assert.equal(
             Interpreter.inspect(queryFixture()),
@@ -1264,7 +1254,7 @@ describe("inspect()", () => {
   });
 
   describe("PID", () => {
-    it("client node", () => {
+    it("local node", () => {
       const term = Type.pid(NodeTable.CLIENT_NODE, [
         11,
         222,
@@ -1275,7 +1265,7 @@ describe("inspect()", () => {
       assert.equal(result, "#PID<0.11.222>");
     });
 
-    it("server node", () => {
+    it("remote node", () => {
       resetNodeTable();
 
       const term = Type.pid("my_node@my_host", [11, 222, 3]);
@@ -1286,7 +1276,7 @@ describe("inspect()", () => {
   });
 
   describe("port", () => {
-    it("client node", () => {
+    it("local node", () => {
       const term = Type.port(NodeTable.CLIENT_NODE, [
         11,
         NodeTable.clientCreation,
@@ -1296,7 +1286,7 @@ describe("inspect()", () => {
       assert.equal(result, "#Port<0.11>");
     });
 
-    it("server node", () => {
+    it("remote node", () => {
       resetNodeTable();
 
       const term = Type.port("my_node@my_host", [11, 3]);
@@ -1346,7 +1336,7 @@ describe("inspect()", () => {
   });
 
   describe("reference", () => {
-    it("client node", () => {
+    it("local node", () => {
       const term = Type.reference(
         NodeTable.CLIENT_NODE,
         NodeTable.clientCreation,
@@ -1357,7 +1347,7 @@ describe("inspect()", () => {
       assert.equal(result, "#Reference<0.1.2.3>");
     });
 
-    it("server node", () => {
+    it("remote node", () => {
       resetNodeTable();
 
       const term = Type.reference("my_node@my_host", 7, [6, 5, 4]);
@@ -1389,24 +1379,24 @@ describe("inspect()", () => {
 
     // Each shape wraps a term and puts the given text before and after the term's own text.
     const shapes = {
-      aliasKeyList: {
+      "list with an alias key": {
         after: "}]",
         before: "[{Aaa, ",
         wrap: (term) => Type.keywordList([[Type.alias("Aaa"), term]]),
       },
-      improperList: {
+      "improper list": {
         after: " | 1]",
         before: "[",
         wrap: (term) => Type.improperList([term, Type.integer(1)]),
       },
       // The tuple keeps the tail from being the rest of the list
-      improperListTail: {
+      "improper list tail": {
         after: "}]",
         before: "[1 | {",
         wrap: (term) =>
           Type.improperList([Type.integer(1), Type.tuple([term])]),
       },
-      keywordList: {
+      "keyword list": {
         after: ", b: 1]",
         before: "[a: ",
         wrap: (term) =>
@@ -1420,12 +1410,12 @@ describe("inspect()", () => {
         before: "[",
         wrap: (term) => Type.list([term, Type.integer(1)]),
       },
-      mapKey: {
+      "map key": {
         after: " => 1}",
         before: "%{",
         wrap: (term) => Type.map([[term, Type.integer(1)]]),
       },
-      mapValue: {
+      "map value": {
         after: "}",
         before: "%{a: ",
         wrap: (term) => Type.map([[Type.atom("a"), term]]),
@@ -1456,6 +1446,14 @@ describe("inspect()", () => {
         term,
         expected: before.reverse().join("") + leafText + after.join(""),
       };
+    };
+
+    const assertInspectedInTuples = (leaf, leafText) => {
+      for (const depth of [99, 100, 101, 200]) {
+        const {term, expected} = build([shapes.tuple], depth, leaf, leafText);
+
+        assert.equal(Interpreter.inspect(term, noLimit), expected);
+      }
     };
 
     for (const [name, wrappers] of [
@@ -1492,21 +1490,27 @@ describe("inspect()", () => {
         [Type.range(1, 5, 2), "1..5//2"],
         [Type.bitstring("a"), '"a"'],
         [Type.float(1.5), "1.5"],
-        [nativeRecordFixture(), "#nr:point{x = 1,y = 2}"],
         [
           Type.functionCapture("MyModule", "my_fun", 2, contextFixture()),
           "&MyModule.my_fun/2",
         ],
-        [{entity: "MyApp.Task"}, '{"entity":"MyApp.Task"}'],
       ];
 
       for (const [leaf, leafText] of leaves) {
-        for (const depth of [99, 100, 101, 200]) {
-          const {term, expected} = build([shapes.tuple], depth, leaf, leafText);
-
-          assert.equal(Interpreter.inspect(term, noLimit), expected);
-        }
+        assertInspectedInTuples(leaf, leafText);
       }
+    });
+
+    it("native record around the 100th level", () => {
+      assertInspectedInTuples(nativeRecordFixture(), "#nr:point{x = 1,y = 2}");
+    });
+
+    // Client-only: on the server every value is a term.
+    it("value with no boxed type around the 100th level", () => {
+      assertInspectedInTuples(
+        {entity: "MyApp.Task"},
+        '{"entity":"MyApp.Task"}',
+      );
     });
 
     it("range with a deep step", () => {
@@ -3421,7 +3425,7 @@ describe("inspect()", () => {
       }
     });
 
-    // On the client only
+    // Client-only: on the server every frame has a module and a function.
     it("a frame with no module and function is left out of the printed error, not the raised one", () => {
       const exception = sinon.spy(
         globalThis.Elixir_Inspect_Error,
@@ -3513,7 +3517,7 @@ describe("inspect()", () => {
       );
     });
 
-    // On the client only
+    // Client-only: the server has no setting that turns stacktraces on.
     it("the error keeps the stacktrace of the raise when client stacktraces are on", () => {
       const error = raiseWithFrames(() =>
         inspectWith(Type.range(1, 2, 1), {
@@ -3538,7 +3542,7 @@ describe("inspect()", () => {
     });
   });
 
-  // On the client only: the server has every function
+  // Client-only: the server has every function.
   describe("function the client doesn't have", () => {
     const struct4 = module4Fixture(Type.integer(1));
     const unportedMessage = "Function :my_module.my_fun/1 is not yet ported";
@@ -3737,7 +3741,7 @@ describe("inspect()", () => {
     });
   });
 
-  // On the client only: the server doesn't run out of the stack
+  // Client-only: the server doesn't run out of the stack.
   describe("JS stack overflow", () => {
     const opts = Type.keywordList([
       [Type.atom("limit"), Type.atom("infinity")],
@@ -4331,7 +4335,8 @@ describe("inspect()", () => {
       );
     });
 
-    // On the client only, as on the server the function would break the tests that run at the same time.
+    // Client-only: on the server the function would break the tests that run at the same time.
+    //
     // The report of the error prints terms too, so it can't use the function, which would raise again.
     it("raises what a default function that raises for every term raises", () => {
       const term = Type.list([Type.integer(1)]);
@@ -4371,7 +4376,7 @@ describe("inspect()", () => {
       assert.isBelow(callCount, 20);
     });
 
-    // On the client only
+    // Client-only: the server has every function and every case of it.
     it("names the missing function or case that a default function calls", () => {
       const calls = [
         [
@@ -4399,7 +4404,7 @@ describe("inspect()", () => {
       }
     });
 
-    // On the client only
+    // Client-only: on the server every value is a term.
     it("doesn't get a value that isn't a term", () => {
       const callback = sinon.fake.returns(null);
 
@@ -4411,7 +4416,7 @@ describe("inspect()", () => {
       sinon.assert.calledOnce(callback);
     });
 
-    // On the client only
+    // Client-only: the server has the implementation of every struct.
     it("a struct whose implementation the client doesn't have is printed as a map if the function doesn't print it", () => {
       const term = Type.struct("MyApp.NotLoaded", [
         [Type.atom("a"), Type.integer(1)],
@@ -4436,7 +4441,7 @@ describe("inspect()", () => {
       );
     });
 
-    // On the client only: the server has the implementation of every struct
+    // Client-only: the server has the implementation of every struct.
     it("shows the error of another missing function than that implementation's inspect/2", () => {
       const term = Type.struct("MyApp.NotLoaded", [
         [Type.atom("a"), Type.integer(1)],
@@ -4467,7 +4472,7 @@ describe("inspect()", () => {
       }
     });
 
-    // On the client only: the server doesn't run out of the stack
+    // Client-only: the server doesn't run out of the stack.
     describe("JS stack overflow", () => {
       const nest = (depth, wrap) => {
         let term = Type.integer(1);
@@ -4955,6 +4960,8 @@ describe("inspect()", () => {
     });
   });
 
+  // Client-only: on the server every value is a term.
+  //
   // A query term, the plain object the query stages build, prints this way when the data layer
   // hasn't set Inspector.structFromQueryTerm, as in this file.
   describe("value with no boxed type", () => {
