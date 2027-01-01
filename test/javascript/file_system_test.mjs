@@ -993,6 +993,560 @@ describe("FileSystem", () => {
     });
   });
 
+  describe("a lock that the browser dropped", () => {
+    const bytes = (text) => new TextEncoder().encode(text);
+    const files = () => opfs.files.get("hologram_files");
+
+    const write = (path, text, opts) =>
+      FileSystem.writeFile(path, bytes(text), opts);
+
+    const install = (opts) => {
+      const entries = files();
+
+      opfs = installOpfs({droppableLocks: true, ...opts});
+      opfs.files.set("hologram_files", entries);
+    };
+
+    // Does what Safari does when the user leaves the page and it keeps the page for the Back button.
+    const leave = () => {
+      window.dispatchEvent(new window.Event("pagehide"));
+      opfs.dropLocks();
+    };
+
+    // Runs the function after the first call of a method of OPFS that the other function picks by its name
+    // and arguments, and before the caller gets the result. Later calls are left alone.
+    const afterCall = (isPicked, change) => {
+      const {storage} = navigator;
+      let isDone = false;
+
+      const changeOnce = async (method, args) => {
+        if (!isDone && isPicked(method, args)) {
+          isDone = true;
+          await change();
+        }
+      };
+
+      const wrap = (target) => {
+        const wrapped = {...target};
+
+        for (const method of [
+          "close",
+          "createWritable",
+          "getDirectoryHandle",
+          "getFile",
+          "getFileHandle",
+          "removeEntry",
+          "write",
+        ]) {
+          if (!target[method]) {
+            continue;
+          }
+
+          wrapped[method] = async (...args) => {
+            try {
+              const result = await target[method](...args);
+
+              return ["close", "getFile", "removeEntry", "write"].includes(
+                method,
+              )
+                ? result
+                : wrap(result);
+            } finally {
+              await changeOnce(method, args);
+            }
+          };
+        }
+
+        if (target.keys) {
+          wrapped.keys = async function* () {
+            yield* target.keys();
+            await changeOnce("keys", []);
+          };
+        }
+
+        return wrapped;
+      };
+
+      setStorage({
+        getDirectory: async () => wrap(await storage.getDirectory()),
+      });
+    };
+
+    const looksUp =
+      (name) =>
+      (method, [entryName, opts]) =>
+        method === "getFileHandle" && entryName === name && !opts?.create;
+
+    const makes =
+      (name) =>
+      (method, [entryName, opts]) =>
+        ["getDirectoryHandle", "getFileHandle"].includes(method) &&
+        entryName === name &&
+        Boolean(opts?.create);
+
+    const calls = (name) => (method) => method === name;
+
+    beforeEach(() => install());
+
+    describe("an append runs again, and keeps the one of another tab, when it was lost after", () => {
+      for (const [label, isPicked] of [
+        ["the lookup", looksUp],
+        ["making the file", makes],
+        ["createWritable()", () => calls("createWritable")],
+        ["write()", () => calls("write")],
+      ]) {
+        for (const [path, old] of [
+          ["a.txt", "a"],
+          ["new.txt", ""],
+        ]) {
+          it(`${label}, ${path}`, async () => {
+            afterCall(isPicked(path), async () => {
+              leave();
+              await write(path, "-other", {append: true});
+            });
+
+            assert.deepStrictEqual(
+              await write(path, "-own", {append: true}),
+              ok(Type.nil()),
+            );
+
+            assert.deepStrictEqual(await tree(), {
+              ...TREE,
+              [path]: `${old}-other-own`,
+            });
+          });
+        }
+      }
+    });
+
+    it("an append isn't run again when it was lost after the call of close()", async () => {
+      afterCall(calls("close"), async () => {
+        leave();
+        await write("a.txt", "-other", {append: true});
+      });
+
+      assert.deepStrictEqual(
+        await write("a.txt", "-own", {append: true}),
+        ok(Type.nil()),
+      );
+
+      assert.equal((await tree())["a.txt"], "a-own-other");
+    });
+
+    it("is noticed without a pagehide event", async () => {
+      afterCall(calls("createWritable"), async () => {
+        opfs.dropLocks();
+        await write("a.txt", "-other", {append: true});
+      });
+
+      assert.deepStrictEqual(
+        await write("a.txt", "-own", {append: true}),
+        ok(Type.nil()),
+      );
+
+      assert.equal((await tree())["a.txt"], "a-other-own");
+    });
+
+    it("is noticed before the promise of the lock is rejected", async () => {
+      afterCall(calls("createWritable"), () => {
+        window.dispatchEvent(new window.Event("pagehide"));
+        // The write of another tab
+        files().set("a.txt", "a-other");
+      });
+
+      assert.deepStrictEqual(
+        await write("a.txt", "-own", {append: true}),
+        ok(Type.nil()),
+      );
+
+      assert.equal((await tree())["a.txt"], "a-other-own");
+    });
+
+    it("a pagehide event without a loss does no harm", async () => {
+      afterCall(calls("createWritable"), () =>
+        window.dispatchEvent(new window.Event("pagehide")),
+      );
+
+      const results = await Promise.all([
+        write("a.txt", "-first", {append: true}),
+        write("new.txt", "second", {exclusive: true}),
+      ]);
+
+      assert.deepStrictEqual(results, [ok(Type.nil()), ok(Type.nil())]);
+
+      assert.deepStrictEqual(await tree(), {
+        ...TREE,
+        "a.txt": "a-first",
+        "new.txt": "second",
+      });
+    });
+
+    it("an append isn't run again when it was lost before close() is done", async () => {
+      install({holdCommits: true});
+
+      const result = write("a.txt", "-own", {append: true});
+
+      while (opfs.heldCommits.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve));
+      }
+
+      leave();
+      opfs.heldCommits.shift().succeed();
+
+      assert.deepStrictEqual(await result, ok(Type.nil()));
+      assert.equal((await tree())["a.txt"], "a-own");
+      assert.equal(opfs.commits.length, 1);
+    });
+
+    it("a change runs again each time", async () => {
+      const {locks} = navigator;
+      let requestCount = 0;
+
+      setLocks({
+        request: (...args) => {
+          requestCount += 1;
+
+          return locks.request(...args);
+        },
+      });
+
+      afterCall(calls("write"), leave);
+      afterCall(calls("createWritable"), leave);
+      afterCall(makes("new.txt"), leave);
+
+      assert.deepStrictEqual(
+        await write("new.txt", "new", {exclusive: true}),
+        ok(Type.nil()),
+      );
+
+      assert.deepStrictEqual(await tree(), {...TREE, "new.txt": "new"});
+
+      // The first loss ends the first run, and the other two the second one.
+      assert.equal(requestCount, 3);
+    });
+
+    it("a run that lost the lock doesn't open the file any more", async () => {
+      afterCall(makes("new.txt"), leave);
+
+      const isOpened = [];
+
+      wrapFiles((handle) => ({
+        ...handle,
+        createWritable: (...args) => {
+          isOpened.push(true);
+
+          return handle.createWritable(...args);
+        },
+      }));
+
+      await write("new.txt", "new");
+
+      assert.deepStrictEqual(isOpened, [true]);
+    });
+
+    for (const [label, lose] of [
+      ["with a pagehide event", () => leave()],
+      ["without one", () => opfs.dropLocks()],
+    ]) {
+      it(`a request that waits is made again, ${label}`, async () => {
+        const {promise, resolve: release} = Promise.withResolvers();
+
+        const holding = navigator.locks
+          .request("hologram_files", () => promise)
+          .catch(() => {});
+
+        const results = [
+          write("new.txt", "new"),
+          FileSystem.deleteFile("a.txt"),
+        ];
+
+        // Time for the holder to get the lock.
+        await new Promise((resolve) => setTimeout(resolve));
+        lose();
+        release();
+        await holding;
+
+        assert.deepStrictEqual(await Promise.all(results), [
+          ok(Type.nil()),
+          ok(Type.nil()),
+        ]);
+
+        assert.deepStrictEqual(await tree(), {dir: TREE.dir, "new.txt": "new"});
+      });
+    }
+
+    it("a request that fails for another reason gives its error", async () => {
+      setLocks({
+        request: () => Promise.reject(new DOMException("", "SecurityError")),
+      });
+
+      assert.deepStrictEqual(await write("new.txt", "new"), error("eacces"));
+    });
+
+    describe("exclusive", () => {
+      const writeExclusive = () => write("new.txt", "own", {exclusive: true});
+
+      it("takes the empty file that the first run made as its own", async () => {
+        afterCall(makes("new.txt"), leave);
+
+        assert.deepStrictEqual(await writeExclusive(), ok(Type.nil()));
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": "own"});
+      });
+
+      it("a file that another tab filled in the meantime", async () => {
+        afterCall(makes("new.txt"), async () => {
+          leave();
+          await write("new.txt", "other");
+        });
+
+        assert.deepStrictEqual(await writeExclusive(), error("eexist"));
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": "other"});
+      });
+
+      it("a file that another tab replaced with a directory in the meantime", async () => {
+        afterCall(makes("new.txt"), async () => {
+          leave();
+          await FileSystem.deleteFile("new.txt");
+          await FileSystem.makeDirectory("new.txt");
+        });
+
+        assert.deepStrictEqual(await writeExclusive(), error("eexist"));
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": {}});
+      });
+
+      it("an empty file that another tab made before the first run did", async () => {
+        afterCall(looksUp("new.txt"), async () => {
+          leave();
+          await write("new.txt", "");
+        });
+
+        assert.deepStrictEqual(await writeExclusive(), error("eexist"));
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": ""});
+      });
+    });
+
+    describe("a loss right before the entry is made", () => {
+      // The last call before that one is the one for the directory of the app's files.
+      const loseBefore = (change) =>
+        afterCall(makes("hologram_files"), async () => {
+          leave();
+          await change();
+        });
+
+      it("an exclusive write finds the empty file of another tab", async () => {
+        loseBefore(() => write("new.txt", ""));
+
+        assert.deepStrictEqual(
+          await write("new.txt", "own", {exclusive: true}),
+          error("eexist"),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": ""});
+      });
+
+      it("makeDirectory() finds the directory of another tab", async () => {
+        loseBefore(() => FileSystem.makeDirectory("new"));
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("new"),
+          error("eexist"),
+        );
+      });
+    });
+
+    describe("a write that fails", () => {
+      const failWrites = () =>
+        wrapFiles((handle) => ({
+          ...handle,
+          createWritable: async (...args) => ({
+            ...(await handle.createWritable(...args)),
+            write: () =>
+              Promise.reject(new DOMException("", "QuotaExceededError")),
+          }),
+        }));
+
+      it("after the loss leaves no file", async () => {
+        afterCall(makes("new.txt"), () => {
+          leave();
+          failWrites();
+        });
+
+        assert.deepStrictEqual(await write("new.txt", "new"), error("enospc"));
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+
+      it("after the loss leaves the file that another tab filled", async () => {
+        afterCall(makes("new.txt"), async () => {
+          leave();
+          await write("new.txt", "other");
+          failWrites();
+        });
+
+        assert.deepStrictEqual(await write("new.txt", "new"), error("enospc"));
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": "other"});
+      });
+
+      it("before the loss doesn't take the file of another tab as its own", async () => {
+        const {storage} = navigator;
+
+        failWrites();
+
+        // The cleanup has removed the file when the lock is lost.
+        afterCall(calls("removeEntry"), async () => {
+          leave();
+          setStorage(storage);
+          await write("new.txt", "");
+        });
+
+        assert.deepStrictEqual(
+          await write("new.txt", "own", {exclusive: true}),
+          error("eexist"),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": ""});
+      });
+
+      it("because of the loss runs again, and doesn't remove the file of another tab", async () => {
+        const {storage} = navigator;
+
+        failWrites();
+
+        afterCall(calls("write"), async () => {
+          leave();
+          setStorage(storage);
+          await write("new.txt", "other");
+        });
+
+        assert.deepStrictEqual(
+          await write("new.txt", "-own", {append: true}),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, "new.txt": "other-own"});
+      });
+    });
+
+    describe("deleteFile()", () => {
+      it("runs again when it was lost before the file was removed", async () => {
+        afterCall(looksUp("a.txt"), async () => {
+          leave();
+          await FileSystem.deleteFile("a.txt");
+          await FileSystem.makeDirectory("a.txt");
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.deleteFile("a.txt"),
+          error("eperm"),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, "a.txt": {}});
+      });
+
+      it("isn't run again when it was lost after that", async () => {
+        afterCall(calls("removeEntry"), async () => {
+          leave();
+          await write("a.txt", "other");
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.deleteFile("a.txt"),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, "a.txt": "other"});
+      });
+    });
+
+    describe("deleteDirectory()", () => {
+      beforeEach(() => files().set("empty", new Map()));
+
+      it("runs again when it was lost before the directory was removed", async () => {
+        afterCall(calls("keys"), async () => {
+          leave();
+          await FileSystem.deleteDirectory("empty");
+          await write("empty", "other");
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.deleteDirectory("empty"),
+          error("enotdir"),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, empty: "other"});
+      });
+
+      it("isn't run again when it was lost after that", async () => {
+        afterCall(calls("removeEntry"), leave);
+
+        assert.deepStrictEqual(
+          await FileSystem.deleteDirectory("empty"),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+    });
+
+    describe("makeDirectory()", () => {
+      it("runs again when it was lost before the directory was made", async () => {
+        afterCall(looksUp("new"), async () => {
+          leave();
+          await FileSystem.makeDirectory("new");
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("new"),
+          error("eexist"),
+        );
+      });
+
+      it("isn't run again when it was lost after that", async () => {
+        afterCall(makes("new"), leave);
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("new"),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {...TREE, new: {}});
+      });
+
+      it("runs again when it was lost while the directory of the app's files was made", async () => {
+        opfs.files.delete("hologram_files");
+        afterCall(makes("hologram_files"), leave);
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("new"),
+          ok(Type.nil()),
+        );
+
+        assert.deepStrictEqual(await tree(), {new: {}});
+      });
+    });
+
+    it("readFile() reads again", async () => {
+      // As in Safari, where the read of a file that was replaced doesn't fail.
+      install({readReplacedFiles: true});
+
+      // An empty file is read only under the lock.
+      files().set("a.txt", "");
+      let fileCount = 0;
+
+      afterCall(
+        (method) => method === "getFile" && ++fileCount === 2,
+        async () => {
+          leave();
+          await write("a.txt", "other");
+        },
+      );
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("a.txt"),
+        ok(Bitstring.fromBytes(bytes("other"))),
+      );
+    });
+  });
+
   describe("deleteDirectory()", () => {
     const files = () => opfs.files.get("hologram_files");
 

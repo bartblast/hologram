@@ -20,8 +20,12 @@ const CHUNK_SIZE = 65_536;
 // read gives the new content cut to the old size, as in Safari. The File's modification time is then, as
 // there too, the one the file has now, in whole seconds. With allowBackslash, a name can have a
 // backslash, as in Firefox and Safari.
+//
+// With droppableLocks, the locks are the stand-in's own, and dropLocks() takes them away from the page, as
+// Safari does (see lockManager()).
 export function installOpfs({
   allowBackslash = false,
+  droppableLocks = false,
   holdCommits = false,
   readReplacedFiles = false,
 } = {}) {
@@ -356,11 +360,15 @@ export function installOpfs({
     value: {getDirectory: async () => directoryHandle([])},
   });
 
-  if (!navigator.locks) {
+  if (!navigator.locks || droppableLocks) {
+    const locks = lockManager();
+
     Object.defineProperty(navigator, "locks", {
       configurable: true,
-      value: lockManager(),
+      value: locks,
     });
+
+    opfs.dropLocks = locks.drop;
   }
 
   return opfs;
@@ -397,11 +405,25 @@ function checkName(name, allowBackslash) {
   return name.toWellFormed();
 }
 
-// Gives the locks of a page that has no navigator.locks. They're given in the order they're asked for.
+// Gives the locks of a page. They're given in the order they're asked for.
+//
+// drop() does what Safari does when it keeps a page for the Back button: the locks are released and the
+// promises of their requests rejected, while the callbacks go on. The callback of a request that still
+// waits never runs.
 function lockManager() {
-  const requests = [];
+  let requests = [];
 
   return {
+    drop: () => {
+      for (const request of requests) {
+        request.isDropped = true;
+        request.release();
+
+        request.reject(new DOMException("The page was left", "AbortError"));
+      }
+
+      requests = [];
+    },
     request: async (name, ...args) => {
       const callback = args.pop();
       const [{mode = "exclusive"} = {}] = args;
@@ -412,19 +434,24 @@ function lockManager() {
           (mode === "exclusive" || request.mode === "exclusive"),
       );
 
-      const {promise, resolve} = Promise.withResolvers();
-      const request = {mode, name, released: promise};
+      const {promise: released, resolve: release} = Promise.withResolvers();
+      const {promise: dropped, reject} = Promise.withResolvers();
+      const request = {isDropped: false, mode, name, reject, release, released};
 
       requests.push(request);
 
-      try {
-        await Promise.all(earlier.map(({released}) => released));
+      const run = async () => {
+        try {
+          await Promise.all(earlier.map(({released}) => released));
 
-        return await callback({mode, name});
-      } finally {
-        requests.splice(requests.indexOf(request), 1);
-        resolve();
-      }
+          return request.isDropped ? null : await callback({mode, name});
+        } finally {
+          requests = requests.filter((other) => other !== request);
+          release();
+        }
+      };
+
+      return Promise.race([dropped, run()]);
     },
   };
 }

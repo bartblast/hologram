@@ -533,5 +533,55 @@ describe("installOpfs()", () => {
         assert.equal(await navigator.locks.request("a", () => 1), 1);
       });
     });
+
+    describe("with droppableLocks", () => {
+      beforeEach(() => install({droppableLocks: true}));
+
+      it("dropLocks() releases a lock, and its callback goes on", async () => {
+        const {promise, resolve: goOn} = Promise.withResolvers();
+        const events = [];
+
+        const holding = navigator.locks.request("a", async () => {
+          events.push("start");
+          await promise;
+          events.push("end");
+        });
+
+        // Time for the callback to start.
+        await new Promise((resolve) => setTimeout(resolve));
+        opfs.dropLocks();
+
+        await assertFails(holding, "AbortError");
+        await navigator.locks.request("a", () => events.push("other"));
+
+        goOn();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        assert.deepStrictEqual(events, ["start", "other", "end"]);
+      });
+
+      it("dropLocks() drops a request that waits, without running its callback", async () => {
+        const {promise, resolve: release} = Promise.withResolvers();
+        let isRun = false;
+
+        const holding = navigator.locks.request("a", () => promise);
+
+        const waiting = navigator.locks.request("a", () => {
+          isRun = true;
+        });
+
+        // Time for the first request to get the lock.
+        await new Promise((resolve) => setTimeout(resolve));
+        opfs.dropLocks();
+
+        await assertFails(holding, "AbortError");
+        await assertFails(waiting, "AbortError");
+
+        release();
+        await new Promise((resolve) => setTimeout(resolve));
+
+        assert.isFalse(isRun);
+      });
+    });
   });
 });
