@@ -362,6 +362,7 @@ export default class WorkerPool {
     }
   }
 
+  // What a worker sends before it has its ports.
   static #handleMessage(slot, message) {
     // The worker was terminated with this message on its way.
     if (Threads.slotStates.get(slot) === "adopted") {
@@ -369,13 +370,6 @@ export default class WorkerPool {
     }
 
     switch (message.type) {
-      case "errored":
-      case "lost":
-      case "raised":
-      case "result":
-        $.#settleCall(message);
-        break;
-
       case "failed":
         $.#handleFailure(slot, message);
         break;
@@ -441,13 +435,18 @@ export default class WorkerPool {
   static #openChannels(slot) {
     // What the slots send to the page. An adopted slot runs no calls, only processes.
     Threads.handlers.call = ({id}) =>
-      $.#settleCall({
+      $.#settleCall(id, {
         type: "lost",
-        id: id,
         reason: "the page stands in for it, as it couldn't start",
       });
 
-    // The workers make only entries of the shared state.
+    Threads.handlers.callAnswer = ({answer, id}) => $.#settleCall(id, answer);
+
+    // Only a worker that was ready sends it here, see #handleMessage() for the others.
+    Threads.handlers.failed = (failure, peerSlot) =>
+      $.#handleFailure(peerSlot, failure);
+
+    // The workers make only entries of the shared state, and the ones that Threads handles itself.
     Threads.handlers.entry = SharedState.applyEntry;
 
     Threads.handlers.start = (body) => $.startSlot(body.slot);
@@ -478,33 +477,31 @@ export default class WorkerPool {
     Threads.postEntry({kind: "slot", slot: slot, state: state});
   }
 
-  // Settles the promise of the call that the message answers.
-  static #settleCall(message) {
-    const {resolve, reject} = $.calls.get(message.id);
-    $.calls.delete(message.id);
+  // Settles the promise of the call with the id.
+  static #settleCall(id, answer) {
+    const {resolve, reject} = $.calls.get(id);
+    $.calls.delete(id);
 
     // Reading the answer can raise too, and the call must be settled all the same.
     try {
-      switch (message.type) {
+      switch (answer.type) {
         case "errored":
-          reject(
-            new HologramRuntimeError(`${message.name}: ${message.message}`),
-          );
+          reject(new HologramRuntimeError(`${answer.name}: ${answer.message}`));
           break;
 
         case "lost":
-          reject(new WorkerLostError(message.reason));
+          reject(new WorkerLostError(answer.reason));
           break;
 
         case "raised": {
-          const [kind, value] = Type.tupleToArray($.#read(message.error));
+          const [kind, value] = Type.tupleToArray($.#read(answer.error));
 
           reject(new HologramBoxedError(value, kind));
           break;
         }
 
         case "result":
-          resolve($.#read(message.result));
+          resolve($.#read(answer.result));
           break;
       }
     } catch (error) {

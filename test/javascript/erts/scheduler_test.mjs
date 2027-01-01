@@ -5291,7 +5291,12 @@ describe("Scheduler", () => {
     beforeEach(() => {
       originalThreads = ERTS.threads;
       remoteAsk = sinon.stub();
-      ERTS.threads = {actingSlot: 0, remoteProcesses: {ask: remoteAsk}};
+
+      ERTS.threads = {
+        actingSlot: 0,
+        processStatus: {noteEnd: sinon.stub(), noteStart: sinon.stub()},
+        remoteProcesses: {ask: remoteAsk},
+      };
     });
 
     afterEach(() => {
@@ -14074,6 +14079,7 @@ describe("Scheduler", () => {
       } finally {
         ERTS.scheduler = originalScheduler;
         ERTS.threads = null;
+        Threads.reset();
       }
     });
 

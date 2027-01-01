@@ -7703,7 +7703,7 @@ const Erlang = {
     }
 
     if (!canWait) {
-      Interpreter.raisePortCantWaitError("erlang", "is_process_alive", 1);
+      return Type.boolean(ERTS.scheduler.isKnownAlive(pid));
     }
 
     return ERTS.scheduler.remoteAsk(slot, "isAlive", [pid]);

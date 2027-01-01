@@ -375,8 +375,16 @@ export default class RemoteProcesses {
       return null;
     }
 
+    const serializedFlags =
+      flags && Array.from(flags, ([name, value]) => [name, serialize(value)]);
+
+    const serializedGroupLeader = serialize(groupLeader);
+
     const threads = ERTS.threads;
     const spawnerSlot = threads.actingSlot;
+
+    // Nothing that can raise or spawn comes between this and the post, since the numbers must arrive in order
+    // and without gaps (see ProcessStatus).
     const number = ProcessNumber.next(spawnerSlot, homeSlot);
 
     // First, since the page has no channel to an unstarted slot.
@@ -389,10 +397,8 @@ export default class RemoteProcesses {
         number: number,
         entryType: entry.type,
         entry: serializedEntry,
-        flags:
-          flags &&
-          Array.from(flags, ([name, value]) => [name, serialize(value)]),
-        groupLeader: serialize(groupLeader),
+        flags: serializedFlags,
+        groupLeader: serializedGroupLeader,
         origin: origin,
         parentNumber: parentNumber,
         isLinked: isLinked,

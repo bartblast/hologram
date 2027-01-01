@@ -12,6 +12,7 @@ import {
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
+import ProcessStatus from "../../../assets/js/erts/process_status.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
@@ -133,6 +134,11 @@ describe("Threads", () => {
     ERTS.lastNowMicroseconds = 0n;
     ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
+
+    // The reports of processes would be entries between the ones that the tests make.
+    sinon.stub(ProcessStatus, "noteArrival");
+    sinon.stub(ProcessStatus, "noteEnd");
+    sinon.stub(ProcessStatus, "noteStart");
   });
 
   afterEach(() => {
@@ -1360,10 +1366,12 @@ describe("Threads", () => {
 
       Threads.slotStates.set(1, "ready");
       Threads.makeEntry({});
+      ProcessStatus.apply({started: [3], ended: [], spawnCounts: [[0, 1]]});
 
       assert.deepStrictEqual(snapshot, {
         clock: 0,
         entryCounts: new Map(),
+        processStatus: {live: new Set(), spawnCounts: new Map()},
         slotStates: new Map(),
         spawnCounts: new Map(),
       });

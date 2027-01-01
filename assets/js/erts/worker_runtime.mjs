@@ -37,13 +37,20 @@ import Utils from "../utils.mjs";
 //       * load - a script whose functions the page has defined since the start, for the first time or
 //         again, given as in start
 //       * slot - the new state of a slot
+//       * status - the processes that started and ended, see ProcessStatus. Threads handles these itself
 //       * rules - the rules a server enforces in place of the bundle's
 //       * atoms, env, appEnv, persistentTerm and workingDirectory - see SharedState
 //   * spawn - a process to start, and the other bodies of RemoteProcesses
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
-// as text and the digests of the scripts it was loading, none when the error came before them. It goes
-// on without an outdated script it can't load, with no answer. It answers a call with its id and one of:
+// as text and the digests of the scripts it was loading, none when the error came before them. A failed
+// start is told in a plain message, as ready is, since the worker has no ports yet. A failed load is told
+// over the channel to the page, so it gets there before the lost answers that it leads to. The worker goes
+// on without an outdated script it can't load, with no answer.
+//
+// It answers a call over the channel, in a callAnswer body with the call's id. So the page first gets all
+// that the call's process has sent and what the worker knows of the PIDs in the answer (see ProcessStatus).
+// The answer is a plain object with one of these types:
 //
 //   * result - what the function returned, serialized
 //   * raised - what it raised, threw or exited with, as the serialized tuple {kind, value}
@@ -165,7 +172,7 @@ export default class WorkerRuntime {
         ? await $.#answer(call)
         : {type: "lost", reason: $.failureReason};
 
-    globalThis.postMessage({...answer, id: id});
+    Threads.post(0, {type: "callAnswer", id: id, answer: answer});
   }
 
   // The stacktrace stays here, so the struct is sent when there is one: the one of a missing function
@@ -192,15 +199,16 @@ export default class WorkerRuntime {
   }
 
   // Calls the function, and when it raises, tells the page that the worker failed, with the digests of
-  // the scripts that the function loads. Returns whether it went through.
-  static #failOnError(digests, fun) {
+  // the scripts that the function loads. The message goes to post, which sends it the way that fits the
+  // caller, see the header. Returns whether the function went through.
+  static #failOnError(digests, fun, post) {
     try {
       fun();
       return true;
     } catch (error) {
       $.failureReason = $.#describeFailure(error);
 
-      globalThis.postMessage({
+      post({
         type: "failed",
         digests: digests,
         reason: $.failureReason,
@@ -208,6 +216,13 @@ export default class WorkerRuntime {
 
       return false;
     }
+  }
+
+  // The same for a step of the start, when the worker has no ports yet.
+  static #failStartOnError(digests, fun) {
+    return $.#failOnError(digests, fun, (message) =>
+      globalThis.postMessage(message),
+    );
   }
 
   // The text of an error in loading the worker's code. Never throws, since the page would then count the
@@ -279,7 +294,11 @@ export default class WorkerRuntime {
     if (script.isOutdated) {
       $.#loadOutdatedScript(script);
     } else {
-      $.#failOnError([script.digest], () => $.#runOrImport(script));
+      $.#failOnError(
+        [script.digest],
+        () => $.#runOrImport(script),
+        (message) => Threads.post(0, message, Threads.ownSlot),
+      );
     }
   }
 
@@ -294,7 +313,7 @@ export default class WorkerRuntime {
 
       const digests = run.map(({digest}) => digest);
 
-      if (!$.#failOnError(digests, () => $.#importAndDefine(run))) {
+      if (!$.#failStartOnError(digests, () => $.#importAndDefine(run))) {
         return false;
       }
     }
@@ -387,7 +406,7 @@ export default class WorkerRuntime {
 
   static #start(message) {
     if (
-      $.#failOnError([], () => $.#prepare(message)) &&
+      $.#failStartOnError([], () => $.#prepare(message)) &&
       $.#loadStartScripts(message.scripts)
     ) {
       globalThis.postMessage({type: "ready"});

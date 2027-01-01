@@ -733,8 +733,8 @@ export default class Interpreter {
   // has a process wait for the answer of another slot. In code that can wait it's given true after its own
   // args, and returns what Scheduler.remoteAsk() gives when it has to ask. So an answer of the slot's own needs
   // no pause. In any other code, and when JS code calls it, it isn't given true. When it has to ask, it then
-  // calls raisePortCantWaitError(), or does what it can without an answer, like link/1,2. Without the
-  // scheduler there's only the root process, so it's a plain port then.
+  // calls raisePortCantWaitError(), or does what it can without an answer, like link/1,2 and
+  // is_process_alive/1. Without the scheduler there's only the root process, so it's a plain port then.
   static defineAskingPort(moduleExName, functionName, arity, port) {
     const fun = Interpreter.defineErlangFunction(
       moduleExName,

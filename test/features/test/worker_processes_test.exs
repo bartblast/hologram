@@ -106,7 +106,8 @@ defmodule HologramFeatureTests.WorkerProcessesTest do
   end
 
   # Checks that the page has spawned the processes in real workers, so that no test passes because they ran
-  # on the page. Each spawn is [spawner slot, home slot, count].
+  # on the page. Each spawn is [spawner slot, home slot, count]. The ones that a slot has started itself are
+  # left out, since the page's actions run in processes too.
   defp assert_spawns(session, expected_spawns) do
     expected_states =
       Enum.map(expected_spawns, fn [_spawner, home, _count] -> [home, "ready"] end)
@@ -120,7 +121,8 @@ defmodule HologramFeatureTests.WorkerProcessesTest do
       return {
         spawns: [...spawnCounts]
           .sort(byHome)
-          .map(([pair, count]) => [pair & 0xff, pair >>> 8, count]),
+          .map(([pair, count]) => [pair & 0xff, pair >>> 8, count])
+          .filter(([spawner, home]) => spawner !== home),
         states: [...slotStates].sort(byHome),
       };
       """,

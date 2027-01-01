@@ -4,6 +4,7 @@
 
 import ERTS from "../erts.mjs";
 import ProcessNumber from "./process_number.mjs";
+import ProcessStatus from "./process_status.mjs";
 import RemoteProcesses from "./remote_processes.mjs";
 
 // After how many entries of a worker the page confirms them, when it may have nothing else to post to it.
@@ -19,11 +20,12 @@ const CONFIRM_INTERVAL = 256;
 // - body: a plain object with a type, whose handler is in Threads.handlers. Three types mean something
 //   here too: a "spawn" starts a process on the slot it's sent to, see RemoteProcesses, an "entry" is a
 //   change to the state the threads share, see makeEntry(), and a "confirm" has no handler and only brings
-//   what the page knows.
+//   what the page knows. An entry of the kind "status" goes to ProcessStatus instead of the handler.
 // - clock: the sender's clock, see tick().
 // - knows: how many entries and spawns the sender had seen when it made the body, as {entries, spawns}.
 //   The entries are [origin, count] pairs, with the own slot of the thread that made them, and the spawns
-//   are [pair, count] ones, with ProcessNumber.slotPair() of the spawner and the home. Only the counts
+//   are [pair, count] ones, with ProcessNumber.slotPair() of the spawner and the home. The ones that a slot
+//   has started itself count too, so that the receiver can tell their PIDs from made-up ones. Only the counts
 //   that changed since the last envelope on the channel are there, or all of them with an entry that a
 //   worker kept for a slot that starts later, see postEntry().
 // - lastNow: the highest value of :erlang.now/0 that the sender has used or got, in microseconds. Left out
@@ -32,11 +34,11 @@ const CONFIRM_INTERVAL = 256;
 // - pageNow: performance.now() in the page. Left out by a worker.
 //
 // A port keeps the order of two threads' messages, and knows keeps the order across three. An envelope
-// waits until every entry its sender had seen, and every spawn to the receiving slot, has arrived. So a
-// process that gets a message sees all the changes its sender saw, and a message can't overtake the spawn
-// of its target. The envelopes after it on the channel wait as well, and the other channels go on. The
-// bodies on a channel are in the order they were made, and an envelope waits only for what was made before
-// its body, so channels can't wait for each other in a circle.
+// waits until every entry its sender had seen, and every spawn to the receiving slot from another one, has
+// arrived. So a process that gets a message sees all the changes its sender saw, and a message can't
+// overtake the spawn of its target. The envelopes after it on the channel wait as well, and the other
+// channels go on. The bodies on a channel are in the order they were made, and an envelope waits only for
+// what was made before its body, so channels can't wait for each other in a circle.
 export default class Threads {
   // How many slots there can be, the page's included.
   static SLOT_COUNT = 256;
@@ -61,6 +63,9 @@ export default class Threads {
 
   // The slot this thread was made for: 0 in the page.
   static ownSlot = 0;
+
+  // Which processes live on the slots. Here for the scheduler, like remoteProcesses.
+  static processStatus = ProcessStatus;
 
   // Here for the scheduler, which reaches the channels and what goes over them only through ERTS.threads.
   static remoteProcesses = RemoteProcesses;
@@ -87,13 +92,31 @@ export default class Threads {
   // what the worker knew when it made the entry. The page's snapshot for a new worker may not have them.
   static #keptEntries = [];
 
-  // How many spawns this thread knows of, by the pair of their slots.
+  // How many spawns this thread knows of, by the pair of their slots. The ones that a slot of this thread has
+  // started itself are brought up to date by #countLocalSpawns().
   static #spawnCounts = new Map();
 
   // The slot that the running code acts for: the one its process lives on. Outside a spawned process, that's
   // the root process, which lives on the thread's own slot.
   static get actingSlot() {
     return ProcessNumber.homeSlot(ERTS.scheduler.current().id);
+  }
+
+  // Whether this thread has its channels. The page makes them as it starts the slots.
+  static get isConnected() {
+    return $.ownSlot === 0 || $.#channels.size > 0;
+  }
+
+  // How many spawns have arrived at the slots of this thread, as [pair, count] pairs, the ones that a slot has
+  // started itself included.
+  static arrivedSpawnCounts() {
+    return [
+      ...Array.from($.#channels, ([pair, {arrivedSpawns}]) => [
+        pair,
+        arrivedSpawns,
+      ]),
+      ...$.#localSpawnCounts(),
+    ].filter(([_pair, count]) => count > 0);
   }
 
   // Whether the slot can have a process, as far as this thread knows. A PID or a reference made from text can
@@ -149,6 +172,8 @@ export default class Threads {
       channel.waiting.push(event.data);
       $.#handleWaiting();
     };
+
+    $.processStatus.reportLater();
   }
 
   // Makes an entry with the given fields: a change to the state the threads share, which this thread
@@ -170,7 +195,7 @@ export default class Threads {
   // acting slot when the process is switched out. Terms in the body must be serialized. When it can't be
   // copied, this raises, and it's as if nothing was sent. But an entry is counted when it's made.
   static post(peerSlot, body, slot = $.actingSlot) {
-    $.beforePost?.();
+    $.#postPending();
 
     if ($.#isUnheardOf(peerSlot)) {
       $.#earlySlots.add(peerSlot);
@@ -185,7 +210,8 @@ export default class Threads {
   // that a worker made before it heard of the start, see setSlotState().
   static postEntry(fields) {
     // Before the entry gets its number, since what this posts can be entries.
-    $.beforePost?.();
+    $.#postPending();
+    $.#countLocalSpawns();
 
     const entry = $.makeEntry(fields);
 
@@ -236,15 +262,17 @@ export default class Threads {
     $.clock = 0;
     $.nextSpawnSlot = null;
     $.ownSlot = 0;
+    $.processStatus.reset();
     $.slotStates = new Map();
   }
 
   // Takes over what snapshot() gave in the page, in a worker that has just started. So the worker waits
   // only for the entries made after the snapshot, and tells the others of the spawns behind the PIDs that
   // the shared state has.
-  static restore({clock, entryCounts, slotStates, spawnCounts}) {
+  static restore({clock, entryCounts, processStatus, slotStates, spawnCounts}) {
     $.clock = clock;
     $.#entryCounts = entryCounts;
+    $.processStatus.restore(processStatus);
     $.slotStates = slotStates;
     $.#spawnCounts = spawnCounts;
   }
@@ -266,12 +294,24 @@ export default class Threads {
   // sent to the worker, so the state they changed has to be sent along, and each entry made later has to
   // be posted to the worker.
   static snapshot() {
+    // First, since it can make an entry.
+    const processStatus = $.processStatus.snapshot();
+    $.#countLocalSpawns();
+
     return {
       clock: $.clock,
       entryCounts: new Map($.#entryCounts),
+      processStatus: processStatus,
       slotStates: new Map($.slotStates),
       spawnCounts: new Map($.#spawnCounts),
     };
+  }
+
+  // How many spawns this thread knows of for the pair of slots.
+  static spawnCount(pair) {
+    $.#countLocalSpawns();
+
+    return $.#spawnCounts.get(pair) ?? 0;
   }
 
   // Returns the slot that the process being spawned goes to, and sets nextSpawnSlot back.
@@ -318,8 +358,18 @@ export default class Threads {
       knows.spawns.every(
         ([pair, count]) =>
           ProcessNumber.homeOfPair(pair) !== slot ||
+          // What the slot has started itself doesn't arrive.
+          pair === ProcessNumber.slotPair(slot, slot) ||
           ($.#channels.get(pair)?.arrivedSpawns ?? 0) >= count,
       )
+    );
+  }
+
+  // Counts what the slots of this thread have started themselves since the last time. It's done only when the
+  // counts are needed, so that such a spawn costs nothing.
+  static #countLocalSpawns() {
+    $.#localSpawnCounts().forEach(([pair, count]) =>
+      $.#setSpawnCount(pair, count),
     );
   }
 
@@ -378,12 +428,18 @@ export default class Threads {
         ProcessNumber.slotPair(channel.peerSlot, channel.slot),
         channel.arrivedSpawns,
       );
+
+      $.processStatus.noteArrival();
     } else if (body.type === "confirm") {
       return;
     }
 
     try {
-      $.handlers[body.type](body, channel.peerSlot, channel.slot);
+      if (body.type === "entry" && body.kind === "status") {
+        $.processStatus.apply(body);
+      } else {
+        $.handlers[body.type](body, channel.peerSlot, channel.slot);
+      }
     } catch (error) {
       // Counts as an uncaught error, and what comes after the body is still handled.
       reportError(error);
@@ -433,6 +489,22 @@ export default class Threads {
     );
   }
 
+  // How many processes each slot of this thread has started itself, as [pair, count] pairs.
+  static #localSpawnCounts() {
+    const adoptedSlots =
+      $.ownSlot === 0
+        ? [...$.slotStates.keys()].filter(
+            (slot) => $.slotStates.get(slot) === "adopted",
+          )
+        : [];
+
+    return [$.ownSlot, ...adoptedSlots].map((slot) => {
+      const pair = ProcessNumber.slotPair(slot, slot);
+
+      return [pair, ProcessNumber.spawnCount(pair)];
+    });
+  }
+
   // Without calling beforePost, whose entries would come before the kept ones.
   //
   // Each entry goes with what this worker knew when it made it. With what it knows now, the kept entries of
@@ -446,7 +518,15 @@ export default class Threads {
     );
   }
 
+  // Posts what has to come before anything else that leaves the thread.
+  static #postPending() {
+    $.beforePost?.();
+    $.processStatus.reportEnds();
+  }
+
   static #send(peerSlot, body, slot = $.actingSlot) {
+    $.#countLocalSpawns();
+
     const channel = $.#channels.get(ProcessNumber.slotPair(peerSlot, slot));
     const {changedEntries, changedSpawns} = channel;
 

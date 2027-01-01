@@ -1192,8 +1192,8 @@ defmodule Hologram.Compiler.CallGraph do
   # Ported Erlang functions that ask another slot of the worker pool, when only that one can tell or do
   # what's asked. A function that calls one can pause, like with the ones above. An answer of the slot's
   # own needs no pause, also in code that can't wait. There a call that has to ask raises, or does what it
-  # can without an answer, like link/1,2. The compiler registers them with Interpreter.defineAskingPort(),
-  # whether the build has the pool or not.
+  # can without an answer, like link/1,2 and is_process_alive/1. The compiler registers them with
+  # Interpreter.defineAskingPort(), whether the build has the pool or not.
   @asking_ported_mfas [
     {:erlang, :is_process_alive, 1},
     {:erlang, :link, 1},

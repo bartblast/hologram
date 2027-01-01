@@ -118,7 +118,7 @@ import WaitingCall from "./waiting_call.mjs";
 //    (erts/remote_ask.mjs) with the question, which the block asks. The call stack frame is there only
 //    while the process waits for the answer. Elsewhere the port is called like any other, without that
 //    argument. When the answer is in another slot it then raises, or does what it can without one, like
-//    link/1,2.
+//    link/1,2 and is_process_alive/1.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -374,6 +374,11 @@ import WaitingCall from "./waiting_call.mjs";
 // A process waits in the same way for what only another slot can tell or do, with Scheduler.ask(slot, op,
 // args, next). The slot answers in the turn in which the ask arrives, and nothing there waits. So processes
 // that ask each other can't wait in a circle. An answer that comes once the wait is over does nothing.
+//
+// Code that can't wait finds out whether a process of another slot is alive with isKnownAlive(), from what the
+// threads tell each other of the processes that start and end (see erts/process_status.mjs). An end can be
+// unknown for some milliseconds there, but not once something that came of it has arrived, like a DOWN. One
+// that this thread has sent a kill to counts as ended at once.
 //
 // spawn(), spawnDescribed() and resume() called outside a running loop schedule one run() on a
 // microtask. Inside a running loop they only queue, and the running loop takes the process. A call from
@@ -769,6 +774,7 @@ function closeProcess(process, status, reason, signals) {
   process.switchOut = null;
   process.mailbox = null;
   processTable.delete(process.id);
+  ERTS.threads?.processStatus.noteEnd(process.id);
   releaseHeldBy(process.pid, signals);
 
   if (process.aliases !== null) {
@@ -1053,6 +1059,7 @@ function createProcess(
   process.groupLeader = groupLeader;
   process.origin = origin;
   processTable.set(number, process);
+  ERTS.threads?.processStatus.noteStart(number);
   process.stack.push(exitBlock);
 
   return process;
@@ -2873,9 +2880,15 @@ export default class Scheduler {
     const homeSlot = slotOfPid(pid, slot);
 
     if (homeSlot !== slot) {
+      const number = processNumber(pid);
+
+      if (isAtomNamed(reason, "kill")) {
+        ERTS.threads.processStatus.noteKill(number);
+      }
+
       sendRemoteExit({
         from: current.id,
-        number: processNumber(pid),
+        number,
         reason,
         signalKind: kind,
         slot: homeSlot,
@@ -3151,6 +3164,12 @@ export default class Scheduler {
   // false again in a microtask.
   static isBusy() {
     return running || calling;
+  }
+
+  // Whether the process with the PID, for which remoteSlotOf() gives a slot, is alive, as far as this thread
+  // knows without asking that slot (see erts/process_status.mjs).
+  static isKnownAlive(pid) {
+    return ERTS.threads.processStatus.isAlive(processNumber(pid));
   }
 
   // Whether the PID is of this page load, so of a process that lives, ended or never existed here.

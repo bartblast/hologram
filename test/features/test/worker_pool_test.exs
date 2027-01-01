@@ -202,8 +202,8 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     assert result["untilAfter"] >= -10
   end
 
-  # Each step waits until the change has arrived, as a change is only on its way when the call that made it
-  # returns.
+  # Each step waits until the change has arrived, as a change can still be on its way to the other worker when
+  # the call that made it returns.
   feature "the page and its workers share the env, the persistent terms and the atoms", %{
     session: session
   } do

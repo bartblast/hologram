@@ -77,11 +77,23 @@ describe("RemoteProcesses", () => {
     Threads.ownSlot = slot;
   };
 
-  // Connects a slot of this thread with a started worker, and returns the envelopes the worker gets.
+  // Connects a slot of this thread with a started worker, and returns the envelopes the worker gets, without
+  // the reports of ProcessStatus, which come between the others at any time.
   const connectWorker = (peerSlot, slot = 0) => {
+    // The page always has a channel of its own to the worker too, and posts its entries there.
+    if (slot !== Threads.ownSlot && !peerPorts.has(peerSlot)) {
+      connectWorker(peerSlot, Threads.ownSlot);
+    }
+
     const [port1, port2] = openChannel();
     const received = [];
-    port2.onmessage = ({data}) => received.push(data);
+
+    port2.onmessage = ({data}) => {
+      if (data.body.kind !== "status") {
+        received.push(data);
+      }
+    };
+
     peerPorts.set(peerSlot, port2);
 
     Threads.slotStates.set(peerSlot, "ready");
@@ -464,6 +476,19 @@ describe("RemoteProcesses", () => {
         assert.lengthOf(received, 1);
       });
     }
+
+    it("uses up no number when a flag can't be written", () => {
+      connectWorker(1);
+
+      assert.throws(() =>
+        spawnOn(1, entry, {flags: new Map([["my_flag", unwritableFun()]])}),
+      );
+
+      assert.deepStrictEqual(
+        spawnOn(1, entry),
+        Scheduler.pidFor(ProcessNumber.encode(0, 1, 3)),
+      );
+    });
 
     it("starts nothing when writing the entry ends the running process", async () => {
       const received = connectWorker(1);
@@ -2376,20 +2401,25 @@ describe("RemoteProcesses", () => {
       );
     });
 
-    it("raises in code that can't wait only when it has to ask", () => {
+    it("answers from what this thread knows in code that can't wait", () => {
+      const ask = sinon.spy(Scheduler, "ask");
       adoptSlot(1);
 
       const local = startOn(0);
       const remote = startOn(1);
 
       assert.deepStrictEqual(isAlive(local.pid), Type.boolean(true));
+      assert.deepStrictEqual(isAlive(remote.pid), Type.boolean(true));
+      assert.deepStrictEqual(isAlive(remotePid(1, 999)), Type.boolean(false));
       assert.deepStrictEqual(isAlive(remotePid(5)), Type.boolean(false));
 
-      assert.throws(
-        () => isAlive(remote.pid),
-        HologramBoxedError,
-        "can't wait for :erlang.is_process_alive/1 here",
-      );
+      // The process waits, so the kill is pending until the run.
+      kill(remote);
+      Scheduler.run();
+      ERTS.threads.processStatus.report();
+
+      assert.deepStrictEqual(isAlive(remote.pid), Type.boolean(false));
+      sinon.assert.notCalled(ask);
     });
   });
 
