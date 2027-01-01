@@ -54,7 +54,8 @@ defmodule Hologram.Test.StdlibPage do
 
     * `openScope(module, group)` - calls the init callback of the group, or of the suite when the
       group is null. The groups and cases run until the scope is closed get the config it returns.
-      For an ExUnit module it calls the setup_all callbacks, which return the context
+      For an ExUnit module it calls the setup_all callbacks, which return the context. The group is
+      the position of the parameter set to run them with, from 1, or null when the module has none
     * `runCase(module, name)` - runs a case with the case callbacks around it, or an ExUnit test
       between its setup and on_exit callbacks
     * `closeScope(module, group)` - calls the end callback of the scope opened last, if it has one
@@ -132,7 +133,7 @@ defmodule Hologram.Test.StdlibPage do
         supervisor: sup
       )
 
-    # A case is listed once per group it's in.
+    # A case is listed once per group it's in, or once per parameter set.
     case_edges =
       suite.cases
       |> Enum.map(&{@case_entry, {&1.module, &1.name, 1}})

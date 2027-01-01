@@ -888,15 +888,23 @@ function* runInit(callbacks, module, name, args) {
     : {config: outcome.returned};
 }
 
-// The context ExUnit's runner starts a module's setup_all callbacks with.
-function* moduleContext(module) {
+// The context ExUnit's runner starts a module's setup_all callbacks with. The position is the one of the
+// parameter set the module runs with, from 1, or null when it isn't parameterized.
+function* moduleContext(module, position) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [
     Type.atom("config"),
   ]);
 
+  const parameters =
+    position === null
+      ? Type.map()
+      : Type.listToArray(Type.mapGet(config, Type.atom("parameterize")))[
+          position - 1
+        ];
+
   return Type.mapMerge(
-    Type.mapGet(testModule, Type.atom("tags")),
+    Type.mapMerge(Type.mapGet(testModule, Type.atom("tags")), parameters),
     Type.map([
       [Type.atom("async"), Type.mapGet(config, Type.atom("async?"))],
       [Type.atom("module"), Type.atom(module)],
@@ -1065,15 +1073,15 @@ function* runSetup(module, kind, buildContext) {
   }
 }
 
-// Runs the setup_all callbacks of the ExUnit module, and opens its scope with the context they
-// returned. Without one the scope stays closed.
+// Runs the setup_all callbacks of the ExUnit module, for the parameter set at the position if it has any,
+// and opens its scope with the context they returned. Without one the scope stays closed.
 //
 // The callbacks can call on_exit/2 and start_supervised/2, but what they give to on_exit/2 never runs, and
 // the processes they start are gone in the tests, since the state is cleared before each test.
-function* openExUnitScope({configs}, module) {
+function* openExUnitScope({configs}, module, position) {
   const {context, result} = yield* runSetup(module, "setup_all", function* () {
     yield* startExUnit();
-    return yield* moduleContext(module);
+    return yield* moduleContext(module, position);
   });
 
   if (result === undefined) {
@@ -1181,8 +1189,8 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // The functions below take the state of the suite's run:
 // - callbacks: the suite's callbacks as "name/arity". An ExUnit suite has none here.
 // - configs: the config each open scope gave, innermost last, after the one the suite starts with. A
-//   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
-//   gives a context, and there's nothing before it.
+//   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, or a
+//   module with one of its parameter sets, which gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
 // - privDir: the path of the priv_dir in the config of a Common Test suite.
 //
@@ -1215,7 +1223,7 @@ export async function closeScope(run, module, group) {
 }
 
 // Calls the init callback of the scope, or the setup_all callbacks of an ExUnit module, and opens the
-// scope.
+// scope. For a parameterized ExUnit module the group is the position of a parameter set, from 1.
 export async function openScope(run, module, group) {
   clearProcessState();
 
@@ -1226,7 +1234,7 @@ export async function openScope(run, module, group) {
 
   if (run.kind === "elixir") {
     resetExUnitEnv();
-    return runSteps(openExUnitScope(run, module));
+    return runSteps(openExUnitScope(run, module, group));
   }
 
   return runSteps(openCommonTestScope(run, module, group));

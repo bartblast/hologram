@@ -5,7 +5,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
   import Hologram.Test.StdlibRunner
 
   alias Hologram.Test.Fixtures.Stdlib.ContextCases
+  alias Hologram.Test.Fixtures.Stdlib.ParameterizedCases
   alias Hologram.Test.Fixtures.Stdlib.RaisingContextCases
+  alias Hologram.Test.Fixtures.Stdlib.RaisingParameterizedCases
   alias Hologram.Test.Fixtures.Stdlib.SecondContextCases
   alias Hologram.Test.Fixtures.Stdlib.SkippedCases
   alias Hologram.Test.Fixtures.Stdlib.SkippedModule
@@ -558,6 +560,46 @@ defmodule Hologram.Test.StdlibRunnerTest do
                "test stopped it before the callbacks ran": :passed,
                "test captures what is printed to stderr": :passed
              ]
+    end
+
+    test "runs a parameterized ExUnit module once per parameter set", %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/parameterized_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+
+      {case_results, raising_results} =
+        Enum.split_with(results, &(&1.module == ParameterizedCases))
+
+      first_set = [:"%{async: :parameter, level: :parameter, set: :first}"]
+      second_set = [:"%{async: :parameter, level: :parameter, set: :second}"]
+
+      assert [
+               {^first_set, "test gets the parameters in each callback", :passed},
+               {^first_set,
+                "test has the parameters win over the module's tags in setup_all only", :passed},
+               {^first_set, "test has what the runner adds win over the parameters", :passed},
+               {^first_set, "test has its own tags win over the parameters", :passed},
+               {^first_set, "test runs setup_all once per set", :passed},
+               {^first_set, "test fails with the second set", :passed},
+               {^second_set, "test gets the parameters in each callback", :passed},
+               {^second_set,
+                "test has the parameters win over the module's tags in setup_all only", :passed},
+               {^second_set, "test has what the runner adds win over the parameters", :passed},
+               {^second_set, "test has its own tags win over the parameters", :passed},
+               {^second_set, "test runs setup_all once per set", :passed},
+               {^second_set, "test fails with the second set",
+                {:failed, "** (ExUnit.AssertionError) \n\nAssertion with == failed" <> _rest}}
+             ] = Enum.map(case_results, &{&1.groups, to_string(&1.name), &1.status})
+
+      assert Enum.map(raising_results, &{&1.module, &1.groups, &1.name, &1.callback?, &1.status}) ==
+               [
+                 {RaisingParameterizedCases, [:"%{set: :first}"], :setup_all, true,
+                  {:failed, "** (ArgumentError) my message"}},
+                 {RaisingParameterizedCases, [:"%{set: :second}"],
+                  :"test runs with the second set", false, :passed}
+               ]
     end
 
     test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
