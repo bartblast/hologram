@@ -1806,6 +1806,26 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds edges from the logger to the client's log handler, which only its table names", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      for {function, arity} <- [
+            check_config: 1,
+            format: 2,
+            log: 2,
+            process_level: 2,
+            translate: 2
+          ] do
+        assert has_edge?(
+                 call_graph,
+                 {:logger_backend, :log_allowed, 3},
+                 {:hologram_logger, function, arity}
+               )
+      end
+    end
+
     test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
@@ -2227,7 +2247,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              )
     end
 
-    test "adds edges to the option vertices from the by-name ones and the logger", %{
+    test "adds edges to the option vertices from the by-name ones", %{
       empty_call_graph: call_graph
     } do
       add_non_discoverable_edges(call_graph)
@@ -2238,8 +2258,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
                {option_by_name_vertex(:replace_args), option_vertex(:replace_args)},
                {option_by_name_vertex(:syntax_colors), option_vertex(:syntax_colors)},
-               {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
-               {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
+               {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)}
              ]
     end
 
@@ -2257,7 +2276,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     # The callers of a function without an edge to an option vertex have to be checked instead.
     # The config check of the application controller calls :io_lib.write/2 with no chars_limit.
-    test "only edges from :io's functions that take a format, the config check and the logger lead to guarded functions",
+    test "only edges from :io's functions that take a format and the config check lead to guarded functions",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
 
@@ -2268,16 +2287,11 @@ defmodule Hologram.Compiler.CallGraphTest do
           from_vertex
         end
 
-      logger_formatting = {:logger, :_format_message, 2}
-
       io_functions = for name <- [:format, :fwrite], arity <- 1..3, do: {:io, name, arity}
 
       config_check = {:application_controller, :check_conf_data, 1}
 
-      assert Enum.sort(from_vertices) ==
-               Enum.sort([config_check, logger_formatting | io_functions])
-
-      assert has_edge?(call_graph, logger_formatting, option_vertex(:pretty_print))
+      assert Enum.sort(from_vertices) == Enum.sort([config_check | io_functions])
     end
   end
 
@@ -6357,7 +6371,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {19, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {20, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -6373,7 +6387,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {19, %{modules: modules}} =
+      {20, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6388,7 +6402,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {19, %{erlang_infos: erlang_infos}} =
+      {20, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -6408,7 +6422,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {19, _state} =
+      assert {20, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -6419,7 +6433,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_infos(my_handler: handler_info())
       |> dump(dump_path)
 
-      {19, %{undefined_handlers: undefined_handlers}} =
+      {20, %{undefined_handlers: undefined_handlers}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()

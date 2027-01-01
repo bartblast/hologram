@@ -39,10 +39,11 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
 
   @callbacks :hologram_logger_test_callbacks
   @formatter {:hologram_logger, %{}}
+  @frame {:my_module, :my_fun, 2, [file: ~c"my_file.erl", line: 12]}
 
   @source ~S"""
   -module(hologram_logger_test_callbacks).
-  -export([check_config/1, format/2, format_with_inspect_fun/2, log/2, printed/0, process_level/2, translate/2]).
+  -export([check_config/1, format/2, format_with_client/3, format_with_inspect_fun/2, log/2, log_with_throwing_inspect/2, printed/0, process_level/2, translate/2]).
   -export([raises/1, returns_atom/1]).
   -export([returns_format/1, returns_invalid/2, returns_text/2, waits/1]).
   check_config(Config) -> hologram_logger:check_config(Config).
@@ -52,10 +53,15 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
   format(Level, {Msg, Meta}) ->
     Event = #{level => Level, msg => Msg, meta => Meta},
     unicode:characters_to_binary(hologram_logger:format(Event, #{})).
+  format_with_client(Name, Stacktrace, Report) ->
+    format(error, {{report, Report#{client_info := {self(), {Name, Stacktrace}}}}, #{}}).
   format_with_inspect_fun(Level, Message) ->
     'Elixir.Inspect.Opts':default_inspect_fun(fun(_Term, _Opts) -> <<"custom">> end),
     format(Level, Message).
   log(Event, Formatter) -> hologram_logger:log(Event, #{formatter => Formatter}).
+  log_with_throwing_inspect(Event, Formatter) ->
+    'Elixir.Inspect.Opts':default_inspect_fun(fun(_Term, _Opts) -> throw(my_failure) end),
+    log(Event, Formatter).
   printed() -> bytecode_runner_js:printed().
   process_level(ProcessLevel, Level) ->
     ok = 'Elixir.Logger':put_process_level(self(), ProcessLevel),
@@ -64,7 +70,7 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
   returns_atom(_Report) -> my_atom.
   returns_format(#{a := A}) -> {"one ~p ~ts", [A, <<"ż"/utf8>>]}.
   returns_invalid(_Report, _Config) -> [my_atom].
-  returns_text(#{a := A}, #{depth := unlimited, single_line := false}) -> io_lib:format("two ~p", [A]).
+  returns_text(#{a := A}, #{chars_limit := _, depth := unlimited, single_line := false}) -> io_lib:format("two ~p", [A]).
   translate(Event, Config) -> hologram_logger:translate(Event, Config).
   waits(#{a := A}) ->
     receive after 1 -> ok end,
@@ -216,6 +222,7 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
       assert_formats_like_server(messages, tmp_dir)
     end
 
+    # The JavaScript tests of the port have the cases whose text differs from the server's, like a PID.
     test "the report of a gen_server that ended", %{tmp_dir: tmp_dir} do
       report = %{
         label: {:gen_server, :terminate},
@@ -223,20 +230,45 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
         last_message: :my_message,
         state: 123,
         log: [],
-        reason: :my_reason,
+        reason: {:badarith, [@frame]},
         client_info: :undefined,
         process_label: :undefined
       }
 
-      {:ok, chardata, _metadata} =
-        Logger.Translator.translate(:debug, :error, :report, {:logger, report})
+      reports =
+        for changes <- [
+              %{},
+              %{reason: {:my_reason, [@frame]}},
+              %{reason: :my_reason},
+              %{reason: {:badarith, [{:my_module, :my_fun, [:a, 1], []}]}},
+              %{reason: {%{__exception__: true}, [@frame]}},
+              %{reason: {%{__struct__: :my_struct}, [@frame]}},
+              %{reason: %{__struct__: :my_struct}},
+              %{reason: {{:bad_return_value, :oops}, [@frame]}},
+              %{reason: {:my_reason, [{:a, :b, :c, []}]}},
+              %{reason: {:badarith, [1]}},
+              %{process_label: :my_label}
+            ] do
+          Map.merge(report, changes)
+        end
 
       # Its own callback isn't used.
       meta = %{report_cb: callback(:raises, 1)}
+      calls = for report <- reports, do: {:format, [:error, {{:report, report}, meta}]}
 
-      assert run([format: [:error, {{:report, report}, meta}]], tmp_dir) == [
-               ok: "[error] " <> IO.chardata_to_string(chardata)
-             ]
+      # A PID can't be given to the client, so the callback puts the client in the report.
+      client_calls = [format_with_client: [:my_client, [@frame], report]]
+      client_report = %{report | client_info: {self(), {:my_client, [@frame]}}}
+
+      expected =
+        for report <- Enum.concat(reports, [client_report]) do
+          {:ok, chardata, _metadata} =
+            Logger.Translator.translate(:debug, :error, :report, {:logger, report})
+
+          {:ok, "[error] " <> IO.chardata_to_string(chardata)}
+        end
+
+      assert run(calls ++ client_calls, tmp_dir) == expected
     end
 
     test "a report with the label of a gen_server that ended, but without its keys", %{
@@ -288,6 +320,16 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
                {:warn, "[warning] zażółć"},
                {:info, "[info] zażółć"},
                {:debug, "[debug] zażółć"}
+             ]
+    end
+
+    test "prints a report with a value whose inspection throws", %{tmp_dir: tmp_dir} do
+      event = %{level: :error, msg: {:report, [a: 1]}, meta: %{}}
+      calls = [log_with_throwing_inspect: [event, @formatter], printed: []]
+
+      assert run(calls, tmp_dir) == [
+               ok: :ok,
+               ok: [error: "[error] FORMATTER CRASH: {report,[{a,1}]}"]
              ]
     end
 

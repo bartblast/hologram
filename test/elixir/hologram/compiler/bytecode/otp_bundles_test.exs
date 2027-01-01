@@ -3,12 +3,30 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.BytecodeRunner,
-    only: [compile_erlang: 1, run_beam: 2, run_js: 4]
+    only: [
+      compile_erlang: 1,
+      console_js: 0,
+      ported_functions_js: 0,
+      run_beam: 2,
+      run_js: 4
+    ]
 
   import Hologram.Test.OtpModules
 
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+
+  # The Elixir modules the client's log handler uses.
+  @logger_elixir_modules [
+    Enum,
+    Inspect.Algebra,
+    Inspect.Opts,
+    Kernel,
+    Logger,
+    Logger.Utils,
+    Map,
+    Process
+  ]
 
   @moduletag :tmp_dir
 
@@ -64,29 +82,16 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       start: [[:"foo@bar.com", :longnames]]
     ]
 
-    setup_js = """
-    const printed = [];
-
-    for (const method of ["debug", "error", "info", "warn"]) {
-      console[method] = (text) => printed.push([method, text]);
-    }
-
-    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
-      Type.list(
-        printed.map(([method, text]) =>
-          Type.tuple([Type.atom(method), Type.bitstring(text)]),
-        ),
-      ),
-    );
-    """
-
     results =
       source
       |> compile_erlang()
       |> run_js(calls ++ [stop: [], printed: []], tmp_dir,
-        other_modules: reached_modules([{:net_kernel, :start, 1}, {:net_kernel, :stop, 0}]),
+        other_modules:
+          reached_modules([{:net_kernel, :start, 1}, {:net_kernel, :stop, 0}],
+            elixir_modules: @logger_elixir_modules
+          ),
         pausable: :all,
-        setup_js: setup_js
+        setup_js: ported_functions_js() <> console_js()
       )
 
     expected_starts =
@@ -157,7 +162,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     ports = [
       {:erlang, :process_info, 2},
       {:erts_internal, :garbage_collect, 1},
-      {:logger, :log_allowed, 4}
+      {:hologram_logger, :print, 2},
+      {:logger, :log_remote, 4}
     ]
 
     assert ports -- reached_mfas([{:net_kernel, :stop, 0}]) == []
@@ -168,7 +174,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:erlang, :process_flag, 2},
       {:inet_config, :do_load_resolv, 2},
       {:init, :get_argument, 1},
-      {:logger, :log_allowed, 4},
+      {:hologram_logger, :print, 2},
+      {:logger, :log_remote, 4},
       {:re, :compile, 2},
       {:re, :run, 2}
     ]
@@ -211,6 +218,30 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   # register_name/2 it's also reached through the default resolver.
   test "the logger is reached from the port that registers a global name" do
     assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
+  end
+
+  # Logging reads the settings of the logger and never starts its server. Only the needed gated calls
+  # are followed, like in a build.
+  test "a page that only logs has the log handler without the code of the logger's server" do
+    reached_mfas = reached_mfas([{:logger, :error, 1}], gated_calls: :needed)
+
+    needed_mfas = [
+      {:hologram_logger, :check_config, 1},
+      {:hologram_logger, :format, 2},
+      {:hologram_logger, :format_gen_server_terminate, 1},
+      {:hologram_logger, :log, 2},
+      {:hologram_logger, :print, 2},
+      {:hologram_logger, :process_level, 2},
+      {:hologram_logger, :translate, 2},
+      {:logger, :log_remote, 4},
+      {:logger_backend, :log_allowed, 3}
+    ]
+
+    assert needed_mfas -- reached_mfas == []
+
+    server_modules = [:gen_server, :logger_olp, :logger_proxy, :logger_server]
+
+    assert Enum.filter(reached_mfas, &(elem(&1, 0) in server_modules)) == []
   end
 
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do

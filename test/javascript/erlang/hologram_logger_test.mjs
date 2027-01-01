@@ -10,7 +10,9 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Hologram_Logger from "../../../assets/js/erlang/hologram_logger.mjs";
+import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -62,16 +64,6 @@ describe("Erlang_Hologram_Logger", () => {
         Erlang_Hologram_Logger["format_gen_server_terminate/1"](report),
       );
 
-    it("gives the text of the report", () => {
-      assert.equal(
-        format(terminateReport()),
-        "GenServer :my_server terminating\n" +
-          "** (ArithmeticError) bad argument in arithmetic expression\n" +
-          "    my_file.erl:12: :my_module.my_fun/2\n" +
-          "Last message: :my_message\nState: 123",
-      );
-    });
-
     it("inspects a report with values that gen_server never puts in it", () => {
       const report = terminateReport({
         client_info: tuple([int(1), tuple([atom("my_client")])]),
@@ -81,6 +73,625 @@ describe("Erlang_Hologram_Logger", () => {
 
       assert.isTrue(text.startsWith("%{"));
       assert.include(text, "client_info: {1, {:my_client}}");
+    });
+
+    describe("text", () => {
+      const banner =
+        "** (ArithmeticError) bad argument in arithmetic expression";
+
+      const frameLine = "    my_file.erl:12: :my_module.my_fun/2";
+
+      it("crash", () => {
+        assert.equal(
+          format(terminateReport()),
+          `GenServer :my_server terminating\n${banner}\n${frameLine}\n` +
+            "Last message: :my_message\nState: 123",
+        );
+      });
+
+      it("exit with a stacktrace", () => {
+        const reason = tuple([atom("my_reason"), Type.list([frame])]);
+
+        assert.equal(
+          format(terminateReport({reason})),
+          `GenServer :my_server terminating\n** (stop) :my_reason\n${frameLine}\n` +
+            "Last message: :my_message\nState: 123",
+        );
+      });
+
+      it("stop reason", () => {
+        assert.equal(
+          format(terminateReport({reason: atom("my_reason")})),
+          "GenServer :my_server terminating\n** (stop) :my_reason\n" +
+            "Last message: :my_message\nState: 123",
+        );
+      });
+
+      it("crash whose top frame has args", () => {
+        const argsFrame = tuple([
+          atom("erlang"),
+          atom("+"),
+          Type.list([atom("a"), int(1)]),
+          Type.list(),
+        ]);
+
+        const reason = tuple([atom("badarith"), Type.list([argsFrame])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          `terminating\n${banner}\n    `,
+        );
+      });
+
+      it("exit with a struct that isn't an exception", () => {
+        const struct = Type.struct("MyStruct", [[atom("a"), int(1)]]);
+        const reason = tuple([struct, Type.list([frame])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          `terminating\n** (stop) ${Interpreter.inspect(struct)}\n`,
+        );
+      });
+
+      it("exit with a plain map shaped like an exception", () => {
+        const map = keyedMap({__exception__: Type.boolean(true)});
+        const reason = tuple([map, Type.list([frame])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          "terminating\n** (stop) %{__exception__: true}\n",
+        );
+      });
+
+      // The server prints the invalid bytes as they are.
+      it("crash whose message isn't valid UTF-8", () => {
+        const struct = Type.struct("ArgumentError", [
+          [atom("__exception__"), Type.boolean(true)],
+          [atom("message"), Bitstring.fromBytes([97, 255])],
+        ]);
+
+        const reason = tuple([struct, Type.list([frame])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          `terminating\n** (ArgumentError) a\uFFFD\n${frameLine}\n`,
+        );
+      });
+
+      it("bad return value", () => {
+        const value = tuple([atom("bad_return_value"), atom("oops")]);
+        const reason = tuple([value, Type.list([frame])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          "terminating\n** (stop) bad return value: :oops\n",
+        );
+      });
+
+      it("stop reason that is a tuple with a list of tuples", () => {
+        const list = Type.list([
+          tuple([atom("a"), atom("b"), atom("c"), Type.list()]),
+        ]);
+
+        const reason = tuple([atom("my_reason"), list]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          "\n** (stop) {:my_reason, [{:a, :b, :c, []}]}\n",
+        );
+      });
+
+      it("stop reason that is a tuple with a list of other terms", () => {
+        const reason = tuple([atom("badarith"), Type.list([int(1)])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          "\n** (stop) {:badarith, [1]}\n",
+        );
+      });
+
+      // The server's stacktraces are never off.
+      it("crash with stacktraces off", () => {
+        const reason = tuple([atom("badarith"), Type.list()]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          `terminating\n${banner}\nLast message`,
+        );
+      });
+
+      // For the same reason. An error the runtime raises itself has such a frame then.
+      it("crash with a frame that has no module and function", () => {
+        const nameless = tuple([Type.nil(), Type.nil(), int(0), Type.list()]);
+
+        const reason = tuple([atom("badarith"), Type.list([nameless])]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          `terminating\n${banner}\nLast message`,
+        );
+      });
+
+      // For the same reason. A stop reason that really is a tuple with an empty list reads
+      // the same.
+      it("exit with stacktraces off", () => {
+        const value = tuple([atom("bad_return_value"), atom("oops")]);
+        const reason = tuple([value, Type.list()]);
+
+        assert.include(
+          format(terminateReport({reason})),
+          "terminating\n** (stop) bad return value: :oops\nLast message",
+        );
+      });
+
+      it("process label", () => {
+        assert.include(
+          format(terminateReport({process_label: atom("my_label")})),
+          `${frameLine}\nProcess Label: :my_label\nLast message: `,
+        );
+      });
+
+      it("live client", () => {
+        const client_info = tuple([
+          Type.pid("client", [0, 11, 0], "client"),
+          tuple([atom("my_client"), Type.list([frame])]),
+        ]);
+
+        assert.isTrue(
+          format(terminateReport({client_info})).endsWith(
+            "\nLast message (from :my_client): :my_message\nState: 123\n" +
+              `Client :my_client is alive\n\n${frameLine}`,
+          ),
+        );
+      });
+
+      it("dead client", () => {
+        const pid = Type.pid("client", [0, 11, 0], "client");
+        const pidText = Interpreter.inspect(pid);
+
+        assert.isTrue(
+          format(
+            terminateReport({client_info: tuple([pid, atom("dead")])}),
+          ).endsWith(
+            `\nLast message (from ${pidText}): :my_message\nState: 123\n` +
+              `Client ${pidText} is dead`,
+          ),
+        );
+      });
+    });
+
+    // On the server the formatter of Elixir's Logger crashes on such a value, and Erlang prints the raw
+    // message with the failure of the formatter.
+    describe("value that can't be inspected", () => {
+      const value = Type.struct("MyApp.Faulty", [[atom("a"), int(1)]]);
+
+      const valueText = "%{__struct__: MyApp.Faulty, a: 1}";
+      const faultText = "(message derivation failed: ** (throw) :my_failure)";
+      const faultyText = `${valueText} ${faultText}`;
+
+      const frameLine = "    my_file.erl:12: :my_module.my_fun/2";
+      const banner = `** (ArithmeticError) bad argument in arithmetic expression\n${frameLine}`;
+
+      let fail, undefineInspectFixture;
+
+      const failWith = (kind) => () => {
+        throw new HologramBoxedError(atom("my_failure"), atom(kind));
+      };
+
+      beforeEach(() => {
+        fail = failWith("throw");
+
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {"MyApp.Faulty": () => fail()},
+          structFields: {"MyApp.Faulty": ["a"]},
+        });
+      });
+
+      afterEach(() => {
+        undefineInspectFixture();
+        delete globalThis.Elixir_MyApp_FaultyError;
+      });
+
+      const terminateText = (reasonText, stateText = "123") =>
+        `GenServer :my_server terminating\n${reasonText}\n` +
+        `Last message: :my_message\nState: ${stateText}`;
+
+      const exception = (fields = []) =>
+        Type.struct("MyApp.FaultyError", [
+          [atom("__exception__"), Type.boolean(true)],
+          ...fields,
+        ]);
+
+      describe("in each part of the report", () => {
+        it("state", () => {
+          assert.equal(
+            format(terminateReport({state: value})),
+            terminateText(banner, faultyText),
+          );
+        });
+
+        it("state with the value inside", () => {
+          const state = keyedMap({b: Type.list([value])});
+
+          assert.equal(
+            format(terminateReport({state})),
+            terminateText(banner, `%{b: [${valueText}]} ${faultText}`),
+          );
+        });
+
+        it("last message", () => {
+          assert.equal(
+            format(terminateReport({last_message: value})),
+            `GenServer :my_server terminating\n${banner}\n` +
+              `Last message: ${faultyText}\nState: 123`,
+          );
+        });
+
+        it("name, process label and client name", () => {
+          const client_info = tuple([
+            Type.pid("client", [0, 11, 0], "client"),
+            tuple([value, Type.list()]),
+          ]);
+
+          assert.equal(
+            format(
+              terminateReport({name: value, process_label: value, client_info}),
+            ),
+            `GenServer ${faultyText} terminating\n${banner}\n` +
+              `Process Label: ${faultyText}\n` +
+              `Last message (from ${faultyText}): :my_message\nState: 123\n` +
+              `Client ${faultyText} is alive`,
+          );
+        });
+
+        it("every value", () => {
+          assert.equal(
+            format(
+              terminateReport({
+                last_message: value,
+                reason: value,
+                state: value,
+              }),
+            ),
+            `GenServer :my_server terminating\n** (stop) ${faultyText}\n` +
+              `Last message: ${faultyText}\nState: ${faultyText}`,
+          );
+        });
+
+        const nocatch = tuple([atom("nocatch"), value]);
+        const badReturn = tuple([atom("bad_return_value"), value]);
+
+        for (const [name, reason, reasonText] of [
+          ["the value", value, `** (stop) ${faultyText}`],
+          [
+            "a throw",
+            nocatch,
+            `** (stop) {:nocatch, ${valueText}} ${faultText}`,
+          ],
+          [
+            "a bad return value",
+            badReturn,
+            `** (stop) {:bad_return_value, ${valueText}} ${faultText}`,
+          ],
+          [
+            "a reason whose normalizing fails",
+            tuple([atom("badarg"), value]),
+            `** (ArgumentError) argument error: ${faultyText}`,
+          ],
+          [
+            "a reason whose message fails",
+            tuple([atom("case_clause"), value]),
+            `** (CaseClauseError) %{__struct__: CaseClauseError, __exception__: true, term: ${valueText}} ${faultText}`,
+          ],
+        ]) {
+          it(`reason that is ${name}, with a stacktrace`, () => {
+            assert.equal(
+              format(
+                terminateReport({reason: tuple([reason, Type.list([frame])])}),
+              ),
+              terminateText(`${reasonText}\n${frameLine}`),
+            );
+          });
+
+          // The server's stacktraces are never off.
+          it(`reason that is ${name}, with stacktraces off`, () => {
+            assert.equal(
+              format(terminateReport({reason: tuple([reason, Type.list()])})),
+              terminateText(reasonText),
+            );
+          });
+        }
+
+        it("reason that is a throw without a stacktrace", () => {
+          assert.equal(
+            format(terminateReport({reason: nocatch})),
+            terminateText(`** (stop) {:nocatch, ${valueText}} ${faultText}`),
+          );
+        });
+
+        it("reason whose message/1 fails", () => {
+          globalThis.Elixir_MyApp_FaultyError = {"message/1": () => fail()};
+
+          const reason = tuple([
+            exception([[atom("a"), int(1)]]),
+            Type.list([frame]),
+          ]);
+
+          assert.equal(
+            format(terminateReport({reason})),
+            terminateText(
+              `** (MyApp.FaultyError) %{__struct__: MyApp.FaultyError, __exception__: true, a: 1} ${faultText}\n${frameLine}`,
+            ),
+          );
+        });
+
+        it("reason whose message/1 and blame/2 fail", () => {
+          const blame = sinon.spy(failWith("exit"));
+          const message = sinon.spy(() => fail());
+
+          globalThis.Elixir_MyApp_FaultyError = {
+            "blame/2": blame,
+            "message/1": message,
+          };
+
+          const reason = tuple([exception(), Type.list([frame])]);
+
+          assert.equal(
+            format(terminateReport({reason})),
+            terminateText(
+              `** (MyApp.FaultyError) %{__struct__: MyApp.FaultyError, __exception__: true} ${faultText}\n${frameLine}`,
+            ),
+          );
+
+          sinon.assert.notCalled(blame);
+          sinon.assert.calledOnce(message);
+        });
+
+        it("reason whose message/1 fails, while the text of another error is worked out", () => {
+          const reason = tuple([exception(), Type.list([frame])]);
+
+          globalThis.Elixir_MyApp_FaultyError = {"message/1": () => fail()};
+
+          let innerText = null;
+
+          globalThis.Elixir_MyApp_LoggingError = {
+            "message/1": () => {
+              innerText = format(terminateReport({reason}));
+              return bin("my message");
+            },
+          };
+
+          try {
+            const error = new HologramBoxedError(
+              Type.struct("MyApp.LoggingError", [
+                [atom("__exception__"), Type.boolean(true)],
+              ]),
+            );
+
+            assert.include(error.message, "(MyApp.LoggingError) my message");
+          } finally {
+            delete globalThis.Elixir_MyApp_LoggingError;
+          }
+
+          assert.equal(
+            innerText,
+            terminateText(
+              `** (MyApp.FaultyError) %{__struct__: MyApp.FaultyError, __exception__: true} ${faultText}\n${frameLine}`,
+            ),
+          );
+        });
+
+        it("reason whose text from format_exit/1 isn't valid UTF-8", () => {
+          const formatExit = sinon
+            .stub(globalThis.Elixir_Exception, "format_exit/1")
+            .returns(Bitstring.fromBytes([97, 255]));
+
+          try {
+            assert.equal(
+              format(terminateReport({reason: atom("my_reason")})),
+              terminateText("** (stop) a\uFFFD"),
+            );
+          } finally {
+            formatExit.restore();
+          }
+        });
+
+        it("client whose stacktrace can't be formatted", () => {
+          const client_info = tuple([
+            Type.pid("client", [0, 11, 0], "client"),
+            tuple([atom("my_client"), Type.list([frame])]),
+          ]);
+
+          const formatStacktrace = sinon
+            .stub(globalThis.Elixir_Exception, "format_stacktrace/1")
+            .callsFake(() => fail());
+
+          try {
+            assert.equal(
+              format(terminateReport({client_info, reason: atom("my_reason")})),
+              "GenServer :my_server terminating\n** (stop) :my_reason\n" +
+                "Last message (from :my_client): :my_message\nState: 123\n" +
+                "Client :my_client is alive",
+            );
+          } finally {
+            formatStacktrace.restore();
+          }
+        });
+
+        it("reason whose text only format_exit/1 can't give", () => {
+          const formatExit = sinon
+            .stub(globalThis.Elixir_Exception, "format_exit/1")
+            .callsFake(() => fail());
+
+          try {
+            assert.equal(
+              format(terminateReport({reason: atom("my_reason")})),
+              terminateText(`** (stop) :my_reason ${faultText}`),
+            );
+          } finally {
+            formatExit.restore();
+          }
+        });
+
+        it("reason with a stacktrace that can't be formatted", () => {
+          const formatStacktrace = sinon
+            .stub(globalThis.Elixir_Exception, "format_stacktrace/1")
+            .callsFake(() => fail());
+
+          try {
+            assert.equal(
+              format(terminateReport()),
+              terminateText(
+                "** (ArithmeticError) bad argument in arithmetic expression",
+              ),
+            );
+          } finally {
+            formatStacktrace.restore();
+          }
+        });
+      });
+
+      it("names an exit from the printing", () => {
+        fail = failWith("exit");
+
+        assert.equal(
+          format(terminateReport({reason: value, state: value})),
+          terminateText(
+            `** (stop) ${valueText} (message derivation failed: ** (exit) :my_failure)`,
+            `${valueText} (message derivation failed: ** (exit) :my_failure)`,
+          ),
+        );
+      });
+
+      it("names a JS error from the printing", () => {
+        fail = () => {
+          throw new Error("my fault");
+        };
+
+        assert.equal(
+          format(terminateReport({reason: value, state: value})),
+          terminateText(
+            `** (stop) ${valueText} (message derivation failed: my fault)`,
+            `${valueText} (message derivation failed: my fault)`,
+          ),
+        );
+      });
+
+      it("doesn't show the value with a custom default inspect_fun that fails", () => {
+        const key = tuple([Type.alias("Inspect.Opts"), atom("inspect_fun")]);
+
+        const fun = Type.compiledFunction(
+          atom("my_module"),
+          "-my_fun/0-fun-0-",
+          2,
+          0,
+          12345,
+          [],
+          (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+        );
+
+        Erlang_Persistent_Term["put/2"](key, fun);
+
+        try {
+          const text =
+            "a value that can't be inspected (message derivation failed: ** (throw) a value that can't be inspected)";
+
+          const reason = tuple([value, Type.list([frame])]);
+
+          assert.equal(
+            format(terminateReport({reason, state: value})),
+            terminateText(`** (stop) ${text}\n${frameLine}`, text),
+          );
+        } finally {
+          Erlang_Persistent_Term["erase/1"](key);
+        }
+      });
+
+      for (const kind of ["throw", "exit"]) {
+        it(`doesn't show the message of an exception the custom default inspect_fun ends with by ${kind}`, () => {
+          fail = () => {
+            throw new HologramBoxedError(
+              Type.errorStruct("MyRaisedType", "my secret"),
+              atom(kind),
+            );
+          };
+
+          const key = tuple([Type.alias("Inspect.Opts"), atom("inspect_fun")]);
+
+          const fun = Type.compiledFunction(
+            atom("my_module"),
+            "-my_fun/0-fun-0-",
+            2,
+            0,
+            12345,
+            [],
+            (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
+          );
+
+          Erlang_Persistent_Term["put/2"](key, fun);
+
+          try {
+            const text = `a value that can't be inspected (message derivation failed: ** (${kind}) a value that can't be inspected)`;
+
+            const reason = tuple([value, Type.list([frame])]);
+
+            assert.equal(
+              format(terminateReport({reason, state: value})),
+              terminateText(`** (stop) ${text}\n${frameLine}`, text),
+            );
+          } finally {
+            Erlang_Persistent_Term["erase/1"](key);
+          }
+        });
+      }
+
+      const faultyFrame = tuple([
+        atom("my_module"),
+        atom("my_fun"),
+        Type.list([value]),
+        Type.list(),
+      ]);
+
+      for (const [name, entries] of [
+        ["the state", {state: value}],
+        [
+          "an arg in the stacktrace",
+          {reason: tuple([atom("badarith"), Type.list([faultyFrame])])},
+        ],
+        [
+          "an arg in the stacktrace of the client",
+          {
+            client_info: tuple([
+              Type.pid("client", [0, 11, 0], "client"),
+              tuple([atom("my_client"), Type.list([faultyFrame])]),
+            ]),
+          },
+        ],
+        ["a stop reason", {reason: value}],
+        [
+          "a reason that is normalized",
+          {reason: tuple([tuple([atom("badarg"), value]), Type.list([frame])])},
+        ],
+      ]) {
+        it(`lets an exit signal that ends the process while ${name} is printed through`, () => {
+          const processExit = new ProcessExit(atom("my_reason"));
+
+          fail = () => {
+            throw processExit;
+          };
+
+          let caught = null;
+
+          try {
+            format(terminateReport(entries));
+          } catch (error) {
+            caught = error;
+          }
+
+          assert.strictEqual(caught, processExit);
+          assert.isFalse(HologramBoxedError.deferring);
+        });
+      }
     });
 
     describe("deferring", () => {

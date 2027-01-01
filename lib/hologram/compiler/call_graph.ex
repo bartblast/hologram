@@ -217,7 +217,7 @@ defmodule Hologram.Compiler.CallGraph do
   # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0). It isn't enough
   # for data a compile reads from the dump before it rebuilds it, like the Erlang infos: a checkout
   # built from an earlier commit of the same branch would raise on every compile.
-  @dump_version 19
+  @dump_version 20
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -286,6 +286,8 @@ defmodule Hologram.Compiler.CallGraph do
   # context the code is in.
   # Path.wildcard/2 gives Path.Wildcard to :filelib.wildcard/2 as a value, and the functions of :filelib
   # call it. The edges start at Path.wildcard/2, so other callers of :filelib don't get them.
+  # logger_backend reads the handlers, their formatters and the filters from the logger table, which the
+  # client fills with the functions of :hologram_logger (see assets/js/erts/ets_tables.mjs).
   @dynamic_dispatch_edges [
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
@@ -372,6 +374,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :fwrite, 3}, {:io_lib, :format, 2}},
     {{:io, :write, 1}, {:io_lib, :write, 1}},
     {{:io, :write, 2}, {:io_lib, :write, 1}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :check_config, 1}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :format, 2}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :log, 2}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :process_level, 2}},
+    {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :translate, 2}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfc, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfd, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfkc, 1}},
@@ -1026,11 +1033,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
-    {{:logger, :_format_message, 2}, {:hologram_logger, :_format_gen_server_terminate, 1}},
-    {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
-    {{:logger, :_format_message, 2}, {:unicode, :characters_to_binary, 2}},
-    {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
-    {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
     {{:maps, :update, 3}, {:maps, :is_key, 2}},
@@ -1777,10 +1779,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   An edge to a function `Hologram.Compiler.FixedOptions` guards gives its caller no
   edge to an option vertex. The only such edges are those from the functions of :io
-  that take a format, whose own callers are checked for it, the one from the
+  that take a format, whose own callers are checked for it, and the one from the
   config check of the application controller, which calls :io_lib.write/2 with no
-  chars_limit, and the one from the logger's formatting, which has an edge to the
-  option vertex of its own, since the format it gets is only known at runtime.
+  chars_limit.
 
   Also adds the runtime's entry functions (see `list_runtime_entry_mfas/0`) as vertices. The client's
   hand-written code calls them, which no edge shows, and a walk skips an entry the graph has no vertex
@@ -1797,15 +1798,12 @@ defmodule Hologram.Compiler.CallGraph do
     pausable_execution_edges =
       if call_graph.pausable_execution?, do: @pausable_execution_edges, else: []
 
-    # The logger's formatting gets its format at runtime, so it can need the pretty printer.
-    logger_edge = {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
-
     by_name_edges =
       Enum.map(FixedOptions.rules(), &{option_by_name_vertex(&1), option_vertex(&1)})
 
     ported_edges = for {rule, mfa} <- @ported_option_edges, do: {option_vertex(rule), mfa}
 
-    option_edges = [logger_edge | by_name_edges ++ ported_edges]
+    option_edges = by_name_edges ++ ported_edges
 
     update_graph(pid, fn graph ->
       graph
