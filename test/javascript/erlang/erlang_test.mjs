@@ -44548,7 +44548,8 @@ describe("Erlang", () => {
     });
 
     // Each item with the value that the test "returns the constant items" of the Elixir file expects, or the
-    // shape it checks when the BEAM's value differs
+    // shape it checks when the BEAM's value differs. The exception is delayed_node_table_gc, which is 60 there
+    // and infinity here, since the client never drops a node entry.
     it("returns the constant items", () => {
       const one = Type.integer(1);
       const defaultLimit = Type.integer(1048576);

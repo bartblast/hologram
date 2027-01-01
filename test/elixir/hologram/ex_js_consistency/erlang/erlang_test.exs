@@ -25105,7 +25105,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     # The JS test expects the client's own value for the items checked only by their shape here, which
     # depend on the machine, the OTP release or the build of the BEAM, or on features that only the BEAM has.
-    # It also covers reader_groups_map, which no test here may ask for, since a BEAM with one scheduler
+    # The one exact value here that differs there is delayed_node_table_gc, which is infinity on the client,
+    # since it never drops a node entry.
+    # The JS test also covers reader_groups_map, which no test here may ask for, since a BEAM with one scheduler
     # crashes on it.
     test "returns the constant items" do
       positive_integer? = &(is_integer(&1) and &1 >= 1)
