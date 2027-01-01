@@ -23,6 +23,7 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import JsError from "../../../assets/js/errors/js_error.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
+import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
 
 defineRuntimeGlobals();
 
@@ -58,6 +59,38 @@ const previewedProperties = (object) => {
     delete globalThis.previewedObject;
     session.disconnect();
   }
+};
+
+const defaultInspectFunKey = Type.tuple([
+  Type.alias("Inspect.Opts"),
+  Type.atom("inspect_fun"),
+]);
+
+const eraseDefaultInspectFun = () =>
+  Erlang_Persistent_Term["erase/1"](defaultInspectFunKey);
+
+const putDefaultInspectFun = (jsFun) =>
+  Erlang_Persistent_Term["put/2"](
+    defaultInspectFunKey,
+    Type.compiledFunction(
+      Type.atom("my_module"),
+      "-my_fun/0-fun-0-",
+      2,
+      0,
+      12345,
+      [],
+      jsFun,
+    ),
+  );
+
+const thrownBy = (fun) => {
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  }
+
+  return assert.fail("nothing was thrown");
 };
 
 describe("HologramBoxedError", () => {
@@ -263,6 +296,7 @@ describe("HologramBoxedError", () => {
 
   describe("error raised while another error derives", () => {
     let normalizeErrorStub;
+    let raised;
 
     // Mirrors a derivation that raises - a port missing from the bundle, a formatter failing on
     // the term it is given - by raising a boxed error out of the first thing derivation calls.
@@ -270,7 +304,8 @@ describe("HologramBoxedError", () => {
       normalizeErrorStub = sinon
         .stub(Interpreter, "normalizeError")
         .callsFake(() => {
-          throw new HologramBoxedError(reason);
+          raised = new HologramBoxedError(reason);
+          throw raised;
         });
     };
 
@@ -279,77 +314,50 @@ describe("HologramBoxedError", () => {
       normalizeErrorStub = null;
     });
 
-    it("carries the raised error out instead of exhausting the stack", () => {
-      const reason = Type.errorStruct("MyRaisedType", "my raised message");
-      deriveByRaising(reason);
+    it("keeps the error the caller raised instead of exhausting the stack", () => {
+      deriveByRaising(Type.errorStruct("MyRaisedType", "my raised message"));
 
-      let caught;
+      const struct = Type.errorStruct("MyType", "my message");
+      const error = new HologramBoxedError(struct);
 
-      try {
-        new HologramBoxedError(Type.errorStruct("MyType", "my message"));
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.instanceOf(caught, HologramBoxedError);
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.deepStrictEqual(caught.value, reason);
+      assert.strictEqual(error.value, struct);
+      assert.strictEqual(error.struct, struct);
+      assert.strictEqual(error.blamedStruct, struct);
+
+      assert.equal(
+        boxedErrorMessage(error),
+        "(MyType) my message (message derivation failed: ** (MyRaisedType) my raised message)",
+      );
     });
 
     it("leaves the raised error in the raw form it arrived in", () => {
       const reason = Type.errorStruct("MyRaisedType", "my raised message");
       deriveByRaising(reason);
+      new HologramBoxedError(Type.errorStruct("MyType", "my message"));
 
-      let caught;
-
-      try {
-        new HologramBoxedError(Type.errorStruct("MyType", "my message"));
-      } catch (error) {
-        caught = error;
-      }
-
-      assert.deepStrictEqual(caught.struct, reason);
-      assert.deepStrictEqual(caught.blamedStruct, reason);
+      assert.deepStrictEqual(raised.struct, reason);
+      assert.deepStrictEqual(raised.blamedStruct, reason);
 
       assert.equal(
-        boxedErrorMessage(caught),
+        boxedErrorMessage(raised),
         "(MyRaisedType) my raised message",
       );
     });
 
-    it("names the exception of a bare reason raised while deriving", () => {
+    it("gives the exception of a bare reason raised while deriving", () => {
       deriveByRaising(Type.atom("badarg"));
-
-      let caught;
-
-      try {
-        new HologramBoxedError(Type.errorStruct("MyType", "my message"));
-      } catch (error) {
-        caught = error;
-      }
+      new HologramBoxedError(Type.errorStruct("MyType", "my message"));
 
       const struct = Type.errorStruct("ArgumentError", "argument error");
 
-      assert.deepStrictEqual(caught.struct, struct);
-      assert.deepStrictEqual(caught.blamedStruct, struct);
-      assert.equal(boxedErrorMessage(caught), "(ArgumentError) argument error");
-    });
-
-    it("carries the raw form parts of a bare reason raised while deriving", () => {
-      deriveByRaising(Type.atom("badarg"));
-
-      let caught;
-
-      try {
-        new HologramBoxedError(Type.errorStruct("MyType", "my message"));
-      } catch (error) {
-        caught = error;
-      }
-
+      assert.deepStrictEqual(raised.struct, struct);
+      assert.deepStrictEqual(raised.blamedStruct, struct);
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(caught.type, "ArgumentError");
+      assert.equal(raised.type, "ArgumentError");
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(caught.text, "argument error");
+      assert.equal(raised.text, "argument error");
+      assert.equal(boxedErrorMessage(raised), "(ArgumentError) argument error");
     });
 
     // These reasons were raised as structs before, which rescue caught even while a message was
@@ -482,32 +490,98 @@ describe("HologramBoxedError", () => {
       }
     });
 
-    it("carries out an error raised while the type is worked out", () => {
-      const raised = new HologramBoxedError(Type.atom("badarg"));
+    for (const [kind, value, text] of [
+      [
+        "error",
+        Type.errorStruct("MyRaisedType", "my raised message"),
+        "** (MyRaisedType) my raised message",
+      ],
+      ["error", Type.atom("badarg"), "** (error) :badarg"],
+      [
+        "error",
+        Type.struct("MyRaisedType", [
+          [Type.atom("__exception__"), Type.boolean(true)],
+        ]),
+        "** (error) %{__struct__: MyRaisedType, __exception__: true}",
+      ],
+      ["throw", Type.integer(42), "** (throw) 42"],
+      ["exit", Type.integer(42), "** (exit) 42"],
+    ]) {
+      for (const functionName of [
+        "blameError",
+        "getErrorType",
+        "resolveErrorMessage",
+      ]) {
+        it(`names ${text} raised by ${functionName}`, () => {
+          const stub = sinon.stub(Interpreter, functionName).callsFake(() => {
+            throw new HologramBoxedError(value, Type.atom(kind));
+          });
 
-      const getErrorTypeStub = sinon
-        .stub(Interpreter, "getErrorType")
-        .throws(raised);
+          try {
+            const struct = Type.errorStruct("MyType", "my message");
+            const error = new HologramBoxedError(struct);
+
+            assert.strictEqual(error.struct, struct);
+
+            assert.equal(
+              boxedErrorMessage(error),
+              `(MyType) my message (message derivation failed: ${text})`,
+            );
+          } finally {
+            stub.restore();
+          }
+        });
+      }
+    }
+
+    it("keeps the type and text when rendering the message raises", () => {
+      const stub = sinon.stub(Interpreter, "formatBoxedError").callsFake(() => {
+        throw new HologramBoxedError(Type.atom("badarg"));
+      });
 
       try {
-        assert.throws(
-          () =>
-            new HologramBoxedError(Type.errorStruct("MyType", "my message")),
-          raised,
+        const error = new HologramBoxedError(
+          Type.errorStruct("MyType", "my message"),
         );
+
+        assert.equal(error.message, "(MyType) my message");
       } finally {
-        getErrorTypeStub.restore();
+        stub.restore();
+      }
+    });
+
+    it("names a failure to print the value of the failure once, not over and over", () => {
+      const reason = Type.tuple([
+        Type.atom("case_clause"),
+        Type.atom("weird atom"),
+      ]);
+
+      // Capped, as endless calls would exhaust the memory instead of failing the test.
+      const stub = sinon
+        .stub(Interpreter, "inspectAtomAs")
+        .callsFake((_format, text) => {
+          if (stub.callCount > 100) return text;
+          throw new HologramBoxedError(reason);
+        });
+
+      try {
+        const error = new HologramBoxedError(reason);
+
+        assert.equal(
+          boxedErrorMessage(error),
+          "(CaseClauseError) a value that can't be inspected (message derivation failed: ** (error) a value that can't be inspected)",
+        );
+
+        assert.isBelow(stub.callCount, 20);
+      } finally {
+        stub.restore();
       }
     });
 
     it("derives the next error normally once the raise has unwound", () => {
       deriveByRaising(Type.atom("badarg"));
 
-      try {
-        new HologramBoxedError(Type.errorStruct("MyType", "my message"));
-      } catch {
-        // The raise is the point - what matters is the state it leaves behind.
-      }
+      new HologramBoxedError(Type.errorStruct("MyType", "my message"));
 
       normalizeErrorStub.restore();
       normalizeErrorStub = null;
@@ -707,6 +781,112 @@ describe("HologramBoxedError", () => {
       assertCarriedOut();
     });
 
+    describe("settleEnding()", () => {
+      const struct = Type.errorStruct("MyType", "my message");
+      const fault = "(message derivation failed: ** (exit) :my_reason)";
+
+      for (const functionName of [
+        "blameError",
+        "getErrorType",
+        "normalizeError",
+        "resolveErrorMessage",
+      ]) {
+        it(`names the exit when it's sent in ${functionName}`, () => {
+          stub = sinon.stub(Interpreter, functionName).throws(processExit);
+          const error = HologramBoxedError.underived(struct);
+
+          assert.strictEqual(
+            HologramBoxedError.settleEnding(error, false),
+            error,
+          );
+
+          assert.isTrue(Object.hasOwn(error, "message"));
+          assert.strictEqual(error.struct, struct);
+          assert.equal(
+            boxedErrorMessage(error),
+            `(MyType) my message ${fault}`,
+          );
+        });
+      }
+
+      it("gives the type and text when the exit is sent while the message is rendered", () => {
+        stub = sinon.stub(Interpreter, "formatBoxedError").throws(processExit);
+        const error = HologramBoxedError.underived(struct);
+        HologramBoxedError.settleEnding(error, false);
+
+        assert.equal(error.message, "(MyType) my message");
+      });
+
+      it("names the exit when it's sent while the value is inspected", () => {
+        const undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            "MyApp.Exiting": () => {
+              throw processExit;
+            },
+          },
+          structFields: {"MyApp.Exiting": ["a"]},
+        });
+
+        try {
+          const value = Type.struct("MyApp.Exiting", [
+            [Type.atom("a"), Type.integer(1)],
+          ]);
+
+          const text = "%{__struct__: MyApp.Exiting, a: 1}";
+
+          for (const kind of ["throw", "exit"]) {
+            const error = HologramBoxedError.underived(value, Type.atom(kind));
+            HologramBoxedError.settleEnding(error, false);
+
+            assert.equal(
+              boxedErrorMessage(error),
+              `(${kind}) ${text} ${fault}`,
+            );
+          }
+
+          // The raw struct of this reason has the value's text too.
+          stub = sinon.stub(Interpreter, "normalizeError").throws(processExit);
+
+          const error = HologramBoxedError.underived(
+            Type.tuple([Type.atom("badarg"), value]),
+          );
+
+          HologramBoxedError.settleEnding(error, false);
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(ArgumentError) argument error: ${text} ${fault}`,
+          );
+        } finally {
+          undefineInspectFixture();
+        }
+      });
+
+      it("counts for later reads when the flag was on", () => {
+        stub = sinon.stub(Interpreter, "blameError").throws(processExit);
+        const error = HologramBoxedError.underived(struct);
+
+        try {
+          HologramBoxedError.settleEnding(error, true);
+          assert.isFalse(Object.hasOwn(error, "message"));
+        } finally {
+          HologramBoxedError.deferring = false;
+        }
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.text, `my message ${fault}`);
+      });
+
+      it("returns any other thrown value as it is", () => {
+        for (const value of [new TypeError("my fault"), processExit, null]) {
+          assert.strictEqual(
+            HologramBoxedError.settleEnding(value, false),
+            value,
+          );
+        }
+      });
+    });
+
     it("leaves the next error deriving normally", () => {
       stub = sinon.stub(Interpreter, "blameError").throws(processExit);
       assertCarriedOut();
@@ -754,6 +934,56 @@ describe("HologramBoxedError", () => {
     }
   });
 
+  describe("message that isn't valid UTF-8", () => {
+    const invalid = Bitstring.fromBytes([97, 255]);
+
+    const structs = {
+      "message field": Type.struct("MyType", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("message"), invalid],
+      ]),
+      "result of message/1": Type.struct("MyDerivedError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]),
+    };
+
+    beforeEach(() => {
+      CallStack.reset();
+      globalThis.Elixir_MyDerivedError = {"message/1": () => invalid};
+    });
+
+    afterEach(() => {
+      sinon.restore();
+      delete globalThis.Elixir_MyDerivedError;
+    });
+
+    for (const [name, struct] of Object.entries(structs)) {
+      it(`has U+FFFD for the invalid bytes of the ${name}`, () => {
+        const error = new HologramBoxedError(struct);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.text, "a\uFFFD");
+      });
+
+      it(`keeps the text of the ${name} when only the type fails`, () => {
+        sinon
+          .stub(Interpreter, "getErrorType")
+          .throws(new TypeError("my fault"));
+
+        const error = new HologramBoxedError(struct);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(error.value, struct);
+
+        assert.equal(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.text,
+          "a\uFFFD (message derivation failed: my fault)",
+        );
+      });
+    }
+  });
+
   describe("rawMessage()", () => {
     it("gives the message field", () => {
       const struct = Type.errorStruct("MyType", "my message");
@@ -784,35 +1014,14 @@ describe("HologramBoxedError", () => {
     }
 
     describe("custom default inspect_fun", () => {
-      const key = Type.tuple([
-        Type.alias("Inspect.Opts"),
-        Type.atom("inspect_fun"),
-      ]);
-
       const struct = Type.struct("MyType", [
         [Type.atom("term"), Type.integer(1)],
       ]);
 
-      const putDefaultFun = (jsFun) =>
-        Erlang_Persistent_Term["put/2"](
-          key,
-          Type.compiledFunction(
-            Type.atom("my_module"),
-            "-my_fun/0-fun-0-",
-            2,
-            0,
-            12345,
-            [],
-            jsFun,
-          ),
-        );
-
-      afterEach(() => {
-        Erlang_Persistent_Term["erase/1"](key);
-      });
+      afterEach(eraseDefaultInspectFun);
 
       it("prints with the function", () => {
-        putDefaultFun(() => Bitstring.fromText("hidden"));
+        putDefaultInspectFun(() => Bitstring.fromText("hidden"));
 
         assert.equal(
           HologramBoxedError.rawMessage(struct),
@@ -820,15 +1029,15 @@ describe("HologramBoxedError", () => {
         );
       });
 
-      it("prints without the function when it raises", () => {
-        const expected = Interpreter.inspect(struct);
-
-        putDefaultFun(() => {
+      it("doesn't show the struct when the function raises", () => {
+        putDefaultInspectFun(() => {
           throw new HologramBoxedError(Type.atom("my_error"));
         });
 
-        assert.equal(HologramBoxedError.rawMessage(struct), expected);
-        assert.isFalse(HologramBoxedError.isRawForm);
+        assert.equal(
+          HologramBoxedError.rawMessage(struct),
+          "a value that can't be inspected (message derivation failed: ** (error) a value that can't be inspected)",
+        );
       });
     });
   });
@@ -1073,6 +1282,159 @@ describe("HologramBoxedError", () => {
     });
   });
 
+  describe("rawParts()", () => {
+    const failure = {error: new Error("my fault")};
+    const faultText = "(message derivation failed: my fault)";
+
+    it("names the failure after the message that the struct has", () => {
+      assert.deepStrictEqual(
+        HologramBoxedError.rawParts(
+          Type.atom("badarith"),
+          Type.list(),
+          failure,
+        ),
+        {
+          text: `bad argument in arithmetic expression ${faultText}`,
+          type: "ArithmeticError",
+        },
+      );
+    });
+
+    it("gives the inspected struct when it has no message", () => {
+      const reason = Type.tuple([Type.atom("badmap"), Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        HologramBoxedError.rawParts(reason, Type.list(), failure),
+        {
+          text: `${Interpreter.inspect(
+            Type.struct("BadMapError", [
+              [Type.atom("__exception__"), Type.boolean(true)],
+              [Type.atom("term"), Type.integer(1)],
+            ]),
+          )} ${faultText}`,
+          type: "BadMapError",
+        },
+      );
+    });
+
+    describe("with a value that can't be inspected", () => {
+      const value = Type.struct("MyType", [
+        [Type.atom("term"), Type.integer(1)],
+      ]);
+
+      const reason = Type.tuple([Type.atom("badarg"), value]);
+
+      let fault, undefineInspectFixture;
+
+      beforeEach(() => {
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            MyType: () => {
+              throw fault;
+            },
+          },
+          structFields: {MyType: ["term"]},
+        });
+      });
+
+      afterEach(() => undefineInspectFixture());
+
+      it("names only the given failure, once", () => {
+        fault = new Error("my other fault");
+
+        assert.deepStrictEqual(
+          HologramBoxedError.rawParts(reason, Type.list(), failure),
+          {
+            text: `argument error: %{__struct__: MyType, term: 1} ${faultText}`,
+            type: "ArgumentError",
+          },
+        );
+      });
+
+      it("lets a ProcessExit through", () => {
+        fault = new ProcessExit(Type.atom("my_reason"));
+
+        assert.strictEqual(
+          thrownBy(() =>
+            HologramBoxedError.rawParts(reason, Type.list(), failure),
+          ),
+          fault,
+        );
+      });
+    });
+  });
+
+  describe("safeInspect()", () => {
+    const struct = Type.struct("MyType", [
+      [Type.atom("term"), Type.integer(1)],
+    ]);
+
+    const structText = "%{__struct__: MyType, term: 1}";
+
+    let impl, undefineInspectFixture;
+
+    beforeEach(() => {
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {MyType: () => impl()},
+        structFields: {MyType: ["term"]},
+      });
+    });
+
+    afterEach(() => undefineInspectFixture());
+
+    it("gives the inspected value", () => {
+      impl = () => Bitstring.fromText("#MyType<1>");
+
+      assert.equal(HologramBoxedError.safeInspect(struct), "#MyType<1>");
+    });
+
+    for (const kind of ["throw", "exit"]) {
+      it(`gives structs as maps and names the failure for the ${kind} kind`, () => {
+        impl = () => {
+          throw new HologramBoxedError(struct, Type.atom(kind));
+        };
+
+        assert.equal(
+          HologramBoxedError.safeInspect(struct),
+          `${structText} (message derivation failed: ** (${kind}) ${structText})`,
+        );
+      });
+    }
+
+    it("names a given failure after the inspected value", () => {
+      assert.equal(
+        HologramBoxedError.safeInspect(Type.integer(1), {
+          error: new Error("my fault"),
+        }),
+        "1 (message derivation failed: my fault)",
+      );
+    });
+
+    it("names only the given failure when inspecting fails too", () => {
+      impl = () => {
+        throw new Error("my other fault");
+      };
+
+      assert.equal(
+        HologramBoxedError.safeInspect(struct, {error: new Error("my fault")}),
+        `${structText} (message derivation failed: my fault)`,
+      );
+    });
+
+    it("lets a ProcessExit through", () => {
+      const processExit = new ProcessExit(Type.atom("my_reason"));
+
+      impl = () => {
+        throw processExit;
+      };
+
+      assert.strictEqual(
+        thrownBy(() => HologramBoxedError.safeInspect(struct)),
+        processExit,
+      );
+    });
+  });
+
   describe("underived()", () => {
     afterEach(() => {
       delete globalThis.Elixir_MyCountedType;
@@ -1253,26 +1615,45 @@ describe("HologramBoxedError", () => {
       }
     });
 
-    it("carries out a boxed error and an exit signal that inspecting the value throws", () => {
-      for (const fault of [
-        new HologramBoxedError(Type.atom("badarg")),
-        new ProcessExit(Type.atom("my_reason")),
-      ]) {
-        const inspectStub = sinon.stub(Interpreter, "inspect");
-        inspectStub.onFirstCall().throws(fault);
-        inspectStub.returns("42");
+    it("names the boxed error that inspecting the value throws", () => {
+      const inspectStub = sinon.stub(Interpreter, "inspect");
 
-        let thrown;
+      inspectStub
+        .onFirstCall()
+        .throws(HologramBoxedError.underived(Type.atom("badarg")));
 
-        try {
-          new HologramBoxedError(Type.integer(42), Type.atom("throw"));
-        } catch (error) {
-          thrown = error;
-        } finally {
-          inspectStub.restore();
-        }
+      inspectStub.returns("42");
 
-        assert.strictEqual(thrown, fault);
+      try {
+        const error = new HologramBoxedError(
+          Type.integer(42),
+          Type.atom("throw"),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          "(throw) 42 (message derivation failed: ** (error) 42)",
+        );
+      } finally {
+        inspectStub.restore();
+      }
+    });
+
+    it("carries out an exit signal that inspecting the value throws", () => {
+      const fault = new ProcessExit(Type.atom("my_reason"));
+      const inspectStub = sinon.stub(Interpreter, "inspect");
+      inspectStub.onFirstCall().throws(fault);
+      inspectStub.returns("42");
+
+      try {
+        assert.strictEqual(
+          thrownBy(
+            () => new HologramBoxedError(Type.integer(42), Type.atom("throw")),
+          ),
+          fault,
+        );
+      } finally {
+        inspectStub.restore();
       }
     });
 
@@ -1312,65 +1693,30 @@ describe("HologramBoxedError", () => {
         });
       }
 
-      describe("custom default inspect_fun", () => {
-        const key = Type.tuple([
-          Type.alias("Inspect.Opts"),
-          Type.atom("inspect_fun"),
-        ]);
-
-        const defaultFun = Type.compiledFunction(
-          Type.atom("my_module"),
-          "-my_fun/0-fun-0-",
-          2,
-          0,
-          12345,
-          [],
-          (term, opts) => globalThis.Elixir_Inspect["inspect/2"](term, opts),
-        );
-
-        beforeEach(() => {
-          Erlang_Persistent_Term["put/2"](key, defaultFun);
-        });
-
-        afterEach(() => {
-          Erlang_Persistent_Term["erase/1"](key);
-        });
-
-        const thrownBy = (fun) => {
-          try {
-            fun();
-          } catch (error) {
-            return error;
-          }
-
-          return null;
-        };
-
-        it("carries out the JS error", () => {
-          const thrown = thrownBy(
-            () => new HologramBoxedError(struct, Type.atom("throw")),
+      for (const kind of ["error", "throw", "exit"]) {
+        it(`doesn't show the value with a custom default inspect_fun for the ${kind} kind`, () => {
+          putDefaultInspectFun((term, opts) =>
+            globalThis.Elixir_Inspect["inspect/2"](term, opts),
           );
 
-          assert.strictEqual(thrown, fault);
+          try {
+            const value =
+              kind === "error"
+                ? Type.tuple([Type.atom("case_clause"), struct])
+                : struct;
+
+            const error = new HologramBoxedError(value, Type.atom(kind));
+            const type = kind === "error" ? "CaseClauseError" : kind;
+
+            assert.equal(
+              boxedErrorMessage(error),
+              `(${type}) a value that can't be inspected (message derivation failed: my fault)`,
+            );
+          } finally {
+            eraseDefaultInspectFun();
+          }
         });
-
-        for (const kind of ["throw", "exit"]) {
-          it(`carries out the JS error at each read for the ${kind} kind`, () => {
-            const error = HologramBoxedError.underived(struct, Type.atom(kind));
-
-            // eslint-disable-next-line hologram/no-term-field-access -- not a term
-            const readText = () => error.text;
-
-            for (let i = 0; i < 2; ++i) {
-              assert.strictEqual(thrownBy(readText), fault);
-              assert.strictEqual(
-                thrownBy(() => error.message),
-                fault,
-              );
-            }
-          });
-        }
-      });
+      }
     });
 
     it("carries the kind and the inspected value as the message parts", () => {
@@ -1401,6 +1747,515 @@ describe("HologramBoxedError", () => {
       const error = new HologramBoxedError(value, Type.atom("exit"));
 
       assert.equal(boxedErrorMessage(error), "(exit) 42");
+    });
+  });
+
+  describe("Inspect implementation that throws its own struct", () => {
+    const struct = Type.struct("MyApp.Faulty", [
+      [Type.atom("a"), Type.integer(1)],
+    ]);
+
+    const structText = "%{__struct__: MyApp.Faulty, a: 1}";
+    const uninspectable = "a value that can't be inspected";
+
+    const caseClause = Type.tuple([Type.atom("case_clause"), struct]);
+
+    let implSpy;
+    let undefineInspectFixture;
+
+    beforeEach(() => {
+      implSpy = sinon.spy(() => {
+        throw new HologramBoxedError(struct, Type.atom("throw"));
+      });
+
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {"MyApp.Faulty": implSpy},
+        structFields: {"MyApp.Faulty": ["a"]},
+      });
+    });
+
+    afterEach(() => {
+      eraseDefaultInspectFun();
+      undefineInspectFixture();
+    });
+
+    for (const kind of ["throw", "exit"]) {
+      describe(`that ends with an exception by ${kind}`, () => {
+        const exception = Type.errorStruct("MyRaisedType", "my secret");
+
+        beforeEach(() => {
+          undefineInspectFixture();
+
+          undefineInspectFixture = defineInspectFixture({
+            implementations: {
+              "MyApp.Faulty": () => {
+                throw new HologramBoxedError(exception, Type.atom(kind));
+              },
+            },
+            structFields: {"MyApp.Faulty": ["a"]},
+          });
+        });
+
+        it("names the kind and the exception as a map", () => {
+          const error = new HologramBoxedError(struct, Type.atom("throw"));
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(throw) ${structText} (message derivation failed: ** (${kind}) %{__struct__: MyRaisedType, __exception__: true, message: "my secret"})`,
+          );
+        });
+
+        it("doesn't show the exception's message with a custom default inspect_fun", () => {
+          putDefaultInspectFun((term, opts) =>
+            globalThis.Elixir_Inspect["inspect/2"](term, opts),
+          );
+
+          const error = new HologramBoxedError(struct, Type.atom("throw"));
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(throw) ${uninspectable} (message derivation failed: ** (${kind}) ${uninspectable})`,
+          );
+        });
+      });
+    }
+
+    for (const [kind, value, type, text] of [
+      [
+        "error",
+        caseClause,
+        "CaseClauseError",
+        `%{__struct__: CaseClauseError, __exception__: true, term: ${structText}}`,
+      ],
+      ["throw", struct, "throw", structText],
+      ["exit", struct, "exit", structText],
+    ]) {
+      it(`is named without running it over and over for the ${kind} kind`, () => {
+        const error = new HologramBoxedError(value, Type.atom(kind));
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(error.value, value);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.equal(error.type, type);
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(${type}) ${text} (message derivation failed: ** (throw) ${structText})`,
+        );
+
+        assert.isAtMost(implSpy.callCount, 2);
+      });
+
+      it(`shows neither value with a custom default inspect_fun for the ${kind} kind`, () => {
+        putDefaultInspectFun((term, opts) =>
+          globalThis.Elixir_Inspect["inspect/2"](term, opts),
+        );
+
+        const error = new HologramBoxedError(value, Type.atom(kind));
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(${type}) ${uninspectable} (message derivation failed: ** (throw) ${uninspectable})`,
+        );
+      });
+
+      it(`keeps the type with a custom default inspect_fun that raises for every term for the ${kind} kind`, () => {
+        putDefaultInspectFun(() => {
+          throw new HologramBoxedError(Type.atom("my_error"));
+        });
+
+        const error = new HologramBoxedError(value, Type.atom(kind));
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(${type}) ${uninspectable} (message derivation failed: ** (error) ${uninspectable})`,
+        );
+      });
+
+      it(`gives a fixed text for a value that can't be printed as a map either for the ${kind} kind`, () => {
+        const inspect = Interpreter.inspect;
+
+        const stub = sinon
+          .stub(Interpreter, "inspect")
+          .callsFake((term, opts) => {
+            if (opts !== undefined) throw new TypeError("my fault");
+            return inspect(term);
+          });
+
+        try {
+          const error = new HologramBoxedError(value, Type.atom(kind));
+
+          assert.equal(
+            boxedErrorMessage(error),
+            `(${type}) ${uninspectable} (message derivation failed: ** (throw) ${uninspectable})`,
+          );
+        } finally {
+          stub.restore();
+        }
+      });
+    }
+
+    it("is named when it's the term of a badarg raised while another error derives", () => {
+      let error;
+
+      const stub = sinon.stub(Interpreter, "blameError").callsFake(() => {
+        error = new HologramBoxedError(
+          Type.tuple([Type.atom("badarg"), struct]),
+        );
+        throw error;
+      });
+
+      try {
+        new HologramBoxedError(Type.atom("badarith"));
+      } finally {
+        stub.restore();
+      }
+
+      assert.equal(
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        error.text,
+        `argument error: ${structText} (message derivation failed: ** (throw) ${structText})`,
+      );
+    });
+
+    it("is thrown by rawStruct() and rawMessage(), which have no error to keep", () => {
+      const exception = Type.struct("MyType", [[Type.atom("term"), struct]]);
+
+      for (const fun of [
+        () =>
+          HologramBoxedError.rawStruct(
+            Type.tuple([Type.atom("badarg"), struct]),
+            Type.list(),
+          ),
+        () => HologramBoxedError.rawMessage(exception),
+      ]) {
+        const thrown = thrownBy(fun);
+
+        assert.isTrue(HologramBoxedError.is(thrown));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(thrown.value, struct);
+      }
+    });
+
+    it("is named once, in the message field of the raw struct too", () => {
+      const stub = sinon
+        .stub(Interpreter, "normalizeError")
+        .callsFake((reason) => Interpreter.inspect(reason));
+
+      try {
+        const error = new HologramBoxedError(
+          Type.tuple([Type.atom("badarg"), struct]),
+        );
+
+        const text = `argument error: ${structText} (message derivation failed: ** (throw) ${structText})`;
+
+        assert.equal(boxedErrorMessage(error), `(ArgumentError) ${text}`);
+
+        assert.deepStrictEqual(
+          error.struct,
+          Type.errorStruct("ArgumentError", text),
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("is named once when its text has a lone surrogate", () => {
+      implSpy = () => {
+        throw new TypeError("my \ud83d fault");
+      };
+
+      undefineInspectFixture();
+
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {"MyApp.Faulty": implSpy},
+        structFields: {"MyApp.Faulty": ["a"]},
+      });
+
+      const stub = sinon
+        .stub(Interpreter, "normalizeError")
+        .callsFake((reason) => Interpreter.inspect(reason));
+
+      try {
+        const error = new HologramBoxedError(
+          Type.tuple([Type.atom("badarg"), struct]),
+        );
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(ArgumentError) argument error: ${structText} (message derivation failed: my \uFFFD fault)`,
+        );
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("is thrown when the struct is read and normalizing inspects the value", () => {
+      const stub = sinon
+        .stub(Interpreter, "normalizeError")
+        .callsFake((reason) => Interpreter.inspect(reason));
+
+      try {
+        const error = HologramBoxedError.underived(caseClause);
+        const thrown = thrownBy(() => error.struct);
+
+        assert.isTrue(HologramBoxedError.is(thrown));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(thrown.value, struct);
+        assert.isTrue(Object.hasOwn(thrown, "message"));
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.include(error.text, "(message derivation failed: ** (throw) ");
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it("doesn't replace an error that leaves withReport() or withoutDeferring()", () => {
+      for (const functionName of ["withReport", "withoutDeferring"]) {
+        for (const [kind, value] of [
+          ["error", caseClause],
+          ["throw", struct],
+          ["exit", struct],
+        ]) {
+          const error = HologramBoxedError.underived(value, Type.atom(kind));
+
+          const thrown = thrownBy(() =>
+            HologramBoxedError[functionName](() => {
+              throw error;
+            }),
+          );
+
+          assert.strictEqual(thrown, error);
+          assert.isTrue(Object.hasOwn(error, "message"));
+        }
+      }
+    });
+  });
+
+  describe("Inspect implementation that calls JS", () => {
+    const faultyStruct = Type.struct("MyApp.Faulty", [
+      [Type.atom("a"), Type.integer(1)],
+    ]);
+
+    const faultyText = "%{__struct__: MyApp.Faulty, a: 1}";
+    const uninspectable = "a value that can't be inspected";
+
+    const holderStruct = Type.struct("MyApp.Holder", [
+      [Type.atom("b"), Type.integer(2)],
+    ]);
+
+    const userStruct = Type.struct("MyApp.User", [
+      [Type.atom("secret"), Type.integer(42)],
+    ]);
+
+    const caseClause = Type.tuple([Type.atom("case_clause"), faultyStruct]);
+
+    // What the implementation gives when its callback raises caseClause.
+    const inspectErrorText = `#Inspect.Error<
+    got CaseClauseError with message:
+
+      """
+      no case clause matching:
+
+          ${faultyText}
+      """
+
+  while inspecting:
+
+      ${faultyText}
+>`;
+
+    let callbackError;
+    let implSpy;
+    let messages;
+    let undefineInspectFixture;
+
+    // Calls a JS callback that throws the boxed error the function builds, and keeps the message the JS
+    // code reads from it.
+    const callThrowingCallback = (buildError) => {
+      const callback = unbox(
+        Type.compiledFunction(
+          Type.atom("my_module"),
+          "-my_fun/0-fun-0-",
+          0,
+          0,
+          12345,
+          [],
+          () => {
+            throw buildError();
+          },
+        ),
+        Type.atom("my_module"),
+      );
+
+      try {
+        callback();
+      } catch (error) {
+        messages.push(error.message);
+        throw error;
+      }
+    };
+
+    const putDelegatingInspectFun = () =>
+      putDefaultInspectFun((term, opts) =>
+        Type.isStruct(term, "MyApp.User")
+          ? Bitstring.fromText("[redacted]")
+          : globalThis.Elixir_Inspect["inspect/2"](term, opts),
+      );
+
+    beforeEach(() => {
+      messages = [];
+
+      // Capped, as endless calls would exhaust the memory instead of failing the test.
+      implSpy = sinon.spy(() =>
+        implSpy.callCount > 100
+          ? Type.bitstring("#Faulty<>")
+          : callThrowingCallback(
+              () => new HologramBoxedError(...callbackError),
+            ),
+      );
+
+      undefineInspectFixture = defineInspectFixture({
+        implementations: {
+          "MyApp.Faulty": implSpy,
+          "MyApp.Holder": () => {
+            try {
+              callThrowingCallback(
+                () =>
+                  new HologramBoxedError(
+                    Type.tuple([Type.atom("badmatch"), userStruct]),
+                  ),
+              );
+            } catch {
+              // The JS code goes on.
+            }
+
+            return Type.bitstring("#Holder<>");
+          },
+          "MyApp.User": () => Type.bitstring("#User<>"),
+        },
+        structFields: {
+          "MyApp.Faulty": ["a"],
+          "MyApp.Holder": ["b"],
+          "MyApp.User": ["secret"],
+        },
+      });
+    });
+
+    afterEach(() => {
+      eraseDefaultInspectFun();
+      undefineInspectFixture();
+    });
+
+    describe("whose callback throws the same struct", () => {
+      const thrownText = `(throw) ${faultyText} (message derivation failed: ** (throw) ${faultyText})`;
+
+      beforeEach(() => {
+        callbackError = [faultyStruct, Type.atom("throw")];
+      });
+
+      it("isn't run over and over for an uncaught throw", () => {
+        const error = new HologramBoxedError(faultyStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), thrownText);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for an uncaught error", () => {
+        const error = new HologramBoxedError(caseClause);
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(CaseClauseError) %{__struct__: CaseClauseError, __exception__: true, term: ${faultyText}} (message derivation failed: ** (throw) ${faultyText})`,
+        );
+
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for a plain inspect", () => {
+        const error = thrownBy(() => Interpreter.inspect(faultyStruct));
+
+        assert.equal(boxedErrorMessage(error), thrownText);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("doesn't show the value in any of the messages with a custom default inspect_fun", () => {
+        putDelegatingInspectFun();
+
+        const error = new HologramBoxedError(faultyStruct, Type.atom("throw"));
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(throw) ${uninspectable} (message derivation failed: ** (throw) ${uninspectable})`,
+        );
+
+        // The first message is the one of the error raised deepest.
+        assert.deepStrictEqual(messages, [
+          `\n\n** (throw) ${uninspectable}\nJavaScript stacktrace:`,
+          `\n\n** (throw) ${uninspectable} (message derivation failed: ** (throw) ${uninspectable})\nJavaScript stacktrace:`,
+        ]);
+      });
+    });
+
+    describe("whose callback raises an error with the same struct", () => {
+      beforeEach(() => {
+        callbackError = [caseClause];
+      });
+
+      it("isn't run over and over for an uncaught throw", () => {
+        const error = new HologramBoxedError(faultyStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), `(throw) ${inspectErrorText}`);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for an uncaught error", () => {
+        const error = new HologramBoxedError(caseClause);
+
+        assert.equal(
+          boxedErrorMessage(error),
+          `(CaseClauseError) no case clause matching:\n\n    ${inspectErrorText}\n`,
+        );
+
+        assert.isBelow(implSpy.callCount, 20);
+      });
+
+      it("isn't run over and over for a plain inspect", () => {
+        assert.equal(Interpreter.inspect(faultyStruct), inspectErrorText);
+        assert.isBelow(implSpy.callCount, 20);
+      });
+    });
+
+    describe("that catches an error about another struct", () => {
+      const holderMessage = (termText) =>
+        `\n\n** (MatchError) %{__struct__: MatchError, __exception__: true, term: ${termText}}\nJavaScript stacktrace:`;
+
+      it("reads a message with the other struct's Inspect text", () => {
+        const error = new HologramBoxedError(holderStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), "(throw) #Holder<>");
+        assert.deepStrictEqual(messages, [holderMessage("#User<>")]);
+      });
+
+      it("reads a message printed with the custom default inspect_fun", () => {
+        putDelegatingInspectFun();
+
+        const error = new HologramBoxedError(holderStruct, Type.atom("throw"));
+
+        assert.equal(boxedErrorMessage(error), "(throw) #Holder<>");
+        assert.deepStrictEqual(messages, [holderMessage("[redacted]")]);
+      });
+
+      it("reads the same message after an implementation that ran into the limit", () => {
+        callbackError = [faultyStruct, Type.atom("throw")];
+        new HologramBoxedError(faultyStruct, Type.atom("throw"));
+        messages = [];
+
+        new HologramBoxedError(holderStruct, Type.atom("throw"));
+
+        assert.deepStrictEqual(messages, [holderMessage("#User<>")]);
+      });
     });
   });
 
@@ -1708,16 +2563,6 @@ describe("HologramBoxedError", () => {
 
     const readParts = (error) => partNames.map((name) => error[name]);
 
-    const thrownBy = (fn) => {
-      try {
-        fn();
-      } catch (error) {
-        return error;
-      }
-
-      return assert.fail("nothing was thrown");
-    };
-
     // Builds an error the way the runtime does: the raising frame is attached
     // after construction.
     const buildRederived = (value, kind) => {
@@ -1832,6 +2677,14 @@ describe("HologramBoxedError", () => {
       assert.deepStrictEqual(Object.keys(error), []);
     });
 
+    it("stays on when a part is read", () => {
+      const error = HologramBoxedError.underived(badarg);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(error.text, "argument error");
+      assert.isTrue(HologramBoxedError.deferring);
+    });
+
     it("drops the parts when rederived", () => {
       const error = new HologramBoxedError(Type.atom("undef"));
       const {message, struct: oldStruct} = error;
@@ -1888,22 +2741,24 @@ describe("HologramBoxedError", () => {
         assert.isFalse(spies.blameError.called);
       });
 
-      it("raises at the first read and gives the raw form at the second", () => {
+      it("gives the raw form, with what was raised named, at each read", () => {
         const stub = sinon.stub(Interpreter, "blameError").callsFake(() => {
           throw new HologramBoxedError(badarg);
         });
 
         const error = new HologramBoxedError(struct);
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        const raised = thrownBy(() => error.text);
 
-        assert.instanceOf(raised, HologramBoxedError);
-        assert.notStrictEqual(raised, error);
+        for (let i = 0; i < 2; ++i) {
+          assert.equal(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            error.text,
+            "my message (message derivation failed: ** (error) :badarg)",
+          );
 
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        assert.equal(error.text, "my message");
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        assert.equal(error.type, "MyType");
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          assert.equal(error.type, "MyType");
+        }
+
         assert.isTrue(stub.calledOnce);
       });
 
@@ -2023,16 +2878,15 @@ describe("HologramBoxedError", () => {
         }
       });
 
-      it("throws what a derivation raises, with the flag put back", () => {
+      it("returns the error when a derivation raises, with the flag put back", () => {
         sinon.stub(Interpreter, "blameError").callsFake(() => {
           throw new HologramBoxedError(badarg);
         });
 
         const error = new HologramBoxedError(struct);
-        const raised = thrownBy(() => HologramBoxedError.settle(error, false));
 
-        assert.notStrictEqual(raised, error);
-        assert.isTrue(Object.hasOwn(raised, "message"));
+        assert.strictEqual(HologramBoxedError.settle(error, false), error);
+        assert.isTrue(Object.hasOwn(error, "message"));
         assert.isFalse(HologramBoxedError.deferring);
       });
     });

@@ -179,9 +179,9 @@ export default class WorkerRuntime {
         error: Serializer.serialize(Type.tuple([error.kind, value]), "client"),
       };
     } catch (answerError) {
-      // The value can't be serialized. The struct is normally worked out by now, as the scheduler
-      // builds an error's report before it lets the error out, but if reading it raises, that ends up
-      // here too.
+      // The value can't be serialized. Reading the struct doesn't raise, as the scheduler builds an
+      // error's report before it lets the error out, and that works the struct out, in its raw form
+      // when normalizing the reason raises.
       return {type: "errored", ...Utils.jsErrorParts(answerError)};
     }
   }
@@ -213,7 +213,7 @@ export default class WorkerRuntime {
       try {
         return `** (${error.type}) ${error.text}`;
       } catch {
-        // Working out the text runs Elixir code, which can raise.
+        // An exit signal sent by the code that works out the text is thrown on.
         return "an Elixir error whose message can't be worked out";
       }
     }

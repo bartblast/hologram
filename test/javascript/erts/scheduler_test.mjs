@@ -7,7 +7,9 @@ import {
   buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildMultiArgumentErrorMsg,
   collectGarbage,
+  defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
@@ -35,6 +37,7 @@ import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
+import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
 
 defineRuntimeGlobals();
 
@@ -1275,6 +1278,39 @@ describe("Scheduler", () => {
         );
       });
 
+      it("gives the text worked out from the stacktrace of the error", () => {
+        const normalizeError = sinon.spy(Interpreter, "normalizeError");
+        failWith(boxedError(Type.atom("undef")), {framed: true});
+
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        sinon.assert.alwaysCalledWithExactly(
+          normalizeError,
+          Type.atom("undef"),
+          boxedStacktrace,
+          null,
+        );
+      });
+
+      it("gives the hint of an undef without a stacktrace", () => {
+        const normalizeError = sinon.spy(Interpreter, "normalizeError");
+
+        failWith(() => {
+          const error = new HologramBoxedError(Type.atom("undef"));
+          error.hint = "my hint";
+
+          return error;
+        });
+
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        assert.deepStrictEqual(normalizeError.lastCall.args, [
+          Type.atom("undef"),
+          Type.list(),
+          "my hint",
+        ]);
+      });
+
       it("gives a throw as a nocatch error with the stacktrace of the throw", () => {
         failWith(boxedError(Type.atom("t"), "throw"), {framed: true});
 
@@ -1374,7 +1410,7 @@ describe("Scheduler", () => {
         );
       });
 
-      it("falls back to what the error says about itself when formatting it fails, and the loop goes on", () => {
+      it("gives the banner alone when formatting the stacktrace fails, and the loop goes on", () => {
         sinon.stub(Interpreter, "formatBoxedError").throws(new Error("boom"));
 
         const process1 = Scheduler.spawn(
@@ -1393,7 +1429,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.3.0> raised an exception\n** (throw) :t",
+          "Process #PID<0.3.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
         );
       });
 
@@ -8651,7 +8687,7 @@ describe("Scheduler", () => {
       assert.isTrue(process.result);
     });
 
-    it("are built for an error that fails a process, with the same exit reason and crash report", () => {
+    it("aren't built for an error that fails a spawned process, which has its exit reason and crash report", () => {
       const process = Scheduler.spawn(
         buildCaller(raiser, buildRethrower()),
         [],
@@ -8660,8 +8696,7 @@ describe("Scheduler", () => {
       Scheduler.run();
 
       assert.strictEqual(process.status, "failed");
-      assert.isTrue(hasMessage(process.error));
-      assert.strictEqual(process.error.message, message);
+      assert.isFalse(hasMessage(process.error));
 
       assert.deepStrictEqual(
         process.exitReason,
@@ -8672,6 +8707,151 @@ describe("Scheduler", () => {
         consoleErrorStub,
         `Process #PID<0.3.0> raised an exception\n${report}`,
       );
+    });
+
+    it("aren't built for the exit of a spawned process, whose reason isn't inspected", () => {
+      const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+      const inspect = sinon.spy(Interpreter, "inspect");
+
+      const process = Scheduler.spawn(() => {
+        throw new HologramBoxedError(struct, Type.atom("exit"));
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.exitReason, struct);
+      assert.isFalse(hasMessage(process.error));
+      sinon.assert.notCalled(formatBoxedError);
+      sinon.assert.notCalled(inspect);
+      sinon.assert.notCalled(consoleErrorStub);
+    });
+
+    describe("for the caller of start()", () => {
+      const derivedStruct = Type.struct("MyDerivedError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      const derivedReason = Type.tuple([derivedStruct, Type.list()]);
+
+      const derivedRaiser = () => {
+        throw new HologramBoxedError(derivedStruct);
+      };
+
+      afterEach(() => {
+        delete globalThis.Elixir_MyDerivedError;
+      });
+
+      it("are built when the process fails at once", () => {
+        const error = thrownBy(() => Scheduler.start(pausable(raiser), []));
+
+        assert.isTrue(hasMessage(error));
+        assert.strictEqual(error.message, message);
+      });
+
+      it("are built when the process fails after a pause", async () => {
+        let process;
+
+        const promise = Scheduler.start(
+          pausable(() => {
+            process = Scheduler.current();
+            return Scheduler.pause(raiser);
+          }),
+          [],
+        );
+
+        Scheduler.resume(process);
+
+        const error = await promise.then(
+          () => assert.fail("the promise wasn't rejected"),
+          (reason) => reason,
+        );
+
+        assert.isTrue(hasMessage(error));
+        assert.strictEqual(error.message, message);
+      });
+
+      it("are built in the process, where message/1 can catch errors", () => {
+        let messageProcess;
+        let process;
+
+        globalThis.Elixir_MyDerivedError = {
+          "message/1": () => {
+            messageProcess = Scheduler.current();
+
+            const {caught} = Scheduler.callEntry(
+              buildCaller(raiser, buildCatcher()),
+              [],
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            return Type.mapGet(caught.value, Type.atom("message"));
+          },
+        };
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+            derivedRaiser();
+          }, []),
+        );
+
+        assert.strictEqual(messageProcess, process);
+
+        assert.strictEqual(
+          error.message,
+          "\n\n** (MyDerivedError) my message\nJavaScript stacktrace:",
+        );
+      });
+
+      it("don't replace the error when message/1 ends the process with an exit signal", () => {
+        let process;
+
+        globalThis.Elixir_MyDerivedError = {
+          "message/1": () => {
+            const self = Scheduler.current();
+            Scheduler.exitSignal(self.pid, self, Type.atom("other"), "exit");
+          },
+        };
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+            derivedRaiser();
+          }, []),
+        );
+
+        assert.isTrue(HologramBoxedError.is(error));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(error.value, derivedStruct);
+        assert.isTrue(hasMessage(error));
+        assert.include(error.message, "** (exit) :other");
+        assert.strictEqual(process.status, "failed");
+        assert.deepStrictEqual(process.exitReason, derivedReason);
+      });
+
+      it("don't keep the process from ending when the error can't be read", () => {
+        let process;
+
+        const thrown = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+
+            const error = new HologramBoxedError(struct);
+
+            Object.defineProperty(error, "kind", {
+              get() {
+                throw new Error("boom");
+              },
+            });
+
+            throw error;
+          }, []),
+        );
+
+        assert.strictEqual(thrown, process.error);
+        assert.strictEqual(process.status, "failed");
+        assert.isNull(Scheduler.lookup(process.pid));
+      });
     });
 
     for (const [kind, reason, banner] of [
@@ -8721,33 +8901,361 @@ describe("Scheduler", () => {
       });
     }
 
-    it("give a process whose error can't be inspected the error the inspecting raised", () => {
-      const value = Type.atom("my_value");
-      const inspect = Interpreter.inspect;
+    describe("an error whose value can't be inspected", () => {
+      const value = Type.struct("MyApp.Faulty", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
 
-      sinon.stub(Interpreter, "inspect").callsFake((term, ...rest) => {
-        if (term === value) {
-          throw new HologramBoxedError(struct);
-        }
+      const valueText = "%{__struct__: MyApp.Faulty, a: 1}";
 
-        return inspect.call(Interpreter, term, ...rest);
+      const faultText =
+        "(message derivation failed: ** (throw) :inspect_failed)";
+
+      const nocatch = Type.tuple([Type.atom("nocatch"), value]);
+      const withStacktrace = (reason) => Type.tuple([reason, Type.list()]);
+
+      let undefineInspectFixture;
+
+      const kinds = [
+        ["error", withStacktrace(value)],
+        ["throw", withStacktrace(nocatch)],
+        ["exit", value],
+      ];
+
+      const buildError = (kind) =>
+        new HologramBoxedError(value, Type.atom(kind));
+
+      const spawnThrower = (kind) =>
+        Scheduler.spawn(() => {
+          throw buildError(kind);
+        }, []);
+
+      beforeEach(() => {
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            "MyApp.Faulty": () => {
+              throw new HologramBoxedError(
+                Type.atom("inspect_failed"),
+                Type.atom("throw"),
+              );
+            },
+          },
+          structFields: {"MyApp.Faulty": ["a"]},
+        });
       });
 
-      const process = Scheduler.spawn(() => {
-        throw new HologramBoxedError(value, Type.atom("throw"));
-      }, []);
+      afterEach(() => undefineInspectFixture());
 
-      Scheduler.run();
+      for (const [kind, exitReason] of kinds) {
+        it(`ends a process with its own reason, ${kind} kind`, () => {
+          const process = spawnThrower(kind);
+          Scheduler.run();
 
-      assert.strictEqual(process.status, "failed");
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.strictEqual(process.error.value, struct);
-      sinon.assert.calledOnce(consoleErrorStub);
+          assert.deepStrictEqual(process.exitReason, exitReason);
+        });
 
-      assert.include(
-        consoleErrorStub.firstCall.args[0],
-        "Process #PID<0.3.0> raised an exception\n** (MyError) ",
+        it(`gives a monitor its own reason, ${kind} kind`, () => {
+          const process = spawnThrower(kind);
+          const root = Scheduler.current();
+          const ref = ERTS.uniqueReference();
+
+          Scheduler.monitor(
+            root,
+            process,
+            ref,
+            Type.atom("process"),
+            process.pid,
+          );
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(
+            Scheduler.peekMessage(),
+            Type.tuple([
+              Type.atom("DOWN"),
+              ref,
+              Type.atom("process"),
+              process.pid,
+              exitReason,
+            ]),
+          );
+        });
+
+        it(`keeps its reason after it passed through a JS callback, ${kind} kind`, () => {
+          const process = Scheduler.spawn(() => {
+            const callback = unbox(
+              syncFunFixture([], () => {
+                throw buildError(kind);
+              }),
+              Type.atom("nil"),
+            );
+
+            callback();
+          }, []);
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(process.exitReason, exitReason);
+        });
+
+        it(`is what start() throws, ${kind} kind`, () => {
+          const error = buildError(kind);
+          let process;
+
+          const thrown = thrownBy(() =>
+            Scheduler.start(() => {
+              process = Scheduler.current();
+              throw error;
+            }, []),
+          );
+
+          assert.strictEqual(thrown, error);
+          assert.isTrue(Object.hasOwn(thrown, "message"));
+          assert.include(thrown.message, faultText);
+          assert.deepStrictEqual(process.exitReason, exitReason);
+          sinon.assert.notCalled(consoleErrorStub);
+        });
+      }
+
+      it("isn't logged for an exit", () => {
+        spawnThrower("exit");
+        Scheduler.run();
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      for (const [kind, originalText] of [
+        ["error", valueText],
+        ["throw", `{:nocatch, ${valueText}}`],
+      ]) {
+        const banner = `** (ErlangError) %{__struct__: ErlangError, __exception__: true, original: ${originalText}, reason: nil} ${faultText}`;
+
+        for (const [name, frames, stacktraceText] of [
+          ["with", [frame], "\n    lib/my_module.ex:11: MyModule.my_fun/0\n"],
+          ["without", [], ""],
+        ]) {
+          it(`is logged as a map with the failure, ${kind} kind, ${name} a stacktrace`, () => {
+            Scheduler.spawn(() => {
+              const error = buildError(kind);
+              error.stacktrace = frames;
+
+              throw error;
+            }, []);
+
+            const next = Scheduler.spawn(identity, []);
+            Scheduler.run();
+
+            sinon.assert.calledOnceWithExactly(
+              consoleErrorStub,
+              `Process #PID<0.3.0> raised an exception\n${banner}${stacktraceText}`,
+            );
+
+            assert.strictEqual(next.status, "done");
+          });
+        }
+      }
+
+      it("is what start() throws for an exit signal with that reason", () => {
+        const linked = Scheduler.spawn(pauser, []);
+        Scheduler.run();
+
+        const thrown = thrownBy(() =>
+          Scheduler.start(() => {
+            const self = Scheduler.current();
+            Scheduler.link(self, linked);
+            Scheduler.exitSignal(self.pid, linked, value, "exit");
+          }, []),
+        );
+
+        assert.isTrue(HologramBoxedError.is(thrown));
+        assert.strictEqual(thrown.kind, Type.atom("exit"));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(thrown.value, value);
+
+        assert.strictEqual(
+          thrown.message,
+          `\n\n** (exit) ${valueText} ${faultText}\nJavaScript stacktrace:`,
+        );
+      });
+    });
+
+    describe("the text of an error that has the PID of the running process", () => {
+      const rootText = Interpreter.inspect(ERTS.INIT_PID);
+
+      const exception = Type.struct("MyApp.SelfError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      const value = Type.struct("MyApp.Self", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
+
+      // Its struct has the text of the inspected value.
+      const badarg = Type.tuple([Type.atom("badarg"), value]);
+
+      const badargBanner = `** (ArgumentError) argument error: ${rootText}`;
+
+      const blamedException = Type.errorStruct(
+        "MyApp.BlamedSelfError",
+        "my message",
       );
+
+      // The frame names the module whose format_error/2 tells what's wrong with the first arg.
+      const formattedFrame = {
+        ...buildFrame("my_fun"),
+        arityOrArgs: Type.list([Type.integer(1)]),
+        errorInfo: Type.map([
+          [Type.atom("module"), Type.alias("MyApp.SelfFormatter")],
+        ]),
+      };
+
+      const cases = [
+        ["message/1", exception, "error", `** (MyApp.SelfError) ${rootText}`],
+        [
+          "blame/2",
+          blamedException,
+          "error",
+          `** (MyApp.BlamedSelfError) ${rootText}`,
+        ],
+        [
+          "format_error/2",
+          Type.atom("badarg"),
+          "error",
+          `** (ArgumentError) ${buildMultiArgumentErrorMsg([[1, rootText]])}\n    MyModule.my_fun(1)\n`,
+          [formattedFrame],
+        ],
+        ["Inspect", badarg, "error", badargBanner],
+        [
+          "Inspect",
+          value,
+          "throw",
+          `** (ErlangError) Erlang error: {:nocatch, ${rootText}}`,
+        ],
+      ];
+
+      let undefineInspectFixture;
+
+      function assertCrashReport(banner) {
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.3.0> raised an exception\n${banner}`,
+        );
+      }
+
+      beforeEach(() => {
+        const readSelf = () =>
+          Type.bitstring(Interpreter.inspect(Scheduler.current().pid));
+
+        globalThis.Elixir_MyApp_SelfError = {"message/1": readSelf};
+
+        globalThis.Elixir_MyApp_BlamedSelfError = {
+          "blame/2": (struct, stacktrace) =>
+            Type.tuple([
+              Type.mapPut(struct, Type.atom("message"), readSelf()),
+              stacktrace,
+            ]),
+        };
+
+        globalThis.Elixir_MyApp_SelfFormatter = {
+          "format_error/2": () => Type.map([[Type.integer(1), readSelf()]]),
+        };
+
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {"MyApp.Self": readSelf},
+          structFields: {"MyApp.Self": ["a"]},
+        });
+      });
+
+      afterEach(() => {
+        undefineInspectFixture();
+        delete globalThis.Elixir_MyApp_BlamedSelfError;
+        delete globalThis.Elixir_MyApp_SelfError;
+        delete globalThis.Elixir_MyApp_SelfFormatter;
+      });
+
+      for (const [name, reason, kind, banner, frames = []] of cases) {
+        const thrower = () => {
+          const error = HologramBoxedError.underived(reason, Type.atom(kind));
+          error.stacktrace = frames;
+          error.rederive();
+
+          throw error;
+        };
+
+        it(`is worked out outside the crashed process, with one report, ${name}, ${kind} kind`, () => {
+          const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+
+          Scheduler.spawn(thrower, []);
+          Scheduler.run();
+
+          assertCrashReport(banner);
+          sinon.assert.calledOnce(formatBoxedError);
+        });
+
+        it(`is worked out again after the error passed through a JS callback, ${name}, ${kind} kind`, () => {
+          const process = Scheduler.spawn(() => {
+            unbox(syncFunFixture([], thrower), Type.atom("nil"))();
+          }, []);
+
+          Scheduler.run();
+
+          assert.include(process.error.message, "#PID<0.3.0>");
+          assertCrashReport(banner);
+        });
+      }
+
+      it("is worked out again after a rescue that didn't match read the struct", () => {
+        // The text is read from the struct then.
+        sinon.stub(Interpreter, "blameError").throws(new Error("my fault"));
+
+        const rescuer = (_stack, _label, thrown) => {
+          assert.deepStrictEqual(
+            thrown.struct,
+            Type.errorStruct("ArgumentError", "argument error: #PID<0.3.0>"),
+          );
+
+          throw thrown;
+        };
+
+        rescuer.catches = true;
+
+        Scheduler.spawn(
+          buildCaller(() => {
+            throw new HologramBoxedError(badarg);
+          }, rescuer),
+          [],
+        );
+
+        Scheduler.run();
+
+        assertCrashReport(
+          `${badargBanner} (message derivation failed: my fault)`,
+        );
+      });
+
+      it("has the PID of the process when the process rescues the error", () => {
+        const process = Scheduler.spawn(
+          buildCaller(
+            buildCaller(() => {
+              throw new HologramBoxedError(badarg);
+            }, buildCatcher()),
+            () => {
+              x[0] = x[0].caught.struct;
+              return state.stack.pop();
+            },
+          ),
+          [],
+        );
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process.result,
+          Type.errorStruct("ArgumentError", "argument error: #PID<0.3.0>"),
+        );
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
     });
 
     describe("the deferring flag", () => {
