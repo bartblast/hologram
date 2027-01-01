@@ -9602,7 +9602,7 @@ const Erlang = {
       registered_name: (process) => process.registeredName ?? Type.list(),
       stack_size: (_process) => Type.integer(0),
       // The root process always has the running status, but it has nothing to run while another
-      // process runs.
+      // process runs. A resident process is idle between turns, which the BEAM has no name for.
       status: (process) => {
         if (isCurrent(process)) {
           return Type.atom("running");
@@ -9613,7 +9613,9 @@ const Erlang = {
         }
 
         return Type.atom(
-          process.status === "running" ? "waiting" : process.status,
+          ["idle", "running"].includes(process.status)
+            ? "waiting"
+            : process.status,
         );
       },
       trap_exit: (process) => Type.boolean(process.trapExit),
