@@ -12,8 +12,13 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
 
   @moduletag :tmp_dir
 
-  # How many calls each function gets for each of its reasons and causes.
+  # How many random calls each function gets for each of its reasons and causes.
   @calls_per_case 20
+
+  # Args that the random ones miss, which get each of the function's reasons and causes too.
+  @chosen_args %{
+    {:erlang, :binary_to_atom, 2} => [["ab", :bogus]]
+  }
 
   # The modules whose errors each formatter explains. The functions of :erl_ddll, and the ones of :trace
   # that the browser can run so far, have no texts in OTP either.
@@ -329,7 +334,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
         call_count = @calls_per_case * length(function_cases),
         args_lists = ErrorArgs.random_args(mfa, call_count),
         repeated_cases = Stream.cycle(function_cases),
-        {{reason, cause}, args} <- Enum.zip(repeated_cases, args_lists),
+        random_calls = Enum.zip(repeated_cases, args_lists),
+        chosen_calls =
+          for(
+            args <- Map.get(@chosen_args, mfa, []),
+            function_case <- function_cases,
+            do: {function_case, args}
+          ),
+        {{reason, cause}, args} <- random_calls ++ chosen_calls,
         real?(mfa, args, cause) do
       {_module, name, _arity} = mfa
       cause_info = if cause == nil, do: %{}, else: %{cause: cause}
@@ -364,9 +376,13 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
   # Whether a real call can fail with these args and this cause. OTP's formatters give a text, or crash,
   # for some that can't.
 
-  # A valid binary always gives an atom, or the system_limit that has no text.
-  defp real?({:erlang, :binary_to_atom, _arity}, [binary | _encoding], _cause),
+  # A valid binary with a valid encoding always gives an atom, or the system_limit that has no text.
+  defp real?({:erlang, :binary_to_atom, 1}, [binary], _cause),
     do: not (is_binary(binary) and String.valid?(binary))
+
+  defp real?({:erlang, :binary_to_atom, 2}, [binary, encoding], _cause),
+    do:
+      not (is_binary(binary) and String.valid?(binary) and encoding in [:latin1, :unicode, :utf8])
 
   # These args are valid.
   defp real?({:erlang, :is_function, 2}, [_term, arity], _cause),
