@@ -211,9 +211,11 @@ export default class QueryCheck {
   }
 
   // What reading the named derived field of the given type reads: the rows it holds and what its
-  // definition reads. Each field is walked once, so fields reading each other end.
+  // definition reads. A value never reads what the sets it's computed from embed for display, so that
+  // doesn't count for one, at any depth. Each field is walked once with the embedded rows and once
+  // without, so fields reading each other end.
   static #derivedTypes(type, name, walk) {
-    const key = `${type}/${name}`;
+    const key = `${type}/${name}/${walk.countsEmbedded}`;
 
     if (!Model.isEntityType(type) || walk.seen.has(key)) {
       return [];
@@ -227,10 +229,12 @@ export default class QueryCheck {
 
     walk.seen.add(key);
 
-    const rowTypes = derived.kind === "scalar" ? [] : [derived.entity];
+    const isValue = derived.kind === "scalar";
+    const rowTypes = isValue ? [] : [derived.entity];
+    const definitionWalk = isValue ? {...walk, countsEmbedded: false} : walk;
 
     const definitionTypes = derived.definition
-      ? QueryCheck.#definitionTypes(derived.definition, type, walk)
+      ? QueryCheck.#definitionTypes(derived.definition, type, definitionWalk)
       : [];
 
     return [...rowTypes, ...definitionTypes];
@@ -276,8 +280,8 @@ export default class QueryCheck {
     );
   }
 
-  // What one walk of the types a query reads keeps: the derived fields it went through, and whether
-  // the rows their definitions embed count.
+  // What one walk of the types a query reads keeps: the derived fields it went through, shared by the
+  // whole walk, and whether the rows their definitions embed count.
   static #newWalk({countsEmbedded = true} = {}) {
     return {countsEmbedded, seen: new Set()};
   }

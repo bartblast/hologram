@@ -6,6 +6,7 @@ defmodule Hologram.Query.Window do
   alias Hologram.Policy
   alias Hologram.Query
   alias Hologram.Query.Stage
+  alias Hologram.Reflection
 
   @quantifiers [:all, :any, :none]
 
@@ -42,7 +43,14 @@ defmodule Hologram.Query.Window do
   #
   # A DERIVED FIELD is computed from the rows its definition reads, so those are embedded where the
   # field is read: under the relationships its sources go through, narrowed by its definition's
-  # literal conditions as a quantifier's set is.
+  # literal conditions as a quantifier's set is. One the server states to the client (see
+  # `Hologram.Entity.Derived.stated_field?/2`) is embedded as a value instead, without those rows:
+  # the client reads the value, and the rows can be every row of a lazy type. What its definition
+  # reads through to-one relationships goes with it, for the rows the client creates itself.
+  #
+  # What the definition of a derived set includes is there for a template going through its rows. So
+  # those rows are embedded where a query includes the set, and not where a derived field holding a
+  # value reads it, like a count, as a value is computed without them.
   #
   # A client that checks permissions answers each rule over the rows it holds, and a rule can read
   # rows other than the one it decides about - the row a `via:` leads to, the rows before the last
@@ -61,8 +69,11 @@ defmodule Hologram.Query.Window do
   includes, merged with its own, the sub-terms of its includes embedded the same way: the
   relationships its paths go through, the sets its quantifiers read, the rows the derived fields it
   reads are computed from and, when the build has a page checking permissions on the client, the
-  chains the rules of the types it returns and includes read (see the module's comment for how
-  each is narrowed).
+  chains the rules of the types it returns and includes read (see the module's comment for how each
+  is narrowed). A derived field the server states to the client (see
+  `Hologram.Entity.Derived.stated_field?/2`) is embedded as a value, without the sets it is computed
+  from. What its definition reads through to-one relationships is embedded beside it, a field the
+  server states there as a value too: the client computes a row it creates with those.
 
   The term's own clauses stay as written - it answers the query as authored. An authored include
   of a set a quantifier reads, whole, is left as authored.
@@ -71,38 +82,51 @@ defmodule Hologram.Query.Window do
   """
   @spec embed(Query.t(), boolean) :: Query.t()
   def embed(term, permission_checking?) do
-    # A derived field's rows are computed from the sources embedded beside them, so nothing is
-    # embedded under them - no client reads it.
-    authored_include =
-      Map.new(term.include, fn {name, sub_term} ->
-        if sub_term == nil or Derived.declared?(term.entity, name) do
-          {name, sub_term}
-        else
-          {name, embed(sub_term, permission_checking?)}
-        end
-      end)
+    put_embedded(term, %{
+      definition_includes?: true,
+      permission_checking?: permission_checking?,
+      stated: :values
+    })
+  end
 
-    embedded_include = put_embedded_includes(%{}, term, permission_checking?)
-
-    %{term | include: merged_includes(authored_include, embedded_include)}
+  @doc """
+  Returns the given query term as `embed/2` does, but with the rows every derived field is computed
+  from, the ones the server states to the client among them, and without the values of those, also
+  the ones the term includes itself, at any level: what a client computing them by its own
+  definitions needs.
+  """
+  @spec embed_rows(Query.t(), boolean) :: Query.t()
+  def embed_rows(term, permission_checking?) do
+    term
+    |> put_embedded(%{
+      definition_includes?: true,
+      permission_checking?: permission_checking?,
+      stated: :rows
+    })
+    |> without_stated_values()
   end
 
   @doc """
   Returns the entity types the given normalized query term reads, sorted: its own, every one it
   includes, every one a path in its filter goes through, every one a quantifier's set goes through
-  and every one a derived field it reads is computed from - the types of the rows the client
-  answers it over, which it holds every row of only once each of them is complete.
+  and every one a derived field it reads is computed from, whether the server states the field to
+  the client or not. A change to a row of any of them can change the answer, and the client holds
+  every row it answers the query over only once each of them is complete.
+
+  A term `embed/2` returned reads the types the one it was given does, and the types of the rows
+  embedded for the rules when the build has a page checking permissions on the client.
   """
   @spec entity_types(Query.t()) :: [module]
   def entity_types(term) do
     term
-    |> embed(false)
+    |> embed_rows(false)
     |> collect_entity_types(MapSet.new())
     |> Enum.sort()
   end
 
-  # A derived field holding a value is included as nil - the rows it is computed from are embedded
-  # beside it, under their relationships, and read there.
+  # Takes a term `embed_rows/2` returned. A derived field holding a value is included there as nil at
+  # most, with the rows it is computed from embedded beside it, under their relationships, and read
+  # there.
   defp collect_entity_types(term, acc) do
     path_types =
       term.filter
@@ -147,6 +171,24 @@ defmodule Hologram.Query.Window do
       end)
 
     Enum.uniq(name_reads ++ source_reads)
+  end
+
+  # What the client computes the given stated field with for a row it creates, which has no value yet,
+  # as includes of that row: what the field's definition reads through to-one relationships, as the
+  # client can hold none of it. The derived fields it reads on the row itself are followed into, the
+  # sets among them, as it makes no difference to the client which field a read is written in.
+  #
+  # The row's own sets are left out, and so is every set with a lazy type at its end or read through
+  # it: those are the rows the value is stated to spare the client.
+  #
+  # Nothing goes with a value embedded for another stated field: the related row has its own.
+  defp created_row_reads(_entity_type, _name, %{stated: :related_values}), do: %{}
+
+  defp created_row_reads(entity_type, name, opts) do
+    definition = Derived.definition(entity_type, name)
+    created_row_opts = %{opts | stated: :related_values}
+
+    put_definition_sources(%{}, entity_type, [], entity_type, definition, created_row_opts)
   end
 
   # What a derived field's query narrows its embedded set by: its conditions about the set's
@@ -311,7 +353,7 @@ defmodule Hologram.Query.Window do
 
   # What clauses read beside the rows they are about, embedded from the root row: the derived
   # fields they read, the sets their quantifiers read and the rows along their paths.
-  defp put_clause_reads(include, root, prefixes, clauses, permission_checking?) do
+  defp put_clause_reads(include, root, prefixes, clauses, opts) do
     sets = quantified_sets(clauses, root, prefixes)
 
     chains =
@@ -323,23 +365,37 @@ defmodule Hologram.Query.Window do
     |> put_derived_reads(
       root,
       clause_derived_reads(clauses, root, prefixes),
-      permission_checking?
+      opts
     )
-    |> then(&put_sets(sets, &1, root, permission_checking?))
+    |> then(&put_sets(sets, &1, root, opts))
     |> then(&Enum.reduce(chains, &1, fn chain, acc -> put_path_include(acc, root, chain) end))
   end
 
-  # The rows the derived field of the given name, declared on the row the chain leads to, is
-  # computed from, embedded under that row - recursively for the derived fields its definition
-  # reads. The field itself is never embedded: a client computes it.
-  defp put_definition(include, root, chain, name, permission_checking?) do
+  # What the derived field of the given name, declared on the row the chain leads to, is read from,
+  # embedded under that row: its value when the server states it to the client, with what a row the
+  # client creates needs beside it (see created_row_reads/3), and otherwise the rows it is computed
+  # from, recursively for the derived fields its definition reads. What the sets a value is computed
+  # from include is left out, at any depth.
+  defp put_definition(include, root, chain, name, opts) do
     root
     |> mapped_chains(chain)
     |> Enum.reduce(include, fn mapped, acc ->
       owner_type = Entity.path_target(root, mapped)
-      definition = Derived.definition(owner_type, name)
 
-      put_definition_sources(acc, root, mapped, owner_type, definition, permission_checking?)
+      definition_opts =
+        if Derived.value_field?(owner_type, name),
+          do: %{opts | definition_includes?: false},
+          else: opts
+
+      if value_embedded?(owner_type, name, mapped, opts) do
+        reads = created_row_reads(owner_type, name, definition_opts)
+
+        put_row_reads(acc, root, mapped, Map.put(reads, name, nil))
+      else
+        definition = Derived.definition(owner_type, name)
+
+        put_definition_sources(acc, root, mapped, owner_type, definition, definition_opts)
+      end
     end)
   end
 
@@ -349,7 +405,7 @@ defmodule Hologram.Query.Window do
          _chain,
          _owner_type,
          {:value, _value},
-         _permission_checking?
+         _opts
        ),
        do: include
 
@@ -359,7 +415,7 @@ defmodule Hologram.Query.Window do
          chain,
          owner_type,
          {:name, name},
-         permission_checking?
+         opts
        ) do
     {relationship_names, [last_name]} =
       name
@@ -370,7 +426,7 @@ defmodule Hologram.Query.Window do
     with_path = put_path_include(include, root, name_chain)
 
     if derived_at?(owner_type, relationship_names, last_name) do
-      put_definition(with_path, root, name_chain, last_name, permission_checking?)
+      put_definition(with_path, root, name_chain, last_name, opts)
     else
       with_path
     end
@@ -382,10 +438,10 @@ defmodule Hologram.Query.Window do
          chain,
          owner_type,
          {:concat, operands},
-         permission_checking?
+         opts
        ) do
     Enum.reduce(operands, include, fn operand, acc ->
-      put_definition_sources(acc, root, chain, owner_type, operand, permission_checking?)
+      put_definition_sources(acc, root, chain, owner_type, operand, opts)
     end)
   end
 
@@ -395,9 +451,9 @@ defmodule Hologram.Query.Window do
          chain,
          _owner_type,
          {:condition, clauses},
-         permission_checking?
+         opts
        ),
-       do: put_clause_reads(include, root, [chain], clauses, permission_checking?)
+       do: put_clause_reads(include, root, [chain], clauses, opts)
 
   defp put_definition_sources(
          include,
@@ -405,12 +461,44 @@ defmodule Hologram.Query.Window do
          chain,
          owner_type,
          {:if, clauses, then_value, else_value},
-         permission_checking?
+         opts
        ) do
     include
-    |> put_clause_reads(root, [chain], clauses, permission_checking?)
-    |> put_definition_sources(root, chain, owner_type, then_value, permission_checking?)
-    |> put_definition_sources(root, chain, owner_type, else_value, permission_checking?)
+    |> put_clause_reads(root, [chain], clauses, opts)
+    |> put_definition_sources(root, chain, owner_type, then_value, opts)
+    |> put_definition_sources(root, chain, owner_type, else_value, opts)
+  end
+
+  # Each set read is cut before it's joined with the others, so a set one read leaves out is still
+  # embedded for another. The rows its filter compares with on the owning row's side stay.
+  defp put_definition_sources(
+         include,
+         root,
+         chain,
+         _owner_type,
+         {:query, term},
+         %{stated: :related_values} = opts
+       ) do
+    {_owner_type, source_chain} = term.source
+    set_chain = chain ++ source_chain
+
+    owner_reads =
+      term.filter
+      |> clause_derived_reads(root, [set_chain, chain])
+      |> Enum.reject(fn {read_chain, name} ->
+        read_chain
+        |> List.insert_at(-1, name)
+        |> List.starts_with?(set_chain)
+      end)
+
+    set_reads =
+      %{}
+      |> put_query_sources(root, chain, term, opts)
+      |> without_cut_sets(root)
+
+    include
+    |> merged_includes(set_reads)
+    |> put_derived_reads(root, owner_reads, opts)
   end
 
   defp put_definition_sources(
@@ -419,62 +507,51 @@ defmodule Hologram.Query.Window do
          chain,
          _owner_type,
          {:query, term},
-         permission_checking?
-       ) do
-    {_owner_type, source_chain} = term.source
-    {hops, [set_name]} = Enum.split(source_chain, -1)
-    set_owner_chain = chain ++ hops
-    set_owner_type = Entity.path_target(root, set_owner_chain)
+         opts
+       ),
+       do: put_query_sources(include, root, chain, term, opts)
 
-    {with_set, set_chains} =
-      if Derived.declared?(set_owner_type, set_name) do
-        {put_definition(include, root, set_owner_chain, set_name, permission_checking?),
-         mapped_chains(root, List.insert_at(set_owner_chain, -1, set_name))}
-      else
-        set_chain = List.insert_at(set_owner_chain, -1, set_name)
-        narrowing = definition_narrowing(term, root, set_chain, chain)
-
-        {put_source_set(include, root, set_chain, narrowing), [set_chain]}
-      end
-
-    Enum.reduce(set_chains, with_set, fn set_chain, acc ->
-      sort_reads =
-        for {key, _direction} <- term.sort,
-            is_atom(key),
-            Derived.declared?(term.entity, key),
-            do: {set_chain, key}
-
-      acc
-      |> put_clause_reads(root, [set_chain, chain], term.filter, permission_checking?)
-      |> put_derived_reads(root, sort_reads, permission_checking?)
-      |> put_included_terms(root, set_chain, term.include, permission_checking?)
+  defp put_derived_reads(include, root, reads, opts) do
+    Enum.reduce(reads, include, fn {chain, name}, acc ->
+      put_definition(acc, root, chain, name, opts)
     end)
   end
 
-  defp put_derived_reads(include, root, reads, permission_checking?) do
-    Enum.reduce(reads, include, fn {chain, name}, acc ->
-      put_definition(acc, root, chain, name, permission_checking?)
-    end)
+  # The term with what it reads embedded: the sub-terms of its includes first, then its own reads.
+  #
+  # The rows a derived field holds come from the sources embedded beside them, so nothing is
+  # embedded under them - no client reads it.
+  defp put_embedded(term, opts) do
+    authored_include =
+      Map.new(term.include, fn {name, sub_term} ->
+        if sub_term == nil or Derived.declared?(term.entity, name),
+          do: {name, sub_term},
+          else: {name, put_embedded(sub_term, opts)}
+      end)
+
+    embedded_include = put_embedded_includes(%{}, term, opts)
+
+    %{term | include: merged_includes(authored_include, embedded_include)}
   end
 
   # What a term reads beside the rows it returns: the sets its quantifiers read, the rows along its
   # filter's paths, and the rows its type's rules read when a client checks them. The sets go first,
   # so a path's relationship joining one keeps its narrowing.
-  defp put_embedded_includes(include, term, permission_checking?) do
+  defp put_embedded_includes(include, term, opts) do
     include
-    |> put_term_derived_sources(term, permission_checking?)
-    |> put_quantified_sets(term, permission_checking?)
+    |> put_term_derived_sources(term, opts)
+    |> put_quantified_sets(term, opts)
     |> put_path_includes(term)
-    |> put_policy_includes(term.entity, [], permission_checking?)
+    |> put_policy_includes(term.entity, [], opts)
   end
 
   # What a template reads off the rows a derived field holds: the rows their rules read when a client
   # checks permissions, and what an include of the field includes, off every source of those rows.
-  defp put_included_rows(include, root, rows_chains, included, permission_checking?) do
+  defp put_included_rows(include, root, rows_chains, included, opts) do
     Enum.reduce(rows_chains, include, fn rows_chain, acc ->
       acc
-      |> put_policy_includes(root, rows_chain, permission_checking?)
-      |> put_included_terms(root, rows_chain, included, permission_checking?)
+      |> put_policy_includes(root, rows_chain, opts)
+      |> put_included_terms(root, rows_chain, included, opts)
     end)
   end
 
@@ -482,7 +559,7 @@ defmodule Hologram.Query.Window do
   # a derived field by the rows it is computed from, what it includes read off those rows. The rows
   # an include holds are the ones a template reads, so a client checking permissions gets the rows
   # their rules read with them. A set an include asks for is whole, whatever narrowed it before.
-  defp put_included_terms(include, root, chain, included, permission_checking?) do
+  defp put_included_terms(include, root, chain, included, opts) do
     entity_type = Entity.path_target(root, chain)
 
     Enum.reduce(included, include, fn {name, sub_term}, acc ->
@@ -492,18 +569,18 @@ defmodule Hologram.Query.Window do
 
           acc
           |> put_quantified_set(root, name_chain, nil)
-          |> put_policy_includes(root, name_chain, permission_checking?)
-          |> put_included_terms(root, name_chain, sub_term.include, permission_checking?)
+          |> put_policy_includes(root, name_chain, opts)
+          |> put_included_terms(root, name_chain, sub_term.include, opts)
 
         sub_term == nil ->
-          put_definition(acc, root, chain, name, permission_checking?)
+          put_definition(acc, root, chain, name, opts)
 
         true ->
           rows_chains = mapped_chains(root, List.insert_at(chain, -1, name))
 
           acc
-          |> put_definition(root, chain, name, permission_checking?)
-          |> put_included_rows(root, rows_chains, sub_term.include, permission_checking?)
+          |> put_definition(root, chain, name, opts)
+          |> put_included_rows(root, rows_chains, sub_term.include, opts)
       end
     end)
   end
@@ -529,9 +606,9 @@ defmodule Hologram.Query.Window do
 
   # The chains the rules of the type a chain leads to read, embedded under it when a client checks
   # permissions - each up to its first type no session may read.
-  defp put_policy_includes(include, _root, _chain, false), do: include
+  defp put_policy_includes(include, _root, _chain, %{permission_checking?: false}), do: include
 
-  defp put_policy_includes(include, root, chain, true) do
+  defp put_policy_includes(include, root, chain, %{permission_checking?: true}) do
     target_type = Entity.path_target(root, chain)
 
     target_type
@@ -571,10 +648,57 @@ defmodule Hologram.Query.Window do
 
   # Every set the term's quantifiers read, the narrowings of one set joined before any is embedded,
   # so the order quantifiers are written in decides nothing.
-  defp put_quantified_sets(include, term, permission_checking?) do
+  defp put_quantified_sets(include, term, opts) do
     term.filter
     |> quantified_sets(term.entity, [[]])
-    |> put_sets(include, term.entity, permission_checking?)
+    |> put_sets(include, term.entity, opts)
+  end
+
+  # The set a definition's query reads from the row the chain leads to, and what the query reads on
+  # that set's rows and on the owning row, with what it includes unless the definition is read for a
+  # value.
+  defp put_query_sources(include, root, chain, term, opts) do
+    {_owner_type, source_chain} = term.source
+    {hops, [set_name]} = Enum.split(source_chain, -1)
+    set_owner_chain = chain ++ hops
+    set_owner_type = Entity.path_target(root, set_owner_chain)
+
+    {with_set, set_chains} =
+      if Derived.declared?(set_owner_type, set_name) do
+        {put_definition(include, root, set_owner_chain, set_name, opts),
+         mapped_chains(root, List.insert_at(set_owner_chain, -1, set_name))}
+      else
+        set_chain = List.insert_at(set_owner_chain, -1, set_name)
+        narrowing = definition_narrowing(term, root, set_chain, chain)
+
+        {put_source_set(include, root, set_chain, narrowing), [set_chain]}
+      end
+
+    included = if opts.definition_includes?, do: term.include, else: %{}
+
+    Enum.reduce(set_chains, with_set, fn set_chain, acc ->
+      sort_reads =
+        for {key, _direction} <- term.sort,
+            is_atom(key),
+            Derived.declared?(term.entity, key),
+            do: {set_chain, key}
+
+      acc
+      |> put_clause_reads(root, [set_chain, chain], term.filter, opts)
+      |> put_derived_reads(root, sort_reads, opts)
+      |> put_included_terms(root, set_chain, included, opts)
+    end)
+  end
+
+  # Includes read on the row the chain leads to, joined with the ones embedded there already.
+  defp put_row_reads(include, _entity_type, [], reads), do: merged_includes(include, reads)
+
+  defp put_row_reads(include, entity_type, [relationship_name | later_names], reads) do
+    target_type = Entity.related_type(entity_type, relationship_name)
+    included = Map.get(include, relationship_name, %Query{entity: target_type})
+    nested = put_row_reads(included.include, target_type, later_names, reads)
+
+    Map.put(include, relationship_name, %{included | include: nested})
   end
 
   # A rule's chain is embedded the way a path's is, except that a set along it is embedded whole: the
@@ -592,7 +716,7 @@ defmodule Hologram.Query.Window do
     Map.put(include, name, %{included | include: nested})
   end
 
-  defp put_sets(sets, include, entity_type, _permission_checking?) do
+  defp put_sets(sets, include, entity_type, _opts) do
     sets
     |> Enum.group_by(fn {chain, _narrowing} -> chain end, fn {_chain, narrowing} -> narrowing end)
     |> Enum.sort()
@@ -619,7 +743,7 @@ defmodule Hologram.Query.Window do
 
   # What a term reads through derived fields, embedded from its root row: the definitions its
   # filter and sort read, and its derived includes with what they include.
-  defp put_term_derived_sources(include, term, permission_checking?) do
+  defp put_term_derived_sources(include, term, opts) do
     sort_reads =
       for {key, _direction} <- term.sort,
           is_atom(key),
@@ -633,10 +757,10 @@ defmodule Hologram.Query.Window do
     |> put_derived_reads(
       term.entity,
       clause_derived_reads(term.filter, term.entity, [[]]),
-      permission_checking?
+      opts
     )
-    |> put_derived_reads(term.entity, sort_reads, permission_checking?)
-    |> put_included_terms(term.entity, [], derived_includes, permission_checking?)
+    |> put_derived_reads(term.entity, sort_reads, opts)
+    |> put_included_terms(term.entity, [], derived_includes, opts)
   end
 
   # Every set along the given chain embedded whole, and every to-one as it is.
@@ -690,6 +814,15 @@ defmodule Hologram.Query.Window do
 
   defp reads_derived?({name, _operator, operand}, scope) do
     derived_name?(name, scope) or derived_name?(operand_name(operand), scope)
+  end
+
+  # Whether the given embedded term reads a lazy type, at its root or through what it includes. A
+  # value the server states is computed from one.
+  defp reads_lazy?(nil), do: true
+
+  defp reads_lazy?(term) do
+    Reflection.lazy_entity?(term.entity) or
+      Enum.any?(term.include, fn {_name, sub_term} -> reads_lazy?(sub_term) end)
   end
 
   # The chains to the sets a definition of a field holding rows reads its rows off: its query's, or
@@ -746,6 +879,12 @@ defmodule Hologram.Query.Window do
     end
   end
 
+  # Whether the client finds the related rows among the rows of their type: a set's, and the one row
+  # of an inverse holding one.
+  defp set_source?(entity_type, name) do
+    set_hop?(entity_type, name) or Entity.inverse_relationship(entity_type, name) != nil
+  end
+
   defp source_chain({:outer, levels, hops}, prefixes), do: Enum.at(prefixes, levels) ++ hops
 
   defp source_chain(hops, [prefix | _rows_above]), do: prefix ++ hops
@@ -795,7 +934,55 @@ defmodule Hologram.Query.Window do
 
   defp narrowed_clauses(clauses, scope), do: Enum.flat_map(clauses, &narrowed_clause(&1, scope))
 
+  # Whether the derived field of the given name, declared on the row the chain leads to, is embedded as
+  # its value. What a created row is computed from takes the values of related rows alone: the row
+  # itself has none.
+  defp value_embedded?(_owner_type, _name, _chain, %{stated: :rows}), do: false
+
+  defp value_embedded?(_owner_type, _name, [], %{stated: :related_values}), do: false
+
+  defp value_embedded?(owner_type, name, _chain, _opts),
+    do: Derived.stated_field?(owner_type, name)
+
   defp within?({:outer, levels, _name}, depth), do: levels <= depth
 
   defp within?(_name, _depth), do: true
+
+  # Includes of a row the client creates, without the row's own sets, and without the sets reading a
+  # lazy type on the rows reached from it through to-one relationships.
+  defp without_cut_sets(include, entity_type) do
+    include
+    |> Enum.reject(fn {name, _sub_term} -> set_source?(entity_type, name) end)
+    |> Map.new(fn {name, sub_term} -> {name, without_lazy_sets(sub_term)} end)
+  end
+
+  # The term, of a row reached through to-one relationships, without the sets reading a lazy type.
+  defp without_lazy_sets(nil), do: nil
+
+  defp without_lazy_sets(term) do
+    include =
+      term.include
+      |> Enum.reject(fn {name, sub_term} ->
+        sub_term != nil and set_source?(term.entity, name) and reads_lazy?(sub_term)
+      end)
+      |> Map.new(fn {name, sub_term} ->
+        if sub_term != nil and set_source?(term.entity, name),
+          do: {name, sub_term},
+          else: {name, without_lazy_sets(sub_term)}
+      end)
+
+    %{term | include: include}
+  end
+
+  # The term without the values of the derived fields the server states to the client, at any level.
+  defp without_stated_values(term) do
+    include =
+      term.include
+      |> Enum.reject(fn {name, sub_term} ->
+        sub_term == nil and Derived.stated_field?(term.entity, name)
+      end)
+      |> Map.new(fn {name, sub_term} -> {name, sub_term && without_stated_values(sub_term)} end)
+
+    %{term | include: include}
+  end
 end

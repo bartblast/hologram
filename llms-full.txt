@@ -5662,7 +5662,7 @@ end
 
 In a query, pin a module attribute with `^`, like `open_count > ^@busy_from`.
 
-The function doesn't run for each entity. The build runs it once and turns its body into a query expression. On the server, the field becomes part of the SQL statement that reads the entity: an `if` becomes a `CASE WHEN`, and a count becomes a subquery. In the browser, Hologram's query engine computes the same expression over the entities the browser holds. Nothing is stored, so a derived field is never out of date, and queries can filter and sort on it as on an attribute.
+The function doesn't run for each entity. The build runs it once and turns its body into a query expression. On the server, the field becomes part of the SQL statement that reads the entity: an `if` becomes a `CASE WHEN`, and a count becomes a subquery. In the browser, Hologram's query engine computes the same expression over the entities the browser holds. Nothing is stored, so a derived field is never out of date, and queries can filter and sort on it as on an attribute. A value computed from a set of lazy entities, which Sync Mode below covers, comes from the server instead, and the user's own writes show in it once the server answers.
 
 Since the body becomes a query, it can't call other Elixir functions, such as ones from the standard library. For other Elixir over an entity, write a plain function in the module. The body can't read the logged-in user with `user_id()` either, since a derived value is the same whoever reads it.
 
@@ -6580,9 +6580,11 @@ end
 
 The default is `:eager`, which is the sync described above. Any other value fails the build. Access rules work the same for both modes. A lazy entity the browser holds stays current like any other. A change arrives, a delete removes it, and so does losing access to it. Otherwise it stays after the page that loaded it is left, until the user logs in or out.
 
-A live read of a lazy type is a derived field, declared like any other. The server answers it, and the page it renders carries the answers. The same goes for a query of an eager type that includes a lazy type or filters by one. When the state or a prop the field reads changes, the browser asks the server for the new answer. Until it arrives, the field keeps its last one, then changes to the new one in one step. A field with nothing to keep is empty: `[]` for a list, `nil` for one entity or a count. Reading one entity by ID with `one` answers at once when the browser holds the entity and the query includes no lazy type.
+A live read of a lazy type is a derived field, declared like any other. The server answers it, and the page it renders carries the answers. The same goes for a query of an eager type that includes a lazy type, filters by one or includes a derived field computed from one. When the state or a prop the field reads changes, the browser asks the server for the new answer. Until it arrives, the field keeps its last one, then changes to the new one in one step. A field with nothing to keep is empty: `[]` for a list, `nil` for one entity or a count. Reading one entity by ID with `one` answers at once when the browser holds the entity and the query includes no lazy type and no derived field computed from one.
 
 The user's own writes show in a list or a single entity at once where the entities the browser holds are enough to tell the result. Otherwise they show once the server answers. For example, an entity that a write moves into a limited list, like the first 20 products, shows up there once the server answers. So does one that starts to match because of a `none` over a lazy type. A count changes once the server answers too.
+
+An entity's own derived field can hold a value computed from a set of lazy entities, like a `review_count` on a product whose reviews are lazy. The server computes the value and sends it without the reviews, then sends a new one when it changes. The user's own writes show in the value once the server answers. An entity the user just created, or one that a write just brought into a list, has no value from the server yet. Until the server answers, the browser computes the field from the entities it holds, so the value can be wrong, like a count that's too low.
 
 ##### Waiting for an Answer
 

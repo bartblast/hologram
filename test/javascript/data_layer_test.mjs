@@ -1257,6 +1257,63 @@ describe("DataLayer", () => {
         assert.deepStrictEqual(titles(result.value), ["Buy milk"]);
       });
 
+      it("shows the last ready answer with the values the server stated with it", () => {
+        const model = globalThis.Hologram.sync.model;
+
+        model[TASK].derived = {
+          child_count: {
+            definition: {
+              query: {
+                ...DataLayer.normalizeQuery(Type.alias(TASK)),
+                cardinality: "count",
+                source: {chain: ["children"], owner: TASK},
+              },
+            },
+            kind: "scalar",
+            type: "integer",
+          },
+        };
+
+        model[TASK].inverses = {
+          children: {
+            forward: "parent",
+            reference: true,
+            sort: [],
+            toMany: true,
+            type: TASK,
+          },
+        };
+
+        model[TASK].relationships = {parent: {toMany: false, type: TASK}};
+
+        Model.reset();
+
+        const counted = (done) => ({
+          ...doneTasks(done),
+          include: {child_count: null},
+        });
+
+        LocalDatabase.readyQuery(
+          QuerySpelling.spell(counted(false)),
+          ["t1"],
+          null,
+          {[TASK]: {t1: {child_count: 42}}},
+        );
+
+        answer(CID, counted(false));
+
+        const result = answer(CID, counted(true));
+
+        assert.isFalse(result.ready);
+
+        assert.deepStrictEqual(
+          result.value.data.map(
+            (task) => task.data[Type.encodeMapKey(Type.atom("child_count"))][1],
+          ),
+          [Type.integer(42)],
+        );
+      });
+
       it("swaps the new answer in at once when the new query is ready", () => {
         carry(doneTasks(false), ["t1"]);
         answer(CID, doneTasks(false));
@@ -1526,31 +1583,43 @@ describe("DataLayer", () => {
         describe("a page's answer", () => {
           const KEY = "my_key";
 
+          // The values stated of the task with the given id.
+          const values = (id) => ({[TASK]: {[id]: {comment_count: 3}}});
+
           const mount = () =>
             DataLayer.ingestMountData({
               actorKey: LocalDatabase.actorKey,
               syncLazyKeys: {[KEY]: ["t1"]},
+              syncLazyValues: {[KEY]: values("t1")},
               syncRows: [],
             });
 
           it("replaces an answer the session doesn't keep current", () => {
-            LocalDatabase.readyQuery(KEY, ["t2"], null);
+            LocalDatabase.readyQuery(KEY, ["t2"], null, values("t2"));
 
             mount();
 
             assert.equal(LocalDatabase.queryState(KEY), "carried");
             assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t1"]);
+            assert.deepStrictEqual(
+              LocalDatabase.queryValues(KEY),
+              values("t1"),
+            );
           });
 
           it("leaves an answer the session keeps current", () => {
             sinon.stub(LazyQueries, "keepsCurrent").returns(true);
-            LocalDatabase.readyQuery(KEY, ["t2"], null);
+            LocalDatabase.readyQuery(KEY, ["t2"], null, values("t2"));
             LocalDatabase.putLiveCount(KEY, 3);
 
             mount();
 
             assert.equal(LocalDatabase.queryState(KEY), "ready");
             assert.deepStrictEqual(LocalDatabase.queryRootIds(KEY), ["t2"]);
+            assert.deepStrictEqual(
+              LocalDatabase.queryValues(KEY),
+              values("t2"),
+            );
             assert.equal(LocalDatabase.liveCount(KEY), 3);
           });
 
@@ -1706,6 +1775,26 @@ describe("DataLayer", () => {
             "Call Ann",
             "Buy milk",
           ]);
+        });
+
+        it("keeps the values stated for the rows it showed", () => {
+          const term = doneTasks(false);
+          const values = {[TASK]: {t1: {comment_count: 3}}};
+
+          LocalDatabase.readyQuery(KEY(term), ["t1"], null, values);
+          answer(CID, term);
+
+          const entries = save();
+          leave();
+          restore(entries);
+
+          // Shown not ready, and saved again before the server answers.
+          answer(CID, term);
+
+          assert.deepStrictEqual(
+            DataLayer.pageAnswers().map(([_slot, kept]) => kept.values),
+            [values],
+          );
         });
 
         it("leaves out a row gone since", () => {

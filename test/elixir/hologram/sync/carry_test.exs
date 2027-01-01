@@ -78,10 +78,61 @@ defmodule Hologram.Sync.CarryTest do
       take_counts()
       take_grant_scopes()
       take_lazy_keys()
+      take_lazy_values()
     end)
 
     :ok
   end
+
+  # Values of every type a derived field can hold, each computed from a set of a lazy type.
+  defmodule ValueBox do
+    use Hologram.Entity
+
+    @day ~D[2027-01-02]
+    @moment ~U[2027-01-02 03:04:05Z]
+    @time ~T[08:30:00]
+
+    relationship :items, [Hologram.Sync.CarryTest.ValueItem], inverse: box
+    relationship :notes, [Hologram.Sync.CarryTest.ValueNote], inverse: box
+
+    derived :due_on, :date, fn item_count -> query(if item_count > 0, do: ^@day) end
+
+    derived :full, :boolean, fn item_count -> query(item_count > 0) end
+
+    derived :item_count, :integer, fn items -> count(items) end
+
+    derived :label, :string, fn item_count ->
+      query(if item_count > 0, do: "full", else: "empty")
+    end
+
+    derived :level, :enum, [values: [:high, :low]], fn item_count ->
+      query(if item_count > 0, do: :high, else: :low)
+    end
+
+    derived :note_count, :integer, fn notes -> count(notes) end
+
+    derived :opens_at, :time, fn item_count -> query(if item_count > 0, do: ^@time) end
+
+    derived :packed_at, :datetime, fn item_count -> query(if item_count > 0, do: ^@moment) end
+
+    derived :weight, :float, fn items -> count(items) end
+  end
+
+  defmodule ValueItem do
+    use Hologram.Entity, sync_mode: :lazy
+
+    relationship :box, ValueBox, optional: true
+  end
+
+  defmodule ValueNote do
+    use Hologram.Entity
+
+    relationship :box, ValueBox, optional: true
+
+    derived :box_item_count, :integer, fn box -> box.item_count end
+  end
+
+  @value_box_type "Hologram.Sync.CarryTest.ValueBox"
 
   # A build whose given entity types sync lazily.
   defp lazy_types(types) do
@@ -645,6 +696,60 @@ defmodule Hologram.Sync.CarryTest do
     end
   end
 
+  describe "collect_lazy_values/2" do
+    setup do
+      put_derived_definitions([ValueBox])
+    end
+
+    test "records the values of a result's rows under the query's spelling" do
+      term = Stage.normalize(ValueBox)
+
+      collect_lazy_values(term, [
+        %ValueBox{id: "r1", item_count: 1},
+        %ValueBox{id: "r2", item_count: 2}
+      ])
+
+      assert take_lazy_values() == %{
+               spell_query(term) => %{
+                 @value_box_type => %{"r1" => %{item_count: 1}, "r2" => %{item_count: 2}}
+               }
+             }
+    end
+
+    test "records nothing for a result holding no value" do
+      collect_lazy_values(Stage.normalize(ValueBox), [%ValueBox{id: "r1"}])
+
+      assert take_lazy_values() == %{}
+    end
+
+    test "records nothing for a count" do
+      term =
+        ValueBox
+        |> Stage.count()
+        |> Stage.normalize()
+
+      collect_lazy_values(term, 3)
+
+      assert take_lazy_values() == %{}
+    end
+
+    test "records nothing for a trusted term" do
+      term = %{Stage.normalize(ValueBox) | trust: true}
+
+      collect_lazy_values(term, [%ValueBox{id: "r1", item_count: 1}])
+
+      assert take_lazy_values() == %{}
+    end
+
+    test "records nothing for a term with a source" do
+      term = %{Stage.normalize(ValueBox) | source: {ValueItem, [:box]}}
+
+      collect_lazy_values(term, [%ValueBox{id: "r1", item_count: 1}])
+
+      assert take_lazy_values() == %{}
+    end
+  end
+
   describe "entities/1" do
     test "returns the rows and the ones embedded under them, however deep" do
       deepest = %Module30{id: "r3"}
@@ -1177,6 +1282,16 @@ defmodule Hologram.Sync.CarryTest do
       assert take_lazy_keys() == %{}
     end
 
+    test "clears the values a previous render gathered" do
+      put_derived_definitions([ValueBox])
+
+      collect_lazy_values(Stage.normalize(ValueBox), [%ValueBox{id: "r1", item_count: 1}])
+
+      start()
+
+      assert take_lazy_values() == %{}
+    end
+
     test "arms the grant-scope recorder" do
       take_grant_scopes()
       start()
@@ -1193,6 +1308,79 @@ defmodule Hologram.Sync.CarryTest do
       start()
 
       assert take_grant_scopes() == MapSet.new()
+    end
+  end
+
+  describe "stated_values/1" do
+    setup do
+      put_derived_definitions([ValueBox])
+    end
+
+    test "spells each value as an attribute of its type is on the wire" do
+      row = %ValueBox{
+        due_on: ~D[2027-01-02],
+        full: false,
+        id: "r1",
+        item_count: 9_007_199_254_740_993,
+        label: "full",
+        level: :high,
+        opens_at: ~T[08:30:00.000000],
+        packed_at: ~U[2027-01-02 03:04:05.000000Z],
+        weight: 2.5
+      }
+
+      assert stated_values(row) == %{
+               @value_box_type => %{
+                 "r1" => %{
+                   due_on: "2027-01-02",
+                   full: false,
+                   item_count: "9007199254740993",
+                   label: "full",
+                   level: "high",
+                   opens_at: "08:30:00.000000",
+                   packed_at: "2027-01-02T03:04:05.000000Z",
+                   weight: 2.5
+                 }
+               }
+             }
+    end
+
+    test "holds nil for a value that is nil" do
+      assert stated_values(%ValueBox{id: "r1", due_on: nil}) == %{
+               @value_box_type => %{"r1" => %{due_on: nil}}
+             }
+    end
+
+    test "leaves out a value computed from eager types" do
+      assert stated_values(%ValueBox{id: "r1", note_count: 3}) == %{}
+    end
+
+    # ValueNote's definitions aren't put, so looking one up raises.
+    test "looks up no definition of a field no row holds a value of" do
+      assert stated_values(%ValueNote{id: "r1"}) == %{}
+    end
+
+    test "holds the values of the rows embedded under a row" do
+      row = %ValueItem{id: "r1", box: %ValueBox{id: "r2", item_count: 1}}
+
+      assert stated_values([row]) == %{@value_box_type => %{"r2" => %{item_count: 1}}}
+    end
+
+    test "joins the values of a row's copies, each read with other fields" do
+      rows = [
+        %ValueBox{id: "r1", item_count: 1},
+        %ValueBox{id: "r1", label: "full"},
+        %ValueBox{id: "r1"}
+      ]
+
+      assert stated_values(rows) == %{
+               @value_box_type => %{"r1" => %{item_count: 1, label: "full"}}
+             }
+    end
+
+    test "holds nothing of no row or a count" do
+      assert stated_values(nil) == %{}
+      assert stated_values(3) == %{}
     end
   end
 
@@ -1306,6 +1494,24 @@ defmodule Hologram.Sync.CarryTest do
       take_lazy_keys()
 
       assert take_lazy_keys() == %{}
+    end
+  end
+
+  describe "take_lazy_values/0" do
+    setup do
+      put_derived_definitions([ValueBox])
+    end
+
+    test "returns nothing when no value was collected" do
+      assert take_lazy_values() == %{}
+    end
+
+    test "leaves nothing behind for the next render" do
+      collect_lazy_values(Stage.normalize(ValueBox), [%ValueBox{id: "r1", item_count: 1}])
+
+      take_lazy_values()
+
+      assert take_lazy_values() == %{}
     end
   end
 end

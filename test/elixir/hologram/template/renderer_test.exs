@@ -3572,6 +3572,7 @@ defmodule Hologram.Template.RendererTest do
                :sync_counts,
                :sync_inverses,
                :sync_lazy_keys,
+               :sync_lazy_values,
                :sync_log_seq,
                :sync_point,
                :sync_policy_digest,
@@ -3589,6 +3590,7 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.sync_counts == %{}
       assert mount_data.sync_inverses == %{}
       assert mount_data.sync_lazy_keys == %{}
+      assert mount_data.sync_lazy_values == %{}
       assert mount_data.sync_log_seq == nil
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry

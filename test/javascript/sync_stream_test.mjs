@@ -2424,6 +2424,24 @@ describe("SyncStream", () => {
       assert.equal(animationFrames.length, 1);
     });
 
+    it("takes the values of a ready query's answer, and clears them on one without any", () => {
+      const frame = {
+        applied_seq: 4,
+        ids: ["r1"],
+        key: "my_key",
+        scope: "ready",
+      };
+      const values = {"MyApp.Room": {r1: {post_count: 3}}};
+
+      query({...frame, values});
+
+      assert.deepStrictEqual(LocalDatabase.queryValues("my_key"), values);
+
+      query(frame);
+
+      assert.deepStrictEqual(LocalDatabase.queryValues("my_key"), {});
+    });
+
     it("takes a live count, and schedules a render", () => {
       query({applied_seq: null, key: "my_key", n: 0, scope: "count"});
 

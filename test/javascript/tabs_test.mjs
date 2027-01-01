@@ -6394,6 +6394,38 @@ describe("Tabs", () => {
         );
       });
 
+      it("answers a tab with the values stated with the answer", async () => {
+        const {channel, group} = await lead();
+        await holdPresence(group, "tab_2");
+
+        LazyQueries.started("token_1");
+        LazyQueries.show(shown("a"));
+
+        const frame = {
+          applied_seq: 4,
+          ids: ["r1"],
+          key: "a",
+          scope: "ready",
+          values: {"MyApp.Room": {r1: {post_count: 3}}},
+        };
+
+        SyncStream.receiveQuery(frame);
+
+        const heard = listen(channel, "query");
+
+        await say(channel, {
+          kind: "shown",
+          queries: [["a", SPEC]],
+          rows: [],
+          tab: "tab_2",
+        });
+
+        assert.deepStrictEqual(
+          heard.map((message) => message.frame),
+          [frame],
+        );
+      });
+
       it("answers a query again to a tab that asks anew", async () => {
         const {channel, group} = await lead();
         await holdPresence(group, "tab_2");

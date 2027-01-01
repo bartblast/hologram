@@ -16,14 +16,14 @@ defmodule Hologram.Sync.Frame do
   alias Hologram.Migration.History
   alias Hologram.Policy
   alias Hologram.Server
+  alias Hologram.Sync.Carry
   alias Hologram.Sync.Inverses
   alias Hologram.Sync.PackedIds
   alias Hologram.Sync.WireData
 
-  # Stays 1 until the data layer's first release, whatever changes in the messages before it. After
-  # the release, it goes up with each change that makes old and new messages incompatible. It is
-  # sent only on a tab's greeting, and part of the name of its bundle's database, so going up
-  # reloads every tab and refills every browser.
+  # Goes up with each change that makes old and new messages incompatible, 1 being the data layer's
+  # first release. It is sent only on a tab's greeting, and part of the name of its bundle's database,
+  # so going up reloads every tab and refills every browser.
   #
   # Queued writes carry no version: a browser sends them long after the bundle that made them, so
   # the server keeps reading every released shape of them (see `Hologram.Migration.History.build/3`
@@ -32,12 +32,12 @@ defmodule Hologram.Sync.Frame do
   # format version to each queued write, stored with it when queued, and a write without one is
   # from before that change. The cluster tests replay what every release recorded, and
   # test/cluster/recordings/README.md says what to do when a change breaks one of its shapes.
-  @protocol_version 1
+  @protocol_version 2
 
   @type query_scope ::
           {:count, String.t(), non_neg_integer, non_neg_integer | nil}
           | {:held, %{String.t() => [String.t()]}, [map]}
-          | {:ready, String.t(), [String.t()], non_neg_integer | nil}
+          | {:ready, String.t(), [String.t()], Carry.stated_values(), non_neg_integer | nil}
           | {:refused, String.t(), :limit | :raised | :stale}
 
   @doc """
@@ -317,13 +317,17 @@ defmodule Hologram.Sync.Frame do
   stands, named by its key (see `Hologram.Sync.Carry.spell_query/1`), or which of the rows of lazy
   types it presented it holds from here on.
 
-  `{:ready, key, ids, applied_seq}` says the client holds every row answering the query when it was
-  read, with the client's own batches up to the number in that answer - nil when none of them is or
-  the client has no replica. The rows it lacked are in the deltas frames just before. The ids are the
-  answer's rows, in its order: other rows the client holds can match the query too, and it doesn't
-  hold the ones a window skips, so it can't work the answer out from the rows it holds. The number
-  covers the ids, but not a row the client already held: a batch up to it may not have reached that
-  row yet.
+  `{:ready, key, ids, values, applied_seq}` says the client holds every row answering the query when
+  it was read, with the client's own batches up to the number in that answer - nil when none of them
+  is or the client has no replica. The rows it lacked are in the deltas frames just before. The ids
+  are the answer's rows, in its order: other rows the client holds can match the query too, and it
+  doesn't hold the ones a window skips, so it can't work the answer out from the rows it holds. The
+  number covers the ids and the values, but not a row the client already held: a batch up to it may
+  not have reached that row yet.
+
+  The values are those of the derived fields the server states to the client, for the answer's rows
+  and the ones embedded under them (see `Hologram.Sync.Carry.stated_values/1`), all of them each time.
+  A frame with no values leaves the field out.
 
   `{:count, key, n, applied_seq}` is the answer to a counting query, read with the batches up to the
   number in it.
@@ -698,8 +702,10 @@ defmodule Hologram.Sync.Frame do
     )
   end
 
-  defp query_payload({:ready, key, ids, applied_seq}, _log_seq, _inverses) do
-    %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
+  defp query_payload({:ready, key, ids, values, applied_seq}, _log_seq, _inverses) do
+    payload = %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
+
+    if values == %{}, do: payload, else: Map.put(payload, :values, values)
   end
 
   defp query_payload({:refused, key, reason}, _log_seq, _inverses) do

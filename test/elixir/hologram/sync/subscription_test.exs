@@ -21,6 +21,8 @@ defmodule Hologram.Sync.SubscriptionTest do
   alias Hologram.Sync.SubscriptionTest.Orders
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
+  alias Hologram.Test.Fixtures.Entity.Module70, as: Box
+  alias Hologram.Test.Fixtures.Entity.Module71, as: BoxItem
   alias Hologram.Test.Fixtures.Policy.Module17, as: Project
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
   alias Hologram.Test.Fixtures.Policy.Module67, as: LazyInvoice
@@ -407,7 +409,7 @@ defmodule Hologram.Sync.SubscriptionTest do
     end
   end
 
-  describe "read_term/1" do
+  describe "read_term/2" do
     test "embeds the rows a set is answered over" do
       term =
         Project
@@ -416,6 +418,18 @@ defmodule Hologram.Sync.SubscriptionTest do
 
       assert read_term(term) == Window.embed(term, true)
       refute read_term(term) == term
+    end
+
+    test "embeds the values the server states, and for a tab served through a lens the rows they are computed from" do
+      put_derived_definitions([Box])
+
+      term =
+        Box
+        |> Stage.include(:item_count)
+        |> Stage.normalize()
+
+      assert read_term(term).include == %{item_count: nil}
+      assert read_term(term, hiding_lens([])).include == %{items: %Query{entity: BoxItem}}
     end
 
     test "leaves a count as it is" do

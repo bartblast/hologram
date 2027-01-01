@@ -12,7 +12,8 @@ defmodule Hologram.Sync.Session do
   # node's sessions (see `Hologram.Sync.Sessions`), every batch the dispatcher reads is judged for
   # all of them at once (see `Hologram.Sync.Live`), and the session tells its client what its part
   # of the batch changes of what it holds (see `Hologram.Sync.Pot`). What it keeps of that is ids,
-  # never rows: the ids its client holds, and the ones it told it to drop.
+  # never rows: the ids its client holds, and the ones it told it to drop. Of a lazy query's answer
+  # it keeps what it last told: the ids answering it and the values of derived fields told with them.
   #
   # A client coming back with a place is caught up from the log (see `catch_up/1`): the effects
   # since its place, a chunk at a time, each judged the way a live batch is, once the node's gate
@@ -1178,7 +1179,8 @@ defmodule Hologram.Sync.Session do
         read_term: read_term,
         root_ids: nil,
         term: term,
-        types: Window.entity_types(read_term)
+        types: Window.entity_types(read_term),
+        values: %{}
       }
 
       tell_query(state, key, query, result, read_seq)
@@ -1203,7 +1205,7 @@ defmodule Hologram.Sync.Session do
       args = Request.decode_args(encoded_args)
 
       with {:ok, term} <- Subscription.rebuild(key, module, field, args, opts),
-           read_term = servable_term(Subscription.read_term(term), lens),
+           read_term = servable_term(Subscription.read_term(term, lens), lens),
            {:ok, result, read_seq} <- read.(read_term, on_connection) do
         {:ok, term, read_term, result, read_seq}
       end
@@ -1467,7 +1469,8 @@ defmodule Hologram.Sync.Session do
     )
   end
 
-  # The rows of the query the client lacks, then that it holds all of it, with the ids answering it.
+  # The rows of the query the client lacks, then that it holds all of it, with the ids answering it
+  # and the values of derived fields stated for its rows (see `Hologram.Sync.Carry.stated_values/1`).
   # The read can hold batches of this client's the session hasn't told, so both claim the number the
   # read found, and the session keeps its own (see `reread_type/6`).
   defp tell_query(state, key, query, result, read_seq) do
@@ -1478,7 +1481,7 @@ defmodule Hologram.Sync.Session do
     else
       state
       |> admit_rows(result_rows(result, state), claim)
-      |> tell_ready(key, query, Carry.root_ids(result), claim)
+      |> tell_ready(key, query, answer(result), claim)
     end
   end
 
@@ -1496,12 +1499,15 @@ defmodule Hologram.Sync.Session do
     |> tell_client({:sync_query, {:count, key, count, claim}})
   end
 
-  defp tell_ready(state, key, query, root_ids, claim) do
+  defp tell_ready(state, key, query, {root_ids, values}, claim) do
     state
     |> check_log()
-    |> put_query(key, %{query | applied_seq: claim, root_ids: root_ids})
-    |> tell_client({:sync_query, {:ready, key, root_ids, claim}})
+    |> put_query(key, %{query | applied_seq: claim, root_ids: root_ids, values: values})
+    |> tell_client({:sync_query, {:ready, key, root_ids, values, claim}})
   end
+
+  # What a query's result tells beside its rows.
+  defp answer(result), do: {Carry.root_ids(result), Carry.stated_values(result)}
 
   defp put_query(state, key, query), do: %{state | queries: Map.put(state.queries, key, query)}
 
@@ -1580,10 +1586,11 @@ defmodule Hologram.Sync.Session do
 
   # Every open query reading a type the batch touches is read again once the batch is told: a row it
   # answers now is handed over, which nothing else sends, and the client is told when the ids
-  # answering it, or its count, changed. Also when the batch holds the client's own writes, even with
-  # the same ids: the client places the writes the ids don't include, and learns that they do from
-  # the number. The frames come after the one carrying the batch's place, and carry none: a client
-  # cut off between them asks for its queries again when it comes back.
+  # answering it, the values stated for its rows, or its count, changed. Also when the batch holds
+  # the client's own writes, even with the same ids: the client places the writes the ids don't
+  # include, and learns that they do from the number. The frames come after the one carrying the
+  # batch's place, and carry none: a client cut off between them asks for its queries again when it
+  # comes back.
   #
   # Read through the app's pool, as what keeps a connected client current is (see
   # `Hologram.Sync.Pool`). A read the database fails ends the session, as one for a whole type does,
@@ -1606,8 +1613,9 @@ defmodule Hologram.Sync.Session do
   defp rerun_query(state, key, query, part, own?) do
     with ids when ids != :unknown <- asked_ids(query, part),
          {:ok, root_ids} <- ask_about(state, query, ids, part) do
-      # What the read found of the client's batches says nothing of the rows it didn't ask about.
-      retell_ready(state, key, query, root_ids, query_claim(state, query, nil), own?)
+      # What the read found of the client's batches says nothing of the rows it didn't ask about. A
+      # query asked about some of its rows reads no others, so no value is stated for its rows.
+      retell_ready(state, key, query, {root_ids, %{}}, query_claim(state, query, nil), own?)
     else
       :unknown -> rerun_in_full(state, key, query, own?)
       {:refused, reason} -> refuse_query(state, key, reason)
@@ -1627,18 +1635,25 @@ defmodule Hologram.Sync.Session do
 
         state
         |> admit_rows(result_rows(result, state), claim)
-        |> retell_ready(key, query, Carry.root_ids(result), claim, own?)
+        |> retell_ready(key, query, answer(result), claim, own?)
 
       {:refused, reason} ->
         refuse_query(state, key, reason)
     end
   end
 
-  defp retell_ready(state, _key, %{root_ids: root_ids}, root_ids, _claim, false = _own?),
-    do: state
+  defp retell_ready(
+         state,
+         _key,
+         %{root_ids: root_ids, values: values},
+         {root_ids, values},
+         _claim,
+         false = _own?
+       ),
+       do: state
 
-  defp retell_ready(state, key, query, root_ids, claim, _own?),
-    do: tell_ready(state, key, query, root_ids, claim)
+  defp retell_ready(state, key, query, answer, claim, _own?),
+    do: tell_ready(state, key, query, answer, claim)
 
   # The rows of the batch the query can be asked about on their own: for a query judging each row by
   # its own columns, only they can have started or stopped answering it. A batch that moved the whole

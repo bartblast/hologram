@@ -103,6 +103,7 @@ describe("BootData", () => {
       syncCounts: {count: 3},
       syncInverses: {"MyApp.Tag": {posts: ["MyApp.Post", "tags"]}},
       syncLazyKeys: {lazy: ["key"]},
+      syncLazyValues: {lazy: {"MyApp.Room": {r1: {post_count: 3}}}},
       syncLogSeq: "my_sync_log_seq",
       syncPoint: "my_sync_point",
       syncPolicyDigest: "my_sync_policy_digest",

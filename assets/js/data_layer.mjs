@@ -202,6 +202,7 @@ export default class DataLayer {
         key: lazyKey,
         rootIds: $.#rootIds(term, result),
         term,
+        values: LocalDatabase.queryValues(lazyKey),
       });
     }
 
@@ -916,14 +917,16 @@ export default class DataLayer {
       }
 
       // The lazy queries this render answered, each with the rows it answered it with, which are
-      // the whole answer. Not one the session keeps current, which has its changes since the
-      // render was made, and won't tell them again.
+      // the whole answer, and the values of derived fields stated for them. Not one the session
+      // keeps current, which has its changes since the render was made, and won't tell them again.
       LocalDatabase.carryQueries(
         Object.fromEntries(
           Object.entries(mountData.syncLazyKeys ?? {}).filter(
             ([key]) => !LazyQueries.keepsCurrent(key),
           ),
         ),
+        null,
+        mountData.syncLazyValues ?? {},
       );
 
       LazyQueries.pageCarried(Object.keys(mountData.syncLazyKeys ?? {}));
@@ -1909,7 +1912,15 @@ export default class DataLayer {
 
     return Model.boxResult(
       kept.term,
-      QueryKernel.runIds(kept.term, kept.rootIds),
+      QueryKernel.runIds(
+        kept.term,
+        kept.rootIds,
+        new Set(),
+        [],
+        null,
+        kept.rootIds,
+        kept.values,
+      ),
     );
   }
 

@@ -421,6 +421,37 @@ defmodule Hologram.Entity.Derived do
   end
 
   @doc """
+  Returns whether the given name is a derived field of the given entity type holding a value that
+  the server states to the client, rather than one the client computes itself: a value computed from
+  a set - a to-many, an inverse or a quantifier's source - with a lazy entity type at its end or
+  further along what is read through it, in the field's own definition or in one of a derived field
+  it reads. The client can't tell a complete set of a lazy type from part of one by the rows it holds.
+
+  One reaching a lazy type along to-one relationships alone isn't stated: it reads one row, which
+  the client holds or not.
+  """
+  @spec stated_field?(module, atom) :: boolean
+  def stated_field?(entity_type, name) do
+    if value_field?(entity_type, name) do
+      {definition_refs, definition_chains} =
+        entity_type
+        |> definition(name)
+        |> definition_reads([])
+
+      {references, chains, _fields} =
+        reads(entity_type, definition_refs, definition_chains, true, [{entity_type, name}])
+
+      references
+      |> Enum.map(fn {relationship_names, _name} -> relationship_names end)
+      |> Enum.concat(chains)
+      |> Enum.uniq()
+      |> Enum.any?(&reads_lazy_set?(entity_type, &1, false))
+    else
+      false
+    end
+  end
+
+  @doc """
   Returns the fields the given derived field of the given entity type is computed from, each as
   `{entity type, name}` once: what its definition, as the build resolved it, compares, sorts by or
   passes on, and what the relationships and inverses it follows are read from - the reference field of
@@ -833,6 +864,21 @@ defmodule Hologram.Entity.Derived do
     chain_reads = Enum.map(chains, &chain_reads(entity_type, &1, walked))
 
     joined_walks(reference_reads ++ chain_reads)
+  end
+
+  # Whether the given relationship names, read from a row of the given type, lead to a lazy type
+  # through a set. Every inverse counts as a set, one holding a single row too, since its row is
+  # found among the rows of its type the way a set's are.
+  defp reads_lazy_set?(_entity_type, [], _in_set?), do: false
+
+  defp reads_lazy_set?(entity_type, [name | later_names], in_set?) do
+    {kind, target_type} = relationship_kind(entity_type, name)
+
+    in_set? =
+      in_set? or kind == :set or Entity.inverse_relationship(entity_type, name) != nil
+
+    (in_set? and Reflection.lazy_entity?(target_type)) or
+      reads_lazy_set?(target_type, later_names, in_set?)
   end
 
   defp reference(path) when is_list(path) do

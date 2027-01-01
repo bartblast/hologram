@@ -889,6 +889,86 @@ describe("QueryAnswers", () => {
     });
   });
 
+  describe("lazy() with the values the server stated", () => {
+    const counted = term({include: {comment_count: null}});
+    const KEY = QuerySpelling.spell(counted);
+
+    const counts = () =>
+      QueryAnswers.lazy(KEY, counted).map((node) => [
+        node.row.id,
+        node.includes.comment_count,
+      ]);
+
+    const stating = (values) => ({
+      [TASK]: Object.fromEntries(
+        Object.entries(values).map(([id, count]) => [
+          id,
+          {comment_count: count},
+        ]),
+      ),
+    });
+
+    beforeEach(() => {
+      globalThis.Hologram.sync.lazyTypes = [COMMENT];
+
+      globalThis.Hologram.sync.model[TASK].derived = {
+        comment_count: {
+          definition: {
+            query: {
+              ...term({
+                cardinality: "count",
+                entity: COMMENT,
+                filter: [],
+                sort: [],
+              }),
+              source: {chain: ["comments"], owner: TASK},
+            },
+          },
+          kind: "scalar",
+          type: "integer",
+        },
+      };
+
+      Model.reset();
+
+      LocalDatabase.putRow(TASK, row("a"));
+      LocalDatabase.putRow(TASK, row("b", {done: true}));
+    });
+
+    it("answers with the values kept with the query's answer", () => {
+      LocalDatabase.readyQuery(KEY, ["a"], null, stating({a: 42}));
+
+      assert.deepStrictEqual(counts(), [["a", 42]]);
+    });
+
+    it("brings in a row this client's own write makes match ahead of its value", () => {
+      LocalDatabase.readyQuery(KEY, ["a"], null, stating({a: 42}));
+      update("b", {done: false});
+
+      assert.deepStrictEqual(counts(), [
+        ["a", 42],
+        ["b", 0],
+      ]);
+    });
+
+    it("leaves out a row this client's own write changed while a stated value decides its match", () => {
+      const busy = {
+        ...counted,
+        filter: [...counted.filter, ["comment_count", "<", 9]],
+      };
+
+      const busyKey = QuerySpelling.spell(busy);
+
+      LocalDatabase.readyQuery(busyKey, ["a"], null, stating({a: 4, b: 7}));
+      update("b", {done: false});
+
+      assert.deepStrictEqual(
+        QueryAnswers.lazy(busyKey, busy).map((node) => node.row.id),
+        ["a"],
+      );
+    });
+  });
+
   describe("notePageOwnChanges()", () => {
     beforeEach(() => {
       mount(50, [row("b")], [[open, ["b"]]]);

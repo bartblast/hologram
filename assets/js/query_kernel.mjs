@@ -36,7 +36,8 @@ import StringOrder from "./string_order.mjs";
 // field holds its value, or its rows - a list, or one row or null - each row embedding what its
 // definition and the include ask for. A derived enum compares and orders by its value's position
 // among the declared ones. An integer a float field reads is widened, the way the database casts
-// it, and an integer beside a float compares as a float for the same reason.
+// it, and an integer beside a float compares as a float for the same reason. A derived field reads
+// as the value the server stated for the row, and is computed only when it stated none.
 //
 // Hologram.Query.Interpreter is the reference it is pinned to, case for case, and that one is
 // pinned to the database executor in turn. What is written twice is this small frozen surface,
@@ -121,6 +122,9 @@ export default class QueryKernel {
   //
   // The given page ids are the ones the page answered with, when the ids can hold others: only those
   // came with the rows the term relates to them.
+  //
+  // The given values are the ones the server stated with the answer, by type, id and field (see
+  // LocalDatabase.queryValues).
   static runIds(
     term,
     ids,
@@ -128,11 +132,12 @@ export default class QueryKernel {
     ownBatches = [],
     pageRows = null,
     pageIds = ids,
+    values = {},
   ) {
     const context =
       pageRows === null
-        ? QueryKernel.#newContext()
-        : QueryKernel.#pageContext(pageRows);
+        ? QueryKernel.#newContext(values)
+        : QueryKernel.#pageContext(pageRows, values);
 
     const listed = ids
       .filter((id) => !ownIds.has(id))
@@ -147,7 +152,7 @@ export default class QueryKernel {
             term,
             ids,
             ownIds,
-            QueryKernel.#ownContext(term, ids, ownBatches),
+            QueryKernel.#ownContext(term, ids, ownBatches, values),
           );
 
     const answered = new Set(pageIds);
@@ -218,8 +223,9 @@ export default class QueryKernel {
   // the writes move, when the term skips rows. A row of the answer that surely doesn't match without
   // the writes is left as the server has it.
   //
-  // The given own batches are the ones noted for the answer before, which can be confirmed since.
-  static ownChanges(term, ids, batches, ownBatches = []) {
+  // The given own batches are the ones noted for the answer before, which can be confirmed since. The
+  // given values are the ones the server stated with the answer (see runIds).
+  static ownChanges(term, ids, batches, ownBatches = [], values = {}) {
     const listed = new Set(ids);
     const known = [...ownBatches, ...batches];
 
@@ -231,7 +237,7 @@ export default class QueryKernel {
         QueryKernel.#standing(
           term,
           (id) => listed.has(id) || isSkipping,
-          QueryKernel.#ownContext(term, ids, known),
+          QueryKernel.#ownContext(term, ids, known, values),
         ),
       ),
     );
@@ -627,6 +633,9 @@ export default class QueryKernel {
   // Computed once per row and name in a run, however many times the run reads it - a filter and a
   // sort over one count, an outer value read for every related row. A row a pending write folds is
   // a fresh object per read, so it is computed again rather than read stale.
+  //
+  // A value the server stated for the row is read as it is, and changes only once the server answers, so
+  // a run telling what the rows that aren't held can change takes it as unsure.
   static #derivedValue(row, entityType, name, context) {
     let values = context.derivedMemo.get(row);
 
@@ -638,12 +647,27 @@ export default class QueryKernel {
     }
 
     const derived = Model.derivedField(entityType, name);
-    const own = {...context, isUnsure: false};
 
-    const value = Model.widenedTo(
-      QueryKernel.#evaluated(derived.definition, row, entityType, own),
+    const stated = QueryKernel.#statedValue(
+      row,
+      entityType,
+      name,
       derived.type,
+      context,
     );
+
+    const own = {
+      ...context,
+      isUnsure: stated !== undefined && context.tracksUnsure,
+    };
+
+    const value =
+      stated === undefined
+        ? Model.widenedTo(
+            QueryKernel.#evaluated(derived.definition, row, entityType, own),
+            derived.type,
+          )
+        : stated;
 
     context.isUnsure ||= own.isUnsure;
 
@@ -1029,7 +1053,7 @@ export default class QueryKernel {
   // The context a run reads with that tells what the rows that aren't held can change. The given own
   // batches tell which rows this client made and deleted, confirmed or not. A row of the answer, whose
   // ids are given, isn't among the ones made here, since the server knew of it.
-  static #ownContext(term, ids, ownBatches) {
+  static #ownContext(term, ids, ownBatches, values) {
     const writes = ownBatches.flatMap((batch) => batch.writes);
 
     const keys = (op) =>
@@ -1048,7 +1072,7 @@ export default class QueryKernel {
     }
 
     return {
-      ...QueryKernel.#newContext(),
+      ...QueryKernel.#newContext(values),
       created,
       deleted: keys("delete"),
       tracksUnsure: true,
@@ -1400,7 +1424,9 @@ export default class QueryKernel {
   // it match. Reading something one of them can change marks the context unsure, in a run that tracks
   // this (see #ownContext). And a source can be read for only the rows it surely leads to (onlySure).
   // The page's context is told of at #pageContext.
-  static #newContext() {
+  //
+  // The given values are the ones the server stated of derived fields (see runIds).
+  static #newContext(values = {}) {
     return {
       created: new Set(),
       deleted: new Set(),
@@ -1415,6 +1441,7 @@ export default class QueryKernel {
       pageRows: null,
       pageWide: null,
       tracksUnsure: false,
+      values,
     };
   }
 
@@ -1477,10 +1504,10 @@ export default class QueryKernel {
   // rows of a source are read, `detached` holds the ones reached only through rows that aren't answered,
   // and the ones of a query that reads every held row (see #readsEveryRow). And `pageWide` is this
   // context itself, for a copy made for one source to get back to.
-  static #pageContext(pageRows) {
+  static #pageContext(pageRows, values) {
     const context = {
-      ...QueryKernel.#newContext(),
-      everyRow: QueryKernel.#newContext(),
+      ...QueryKernel.#newContext(values),
+      everyRow: QueryKernel.#newContext(values),
       pageRows,
     };
 
@@ -1835,6 +1862,28 @@ export default class QueryKernel {
     });
   }
 
+  // The value the server stated of the named derived field for the row, as a field of the given type
+  // holds it, or undefined when it stated none. Most queries have no stated values at all.
+  static #statedValue(row, entityType, name, type, {values}) {
+    const byId = Model.own(values, entityType);
+
+    if (byId === undefined) {
+      return undefined;
+    }
+
+    const byName = Model.own(byId, row.id);
+
+    if (byName === undefined) {
+      return undefined;
+    }
+
+    const value = Model.own(byName, name);
+
+    return type === "integer" && typeof value === "string"
+      ? BigInt(value)
+      : value;
+  }
+
   // Which held rows surely match the term's filter, and the views its order compares by the ones that
   // may match it and whose id is viewed, by id, read with the given context.
   static #standing(term, isViewed, context) {
@@ -1867,7 +1916,8 @@ export default class QueryKernel {
 
   // The rows a derived field's query reads off the owner row, matched to its filter with the owner
   // as the row above them. A query that reads every held row for a pending write (see
-  // #readsEveryRow) notes its rows as detached, so what is under them is read the same way.
+  // #readsEveryRow) notes its rows as detached, so what is under them is read the same way. A row's
+  // match is unsure only when the rows that aren't held can change what the whole filter comes to.
   static #sourcedRows(owner, ownerType, term, context) {
     const outer = [{entityType: ownerType, row: owner}];
     const orders = QueryKernel.#ordersFor(term.entity, term.filter, outer);
@@ -1876,6 +1926,37 @@ export default class QueryKernel {
       ? {...context, mode: "surely", onlySure: false}
       : QueryKernel.#everyRowContext(context);
 
+    const matches = (row, reading) =>
+      QueryKernel.#matches(
+        row,
+        term.filter,
+        reading,
+        orders,
+        term.entity,
+        outer,
+      );
+
+    const matchesTracked = (row) => {
+      const reading = {...matching, isUnsure: false};
+      const holds = matches(row, reading);
+
+      if (reading.isUnsure) {
+        const {isPossible, isSure} = QueryKernel.#settled(
+          row,
+          term.filter,
+          matching,
+          orders,
+          term.entity,
+          outer,
+        );
+
+        context.isUnsure ||= isPossible() !== isSure;
+      }
+
+      return holds;
+    };
+
+    const isTracked = context.tracksUnsure && !context.onlySure;
     const readsEveryRow = QueryKernel.#readsEveryRow(term, context);
 
     const rows = QueryKernel.#chainRows(
@@ -1884,14 +1965,7 @@ export default class QueryKernel {
       term.source.chain,
       readsEveryRow ? QueryKernel.#everyRowContext(context) : context,
     ).filter((row) =>
-      QueryKernel.#matches(
-        row,
-        term.filter,
-        matching,
-        orders,
-        term.entity,
-        outer,
-      ),
+      isTracked ? matchesTracked(row) : matches(row, matching),
     );
 
     if (readsEveryRow && context.detached !== null) {

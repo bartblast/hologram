@@ -30,11 +30,18 @@ defmodule Hologram.Sync.Carry do
   alias Hologram.DB.Codec
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
+  alias Hologram.Entity.Derived
   alias Hologram.Entity.NotIncluded
   alias Hologram.Query
   alias Hologram.Query.Window
   alias Hologram.Sync.FinalSeq
   alias Hologram.Sync.Frame
+
+  @typedoc """
+  Values of derived fields by entity type, as the client names it, row id and field name, each
+  spelled as an attribute of its type is on the wire.
+  """
+  @type stated_values :: %{String.t() => %{any => %{atom => any}}}
 
   @key {__MODULE__, :entities}
   @answers_key {__MODULE__, :answers}
@@ -42,6 +49,7 @@ defmodule Hologram.Sync.Carry do
   @counts_key {__MODULE__, :counts}
   @grant_scopes_key {__MODULE__, :grant_scopes}
   @lazy_keys_key {__MODULE__, :lazy_keys}
+  @lazy_values_key {__MODULE__, :lazy_values}
   @read_key {__MODULE__, :read}
 
   # The largest integer a JavaScript Number holds exactly, Number.MAX_SAFE_INTEGER.
@@ -61,6 +69,7 @@ defmodule Hologram.Sync.Carry do
     Process.delete(@count_types_key)
     Process.delete(@counts_key)
     Process.delete(@lazy_keys_key)
+    Process.delete(@lazy_values_key)
     Process.delete(@read_key)
 
     # Armed rather than cleared: a permission check outside a render finds no set here and
@@ -163,6 +172,31 @@ defmodule Hologram.Sync.Carry do
   end
 
   def collect_lazy_key(_term, _result), do: :ok
+
+  @doc """
+  Records the values the given result of the given normalized query term holds of the derived fields
+  the server states to the client (see `Hologram.Entity.Derived.stated_field?/2`), under the query's
+  spelling, and returns :ok. They are the values of the rows it returns and of the ones embedded
+  under them, grouped as `stated_values/1` groups them.
+
+  The result is the one read with what `Hologram.Query.Window.embed/2` embeds, before what the
+  query didn't ask for is taken out of it.
+
+  A result holding no such value records nothing, and neither does a term spelled as unknown, as in
+  `collect_lazy_key/2`.
+  """
+  @spec collect_lazy_values(Query.t(), [struct] | struct | integer | nil) :: :ok
+  def collect_lazy_values(%Query{source: nil, trust: false} = term, result) do
+    values = stated_values(result)
+
+    if values != %{} do
+      Process.put(@lazy_values_key, Map.put(gathered_lazy_values(), spell_query(term), values))
+    end
+
+    :ok
+  end
+
+  def collect_lazy_values(_term, _result), do: :ok
 
   @doc """
   Records that a permission check asked the grant store about the given user and scope, and
@@ -319,6 +353,19 @@ defmodule Hologram.Sync.Carry do
   end
 
   @doc """
+  Returns the values of derived fields gathered so far, keyed by the spelling of the query whose
+  result held them, and clears what was gathered (see `collect_lazy_values/2`).
+  """
+  @spec take_lazy_values() :: %{String.t() => stated_values}
+  def take_lazy_values do
+    values = gathered_lazy_values()
+
+    Process.delete(@lazy_values_key)
+
+    values
+  end
+
+  @doc """
   Returns the {user id, scope} pairs the render's permission checks asked about, and clears them.
   """
   @spec take_grant_scopes() :: MapSet.t({String.t() | nil, tuple | atom})
@@ -401,6 +448,37 @@ defmodule Hologram.Sync.Carry do
 
   def spell_query(term), do: spell_unknown(term)
 
+  # The values the given query result holds of the derived fields the server states to the client, on
+  # the rows themselves and everything they embed. A row's field has one value however often the row is
+  # reached, so the path to the row is no part of what it's filed under. A copy of a row read without
+  # the field adds nothing.
+  @doc false
+  @spec stated_values(any) :: stated_values
+  def stated_values(result) do
+    result
+    |> entities()
+    |> Enum.group_by(fn %entity_type{} -> entity_type end)
+    |> Enum.flat_map(fn {entity_type, rows} ->
+      fields = stated_fields(entity_type, rows)
+
+      for row <- rows,
+          {name, type} <- fields,
+          holds_value?(row, name) do
+        value =
+          row
+          |> Map.fetch!(name)
+          |> Codec.encode_wire(type)
+
+        {Codec.encode_enum_value(entity_type), row.id, name, value}
+      end
+    end)
+    |> Enum.reduce(%{}, fn {type_name, id, name, value}, acc ->
+      path = [Access.key(type_name, %{}), Access.key(id, %{}), name]
+
+      put_in(acc, path, value)
+    end)
+  end
+
   # WARNING: must match the client's DataLayer.#carriedCount (data_layer.mjs).
   defp count_key(module, name, term) do
     "#{inspect(module)}/#{name}/#{spell_query(term)}"
@@ -413,6 +491,8 @@ defmodule Hologram.Sync.Carry do
   defp gathered_counts, do: Process.get(@counts_key, %{})
 
   defp gathered_lazy_keys, do: Process.get(@lazy_keys_key, %{})
+
+  defp gathered_lazy_values, do: Process.get(@lazy_values_key, %{})
 
   # Ordered by id within each type, so that one render's rows are spelled the same way twice -
   # what a map hands its values over in follows the hashes of the keys.
@@ -439,6 +519,9 @@ defmodule Hologram.Sync.Carry do
         server_updated_seq: nil
     }
   end
+
+  # Whether the given row was read with a value of the given derived field, nil included.
+  defp holds_value?(row, name), do: not match?(%NotIncluded{}, Map.fetch!(row, name))
 
   # One row can be reached from several props, and the same row twice is the same row - what
   # tells two apart is the pair of what they are and which one they are.
@@ -623,4 +706,12 @@ defmodule Hologram.Sync.Carry do
   end
 
   defp spell_value(value), do: spell_unknown(value)
+
+  # Asked only about the fields a row holds a value of, since most results hold none.
+  defp stated_fields(entity_type, rows) do
+    for {name, type, _opts} <- entity_type.__derived__(),
+        Enum.any?(rows, &holds_value?(&1, name)),
+        Derived.stated_field?(entity_type, name),
+        do: {name, type}
+  end
 end

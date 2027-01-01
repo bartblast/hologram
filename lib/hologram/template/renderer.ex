@@ -541,6 +541,7 @@ defmodule Hologram.Template.Renderer do
           sync_counts: %{},
           sync_inverses: %{},
           sync_lazy_keys: %{},
+          sync_lazy_values: %{},
           sync_log_seq: nil,
           sync_point: "1234",
           sync_policy_digest: "fedcba9876543210fedcba9876543210",
@@ -570,6 +571,7 @@ defmodule Hologram.Template.Renderer do
               sync_counts: %{String.t() => integer},
               sync_inverses: Inverses.meanings(),
               sync_lazy_keys: %{String.t() => [any] | nil},
+              sync_lazy_values: %{String.t() => Carry.stated_values()},
               sync_log_seq: non_neg_integer | String.t() | nil,
               sync_point: String.t(),
               sync_policy_digest: String.t() | nil,
@@ -2796,6 +2798,7 @@ defmodule Hologram.Template.Renderer do
       sync_counts: Carry.take_counts(),
       sync_inverses: Frame.carried_inverses(sync_rows),
       sync_lazy_keys: Carry.take_lazy_keys(),
+      sync_lazy_values: Carry.take_lazy_values(),
       sync_log_seq: read_log_seq(sync_rows),
       sync_point: Integer.to_string(FinalSeq.current()),
       sync_policy_digest: policy_digest,
@@ -3059,6 +3062,10 @@ defmodule Hologram.Template.Renderer do
     # told which ones this render answered in full, and with which rows, to answer them from those
     # rows until its own subscription is ready.
     Carry.collect_lazy_key(term, result)
+
+    # The client can't compute a value read from a set of a lazy type by the rows it holds, so it is
+    # told the ones this render read.
+    Carry.collect_lazy_values(term, result)
 
     # The client's store can bring back rows an eager query no longer matches, so the client is told
     # which rows this render answered it with.

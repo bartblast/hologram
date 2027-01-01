@@ -42,7 +42,7 @@ defmodule Hologram.Sync.Subscription do
   end
 
   @doc """
-  Returns whether the given read term (see `read_term/1`) answers with a set of rows, each judged and
+  Returns whether the given read term (see `read_term/2`) answers with a set of rows, each judged and
   placed by its own columns alone, so a change to other rows can neither make a row answer it nor
   stop it: a term with no window, reading no rows beside the ones answering it, filtered by columns
   and sorted by declared attributes and the id.
@@ -65,7 +65,7 @@ defmodule Hologram.Sync.Subscription do
   def own_columns?(_term), do: false
 
   @doc """
-  Reads the given read term (see `read_term/1`) as the given user may read it, with the highest
+  Reads the given read term (see `read_term/2`) as the given user may read it, with the highest
   sequence number at which the given replica has had a batch confirmed, both read in one snapshot,
   as `Hologram.Sync.Fill.read/4` reads a type's rows.
 
@@ -114,11 +114,19 @@ defmodule Hologram.Sync.Subscription do
   Returns the term read for the given query term: the rows the browser needs to answer the query on
   its own are read with the ones answering it (see `Hologram.Query.Window.embed/2`). A count is read
   as it is, since the browser is told the number.
-  """
-  @spec read_term(Query.t()) :: Query.t()
-  def read_term(%Query{cardinality: :count} = term), do: term
 
-  def read_term(term), do: Window.embed(term, QueryCache.permission_checking?())
+  A browser built against an older model, which a lens is given for, computes its derived fields by
+  its own definitions, and those can differ from the current ones. So it's read the rows they are all
+  computed from, and no values of them (see `Hologram.Query.Window.embed_rows/2`).
+  """
+  @spec read_term(Query.t(), Lens.t() | nil) :: Query.t()
+  def read_term(term, lens \\ nil)
+
+  def read_term(%Query{cardinality: :count} = term, _lens), do: term
+
+  def read_term(term, nil), do: Window.embed(term, QueryCache.permission_checking?())
+
+  def read_term(term, _lens), do: Window.embed_rows(term, QueryCache.permission_checking?())
 
   @doc """
   Returns the normalized term of the lazy query with the given key (see

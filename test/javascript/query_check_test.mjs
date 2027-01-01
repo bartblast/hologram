@@ -374,6 +374,78 @@ describe("QueryCheck", () => {
         "MyApp.Nope",
       ]);
     });
+
+    describe("over a derived set including other rows", () => {
+      const POST = "MyApp.Post";
+      const ROOM = "MyApp.Room";
+      const TAG = "MyApp.Tag";
+
+      const definition = (chain, overrides = {}) => ({
+        query: {...term(TAG, overrides), source: {chain: chain, owner: ROOM}},
+      });
+
+      beforeEach(() => {
+        globalThis.Hologram.sync.model = {
+          [POST]: entry({}),
+          [ROOM]: entry({
+            derived: {
+              nestedTagCount: {
+                definition: definition(["nestedTags"], {cardinality: "count"}),
+                kind: "scalar",
+              },
+              nestedTags: {
+                definition: definition(["redTags"], {
+                  include: {posts: term(POST)},
+                }),
+                entity: TAG,
+                kind: "set",
+              },
+              redTagCount: {
+                definition: definition(["redTags"], {cardinality: "count"}),
+                kind: "scalar",
+              },
+              redTags: {
+                definition: definition(["tags"], {
+                  filter: [["label", "==", "red"]],
+                  include: {posts: term(POST)},
+                }),
+                entity: TAG,
+                kind: "set",
+              },
+            },
+            relationships: {tags: {kind: "to_many", type: TAG}},
+          }),
+          [TAG]: entry({
+            relationships: {posts: {kind: "to_many", type: POST}},
+          }),
+        };
+
+        Model.reset();
+      });
+
+      it("leaves out the types the set includes for a value reading it", () => {
+        for (const name of ["nestedTagCount", "redTagCount"]) {
+          const query = term(ROOM, {include: {[name]: null}});
+
+          assert.deepStrictEqual(QueryCheck.readTypes(query).sort(), [
+            ROOM,
+            TAG,
+          ]);
+        }
+      });
+
+      it("lists the types the set includes when the query includes it, next to a value reading it", () => {
+        const query = term(ROOM, {
+          include: {redTagCount: null, redTags: term(TAG)},
+        });
+
+        assert.deepStrictEqual(QueryCheck.readTypes(query).sort(), [
+          POST,
+          ROOM,
+          TAG,
+        ]);
+      });
+    });
   });
 
   describe("filterTypes()", () => {

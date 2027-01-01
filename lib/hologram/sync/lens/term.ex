@@ -64,7 +64,7 @@ defmodule Hologram.Sync.Lens.Term do
   refused (see `Hologram.Entity.Derived.ordered_reads/2`). The tab computes one that's only included,
   or that an include is sorted by, in its own order, from the rows it's sent. So a query with such a
   one is refused only when the server picks those rows by a comparison in that order (see
-  `Hologram.Query.Window.embed/2`).
+  `Hologram.Query.Window.embed_rows/2`).
 
   A query naming a derived field computed from an attribute with several values of one name is refused
   whatever the field does with it: the tab computes it from the older value. The same goes for a
@@ -133,7 +133,7 @@ defmodule Hologram.Sync.Lens.Term do
   end
 
   @doc """
-  Returns the given read term (see `Hologram.Sync.Subscription.read_term/1`), in the current names,
+  Returns the given read term (see `Hologram.Sync.Subscription.read_term/2`), in the current names,
   without the rows the tab is kept from (see `Hologram.Sync.Lens.servable?/2`), so a page is filled
   and a count is taken over the rows it can be told about.
 
@@ -308,7 +308,7 @@ defmodule Hologram.Sync.Lens.Term do
   # the path to those rows. The rows the access rules read are left out, since they only add to what's
   # sent.
   defp narrowings(term) do
-    for {path, sub_term} <- included_terms(Window.embed(term, false), []),
+    for {path, sub_term} <- included_terms(Window.embed_rows(term, false), []),
         {names, name} <- Stage.ordered_references(sub_term.filter, [[]]),
         do: {path, {Derived.path_target(sub_term.entity, names), name}}
   end

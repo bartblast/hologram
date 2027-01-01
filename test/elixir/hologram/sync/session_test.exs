@@ -63,6 +63,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Entity.Module61, as: LazyItem
   alias Hologram.Test.Fixtures.Entity.Module62, as: LazyModule
   alias Hologram.Test.Fixtures.Entity.Module63, as: LazyOrder
+  alias Hologram.Test.Fixtures.Entity.Module70, as: Box
+  alias Hologram.Test.Fixtures.Entity.Module71, as: BoxItem
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyModule1
   alias Hologram.Test.Fixtures.Policy.Module17, as: PolicyProject
   alias Hologram.Test.Fixtures.Policy.Module19, as: PolicyLabel
@@ -72,6 +74,8 @@ defmodule Hologram.Sync.SessionTest do
   alias Hologram.Test.Fixtures.Policy.Module5, as: PolicyModule5
   alias Hologram.Test.Fixtures.Policy.Module65, as: LazyChild
   alias Hologram.Test.Fixtures.Policy.Module66, as: LazyPolicy
+  alias Hologram.Test.Fixtures.Policy.Module71, as: GatedBox
+  alias Hologram.Test.Fixtures.Policy.Module72, as: GatedItem
   alias Hologram.Test.Fixtures.Sync.Lens.Related.Module1, as: RelatedTrip
   alias Hologram.Test.Fixtures.Sync.Lens.Related.Module2, as: RelatedPlace
   alias Hologram.Test.Fixtures.Sync.Lens.Related.Module3, as: RelatedTag
@@ -373,7 +377,7 @@ defmodule Hologram.Sync.SessionTest do
     assert [
              {:sync_synced, :all, _cursor, _final_seq},
              {:read_query, _read_term},
-             {:sync_query, {:ready, _key, ids, nil}}
+             {:sync_query, {:ready, _key, ids, _values, nil}}
            ] = told
 
     ids
@@ -464,7 +468,7 @@ defmodule Hologram.Sync.SessionTest do
   defp await_ready(acc \\ []) do
     receive do
       {:sync_deltas, nil, deltas, nil, nil} -> await_ready(acc ++ deltas)
-      {:sync_query, {:ready, key, ids, nil}} -> {key, ids, acc}
+      {:sync_query, {:ready, key, ids, _values, nil}} -> {key, ids, acc}
     after
       1_000 -> flunk("the client was never told the query is ready")
     end
@@ -4477,7 +4481,7 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")])
 
       key = key(LazyModule)
-      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
+      assert_receive {:sync_query, {:ready, ^key, _ids, _values, nil}}
       assert_receive {:sync_requests_run, ^session, _size}
       refute_received {:sync_deltas, _cursor, _deltas, _applied_seq, _final_seq}
     end
@@ -4490,8 +4494,9 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(sorted_page(), "page")])
 
-      assert_receive {:sync_query, {:ready, _key, ids, nil}}
+      assert_receive {:sync_query, {:ready, _key, ids, values, nil}}
       assert ids == [third.id, second.id]
+      assert values == %{}
     end
 
     test "says a query no row answers is ready with no ids" do
@@ -4499,7 +4504,7 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(LazyModule, "all")])
 
-      assert_receive {:sync_query, {:ready, _key, [], nil}}
+      assert_receive {:sync_query, {:ready, _key, [], _values, nil}}
     end
 
     test "says a query of one row is ready with its id" do
@@ -4509,7 +4514,7 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(latest(), "latest")])
 
-      assert_receive {:sync_query, {:ready, _key, [id], nil}}
+      assert_receive {:sync_query, {:ready, _key, [id], _values, nil}}
       assert id == last.id
     end
 
@@ -4532,7 +4537,7 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")])
 
       assert_receive {:sync_deltas, nil, [_put], 9, nil}
-      assert_receive {:sync_query, {:ready, _key, _ids, 9}}
+      assert_receive {:sync_query, {:ready, _key, _ids, _values, 9}}
       assert :sys.get_state(session).applied_seq == 7
     end
 
@@ -4634,8 +4639,8 @@ defmodule Hologram.Sync.SessionTest do
 
       assert_receive {:read_query, _first}
       assert_receive {:read_query, _second}
-      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
-      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, _values, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, _values, nil}}
       assert map_size(:sys.get_state(session).queries) == 1
     end
 
@@ -5031,7 +5036,7 @@ defmodule Hologram.Sync.SessionTest do
       all_key = key(LazyModule)
       id = row.id
 
-      assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, ^all_key, [^id], _values, nil}}, 1_000
       assert Map.keys(:sys.get_state(session).queries) == [all_key]
       assert log =~ "refused a lazy query of the derived field :greedy of #{inspect(Catalog)}"
       assert log =~ "took too much memory"
@@ -5056,7 +5061,7 @@ defmodule Hologram.Sync.SessionTest do
       all_key = key(LazyModule)
       id = row.id
 
-      assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, ^all_key, [^id], _values, nil}}, 1_000
       assert Map.keys(:sys.get_state(session).queries) == [all_key]
       assert log =~ "refused a lazy query of the derived field :endless of #{inspect(Catalog)}"
       assert log =~ "took too long"
@@ -5122,7 +5127,7 @@ defmodule Hologram.Sync.SessionTest do
 
           assert_receive {:sync_query, {:refused, ^all_key, :raised}}, 5_000
           assert_received :connected
-          assert_receive {:sync_query, {:ready, ^named_key, [], nil}}, 5_000
+          assert_receive {:sync_query, {:ready, ^named_key, [], _values, nil}}, 5_000
         end)
 
       assert log =~ "reading it took too long"
@@ -5156,7 +5161,7 @@ defmodule Hologram.Sync.SessionTest do
       refute_received {:sync_query, {:refused, _key, _reason}}
 
       ask(session, [{:release, key(named("1"))}, subscribe(LazyModule, "all")])
-      assert_receive {:sync_query, {:ready, ^key, _ids, nil}}
+      assert_receive {:sync_query, {:ready, ^key, _ids, _values, nil}}
     end
 
     test "hands over no row of a type the client isn't sent" do
@@ -5166,7 +5171,7 @@ defmodule Hologram.Sync.SessionTest do
 
       ask(session, [subscribe(LazyModule, "all")])
 
-      assert_receive {:sync_query, {:ready, _key, _ids, nil}}
+      assert_receive {:sync_query, {:ready, _key, _ids, _values, nil}}
       assert_receive {:sync_requests_run, ^session, _size}
 
       refute Enum.any?(flush_deltas(), &(&1.id == unsent.id))
@@ -5428,7 +5433,7 @@ defmodule Hologram.Sync.SessionTest do
       assert_receive {:sync_query, first}, 1_000
       assert_receive {:sync_query, second}, 1_000
       assert {:held, _ids, _links} = first
-      assert {:ready, _key, [^id], nil} = second
+      assert {:ready, _key, [^id], _values, nil} = second
       assert_receive {:sync_requests_run, ^session, _size}, 1_000
       refute Enum.any?(flush_deltas(), &(&1.op == :put_entity))
     end
@@ -7884,7 +7889,7 @@ defmodule Hologram.Sync.SessionTest do
       assert {^key, _ids, _deltas} = await_ready()
 
       route_status(order, :sent)
-      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, ^key, [], _values, nil}}, 1_000
       assert held_orders(session) == []
       flush_messages()
 
@@ -8041,7 +8046,7 @@ defmodule Hologram.Sync.SessionTest do
       flush_messages()
 
       route_status(order, :draft)
-      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, ^key, [], _values, nil}}, 1_000
       assert held_orders(session) == []
       assert [%{id: ^id, op: :unsync_entity}] = flush_deltas()
 
@@ -8156,7 +8161,7 @@ defmodule Hologram.Sync.SessionTest do
 
       flush_messages()
       route_status(order, :draft)
-      assert_receive {:sync_query, {:ready, ^key, [], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, ^key, [], _values, nil}}, 1_000
     end
 
     test "pages through the rows in the tab's order, missing and repeating none" do
@@ -9687,7 +9692,7 @@ defmodule Hologram.Sync.SessionTest do
       assert [
                {:sync_deltas, cursor, [], nil, _final_seq},
                {:sync_deltas, nil, [_put], nil, nil},
-               {:sync_query, {:ready, _key, _ids, nil}}
+               {:sync_query, {:ready, _key, _ids, _values, nil}}
              ] = messages
 
       assert is_binary(cursor)
@@ -9710,7 +9715,8 @@ defmodule Hologram.Sync.SessionTest do
 
       rename(row, "hats")
 
-      assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [], values, nil}}, 1_000
+      assert values == %{}
       assert Held.ids(:sys.get_state(session).pot.held, LazyModule) == [row.id]
     end
 
@@ -9723,7 +9729,7 @@ defmodule Hologram.Sync.SessionTest do
       route([live_effect(:delete, LazyModule, row.id, %{"name" => "shoes"})])
 
       kept_id = kept.id
-      assert_receive {:sync_query, {:ready, _key, [^kept_id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [^kept_id], _values, nil}}, 1_000
     end
 
     test "reads a query of one type and no window only for the batch's rows" do
@@ -9785,7 +9791,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(whole_types: [LazyModule])})
 
       id = row.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [^id], _values, nil}}, 1_000
 
       full = Stage.normalize(LazyModule)
       assert_received {:read_query, ^full}
@@ -9800,7 +9806,7 @@ defmodule Hologram.Sync.SessionTest do
       rename(first, "c")
 
       ids = [second.id, first.id]
-      assert_receive {:sync_query, {:ready, _key, ^ids, nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, ^ids, _values, nil}}, 1_000
     end
 
     test "hands over the row that moved into a query's window" do
@@ -9828,7 +9834,7 @@ defmodule Hologram.Sync.SessionTest do
       route_created(row)
 
       id = row.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [^id], _values, nil}}, 1_000
     end
 
     test "reads a query again for a batch touching a row its read rules are judged over" do
@@ -9854,7 +9860,7 @@ defmodule Hologram.Sync.SessionTest do
       send(session, {:live, hand_built_part(checked: %{Module2 => PackedIds.pack([shop.id])})})
 
       id = stock.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [^id], _values, nil}}, 1_000
     end
 
     test "reads no query again for a batch touching none of its types" do
@@ -9877,7 +9883,7 @@ defmodule Hologram.Sync.SessionTest do
       route_created(row)
 
       id = row.id
-      assert_receive {:sync_query, {:ready, _key, [^id], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [^id], _values, nil}}, 1_000
 
       ask(session, [{:release, key(LazyModule)}], 2)
 
@@ -9924,7 +9930,7 @@ defmodule Hologram.Sync.SessionTest do
       route([live_effect(:update, LazyModule, row.id, %{"name" => "hats"}, ref)])
 
       id = row.id
-      assert_receive {:sync_query, {:ready, _key, [^id], 5}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [^id], _values, 5}}, 1_000
     end
 
     test "doesn't say a query is ready again with the same ids for another client's batch" do
@@ -9950,7 +9956,7 @@ defmodule Hologram.Sync.SessionTest do
 
       rename(row, "hats")
 
-      assert_receive {:sync_query, {:ready, _key, [], 9}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [], _values, 9}}, 1_000
     end
 
     # The rows the restricted read leaves out can lack what it found.
@@ -9966,7 +9972,7 @@ defmodule Hologram.Sync.SessionTest do
 
       rename(row, "hats")
 
-      assert_receive {:sync_query, {:ready, _key, [], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, _key, [], _values, nil}}, 1_000
       assert :sys.get_state(session).applied_seq == nil
     end
 
@@ -10024,7 +10030,7 @@ defmodule Hologram.Sync.SessionTest do
       ask(session, [subscribe(LazyModule, "all")], 2)
       key = key(by_name())
       all_key = key(LazyModule)
-      assert_receive {:sync_query, {:ready, ^all_key, [], nil}}, 1_000
+      assert_receive {:sync_query, {:ready, ^all_key, [], _values, nil}}, 1_000
 
       row = catalog("shoes")
       id = row.id
@@ -10034,7 +10040,7 @@ defmodule Hologram.Sync.SessionTest do
           route_created(row)
 
           assert_receive {:sync_query, {:refused, ^key, :raised}}, 5_000
-          assert_receive {:sync_query, {:ready, ^all_key, [^id], nil}}, 1_000
+          assert_receive {:sync_query, {:ready, ^all_key, [^id], _values, nil}}, 1_000
         end)
 
       assert Map.keys(:sys.get_state(session).queries) == [all_key]
@@ -10121,7 +10127,7 @@ defmodule Hologram.Sync.SessionTest do
       assert {:messages,
               [
                 {:sync_deltas, _cursor, [%{id: ^id, op: :unsync_entity}], nil, _final_seq},
-                {:sync_query, {:ready, _key, [], nil}}
+                {:sync_query, {:ready, _key, [], _values, nil}}
               ]} = Process.info(self(), :messages)
     end
 
@@ -10149,6 +10155,198 @@ defmodule Hologram.Sync.SessionTest do
       send(session, :release_read)
 
       assert assert_read_after_synced(session) == [row.id]
+    end
+  end
+
+  describe "the values of derived fields over lazy types" do
+    defmodule Boxes do
+      use Hologram.Component
+      use Hologram.DB
+
+      derived :counted, [Box], fn -> include(Box, item_count) end
+      derived :gated, [GatedBox], fn -> include(GatedBox, item_count) end
+
+      @impl Component
+      def template do
+        ~HOLO""
+      end
+    end
+
+    setup do
+      put_derived_definitions([Box, GatedBox])
+
+      :persistent_term.put(QueryCacheStub.persistent_term_key(), %{
+        permission_checking?: false,
+        synced_types: [Box, BoxItem, GatedBox, GatedItem]
+      })
+
+      page_types(%{})
+
+      :ok
+    end
+
+    # A session with the item counts of the given type's boxes asked for.
+    defp ask_counts(entity_type, field, opts \\ []) do
+      synced_types = [Box, BoxItem, GatedBox, GatedItem]
+      session = start_lazy_session!(Keyword.put(opts, :synced_types, synced_types))
+      ask(session, [{:subscribe, counts_key(entity_type), inspect(Boxes), field, []}])
+
+      session
+    end
+
+    defp counts(entity_type, box, count) do
+      %{Codec.encode_enum_value(entity_type) => %{box.id => %{item_count: count}}}
+    end
+
+    defp counts_key(entity_type) do
+      entity_type
+      |> Stage.include(:item_count)
+      |> key()
+    end
+
+    defp create_box do
+      %{name: "box"}
+      |> Box.new()
+      |> DB.create!()
+    end
+
+    defp create_item(box) do
+      %{box_id: box.id}
+      |> BoxItem.new()
+      |> DB.create!()
+    end
+
+    defp route_item(item, batch \\ ref(nil, nil)) do
+      route([live_effect(:create, BoxItem, item.id, %{"box_id" => item.box_id}, batch)])
+    end
+
+    test "come with the answer to a query" do
+      box = create_box()
+      create_item(box)
+      ask_counts(Box, "counted")
+
+      key = counts_key(Box)
+      ids = [box.id]
+      values = counts(Box, box, 1)
+
+      assert_receive {:sync_query, {:ready, ^key, ^ids, ^values, nil}}, 1_000
+    end
+
+    test "are told again when only a value changed" do
+      box = create_box()
+      ask_counts(Box, "counted")
+
+      ids = [box.id]
+      before = counts(Box, box, 0)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^before, nil}}, 1_000
+
+      box
+      |> create_item()
+      |> route_item()
+
+      changed = counts(Box, box, 1)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^changed, nil}}, 1_000
+    end
+
+    test "aren't told again when neither they nor the ids changed" do
+      box = create_box()
+      item = create_item(box)
+      session = ask_counts(Box, "counted")
+
+      values = counts(Box, box, 1)
+      assert_receive {:sync_query, {:ready, _key, _ids, ^values, nil}}, 1_000
+
+      route_item(item)
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+    end
+
+    test "are told again unchanged for the client's own batch" do
+      box = create_box()
+      item = create_item(box)
+      ask_counts(Box, "counted", replica_id: @replica_id)
+
+      values = counts(Box, box, 1)
+      assert_receive {:sync_query, {:ready, _key, _ids, ^values, nil}}, 1_000
+
+      route_item(item, ref(@replica_id, 5))
+
+      assert_receive {:sync_query, {:ready, _key, _ids, ^values, 5}}, 1_000
+    end
+
+    test "are told again when a role grant alone changes which rows count" do
+      user =
+        %{email: "viewer@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      box = DB.create!(GatedBox.new())
+
+      %{box_id: box.id}
+      |> GatedItem.new()
+      |> DB.create!()
+
+      ask_counts(GatedBox, "gated", actor_user_id: user.id)
+
+      ids = [box.id]
+      before = counts(GatedBox, box, 0)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^before, nil}}, 1_000
+
+      logged = Oplog.read_type_after(RoleGrant, 0, %{})
+      Auth.grant_role(user, :viewer, GatedItem)
+
+      RoleGrant
+      |> Oplog.read_type_after(0, %{})
+      |> Enum.drop(length(logged))
+      |> Enum.map(&Map.merge(&1, ref(nil, nil)))
+      |> route()
+
+      changed = counts(GatedBox, box, 1)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^changed, nil}}, 1_000
+    end
+
+    test "come without the rows they are computed from" do
+      box = create_box()
+      create_item(box)
+      session = ask_counts(Box, "counted")
+
+      ids = [box.id]
+      before = counts(Box, box, 1)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^before, nil}}, 1_000
+      assert Held.ids(:sys.get_state(session).pot.held, BoxItem) == []
+
+      box
+      |> create_item()
+      |> route_item()
+
+      changed = counts(Box, box, 2)
+      assert_receive {:sync_query, {:ready, _key, ^ids, ^changed, nil}}, 1_000
+      assert Held.ids(:sys.get_state(session).pot.held, BoxItem) == []
+    end
+
+    # The tab computes the field by its own definition, over the rows.
+    test "aren't told to a tab served through a lens, which gets the rows" do
+      box = create_box()
+      item = create_item(box)
+      {:ok, built} = Lens.build(Model.empty(), [])
+      synced_types = [Box, BoxItem, GatedBox, GatedItem]
+      lens = %{Lens.resolve(built, synced_types) | data_model_digest: Model.digest()}
+      session = ask_counts(Box, "counted", lens: lens)
+
+      ids = [box.id]
+      assert_receive {:sync_query, {:ready, _key, ^ids, values, nil}}, 1_000
+      assert values == %{}
+      assert Held.ids(:sys.get_state(session).pot.held, BoxItem) == [item.id]
+
+      added = create_item(box)
+      route_item(added)
+      await_live(session)
+
+      refute_received {:sync_query, _scope}
+
+      held_ids = Held.ids(:sys.get_state(session).pot.held, BoxItem)
+      assert Enum.sort(held_ids) == Enum.sort([item.id, added.id])
     end
   end
 
