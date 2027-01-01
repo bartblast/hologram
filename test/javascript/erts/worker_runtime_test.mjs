@@ -80,7 +80,10 @@ describe("WorkerRuntime", () => {
     [TrustedTypes, ["cachedPolicy"]],
     [Threads, ["handlers"]],
     [WorkerRuntime, ["dataLayer", "failureReason"]],
-    [globalThis, ["addEventListener", "importScripts", "postMessage"]],
+    [
+      globalThis,
+      ["addEventListener", "document", "importScripts", "postMessage"],
+    ],
     [
       globalThis.Hologram,
       ["assetManifest", "pendingDataModel", "pendingScripts", "sync"],
@@ -447,6 +450,9 @@ describe("WorkerRuntime", () => {
     it("fails when the data model bundle left nothing behind", () => {
       delete globalThis.Hologram.sync;
       scriptBodies[DATA_MODEL_PATH] = () => {};
+
+      // A worker has none.
+      delete globalThis.document;
 
       start({scripts: [scriptA]});
 

@@ -71,8 +71,9 @@ export default class PageCode {
   // runtime set the constants itself, which a build without a data layer does, to null.
   //
   // The document's async scripts hold back its load event, so a bundle that is not in when the
-  // document has loaded never came: it could not be fetched, or the document names none. Rejected
-  // then, rather than leaving the boot waiting in silence.
+  // document has loaded never came: it could not be fetched, it ran without leaving its function, or
+  // the document names none. Rejected then with which of these it was, as far as the document tells
+  // (see #dataModelFailure), rather than leaving the boot waiting in silence.
   static defineDataModel() {
     if (globalThis.Hologram.sync !== undefined) {
       return Promise.resolve();
@@ -134,12 +135,16 @@ export default class PageCode {
   }
 
   // Sets globalThis.Hologram.sync by calling the function the data model bundle left behind (see
-  // defineDataModel). Raises when there's none, as the bundle never ran then.
+  // defineDataModel). Raises when there's none, with the reason where the document tells it.
   static definePendingDataModel() {
     const define = globalThis.Hologram.pendingDataModel;
 
     if (define === undefined) {
-      throw new HologramRuntimeError("Failed to load the data model bundle");
+      const reason = $.#dataModelFailure();
+
+      throw new HologramRuntimeError(
+        `Failed to load the data model bundle${reason === null ? "" : `: ${reason}`}`,
+      );
     }
 
     delete globalThis.Hologram.pendingDataModel;
@@ -304,6 +309,38 @@ export default class PageCode {
     }));
   }
 
+  // Why the data model bundle left no function behind, or null when nothing tells. A worker has no
+  // document to tell it.
+  //
+  // It is read from what the shell recorded (see Hologram.UI.Runtime), which is only read here, as
+  // InitialScripts.track() replays it later.
+  static #dataModelFailure() {
+    if (globalThis.document === undefined) {
+      return null;
+    }
+
+    const {_failedScripts: failedScripts, _loadedScripts: loadedScripts} =
+      globalThis.Hologram;
+
+    const failedUrl = failedScripts?.find($.#isDataModelBundleUrl);
+
+    if (failedUrl !== undefined) {
+      return `the browser couldn't fetch ${failedUrl}`;
+    }
+
+    const loadedUrl = loadedScripts?.find($.#isDataModelBundleUrl);
+
+    if (loadedUrl !== undefined) {
+      return `${loadedUrl} ran without defining the data model`;
+    }
+
+    const hasScript = Array.from(document.querySelectorAll("script[src]")).some(
+      (script) => $.#isDataModelBundleUrl(script.src),
+    );
+
+    return hasScript ? null : "the page has no script tag for it";
+  }
+
   // Defines the functions of the scripts ScriptRegistry put back to be defined. An error a definition
   // raises is raised outside the current call, so that it doesn't cut short the navigation, the
   // restore or the pushed action that needs the scripts. The script is failed by then.
@@ -319,6 +356,24 @@ export default class PageCode {
         throw error;
       });
     }
+  }
+
+  // Whether the script with the given src is the data model bundle. Told by the name the compiler
+  // gives the bundle (see Hologram.Compiler.data_model_bundle/3), since the asset manifest comes with
+  // the boot data, which is read only once the data model is defined. By the end of the URL's path,
+  // since the app can be served under a path of its own. A script of another tool can have a src that
+  // isn't a URL.
+  static #isDataModelBundleUrl(src) {
+    let url;
+
+    // URL.canParse would read better, but Safari has it only from version 17.
+    try {
+      url = new URL(src, document.baseURI);
+    } catch {
+      return false;
+    }
+
+    return /\/hologram\/data-model-[^/-]+\.js$/.test(url.pathname);
   }
 
   // Gets the given scripts, each given as {digest, path} and named by the server for the current
