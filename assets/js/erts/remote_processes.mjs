@@ -52,7 +52,8 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // they're for, and from the number of the one that they come from:
 //
 // - "link": the process from has linked itself to the other. When that has ended, its slot answers with a
-//   "linkExit" with the reason noproc.
+//   "linkExit" with the reason noproc. A process that waits to hear of that sends an "ask" with the op link
+//   instead.
 // - "unlink": the process from has taken the link away, and waits for the "unlinkAnswer" with the same id.
 // - "unlinkAnswer": the slot of the process from has taken its side of the link away, or had none.
 // - "linkExit": the process from has ended for the reason, and was linked to the other.
@@ -78,6 +79,10 @@ export default class RemoteProcesses {
   // process, and has to name its slot in what it posts.
   static askHandlers = {
     isAlive: ([pid]) => Type.boolean(ERTS.scheduler.lookup(pid) !== null),
+
+    // Does what a "link" body does, but tells the asker whether the process is there, in place of a "linkExit".
+    link: ([pid, fromPid]) =>
+      Type.boolean(ERTS.scheduler.acceptLink(pid, fromPid)),
   };
 
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to

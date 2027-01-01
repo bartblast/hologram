@@ -1197,9 +1197,10 @@ const Erlang = {
   // Shared by link/1 and link/2, which gives the options, JS null for link/1. The client has no
   // distribution, so a link to a process of another node goes down at once, and it has no live ports.
   // The priority option puts the 'EXIT' message the caller gets through the link ahead of the ordinary
-  // ones.
-  // Start _link/2
-  "_link/2": (pidOrPort, options) => {
+  // ones. For a process of another slot, a caller that can wait and doesn't trap exits asks that slot, so
+  // noproc is raised as on the BEAM. Any other caller gets an exit signal with that reason later.
+  // Start _link/3
+  "_link/3": (pidOrPort, options, canWait) => {
     const scheduler = Interpreter.scheduler();
 
     const raise = (reason, cause) => {
@@ -1257,6 +1258,16 @@ const Erlang = {
       return Type.boolean(true);
     }
 
+    if (isPid && canWait && !current.trapExit) {
+      const ask = scheduler.askToLink(current, pidOrPort, isPriorityLink, () =>
+        raise("noproc"),
+      );
+
+      if (ask !== null) {
+        return ask;
+      }
+    }
+
     if (isPid && scheduler.linkPid(current, pidOrPort, isPriorityLink)) {
       return Type.boolean(true);
     }
@@ -1275,7 +1286,7 @@ const Erlang = {
 
     return Type.boolean(true);
   },
-  // End _link/2
+  // End _link/3
   // Deps: []
 
   // Reads the name of the atom that the list of code points holds. Returns {name}, a JS string, or
@@ -7796,18 +7807,18 @@ const Erlang = {
   // Deps: []
 
   // Start link/1
-  "link/1": (pidOrPort) => {
-    return Erlang["_link/2"](pidOrPort, null);
+  "link/1": (pidOrPort, canWait = false) => {
+    return Erlang["_link/3"](pidOrPort, null, canWait);
   },
   // End link/1
-  // Deps: [:erlang._link/2]
+  // Deps: [:erlang._link/3]
 
   // Start link/2
-  "link/2": (pidOrPort, options) => {
-    return Erlang["_link/2"](pidOrPort, options);
+  "link/2": (pidOrPort, options, canWait = false) => {
+    return Erlang["_link/3"](pidOrPort, options, canWait);
   },
   // End link/2
-  // Deps: [:erlang._link/2]
+  // Deps: [:erlang._link/3]
 
   // Start list_to_atom/1
   "list_to_atom/1": (codePoints) => {

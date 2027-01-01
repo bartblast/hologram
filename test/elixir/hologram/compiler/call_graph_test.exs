@@ -2310,7 +2310,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   test "asking_ported_mfas/0" do
-    assert asking_ported_mfas() == [{:erlang, :is_process_alive, 1}]
+    assert asking_ported_mfas() == [
+             {:erlang, :is_process_alive, 1},
+             {:erlang, :link, 1},
+             {:erlang, :link, 2}
+           ]
   end
 
   describe "beam_module_def/2" do

@@ -2889,6 +2889,436 @@ describe("RemoteProcesses", () => {
       });
     });
 
+    describe("link/1,2 in code that can wait", () => {
+      const originalPorts = {
+        "link/1": Erlang["link/1"],
+        "link/2": Erlang["link/2"],
+      };
+
+      const priority = Type.list([Type.atom("priority")]);
+      const ok = Type.boolean(true);
+
+      let link1, link2;
+
+      beforeEach(() => {
+        adoptSlot(1);
+
+        // The page's bundle defines the ports like this.
+        [link1, link2] = [1, 2].map((arity) =>
+          Interpreter.defineAskingPort(
+            "erlang",
+            "link",
+            arity,
+            originalPorts[`link/${arity}`],
+          ),
+        );
+      });
+
+      afterEach(() => {
+        Object.assign(Erlang, originalPorts);
+        globalThis.Hologram.config.stacktraces = false;
+      });
+
+      // Starts a process that lives on the slot, calls fun, and links itself with the args. It waits
+      // after that, with what the port returned in linked.result.
+      const startLinking = (slot, args, fun = () => {}) => {
+        const linked = {result: null};
+
+        const process = actingFor(slot, () =>
+          Scheduler.spawn(() => {
+            fun();
+
+            Scheduler.state.stack.push((stack) => {
+              linked.result = Scheduler.state.x[0];
+              return Scheduler.pause(() => stack.pop());
+            });
+
+            return (args.length === 1 ? link1 : link2).entry;
+          }, args),
+        );
+
+        Scheduler.run();
+
+        return {linked, process};
+      };
+
+      // Has the process, which startOn() has started, take the steps, link (l) or unlink (u) without a wait,
+      // and then link itself to the one with the PID in code that can wait.
+      const linkAfterSteps = (process, pid, steps) => {
+        const linked = {result: null};
+
+        process.stack.push(() => {
+          linked.result = Scheduler.state.x[0];
+          return Scheduler.pause((stack) => stack.pop());
+        });
+
+        process.next = () => {
+          takeSteps(pid, steps);
+          Scheduler.state.x[0] = pid;
+
+          return link1.entry;
+        };
+
+        Scheduler.resume(process);
+        Scheduler.run();
+
+        return linked;
+      };
+
+      const takeSteps = (pid, steps) => {
+        for (const step of steps) {
+          (step === "l" ? originalPorts["link/1"] : Erlang["unlink/1"])(pid);
+        }
+      };
+
+      const trapExits = () => {
+        Scheduler.current().trapExit = true;
+      };
+
+      const settleBoth = async () => {
+        for (let i = 0; i < 3; ++i) {
+          await settle(0, 1);
+          await settle(1, 0);
+        }
+
+        // A process that an answer woke has run then.
+        await waitForEventLoop();
+      };
+
+      const assertNoprocError = (process) => {
+        const {error} = process;
+
+        assert.strictEqual(process.status, "failed");
+        assert.instanceOf(error, HologramBoxedError);
+        assert.deepStrictEqual(error.kind, Type.atom("error"));
+        assert.deepStrictEqual(error.value, noproc);
+      };
+
+      it("links processes of one slot without asking", () => {
+        const ask = sinon.spy(RemoteProcesses, "ask");
+
+        for (const slot of [0, 1]) {
+          const target = startOn(slot);
+          const {linked, process} = startLinking(slot, [target.pid]);
+
+          assert.deepStrictEqual(linked.result, ok);
+          assert.deepStrictEqual(linksOf(process), [target.pid]);
+          assert.deepStrictEqual(linksOf(target), [process.pid]);
+        }
+
+        sinon.assert.notCalled(ask);
+      });
+
+      for (const [slot, targetSlot] of [
+        [0, 1],
+        [1, 0],
+      ]) {
+        it(`waits until slot ${targetSlot} has linked the process to one of slot ${slot}`, async () => {
+          const target = startOn(targetSlot);
+          const {linked, process} = startLinking(slot, [target.pid, priority]);
+
+          assert.strictEqual(process.status, "waiting");
+          assert.isNull(linked.result);
+          assert.isNull(target.links);
+
+          await waitUntil(() => linked.result !== null);
+
+          assert.deepStrictEqual(linked.result, ok);
+          assert.deepStrictEqual(linksOf(process), [target.pid]);
+          assert.deepStrictEqual(linksOf(target), [process.pid]);
+          assert.isTrue([...process.links.values()][0].priority);
+          assert.isFalse([...target.links.values()][0].priority);
+        });
+      }
+
+      it("raises noproc for an ended process, with the link gone", async () => {
+        sinon.stub(console, "error");
+
+        const target = startOn(1);
+        kill(target);
+
+        const sendLinkExit = sinon.spy(RemoteProcesses, "sendLinkExit");
+        let linksAtRaise = null;
+
+        const process = actingFor(0, () =>
+          Scheduler.spawn(() => {
+            const catcher = (_stack, _label, thrown) => {
+              linksAtRaise = Scheduler.current().links.size;
+              throw thrown;
+            };
+
+            catcher.catches = true;
+            Scheduler.state.stack.push(catcher, 0);
+
+            return link1.entry;
+          }, [target.pid]),
+        );
+
+        Scheduler.run();
+        await waitUntil(() => process.exitReason !== null);
+
+        assertNoprocError(process);
+        assert.strictEqual(linksAtRaise, 0);
+        sinon.assert.notCalled(sendLinkExit);
+      });
+
+      it("raises noproc for a PID of a started slot that no process has", async () => {
+        sinon.stub(console, "error");
+
+        const {process} = startLinking(0, [remotePid(1, 999)]);
+        await waitUntil(() => process.exitReason !== null);
+
+        assertNoprocError(process);
+      });
+
+      it("raises noproc at once for a PID of a slot that can't have a process", () => {
+        sinon.stub(console, "error");
+
+        const ask = sinon.spy(RemoteProcesses, "ask");
+        const {process} = startLinking(0, [remotePid(5)]);
+
+        assertNoprocError(process);
+        sinon.assert.notCalled(ask);
+      });
+
+      it("raises noproc with the same stacktrace as for an ended process of the slot's own", async () => {
+        sinon.stub(console, "error");
+        globalThis.Hologram.config.stacktraces = true;
+
+        for (const options of [[], [priority]]) {
+          const [local, remote] = [0, 1].map((slot) => startOn(slot));
+          [local, remote].forEach(kill);
+
+          const [frames1, frames2] = await Promise.all(
+            [local, remote].map(async ({pid}) => {
+              const {process} = startLinking(0, [pid, ...options]);
+              await waitUntil(() => process.exitReason !== null);
+              assertNoprocError(process);
+
+              const [top, ...rest] = process.error.stacktrace;
+              const {arityOrArgs, ...frame} = top;
+
+              assert.deepStrictEqual(arityOrArgs, Type.list([pid, ...options]));
+
+              return [frame, ...rest];
+            }),
+          );
+
+          assert.strictEqual(frames1[0].function, "link");
+          assert.deepStrictEqual(frames2, frames1);
+        }
+      });
+
+      it("gives a process that traps exits a noproc signal without a wait", async () => {
+        const ask = sinon.spy(RemoteProcesses, "ask");
+        const target = startOn(1);
+        kill(target);
+
+        const {linked, process} = startLinking(0, [target.pid], trapExits);
+        assert.deepStrictEqual(linked.result, ok);
+
+        await settleBoth();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(target.pid, noproc),
+        ]);
+
+        assert.strictEqual(process.links.size, 0);
+        sinon.assert.notCalled(ask);
+      });
+
+      it("doesn't ask when the two are linked already, and sets the priority option", async () => {
+        const target = startOn(1);
+
+        const {linked, process} = startLinking(0, [target.pid, priority], () =>
+          originalPorts["link/1"](target.pid),
+        );
+
+        assert.deepStrictEqual(linked.result, ok);
+        assert.isTrue([...process.links.values()][0].priority);
+
+        await settleBoth();
+        assert.deepStrictEqual(linksOf(target), [process.pid]);
+      });
+
+      it("asks again after an unlink, whose late answer leaves the new link", async () => {
+        const target = startOn(1);
+
+        const {linked, process} = startLinking(0, [target.pid], () => {
+          originalPorts["link/1"](target.pid);
+          Erlang["unlink/1"](target.pid);
+        });
+
+        assert.isNull(linked.result);
+        await settleBoth();
+
+        assert.deepStrictEqual(linked.result, ok);
+        assert.deepStrictEqual(linksOf(process), [target.pid]);
+        assert.deepStrictEqual(linksOf(target), [process.pid]);
+        assert.isNull([...process.links.values()][0].relinkedId);
+      });
+
+      it("the end of the caller while it waits reaches the other side", async () => {
+        const target = startOn(1);
+        const {linked, process} = startLinking(0, [target.pid]);
+
+        kill(process);
+        await settleBoth();
+
+        assert.isNull(linked.result);
+        assert.deepStrictEqual(target.exitReason, killed);
+      });
+
+      it("the end of the caller while it waits for an ended process changes nothing", async () => {
+        const reportErrorStub = sinon.stub(globalThis, "reportError");
+        const target = startOn(1);
+        kill(target);
+
+        const {process} = startLinking(0, [target.pid]);
+        kill(process);
+        await settleBoth();
+
+        assert.deepStrictEqual(process.exitReason, killed);
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      it("the end of the other side right after the link ends the caller", async () => {
+        const target = startOn(1);
+        const {process} = startLinking(0, [target.pid]);
+
+        await waitUntil(() => target.links !== null);
+        end(target, a);
+        await settleBoth();
+
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("the other side's own link and normal end before the ask give noproc", async () => {
+        sinon.stub(console, "error");
+
+        const target = startOn(1);
+        const {process} = startLinking(0, [target.pid]);
+
+        // Before the ask arrives.
+        runIn(target, () => {
+          originalPorts["link/1"](process.pid);
+          Erlang["exit/1"](normal);
+        });
+
+        await waitUntil(() => process.exitReason !== null);
+
+        assertNoprocError(process);
+      });
+
+      it("both sides agree when links and unlinks cross the ask", async () => {
+        for (const isLinkedBefore of [false, true]) {
+          for (const steps1 of ["", "u", "lu", "ulu"]) {
+            for (const steps2 of ["", "l", "u", "lu", "ul", "ulu", "ulul"]) {
+              const text = `linked before: ${isLinkedBefore}, ${steps1} and ${steps2}`;
+              const process1 = startOn(0);
+              const process2 = startOn(1);
+
+              if (isLinkedBefore) {
+                runIn(process1, () => takeSteps(process2.pid, "l"));
+                await settleBoth();
+              }
+
+              const linked = linkAfterSteps(process1, process2.pid, steps1);
+              runIn(process2, () => takeSteps(process1.pid, steps2));
+              await settleBoth();
+
+              assert.deepStrictEqual(linked.result, ok, text);
+
+              const sizes = [process1, process2].map(
+                ({links}) => links?.size ?? 0,
+              );
+
+              assert.strictEqual(sizes[0], sizes[1], text);
+
+              // The outcome is sure when the other side hasn't unlinked last.
+              if (!steps2.endsWith("u")) {
+                assert.strictEqual(sizes[0], 1, text);
+              }
+            }
+          }
+        }
+      });
+
+      it("the caller ends once when its links and unlinks cross the other side's end", async () => {
+        sinon.stub(console, "error");
+
+        for (const isLinkedBefore of [false, true]) {
+          for (const isLinkedBack of [false, true]) {
+            for (const steps of ["", "u", "lu", "ulu"]) {
+              const text = `linked before: ${isLinkedBefore}, linked back: ${isLinkedBack}, ${steps}`;
+              const process = startOn(0);
+              const ending = startOn(1);
+
+              if (isLinkedBefore) {
+                runIn(process, () => takeSteps(ending.pid, "l"));
+                await settleBoth();
+              }
+
+              if (isLinkedBack) {
+                runIn(ending, () => takeSteps(process.pid, "l"));
+              }
+
+              kill(ending);
+              linkAfterSteps(process, ending.pid, steps);
+              await settleBoth();
+
+              // Otherwise the exit signal of the link that the other side knew of can come first.
+              if (!isLinkedBack && !(isLinkedBefore && steps === "")) {
+                assertNoprocError(process);
+              }
+
+              assert.isNotNull(process.exitReason, text);
+              assert.isNull(process.links, text);
+            }
+          }
+        }
+      });
+
+      it("asks a worker", async () => {
+        const received = connectWorker(2);
+        const pid = remotePid(2);
+        const {linked, process} = startLinking(0, [pid]);
+
+        const [{body}] = await receive(received, 1);
+        assert.strictEqual(body.type, "ask");
+        assert.strictEqual(body.op, "link");
+
+        assert.deepStrictEqual(
+          body.args.map((arg) => Deserializer.deserialize(arg)),
+          [pid, process.pid],
+        );
+
+        postFrom(2, {
+          type: "answer",
+          id: body.id,
+          status: "ok",
+          content: Serializer.serialize(ok, "client"),
+        });
+
+        await waitUntil(() => linked.result !== null);
+        assert.deepStrictEqual(linksOf(process), [pid]);
+      });
+
+      it("gives an exit signal in code that can't wait", async () => {
+        const target = startOn(1);
+        kill(target);
+
+        const process = startOn(0);
+        assert.deepStrictEqual(
+          runIn(process, () => link1(target.pid)),
+          ok,
+        );
+
+        await settleBoth();
+        assert.deepStrictEqual(process.exitReason, noproc);
+      });
+    });
+
     describe("with a process of an adopted slot", () => {
       beforeEach(() => adoptSlot(1));
 

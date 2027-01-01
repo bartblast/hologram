@@ -117,7 +117,8 @@ import WaitingCall from "./waiting_call.mjs";
 //    can wait. The port then returns its result, and the process doesn't pause, or a RemoteAsk
 //    (erts/remote_ask.mjs) with the question, which the block asks. The call stack frame is there only
 //    while the process waits for the answer. Elsewhere the port is called like any other, without that
-//    argument, and raises when the answer is in another slot.
+//    argument. When the answer is in another slot it then raises, or does what it can without one, like
+//    link/1,2.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -161,8 +162,14 @@ import WaitingCall from "./waiting_call.mjs";
 // its way takes it away there. A new linkPid() in that time makes the entry a normal one again, and the late
 // answer, known by the id, doesn't take it away. An exit signal that comes before that answer is of the old
 // link, so it's dropped too. When the other side has ended, one for the new link comes after the answer. So
-// both sides come to the same state, whatever crosses on the way. A link to a process that has ended gives an
-// exit signal with the reason noproc, also when the caller doesn't trap exits.
+// both sides come to the same state, whatever crosses on the way.
+//
+// What a link to a process that has ended does on another slot depends on the caller. One that doesn't trap
+// exits and can wait asks the other slot to make its side of the link, see askToLink(). When the answer is that
+// there's no such process, its entry goes away and the port raises noproc, as on one slot. Any other caller
+// goes on at once and gets an exit signal with the reason noproc, also one that can't wait and doesn't trap
+// exits. The caller's entry is in place while it waits too, so its end then still sends its exit signal, after
+// the ask.
 //
 // The exit signals for other slots go through the same list as the others, and leave from the slot of the
 // process that sends them, so they arrive after what it has sent before. Only an exit signal that code sends
@@ -2169,6 +2176,24 @@ function setMonitor(
   return entry;
 }
 
+// Puts the process's own side of a link to the one with the PID, which lives on another slot, in place. Returns
+// whether the other slot has to hear of it, false when the two are linked already, so only the priority option
+// can change.
+function setRemoteLink(process, pid, isPriority) {
+  assertCanLink(process);
+
+  const previous = process.links?.get(Type.encodeMapKey(pid));
+
+  setLink(
+    process,
+    pid,
+    isPriority,
+    previous?.unlinkId ?? previous?.relinkedId ?? null,
+  );
+
+  return previous?.unlinkId !== null;
+}
+
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
 // what's sent to it before it runs waits in its mailbox. Its trap_exit flag is set from the start too, so
 // that goes for exit signals as well. Returns its process, or null when there's no such server or the
@@ -2345,6 +2370,23 @@ export default class Scheduler {
     WARN_ONCE_FRAME,
   );
 
+  // Makes the side of a link that the process with the PID has, for the one with the PID fromPid, which has made
+  // the link on another slot. Returns false, with nothing done, when the process has ended.
+  static acceptLink(pid, fromPid) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return false;
+    }
+
+    // An entry that waits for the answer to an unlink stays too, see the header.
+    if (!process.links?.has(Type.encodeMapKey(fromPid))) {
+      setLink(process, fromPid, false);
+    }
+
+    return true;
+  }
+
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
   // would ever take that alias away.
@@ -2449,8 +2491,8 @@ export default class Scheduler {
   }
 
   // Makes the entry block of a port that can ask another slot (see 12 in the header). In code that can't
-  // pause the port is given false, so it raises instead of asking. It runs with a frame of its own, like in
-  // any plain call, and the given one is on the call stack while the process waits for the answer.
+  // pause the port is given false, so it doesn't ask. It runs with a frame of its own, like in any plain
+  // call, and the given one is on the call stack while the process waits for the answer.
   static askingPortEntry(frame, port, arity) {
     return (stack) => {
       const result = port(...state.x.slice(0, arity), canPause());
@@ -2461,6 +2503,40 @@ export default class Scheduler {
           )
         : finishPlainCall(result);
     };
+  }
+
+  // For ports that can ask another slot: links the process, which has to be the running one, to the one with
+  // the PID like linkPid(), but returns what the port returns to wait until the other slot has made its side.
+  // The port's result is then true, or what raiseNoproc() throws when that process has ended, with the link
+  // gone. Returns null, with nothing changed, when there's nothing to wait for: the process with the PID
+  // lives on the same slot or can't exist, or the two are linked already.
+  static askToLink(process, pid, isPriority, raiseNoproc) {
+    const homeSlot = Scheduler.remoteSlotOf(pid);
+    const key = Type.encodeMapKey(pid);
+
+    if (
+      homeSlot === null ||
+      !ERTS.threads.canHaveProcess(homeSlot) ||
+      process.links?.get(key)?.unlinkId === null
+    ) {
+      return null;
+    }
+
+    setRemoteLink(process, pid, isPriority);
+
+    return Scheduler.remoteAsk(
+      homeSlot,
+      "link",
+      [pid, process.pid],
+      (isLinked) => {
+        if (Type.isFalse(isLinked)) {
+          process.links.delete(key);
+          raiseNoproc();
+        }
+
+        return isLinked;
+      },
+    );
   }
 
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
@@ -2915,23 +2991,14 @@ export default class Scheduler {
 
   // Makes this side of a link. Answers with an exit signal when the process has ended.
   static handleLink(number, from) {
-    const process = Scheduler.lookup(Scheduler.pidFor(number));
-
-    if (process === null) {
+    if (
+      !Scheduler.acceptLink(Scheduler.pidFor(number), Scheduler.pidFor(from))
+    ) {
       ERTS.threads.remoteProcesses.sendLinkExit({
         from: number,
         reason: Type.atom("noproc"),
         number: from,
       });
-
-      return;
-    }
-
-    const fromPid = Scheduler.pidFor(from);
-
-    // An entry that waits for the answer to an unlink stays too, see the header.
-    if (!process.links?.has(Type.encodeMapKey(fromPid))) {
-      setLink(process, fromPid, false);
     }
   }
 
@@ -3123,8 +3190,9 @@ export default class Scheduler {
 
   // Links the live process, which makes the link, to the one with the PID, on whichever slot that lives.
   // isPriority is as in link(). Returns false when there is no such process. For one on another slot that isn't
-  // known here, and returns true: an exit signal with the reason noproc comes when it has ended. While an exit
-  // signal of the two's last link waits in the list, they still count as linked, and nothing changes.
+  // known here, and returns true: an exit signal with the reason noproc comes when it has ended (see
+  // askToLink() for a process that can wait to hear of it). While an exit signal of the two's last link waits
+  // in the list, they still count as linked, and nothing changes.
   static linkPid(process, pid, isPriority = false) {
     const slot = slotOfProcess(process);
     const homeSlot = slotOfPid(pid, slot);
@@ -3145,18 +3213,7 @@ export default class Scheduler {
       return false;
     }
 
-    assertCanLink(process);
-
-    const previous = process.links?.get(Type.encodeMapKey(pid));
-
-    setLink(
-      process,
-      pid,
-      isPriority,
-      previous?.unlinkId ?? previous?.relinkedId ?? null,
-    );
-
-    if (previous?.unlinkId !== null) {
+    if (setRemoteLink(process, pid, isPriority)) {
       ERTS.threads.remoteProcesses.link(processNumber(pid), process.id);
     }
 
