@@ -1423,4 +1423,115 @@ describe("Erlang_File", () => {
       });
     }
   });
+
+  describe("write_file/2", () => {
+    const write_file = Erlang_File["write_file/2"];
+    const path = Type.bitstring("dir/b.txt");
+
+    const assertContent = async (writtenPath, bytes) =>
+      assert.deepStrictEqual(
+        await Erlang_File["read_file/1"](writtenPath),
+        ok(Bitstring.fromBytes(bytes)),
+      );
+
+    it("new file", async () => {
+      const newPath = Type.bitstring("dir/new.txt");
+
+      const result = await write_file(
+        newPath,
+        Bitstring.fromBytes([120, 0, 255]),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(newPath, [120, 0, 255]);
+    });
+
+    it("existing file", async () => {
+      const result = await write_file(path, Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(path, [120]);
+    });
+
+    it("empty data", async () => {
+      const result = await write_file(path, Type.bitstring(""));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(path, []);
+    });
+
+    it("iolist data", async () => {
+      const data = Type.improperList([
+        Type.integer(97),
+        Type.list([Type.bitstring("bc"), Type.list([Type.integer(100)])]),
+        Type.bitstring("e"),
+      ]);
+
+      const result = await write_file(path, data);
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(path, [97, 98, 99, 100, 101]);
+    });
+
+    it("charlist path", async () => {
+      const result = await write_file(
+        Type.charlist("dir/new.txt"),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+      await assertContent(Type.bitstring("dir/new.txt"), [120]);
+    });
+
+    const pathErrors = [
+      ["directory", Type.bitstring("dir"), "eisdir"],
+      [
+        "path in a directory that doesn't exist",
+        Type.bitstring("dir/nonexistent/new.txt"),
+        "enoent",
+      ],
+      ["path under a file", Type.bitstring("dir/b.txt/new.txt"), "enotdir"],
+      ["empty path", Type.bitstring(""), "enoent"],
+      ["term that can't be a path", Type.integer(1), "badarg"],
+    ];
+
+    for (const [label, wrongPath, reason] of pathErrors) {
+      it(label, async () => {
+        const result = await write_file(wrongPath, Type.bitstring("x"));
+
+        assert.deepStrictEqual(result, error(reason));
+      });
+    }
+
+    const wrongData = [
+      ["list that isn't iodata", Type.list([Type.integer(256)])],
+      ["term that isn't iodata", Type.atom("abc")],
+      ["bitstring that isn't a binary", Type.bitstring([1, 0, 1])],
+    ];
+
+    for (const [label, data] of wrongData) {
+      it(label, async () => {
+        const result = await write_file(path, data);
+
+        assert.deepStrictEqual(result, error("badarg"));
+        await assertContent(path, [98, 0, 255]);
+      });
+    }
+
+    it("data that isn't iodata, before an empty path", async () => {
+      const result = await write_file(Type.bitstring(""), Type.atom("abc"));
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    // Client-only, with no Elixir consistency twin - a server has no such place.
+    it("path that can't be changed", async () => {
+      const result = await write_file(
+        Type.bitstring("/$hologram/drops/new.txt"),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, error("erofs"));
+    });
+  });
 });

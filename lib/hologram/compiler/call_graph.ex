@@ -979,6 +979,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :_read_info, 3}, {:file, :_with_path, 2}},
     {{:file, :_read_info, 3}, {:lists, :member, 2}},
     {{:file, :_with_path, 2}, {:file, :_path_text, 1}},
+    {{:file, :_with_path_status, 2}, {:file, :_with_path, 2}},
     {{:file, :altname, 1}, {:file, :_path_text, 1}},
     {{:file, :format_error, 1}, {:erl_posix_msg, :message, 1}},
     {{:file, :format_error, 1}, {:file, :_join_line, 2}},
@@ -994,7 +995,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :read_link_all, 1}, {:file, :read_link, 1}},
     {{:file, :read_link_info, 1}, {:file, :_read_info, 3}},
     {{:file, :read_link_info, 2}, {:file, :_read_info, 3}},
-    {{:file, :set_cwd, 1}, {:file, :_with_path, 2}},
+    {{:file, :set_cwd, 1}, {:file, :_with_path_status, 2}},
+    {{:file, :write_file, 2}, {:erlang, :iolist_to_binary, 1}},
+    {{:file, :write_file, 2}, {:file, :_with_path_status, 2}},
     {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:logger, :log, 3}},
@@ -1154,7 +1157,8 @@ defmodule Hologram.Compiler.CallGraph do
     {:file, :read_file_info, 2},
     {:file, :read_link_info, 1},
     {:file, :read_link_info, 2},
-    {:file, :set_cwd, 1}
+    {:file, :set_cwd, 1},
+    {:file, :write_file, 2}
   ]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a

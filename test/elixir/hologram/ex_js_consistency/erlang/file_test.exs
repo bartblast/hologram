@@ -833,4 +833,75 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
       assert :file.set_cwd(1) == {:error, :badarg}
     end
   end
+
+  describe "write_file/2" do
+    test "new file", %{dir: dir} do
+      path = dir <> "/new.txt"
+
+      assert :file.write_file(path, <<120, 0, 255>>) == :ok
+      assert File.read!(path) == <<120, 0, 255>>
+    end
+
+    test "existing file", %{path: path} do
+      assert :file.write_file(path, "x") == :ok
+      assert File.read!(path) == "x"
+    end
+
+    test "empty data", %{path: path} do
+      assert :file.write_file(path, "") == :ok
+      assert File.read!(path) == ""
+    end
+
+    test "iolist data", %{path: path} do
+      assert :file.write_file(path, [97, ["bc", [100]] | "e"]) == :ok
+      assert File.read!(path) == "abcde"
+    end
+
+    test "charlist path", %{dir: dir} do
+      path = dir <> "/new.txt"
+      charlist = String.to_charlist(path)
+
+      assert :file.write_file(charlist, "x") == :ok
+      assert File.read!(path) == "x"
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.write_file(dir, "x") == {:error, :eisdir}
+    end
+
+    test "path in a directory that doesn't exist", %{dir: dir} do
+      assert :file.write_file(dir <> "/nonexistent/new.txt", "x") == {:error, :enoent}
+    end
+
+    test "path under a file", %{path: path} do
+      assert :file.write_file(path <> "/new.txt", "x") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.write_file("", "x") == {:error, :enoent}
+    end
+
+    test "term that can't be a path" do
+      assert :file.write_file(1, "x") == {:error, :badarg}
+    end
+
+    test "list that isn't iodata", %{path: path} do
+      assert :file.write_file(path, [256]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "term that isn't iodata", %{path: path} do
+      assert :file.write_file(path, :abc) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "bitstring that isn't a binary", %{path: path} do
+      assert :file.write_file(path, <<5::size(3)>>) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "data that isn't iodata, before an empty path" do
+      assert :file.write_file("", :abc) == {:error, :badarg}
+    end
+  end
 end

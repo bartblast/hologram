@@ -4,6 +4,7 @@ import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Lists from "./lists.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -97,6 +98,18 @@ const Erlang_File = {
   },
   // End _with_path/2
   // Deps: [:file._path_text/1]
+
+  // Does the same as _with_path/2, for a function of the file system whose value the BEAM leaves out, so
+  // it gives ok in place of {ok, Value}.
+  // Start _with_path_status/2
+  "_with_path_status/2": async (path, fun) => {
+    const result = await Erlang_File["_with_path/2"](path, fun);
+    const status = Type.tupleGet(result, 0);
+
+    return Type.atomToString(status) === "ok" ? status : result;
+  },
+  // End _with_path_status/2
+  // Deps: [:file._with_path/2]
 
   // Reads the info of a file for read_file_info/2 and read_link_info/2, as there are no links. The name
   // of the one that called it is given as a JS string. The options are a list, maybe an improper one.
@@ -682,15 +695,37 @@ const Erlang_File = {
       );
     }
 
-    return Erlang_File["_with_path/2"](path, async (text) => {
-      const result = await ERTS.fileSystem.setWorkingDirectory(text);
-      const status = Type.tupleGet(result, 0);
-
-      return Type.atomToString(status) === "ok" ? status : result;
-    });
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.setWorkingDirectory(text),
+    );
   },
   // End set_cwd/1
-  // Deps: [:file._with_path/2]
+  // Deps: [:file._with_path_status/2]
+
+  // Start write_file/2
+  "write_file/2": (path, data) => {
+    let binary;
+
+    try {
+      binary = Erlang["iolist_to_binary/1"](data);
+    } catch (error) {
+      // A JavaScript failure, like one to allocate the result, is passed on.
+      if (!(error instanceof HologramBoxedError)) {
+        throw error;
+      }
+
+      // A path that can't be one gives badarg too, so it doesn't matter which is checked first.
+      return Promise.resolve(
+        Type.tuple([Type.atom("error"), Type.atom("badarg")]),
+      );
+    }
+
+    return Erlang_File["_with_path_status/2"](path, (text) =>
+      ERTS.fileSystem.writeFile(text, Bitstring.toBytes(binary)),
+    );
+  },
+  // End write_file/2
+  // Deps: [:erlang.iolist_to_binary/1, :file._with_path_status/2]
 };
 
 export default Erlang_File;
