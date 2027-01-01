@@ -24693,6 +24693,82 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_info/1" do
+    test "returns the names of the allocators" do
+      assert :erlang.system_info(:alloc_util_allocators) == [
+               :temp_alloc,
+               :sl_alloc,
+               :std_alloc,
+               :ll_alloc,
+               :eheap_alloc,
+               :ets_alloc,
+               :fix_alloc,
+               :literal_alloc,
+               :binary_alloc,
+               :driver_alloc
+             ]
+    end
+
+    # The client can't measure any area.
+    test "returns the allocated areas" do
+      areas = :erlang.system_info(:allocated_areas)
+
+      assert is_list(areas)
+      assert Enum.all?(areas, &(is_atom(elem(&1, 0)) and is_integer(elem(&1, 1))))
+    end
+
+    # The library, the allocators that are on and their settings depend on the BEAM and the OS, while the
+    # client has only sys_alloc.
+    test "returns the allocator settings" do
+      assert {library, version, features, settings} = :erlang.system_info(:allocator)
+
+      assert library in [:glibc, :undefined]
+      assert is_list(version)
+      assert :sys_alloc in features
+      assert [{:sys_alloc, [{:e, true}, {:m, :libc} | _options]} | _settings] = settings
+      assert settings[:test_alloc] == [e: false]
+      assert settings[:lock_physical_memory] == :no
+    end
+
+    # Only these allocators are the same on the client and on a BEAM with the default settings.
+    test "returns the info and the sizes of an allocator" do
+      assert [{:instance, 0, [options: [{:e, true}, {:m, :libc} | _options]]}] =
+               :erlang.system_info({:allocator, :sys_alloc})
+
+      assert :erlang.system_info({:allocator_sizes, :sys_alloc}) == [{:instance, 0, []}]
+
+      assert :erlang.system_info({:allocator, :test_alloc}) == false
+      assert :erlang.system_info({:allocator_sizes, :test_alloc}) == false
+    end
+
+    test "returns the info and the sizes of a list of allocators, in its order" do
+      assert [test_alloc: false, sys_alloc: [{:instance, 0, [options: _options]}]] =
+               :erlang.system_info({:allocator, [:test_alloc, :sys_alloc]})
+
+      assert :erlang.system_info({:allocator_sizes, [:test_alloc, :sys_alloc]}) ==
+               [test_alloc: false, sys_alloc: [{:instance, 0, []}]]
+    end
+
+    # Each scheduler of the BEAM sends a message, and only one of them has the entries of these allocators.
+    test "sends the info and the sizes of allocators to the caller" do
+      for kind <- [:allocator, :allocator_sizes, :memory_internal] do
+        ref = make_ref()
+
+        assert :erlang.system_info({kind, ref, [:test_alloc, :sys_alloc]}) == true
+
+        entries =
+          Enum.flat_map(2..:erts_internal.no_aux_work_threads(), fn _index ->
+            assert_receive {^ref, thread_id, entries} when is_integer(thread_id)
+            entries
+          end)
+
+        if kind == :allocator do
+          assert [{:test_alloc, false}, {:sys_alloc, 0, [options: _options]}] = entries
+        else
+          assert entries == [{:test_alloc, false}, {:sys_alloc, 0, []}]
+        end
+      end
+    end
+
     # The other tests make atoms too, which never go away.
     test "returns the atom count, which goes up with a new atom" do
       count = :erlang.system_info(:atom_count)
@@ -25130,6 +25206,58 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      build_argument_error_msg(1, "invalid system info item"),
                      {:erlang, :system_info, [item]}
       end
+    end
+
+    # The error is about the item with a new reference that the BEAM asks itself for, so only the message is
+    # compared.
+    test "raises ArgumentError on invalid allocators" do
+      message = build_argument_error_msg(1, "invalid system info item")
+
+      for kind <- [:allocator, :allocator_sizes],
+          asked <- [
+            :abc,
+            [],
+            [:sys_alloc, :abc],
+            [:sys_alloc, 1],
+            [:sys_alloc, :sys_alloc],
+            [:sys_alloc | :test_alloc]
+          ] do
+        assert_error ArgumentError, message, fn -> :erlang.system_info({kind, asked}) end
+      end
+    end
+
+    test "raises FunctionClauseError when the allocators are neither an atom nor a list" do
+      for kind <- [:allocator, :allocator_sizes] do
+        assert_error FunctionClauseError,
+                     build_function_clause_error_msg(":erlang.get_alloc_info/2", [kind, 1]),
+                     fn -> :erlang.system_info({kind, 1}) end
+      end
+    end
+
+    test "raises ArgumentError on an invalid request for a message about allocators" do
+      message = build_argument_error_msg(1, "invalid system info item")
+      ref = make_ref()
+
+      items =
+        for kind <- [:allocator, :allocator_sizes, :memory_internal],
+            args <- [
+              [],
+              [ref, :sys_alloc],
+              [ref, []],
+              [ref, [:abc]],
+              [ref, [:sys_alloc, :sys_alloc]],
+              [ref, [:sys_alloc | :test_alloc]],
+              [:abc, [:sys_alloc]],
+              [remote_ref(), [:sys_alloc]],
+              [ref, [:sys_alloc], :abc]
+            ],
+            do: List.to_tuple([kind | args])
+
+      for item <- [{:memory_internal, [:sys_alloc]} | items] do
+        assert_error ArgumentError, message, {:erlang, :system_info, [item]}
+      end
+
+      refute_received {^ref, _thread_id, _entries}
     end
 
     test "raises ArgumentError on non-atom item" do

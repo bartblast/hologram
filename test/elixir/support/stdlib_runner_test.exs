@@ -669,9 +669,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
                gets_process_status: :passed,
                sets_backtrace_depth: :passed,
                finds_default_backtrace_depth: :passed,
-               gets_no_allocator_info: :passed,
                gets_no_blocks_size: :passed,
-               gets_no_memory: :passed,
                doesnt_force_ets_traps: :passed,
                gets_time_zone: :passed,
                sleeps: :passed

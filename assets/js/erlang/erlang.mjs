@@ -64,6 +64,82 @@ const Erlang = {
   // End _adler32_iodata/2
   // Deps: [:erlang._iolist_chunks/2, :zlib._adler32/2]
 
+  // Returns the names of the allocators that the BEAM implements itself, as JS strings, in the order
+  // system_info/1 gives them.
+  // Start _alloc_util_allocators/0
+  "_alloc_util_allocators/0": () => {
+    return [
+      "temp_alloc",
+      "sl_alloc",
+      "std_alloc",
+      "ll_alloc",
+      "eheap_alloc",
+      "ets_alloc",
+      "fix_alloc",
+      "literal_alloc",
+      "binary_alloc",
+      "driver_alloc",
+    ];
+  },
+  // End _alloc_util_allocators/0
+  // Deps: []
+
+  // Returns an [allocator, info] pair for each allocator in the boxed list, in its order, or JS null
+  // when the BEAM would refuse the list. The client has only sys_alloc, the allocator of the system, so
+  // the info is JS null for the others, as for one that's off on the BEAM. That includes the ones that
+  // are always on there: temp_alloc, literal_alloc, mseg_alloc, alloc_util and erts_mmap. With the kind
+  // "allocator", a JS string, the info has the options of the allocator. The other kinds ask for sizes,
+  // which the client doesn't know.
+  // Start _allocator_info/2
+  "_allocator_info/2": (kind, allocators) => {
+    if (!Type.isProperList(allocators) || Type.isEmptyList(allocators)) {
+      return null;
+    }
+
+    const unusedNames = new Set([
+      "sys_alloc",
+      ...Erlang["_alloc_util_allocators/0"](),
+      "test_alloc",
+      "mseg_alloc",
+      "alloc_util",
+      "erts_mmap",
+    ]);
+
+    const result = [];
+
+    for (const allocator of Type.listItems(allocators)) {
+      const name = Type.isAtom(allocator) ? Type.atomToString(allocator) : null;
+
+      // The BEAM refuses a name given twice too.
+      if (!unusedNames.delete(name)) {
+        return null;
+      }
+
+      let info = null;
+
+      if (name === "sys_alloc") {
+        info =
+          kind === "allocator"
+            ? Type.keywordList([
+                [
+                  Type.atom("options"),
+                  Type.keywordList([
+                    [Type.atom("e"), Type.boolean(true)],
+                    [Type.atom("m"), Type.atom("libc")],
+                  ]),
+                ],
+              ])
+            : Type.list();
+      }
+
+      result.push([allocator, info]);
+    }
+
+    return result;
+  },
+  // End _allocator_info/2
+  // Deps: [:erlang._alloc_util_allocators/0]
+
   // Mirrors the atom hash of ERTS (atom_hash in atom.c), as an unsigned 32-bit JS number. It runs
   // over the name's UTF-8 bytes, except that a latin1 character counts as its one latin1 byte.
   // Start _atom_hash/1
@@ -10444,6 +10520,41 @@ const Erlang = {
             ),
           );
 
+        // The BEAM gives the full list also when they're off, as they are here.
+        case "alloc_util_allocators":
+          return Type.list(
+            Erlang["_alloc_util_allocators/0"]().map((allocator) =>
+              Type.atom(allocator),
+            ),
+          );
+
+        // Only the allocator of the system is on. The settings of the BEAM's own allocation code, which
+        // the client doesn't have, are left out.
+        case "allocator": {
+          const disabled = Type.keywordList([
+            [Type.atom("e"), Type.boolean(false)],
+          ]);
+
+          return Type.tuple([
+            Type.atom("undefined"),
+            Type.list(),
+            Type.list([Type.atom("sys_alloc")]),
+            Type.keywordList([
+              [
+                Type.atom("sys_alloc"),
+                Type.keywordList([
+                  [Type.atom("e"), Type.boolean(true)],
+                  [Type.atom("m"), Type.atom("libc")],
+                ]),
+              ],
+              ...[...Erlang["_alloc_util_allocators/0"](), "test_alloc"].map(
+                (allocator) => [Type.atom(allocator), disabled],
+              ),
+              [Type.atom("lock_physical_memory"), Type.atom("no")],
+            ]),
+          ]);
+        }
+
         // The features that the client doesn't have, or has turned off as the BEAM's default is. There's no
         // time correction, see time_offset/0.
         case "async_dist":
@@ -10477,8 +10588,9 @@ const Erlang = {
         case "c_compiler_used":
           return Type.tuple([Type.atom("undefined"), Type.atom("undefined")]);
 
-        // The lists of things that the client never has. The BEAM fills some of them, but they describe
-        // its own polling, threads and locks.
+        // The lists of things that the client never has or can't measure. The BEAM fills some of them, but
+        // they describe its own memory, polling, threads and locks.
+        case "allocated_areas":
         case "check_io":
         case "decentralized_counter_groups_map":
         case "dist_ctrl":
@@ -10788,9 +10900,6 @@ const Erlang = {
           return Type.integer(8);
 
         // The items that the BEAM has and the client doesn't yet
-        case "alloc_util_allocators":
-        case "allocated_areas":
-        case "allocator":
         case "beam_jump_table":
         case "compile_info":
         case "dist":
@@ -10803,6 +10912,83 @@ const Erlang = {
         case "snifs":
         case "thread_progress":
           raiseNotImplemented(`:${name}`);
+      }
+    }
+
+    // The BEAM goes through erlang:get_alloc_info/2 here, which takes an allocator or a list of them, and
+    // asks system_info/1 for their info in a message.
+    for (const kind of ["allocator", "allocator_sizes"]) {
+      if (!Type.isRecordTuple(item, kind, 2)) {
+        continue;
+      }
+
+      const [boxedKind, asked] = Type.tupleToArray(item);
+      const isList = Type.isList(asked);
+
+      if (!isList && !Type.isAtom(asked)) {
+        Interpreter.raiseFunctionClauseError("erlang", "get_alloc_info", 2, [
+          boxedKind,
+          asked,
+        ]);
+      }
+
+      const allocators = isList ? asked : Type.list([asked]);
+
+      const answers = Erlang["_allocator_info/2"](kind, allocators)?.map(
+        ([allocator, info]) => [
+          allocator,
+          info === null
+            ? Type.boolean(false)
+            : Type.list([
+                Type.tuple([Type.atom("instance"), Type.integer(0), info]),
+              ]),
+        ],
+      );
+
+      if (!answers) {
+        Interpreter.raiseBifError(
+          "badarg",
+          "erlang",
+          "system_info",
+          [Type.tuple([boxedKind, ERTS.uniqueReference(), allocators])],
+          undefined,
+          null,
+          {function: "get_alloc_info", arityOrArgs: 2},
+        );
+      }
+
+      return isList ? Type.keywordList(answers) : answers[0][1];
+    }
+
+    // The answer comes in a message. On the BEAM each thread with allocators sends one, and here only the
+    // one scheduler does, which has the ID 1 (see :erts_internal.no_aux_work_threads/0).
+    for (const kind of ["allocator", "allocator_sizes", "memory_internal"]) {
+      if (!Type.isRecordTuple(item, kind, 3)) {
+        continue;
+      }
+
+      const [_kind, ref, allocators] = Type.tupleToArray(item);
+
+      const answers =
+        Type.isReference(ref) &&
+        ERTS.nodeTable.isLocal(ref.node, ref.creation) &&
+        Erlang["_allocator_info/2"](kind, allocators);
+
+      if (answers) {
+        const entries = answers.map(([allocator, info]) =>
+          Type.tuple(
+            info === null
+              ? [allocator, Type.boolean(false)]
+              : [allocator, Type.integer(0), info],
+          ),
+        );
+
+        Interpreter.scheduler().send(
+          Erlang["self/0"](),
+          Type.tuple([ref, Type.integer(1), Type.list(entries)]),
+        );
+
+        return Type.boolean(true);
       }
     }
 
@@ -10854,7 +11040,7 @@ const Erlang = {
     Interpreter.raiseBifError("badarg", "erlang", "system_info", [item]);
   },
   // End system_info/1
-  // Deps: [:erlang._heap_sizes/0]
+  // Deps: [:erlang._alloc_util_allocators/0, :erlang._allocator_info/2, :erlang._heap_sizes/0, :erlang.self/0]
 
   // Start system_time/0
   // See: docs/erlang_time_functions_porting_strategy.md

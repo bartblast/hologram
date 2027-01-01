@@ -22,6 +22,7 @@ import {
   buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildErlangErrorMsg,
+  buildFunctionClauseErrorMsg,
   buildKeyErrorMsg,
   buildMultiArgumentErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -43940,6 +43941,160 @@ describe("Erlang", () => {
       }
     };
 
+    const allocatorNames = [
+      "temp_alloc",
+      "sl_alloc",
+      "std_alloc",
+      "ll_alloc",
+      "eheap_alloc",
+      "ets_alloc",
+      "fix_alloc",
+      "literal_alloc",
+      "binary_alloc",
+      "driver_alloc",
+    ];
+
+    const sysAlloc = Type.atom("sys_alloc");
+    const testAlloc = Type.atom("test_alloc");
+
+    const sysAllocOptions = Type.keywordList([
+      [Type.atom("e"), Type.boolean(true)],
+      [Type.atom("m"), Type.atom("libc")],
+    ]);
+
+    const sysAllocInfo = Type.keywordList([
+      [Type.atom("options"), sysAllocOptions],
+    ]);
+
+    const instance = (info) =>
+      Type.list([Type.tuple([Type.atom("instance"), integer0, info])]);
+
+    // Runs the function with a scheduler, which the items that answer in a message need.
+    const withScheduler = (fun) => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        fun();
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    };
+
+    it("returns the names of the allocators", () => {
+      assert.deepStrictEqual(
+        system_info(Type.atom("alloc_util_allocators")),
+        Type.list(allocatorNames.map((name) => Type.atom(name))),
+      );
+    });
+
+    it("returns the allocated areas", () => {
+      const result = system_info(Type.atom("allocated_areas"));
+
+      assert.deepStrictEqual(result, Type.list());
+    });
+
+    it("returns the allocator settings", () => {
+      const disabled = Type.keywordList([
+        [Type.atom("e"), Type.boolean(false)],
+      ]);
+
+      assert.deepStrictEqual(
+        system_info(Type.atom("allocator")),
+        Type.tuple([
+          Type.atom("undefined"),
+          Type.list(),
+          Type.list([sysAlloc]),
+          Type.keywordList([
+            [sysAlloc, sysAllocOptions],
+            ...allocatorNames.map((name) => [Type.atom(name), disabled]),
+            [testAlloc, disabled],
+            [Type.atom("lock_physical_memory"), Type.atom("no")],
+          ]),
+        ]),
+      );
+    });
+
+    it("returns the info and the sizes of an allocator", () => {
+      for (const [kind, info] of [
+        ["allocator", sysAllocInfo],
+        ["allocator_sizes", Type.list()],
+      ]) {
+        const ask = (asked) =>
+          system_info(Type.tuple([Type.atom(kind), asked]));
+
+        assert.deepStrictEqual(ask(sysAlloc), instance(info));
+
+        for (const name of [
+          ...allocatorNames,
+          "test_alloc",
+          "mseg_alloc",
+          "alloc_util",
+          "erts_mmap",
+        ]) {
+          assert.deepStrictEqual(
+            ask(Type.atom(name)),
+            Type.boolean(false),
+            name,
+          );
+        }
+      }
+    });
+
+    it("returns the info and the sizes of a list of allocators, in its order", () => {
+      for (const [kind, info] of [
+        ["allocator", sysAllocInfo],
+        ["allocator_sizes", Type.list()],
+      ]) {
+        assert.deepStrictEqual(
+          system_info(
+            Type.tuple([Type.atom(kind), Type.list([testAlloc, sysAlloc])]),
+          ),
+          Type.keywordList([
+            [testAlloc, Type.boolean(false)],
+            [sysAlloc, instance(info)],
+          ]),
+        );
+      }
+    });
+
+    it("sends the info and the sizes of allocators to the caller", () => {
+      withScheduler(() => {
+        for (const [kind, info] of [
+          ["allocator", sysAllocInfo],
+          ["allocator_sizes", Type.list()],
+          ["memory_internal", Type.list()],
+        ]) {
+          const ref = ERTS.uniqueReference();
+
+          const result = system_info(
+            Type.tuple([
+              Type.atom(kind),
+              ref,
+              Type.list([testAlloc, sysAlloc]),
+            ]),
+          );
+
+          assert.deepStrictEqual(result, Type.boolean(true));
+
+          assert.deepStrictEqual(
+            Scheduler.current().mailbox.toArray().at(-1),
+            Type.tuple([
+              ref,
+              integer1,
+              Type.list([
+                Type.tuple([testAlloc, Type.boolean(false)]),
+                Type.tuple([sysAlloc, integer0, info]),
+              ]),
+            ]),
+          );
+        }
+
+        assert.strictEqual(Scheduler.current().mailbox.toArray().length, 3);
+      });
+    });
+
     it("returns the atom count, which goes up with a new atom", () => {
       const item = Type.atom("atom_count");
       const count = Type.integerToNumber(system_info(item));
@@ -44506,6 +44661,106 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid system info item"),
         );
       }
+    });
+
+    it("raises ArgumentError on invalid allocators", () => {
+      const message = buildArgumentErrorMsg(1, "invalid system info item");
+
+      for (const kind of ["allocator", "allocator_sizes"]) {
+        for (const asked of [
+          atomAbc,
+          Type.list(),
+          Type.list([sysAlloc, atomAbc]),
+          Type.list([sysAlloc, integer1]),
+          Type.list([sysAlloc, sysAlloc]),
+          Type.improperList([sysAlloc, testAlloc]),
+        ]) {
+          assertBoxedError(
+            () => system_info(Type.tuple([Type.atom(kind), asked])),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    // Client-only, since the Elixir test can't tell the reference
+    it("error frame for an invalid allocator carries the item with a reference", () => {
+      const port = wrapPort("system_info", 1);
+
+      const error = raiseWithFrames(() =>
+        port(Type.tuple([Type.atom("allocator"), atomAbc])),
+      );
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [frame.module, frame.function]),
+        [
+          ["erlang", "system_info"],
+          ["erlang", "get_alloc_info"],
+        ],
+      );
+
+      assert.strictEqual(error.stacktrace[1].arityOrArgs, 2);
+
+      const [item] = Type.listToArray(error.stacktrace[0].arityOrArgs);
+      const [kind, ref, allocators] = Type.tupleToArray(item);
+
+      assert.deepStrictEqual(kind, Type.atom("allocator"));
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(allocators, Type.list([atomAbc]));
+    });
+
+    it("raises FunctionClauseError when the allocators are neither an atom nor a list", () => {
+      for (const kind of ["allocator", "allocator_sizes"]) {
+        assertBoxedError(
+          () => system_info(Type.tuple([Type.atom(kind), integer1])),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":erlang.get_alloc_info/2", [
+            Type.atom(kind),
+            integer1,
+          ]),
+        );
+      }
+    });
+
+    it("raises ArgumentError on an invalid request for a message about allocators", () => {
+      withScheduler(() => {
+        const ref = ERTS.uniqueReference();
+        const allocators = Type.list([sysAlloc]);
+
+        for (const kind of [
+          "allocator",
+          "allocator_sizes",
+          "memory_internal",
+        ]) {
+          for (const args of [
+            [],
+            [ref, sysAlloc],
+            [ref, Type.list()],
+            [ref, Type.list([atomAbc])],
+            [ref, Type.list([sysAlloc, sysAlloc])],
+            [ref, Type.improperList([sysAlloc, testAlloc])],
+            [atomAbc, allocators],
+            [Type.reference("my_node@my_host", 1, [1, 2, 3]), allocators],
+            [ref, allocators, atomAbc],
+          ]) {
+            assertBoxedError(
+              () => system_info(Type.tuple([Type.atom(kind), ...args])),
+              "ArgumentError",
+              buildArgumentErrorMsg(1, "invalid system info item"),
+            );
+          }
+        }
+
+        assertBoxedError(
+          () =>
+            system_info(Type.tuple([Type.atom("memory_internal"), allocators])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid system info item"),
+        );
+
+        assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+      });
     });
 
     it("raises ArgumentError on non-atom item", () => {

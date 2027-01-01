@@ -725,8 +725,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
-  # garbage_collect/0,1,2 and suspend_process/1,2, which call one. The args are made on the BEAM, so
-  # they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
+  # alloc_info/1, alloc_sizes/1, garbage_collect/0,1,2 and suspend_process/1,2, which call one.
+  # memory/0,1 give another result on the client, so memory_test.exs runs them. The args are made on the
+  # BEAM, so they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
   # here. receives_test.exs and suspended_processes_test.exs run the calls that succeed.
   # set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes the
   # BEAM of the other tests. cpu_topology_test.exs runs it.
@@ -752,6 +753,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       assert_module_runs_like_beam(:erlang, tmp_dir,
         args: erlang_args(),
         only: [
+          alloc_info: 1,
+          alloc_sizes: 1,
           atom_to_binary: 1,
           binary_to_atom: 1,
           binary_to_integer: 1,
@@ -2735,6 +2738,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         long_binaries ++ invalid_utf8()
 
     %{
+      # Only the allocators that are the same on every BEAM and on the client. alloc_info/1 has more
+      # options for sys_alloc on Linux.
+      {:alloc_info, 1} => [[:test_alloc], [[:test_alloc]], [:foo], [[]]],
+      {:alloc_sizes, 1} => [[[:sys_alloc, :test_alloc]], [:sys_alloc], [:foo], [[]]],
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
       {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
       {:binary_to_integer, 1} =>

@@ -58,8 +58,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
            [:bump_reductions]},
           {"traces processes, which the client can't do yet (#2329)", [:yield2]},
-          {"asks for system info that the client doesn't have yet (#3234)",
-           [:processes_this_tab]},
           {"needs the folder that Common Test gives a case for its files, which the page " <>
              "doesn't have, and past that compiles code and loads it (#2330), which the client " <>
              "can't do yet, while other processes run on dirty schedulers, which it doesn't have",
