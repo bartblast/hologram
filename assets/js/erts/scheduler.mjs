@@ -147,9 +147,10 @@ import WaitingCall from "./waiting_call.mjs";
 // other side has answered that it has taken its own away. Meanwhile no exit signal gets through the link,
 // also one that was on its way, and a link that the other side makes is ignored, since the unlink that is on
 // its way takes it away there. A new linkPid() in that time makes the entry a normal one again, and the late
-// answer, known by the id, does nothing to it. So both sides come to the same state, whatever crosses on the
-// way. A link to a process that has ended gives an exit signal with the reason noproc, also when the caller
-// doesn't trap exits.
+// answer, known by the id, doesn't take it away. An exit signal that comes before that answer is of the old
+// link, so it's dropped too. When the other side has ended, one for the new link comes after the answer. So
+// both sides come to the same state, whatever crosses on the way. A link to a process that has ended gives an
+// exit signal with the reason noproc, also when the caller doesn't trap exits.
 //
 // The exit signals for other slots go through the same list as the others, and leave from the slot of the
 // process that sends them, so they arrive after what it has sent before. Only an exit signal that code sends
@@ -1963,14 +1964,15 @@ function slotOfProcess(process) {
 }
 
 // Puts an entry for the link to the process with the PID in the process's links, in place of the one that is
-// there.
-function setLink(process, pid, isPriority) {
+// there. relinkedId is as in the entry (see erts/process.mjs).
+function setLink(process, pid, isPriority, relinkedId = null) {
   process.links ??= new Map();
 
   process.links.set(Type.encodeMapKey(pid), {
     pid: pid,
     priority: isPriority,
     unlinkId: null,
+    relinkedId: relinkedId,
   });
 }
 
@@ -2670,14 +2672,18 @@ export default class Scheduler {
   }
 
   // Delivers the exit signal that a link's other side sends when it ends, and takes the link away. Drops it
-  // when the link is gone, or is being unlinked.
+  // when the link is gone or is being unlinked, or when the signal is of an earlier link of the two.
   static handleLinkExit(number, from, reason) {
     const process = Scheduler.lookup(Scheduler.pidFor(number));
     const fromPid = Scheduler.pidFor(from);
     const key = Type.encodeMapKey(fromPid);
     const link = process?.links?.get(key);
 
-    if (link === undefined || link.unlinkId !== null) {
+    if (
+      link === undefined ||
+      link.unlinkId !== null ||
+      link.relinkedId !== null
+    ) {
       return;
     }
 
@@ -2714,9 +2720,12 @@ export default class Scheduler {
   static handleUnlinkAnswer(number, from, id) {
     const links = Scheduler.lookup(Scheduler.pidFor(number))?.links;
     const key = Type.encodeMapKey(Scheduler.pidFor(from));
+    const link = links?.get(key);
 
-    if (links?.get(key)?.unlinkId === id) {
+    if (link?.unlinkId === id) {
       links.delete(key);
+    } else if (link?.relinkedId === id) {
+      link.relinkedId = null;
     }
   }
 
@@ -2874,12 +2883,16 @@ export default class Scheduler {
 
     assertCanLink(process);
 
-    const isLinked =
-      process.links?.get(Type.encodeMapKey(pid))?.unlinkId === null;
+    const previous = process.links?.get(Type.encodeMapKey(pid));
 
-    setLink(process, pid, isPriority);
+    setLink(
+      process,
+      pid,
+      isPriority,
+      previous?.unlinkId ?? previous?.relinkedId ?? null,
+    );
 
-    if (!isLinked) {
+    if (previous?.unlinkId !== null) {
       ERTS.threads.remoteProcesses.link(processNumber(pid), process.id);
     }
 

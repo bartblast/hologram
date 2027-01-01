@@ -41674,12 +41674,12 @@ describe("Erlang", () => {
       assert.strictEqual(process.status, "runnable");
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: false, unlinkId: null}],
+        [{pid, priority: false, unlinkId: null, relinkedId: null}],
       );
 
       assert.deepStrictEqual(
         [...process.links.values()],
-        [{pid: parent.pid, priority: false, unlinkId: null}],
+        [{pid: parent.pid, priority: false, unlinkId: null, relinkedId: null}],
       );
     });
 
@@ -41830,12 +41830,12 @@ describe("Erlang", () => {
       assert.strictEqual(process.status, "runnable");
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: false, unlinkId: null}],
+        [{pid, priority: false, unlinkId: null, relinkedId: null}],
       );
 
       assert.deepStrictEqual(
         [...process.links.values()],
-        [{pid: parent.pid, priority: false, unlinkId: null}],
+        [{pid: parent.pid, priority: false, unlinkId: null, relinkedId: null}],
       );
     });
 
@@ -41858,12 +41858,19 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(
           [...parent.links.values()],
-          [{pid, priority, unlinkId: null}],
+          [{pid, priority, unlinkId: null, relinkedId: null}],
         );
 
         assert.deepStrictEqual(
           [...process.links.values()],
-          [{pid: parent.pid, priority: false, unlinkId: null}],
+          [
+            {
+              pid: parent.pid,
+              priority: false,
+              unlinkId: null,
+              relinkedId: null,
+            },
+          ],
         );
 
         Scheduler.unlink(parent, process);

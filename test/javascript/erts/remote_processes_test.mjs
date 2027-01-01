@@ -495,7 +495,7 @@ describe("RemoteProcesses", () => {
 
       assert.deepStrictEqual(
         [...parent.links.values()],
-        [{pid, priority: true, unlinkId: null}],
+        [{pid, priority: true, unlinkId: null, relinkedId: null}],
       );
 
       assert.isTrue(body.isLinked);
@@ -1983,7 +1983,7 @@ describe("RemoteProcesses", () => {
 
         assert.deepStrictEqual(
           [...process.links.values()],
-          [{pid: remote, priority: false, unlinkId: null}],
+          [{pid: remote, priority: false, unlinkId: null, relinkedId: null}],
         );
       });
 
@@ -2154,6 +2154,24 @@ describe("RemoteProcesses", () => {
 
         await linkExit(a);
         assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("a link made during an unlink outlives the exit signal of the old one", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+        linkFrom(process, remote);
+
+        const all = await bodies(3);
+
+        // The other side sent it before it got the unlink.
+        await linkExit(Type.atom("normal"));
+        assert.deepStrictEqual(linksOf(process), [remote]);
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        await linkExit(Type.atom("noproc"));
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("noproc"));
       });
 
       it("the answer to an earlier unlink doesn't end a later one", async () => {
@@ -2385,6 +2403,24 @@ describe("RemoteProcesses", () => {
         assert.isNull(process2.exitReason);
       });
 
+      it("a link made again while the other side ends gives noproc", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        kill(ending);
+        unlinkFrom(process, ending.pid);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(ending.pid, Type.atom("noproc")),
+        ]);
+
+        assert.strictEqual(process.links.size, 0);
+      });
+
       it("both sides agree when unlinks and links cross", async () => {
         // Each step is what the two do before anything arrives: link (l) or unlink (u), in order.
         const choices = ["", "l", "u", "lu", "ul", "ulu", "ulul"];
@@ -2429,6 +2465,51 @@ describe("RemoteProcesses", () => {
                   last.size === 0 ? isLinkedBefore : last.has("l");
 
                 assert.strictEqual(sizes[0], isLinked ? 1 : 0, text);
+              }
+            }
+          }
+        }
+      });
+
+      it("the last link gives one exit signal when links and unlinks cross the other side's end", async () => {
+        // Each step is what the process does before anything arrives: link (l) or unlink (u), in order.
+        for (const isLinkedBefore of [false, true]) {
+          for (const isLinkedBack of [false, true]) {
+            for (const steps of ["", "l", "u", "lu", "ul", "lul", "ulul"]) {
+              const process = startTrapping(0);
+              const ending = startOn(1);
+
+              if (isLinkedBefore) {
+                linkFrom(process, ending.pid);
+                await settleAll();
+              }
+
+              if (isLinkedBack) {
+                linkFrom(ending, process.pid);
+              }
+
+              kill(ending);
+
+              for (const step of steps) {
+                (step === "l" ? linkFrom : unlinkFrom)(process, ending.pid);
+              }
+
+              await settleAll();
+
+              const isLinked =
+                steps === ""
+                  ? isLinkedBefore || isLinkedBack
+                  : steps.endsWith("l");
+
+              const text = `linked before: ${isLinkedBefore}, linked back: ${isLinkedBack}, ${steps}`;
+              const count = process.mailbox.toArray().length;
+
+              assert.strictEqual(process.links?.size ?? 0, 0, text);
+
+              if (isLinked) {
+                assert.strictEqual(count, 1, text);
+              } else if (!isLinkedBack) {
+                assert.strictEqual(count, 0, text);
               }
             }
           }
