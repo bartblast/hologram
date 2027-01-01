@@ -17,13 +17,17 @@ defmodule Hologram.Compiler.OtpBehaviours do
     terminate: 2
   ]
 
+  # The BEAM calls it for any function its module doesn't export, so it can answer for every callback.
+  @undefined_function_handler {:"$handle_undefined_function", 2}
+
   # The behaviours of OTP whose callbacks can be told by their names alone. The callbacks of Elixir's
   # behaviours are among these.
   @plain_behaviours [:gen_event, :gen_server, :supervisor, :supervisor_bridge]
 
   # The behaviours whose callbacks a module that declares none has only when it exports the given one,
-  # which the behaviour requires. gen_fsm runs a module without its one too, as long as nothing calls
-  # it, so a module that declares gen_fsm has its callbacks either way.
+  # which the behaviour requires, or an undefined function handler, which can answer for it. gen_fsm runs
+  # a module without its one too, as long as nothing calls it, so a module that declares gen_fsm has its
+  # callbacks either way.
   @marker_callbacks [
     gen_fsm: {:handle_sync_event, 4},
     gen_statem: {:callback_mode, 0},
@@ -154,6 +158,8 @@ defmodule Hologram.Compiler.OtpBehaviours do
   @doc """
   Returns the functions among the given exports of a module that the OTP behaviours among the given
   behaviours of the module call, sorted. Returns an empty list for a module with no OTP behaviour.
+  `$handle_undefined_function/2` is a callback of every OTP behaviour, since the BEAM calls it for the
+  callbacks that the module doesn't export.
 
   The `command/3` and `init/3` of a page or a component are never listed, though they could be state
   functions of a `:gen_statem` or a `:gen_fsm`, because they run on the server only and their code must
@@ -187,16 +193,19 @@ defmodule Hologram.Compiler.OtpBehaviours do
   the ones of `:gen_statem` with `callback_mode/0`, the ones of a special process, which `:sys` calls,
   with `system_continue/3`, and the ones of `:gen_fsm` with `handle_sync_event/4`. The ones of `:gen_fsm`
   are also there when the module declares that behaviour, since it can run without
-  `handle_sync_event/4`.
+  `handle_sync_event/4`. A module that exports `$handle_undefined_function/2` has them all, since that
+  function can answer for the ones it doesn't export.
 
   The given behaviours are the ones the module declares. Apart from `:gen_fsm`, they only tell whether
   it's a page or a component, whose `command/3` and `init/3` are never listed (see `callbacks/2`).
   """
   @spec server_callbacks([module], [{atom, arity}]) :: [{atom, arity}]
   def server_callbacks(behaviours, exports) do
+    handler? = @undefined_function_handler in exports
+
     marked_behaviours =
       for {behaviour, export} <- @marker_callbacks,
-          export in exports or (behaviour == :gen_fsm and :gen_fsm in behaviours),
+          handler? or export in exports or (behaviour == :gen_fsm and :gen_fsm in behaviours),
           do: behaviour
 
     callbacks(
@@ -219,6 +228,8 @@ defmodule Hologram.Compiler.OtpBehaviours do
   """
   @spec switch_tuples() :: %{{atom, pos_integer} => {pos_integer, module_holder}}
   def switch_tuples, do: @switch_tuples
+
+  defp callback?(_behaviour, @undefined_function_handler), do: true
 
   # A gen_statem calls the function named after its current state, and the states are only known at
   # runtime, so every exported function of arity 3 counts as one. A gen_fsm does the same with arity 2,

@@ -1279,6 +1279,15 @@ const Erlang_Erts_Internal = {
   // End map_next/3
   // Deps: []
 
+  // The BEAM's number with one scheduler: the scheduler and the auxiliary thread. The functions of
+  // :erlang that ask for it wait for a message from each of them but the auxiliary thread.
+  // Start no_aux_work_threads/0
+  "no_aux_work_threads/0": () => {
+    return Type.integer(2);
+  },
+  // End no_aux_work_threads/0
+  // Deps: []
+
   // Start open_port/2
   // The client can't run a program or load a driver, so valid arguments answer as for a missing one.
   "open_port/2": (name, opts) => {

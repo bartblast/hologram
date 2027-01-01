@@ -7,7 +7,9 @@ import {
   buildCantWaitErrorMsg,
   buildCantWaitHereErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildMultiArgumentErrorMsg,
   collectGarbage,
+  defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
@@ -35,6 +37,7 @@ import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
+import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
 
 defineRuntimeGlobals();
 
@@ -568,6 +571,51 @@ describe("Scheduler", () => {
 
       assert.strictEqual(process.status, "done");
       sinon.assert.notCalled(port);
+    });
+  });
+
+  describe("processCount()", () => {
+    it("counts the root process and the standard output devices", () => {
+      const deviceCount = StandardDevices.registeredNames().length;
+
+      assert.strictEqual(Scheduler.processCount(), deviceCount + 1);
+
+      // The root process and the devices are made by now.
+      Scheduler.current();
+      Scheduler.registeredNames();
+      assert.strictEqual(Scheduler.processCount(), deviceCount + 1);
+    });
+
+    it("counts the spawned processes until they end", () => {
+      const count = Scheduler.processCount();
+      const waitingProcess = Scheduler.spawn(pauser, []);
+      Scheduler.spawn(identity, []);
+      assert.strictEqual(Scheduler.processCount(), count + 2);
+
+      Scheduler.run();
+      assert.strictEqual(Scheduler.processCount(), count + 1);
+
+      Scheduler.resume(waitingProcess);
+      Scheduler.run();
+      assert.strictEqual(Scheduler.processCount(), count);
+    });
+  });
+
+  describe("processes()", () => {
+    it("gives the root process, the standard output devices and the live spawned processes", () => {
+      const waitingProcess = Scheduler.spawn(pauser, []);
+      Scheduler.spawn(identity, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(
+        Scheduler.processes().map((process) => process.pid),
+        [
+          ERTS.INIT_PID,
+          StandardDevices.userPid,
+          StandardDevices.standardErrorPid,
+          waitingProcess.pid,
+        ],
+      );
     });
   });
 
@@ -1275,6 +1323,39 @@ describe("Scheduler", () => {
         );
       });
 
+      it("gives the text worked out from the stacktrace of the error", () => {
+        const normalizeError = sinon.spy(Interpreter, "normalizeError");
+        failWith(boxedError(Type.atom("undef")), {framed: true});
+
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        sinon.assert.alwaysCalledWithExactly(
+          normalizeError,
+          Type.atom("undef"),
+          boxedStacktrace,
+          null,
+        );
+      });
+
+      it("gives the hint of an undef without a stacktrace", () => {
+        const normalizeError = sinon.spy(Interpreter, "normalizeError");
+
+        failWith(() => {
+          const error = new HologramBoxedError(Type.atom("undef"));
+          error.hint = "my hint";
+
+          return error;
+        });
+
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        assert.deepStrictEqual(normalizeError.lastCall.args, [
+          Type.atom("undef"),
+          Type.list(),
+          "my hint",
+        ]);
+      });
+
       it("gives a throw as a nocatch error with the stacktrace of the throw", () => {
         failWith(boxedError(Type.atom("t"), "throw"), {framed: true});
 
@@ -1374,7 +1455,7 @@ describe("Scheduler", () => {
         );
       });
 
-      it("falls back to what the error says about itself when formatting it fails, and the loop goes on", () => {
+      it("gives the banner alone when formatting the stacktrace fails, and the loop goes on", () => {
         sinon.stub(Interpreter, "formatBoxedError").throws(new Error("boom"));
 
         const process1 = Scheduler.spawn(
@@ -1393,7 +1474,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.3.0> raised an exception\n** (throw) :t",
+          "Process #PID<0.3.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
         );
       });
 
@@ -5245,6 +5326,241 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("undefinedFunction() and undefinedLambda()", () => {
+    const module = Type.atom("aaa_bbb");
+    const integer = Type.integer(1);
+    const args = Type.list([integer]);
+    let seenArgs;
+
+    // Starts a call of the block, with the args, in a process of its own.
+    const startCall = (block, ...blockArgs) =>
+      Scheduler.start(
+        pausable(
+          buildCaller(() => {
+            // An error handler of the process's own, which the blocks never ask.
+            Scheduler.current().flags = new Map([
+              ["error_handler", Type.atom("aaa_handler")],
+            ]);
+
+            blockArgs.forEach((arg, index) => {
+              x[index] = arg;
+            });
+
+            return block;
+          }, buildCatcher()),
+        ),
+        [],
+      );
+
+    const buildFun = (lambda) =>
+      Type.compiledFunction(
+        module,
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        lambda,
+      );
+
+    // Defines a function that waits for a promise of 42, and records the args it's called with.
+    const defineWaiting = (functionName, arity, isExported = true) =>
+      Interpreter.definePausableFunction(
+        "aaa_bbb",
+        functionName,
+        arity,
+        () => {
+          seenArgs = x.slice(0, arity);
+
+          return Scheduler.awaitPromise(Promise.resolve(42), state.stack.pop());
+        },
+        isExported,
+      );
+
+    function defineHandler(exports) {
+      defineWaiting("$handle_undefined_function", 2);
+
+      Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+        "$handle_undefined_function/2",
+        ...exports,
+      ]);
+    }
+
+    function assertUndef({caught}) {
+      assert.instanceOf(caught, HologramBoxedError);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(caught.value, Type.atom("undef"));
+    }
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+
+      for (const functionName of ["undefined_function", "undefined_lambda"]) {
+        Interpreter.defineErlangFunction("aaa_handler", functionName, 3, () =>
+          Type.atom("asked"),
+        );
+      }
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Aaa_Handler;
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("waits for an exported function that waits", async () => {
+      defineWaiting("my_fun", 1);
+
+      const result = startCall(
+        Scheduler.undefinedFunction,
+        module,
+        Type.atom("my_fun"),
+        args,
+      );
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [integer]);
+    });
+
+    it("waits for the module's handler", async () => {
+      const name = Type.atom("missing");
+      defineHandler([]);
+
+      const result = startCall(Scheduler.undefinedFunction, module, name, args);
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [name, args]);
+    });
+
+    it("calls a function that can't pause", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "plain", 1, (term) => term);
+
+      assert.deepStrictEqual(
+        startCall(
+          Scheduler.undefinedFunction,
+          module,
+          Type.atom("plain"),
+          args,
+        ),
+        {returned: integer},
+      );
+    });
+
+    it("raises undef for a function that exists only on the server", () => {
+      defineHandler(["on_server/1"]);
+
+      assertUndef(
+        startCall(
+          Scheduler.undefinedFunction,
+          module,
+          Type.atom("on_server"),
+          args,
+        ),
+      );
+    });
+
+    it("raises undef for a function of a missing module", () => {
+      assertUndef(
+        startCall(
+          Scheduler.undefinedFunction,
+          Type.atom("aaa_missing"),
+          Type.atom("my_fun"),
+          args,
+        ),
+      );
+    });
+
+    it("raises like the port for args that aren't valid", () => {
+      Interpreter.maybeInitModuleProxy("aaa_bbb", "Erlang_Aaa_Bbb", "erlang");
+
+      for (const [badArgs, errorType] of [
+        [[integer, Type.atom("my_fun"), args], "FunctionClauseError"],
+        [[module, integer, args], "ArgumentError"],
+        [[module, Type.atom("my_fun"), integer], "ArgumentError"],
+      ]) {
+        const {caught} = startCall(Scheduler.undefinedFunction, ...badArgs);
+
+        assert.instanceOf(caught, HologramBoxedError);
+        assert.include(Interpreter.inspect(caught.struct), errorType);
+      }
+    });
+
+    it("waits for a fun that waits", async () => {
+      const fun = buildFun(defineWaiting("local", 1, false));
+      defineWaiting("my_fun", 1);
+
+      const result = startCall(Scheduler.undefinedLambda, module, fun, args);
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [integer]);
+    });
+
+    it("waits for a captured function that waits", async () => {
+      defineWaiting("my_fun", 1);
+
+      const fun = Interpreter.buildFunctionCapture(
+        module,
+        Type.atom("my_fun"),
+        1,
+      );
+
+      const result = startCall(Scheduler.undefinedLambda, module, fun, args);
+
+      assert.instanceOf(result, Promise);
+      assert.deepStrictEqual(await result, {returned: Type.integer(42)});
+      assert.deepStrictEqual(seenArgs, [integer]);
+    });
+
+    it("asks the process's error handler about a captured function that's missing", () => {
+      defineWaiting("my_fun", 1);
+
+      const fun = Interpreter.buildFunctionCapture(
+        module,
+        Type.atom("missing"),
+        1,
+      );
+
+      assert.deepStrictEqual(
+        startCall(Scheduler.undefinedLambda, module, fun, args),
+        {returned: Type.atom("asked")},
+      );
+    });
+
+    it("calls a fun that can't pause", () => {
+      const fun = buildFun((term) => term);
+      defineWaiting("my_fun", 1);
+
+      assert.deepStrictEqual(
+        startCall(Scheduler.undefinedLambda, module, fun, args),
+        {returned: integer},
+      );
+    });
+
+    it("raises undef for a fun whose code isn't on the page", () => {
+      const fun = buildFun(Interpreter.PENDING_LAMBDA);
+      defineWaiting("my_fun", 1);
+
+      assertUndef(startCall(Scheduler.undefinedLambda, module, fun, args));
+    });
+
+    it("raises undef for a fun of a missing module", () => {
+      const fun = buildFun(defineWaiting("local", 1, false));
+
+      assertUndef(
+        startCall(
+          Scheduler.undefinedLambda,
+          Type.atom("aaa_missing"),
+          fun,
+          args,
+        ),
+      );
+    });
+  });
+
   describe("the entry blocks of the IO functions", () => {
     const term = Type.atom("my_term");
     const device = Type.atom("my_device");
@@ -8416,7 +8732,7 @@ describe("Scheduler", () => {
       assert.isTrue(process.result);
     });
 
-    it("are built for an error that fails a process, with the same exit reason and crash report", () => {
+    it("aren't built for an error that fails a spawned process, which has its exit reason and crash report", () => {
       const process = Scheduler.spawn(
         buildCaller(raiser, buildRethrower()),
         [],
@@ -8425,8 +8741,7 @@ describe("Scheduler", () => {
       Scheduler.run();
 
       assert.strictEqual(process.status, "failed");
-      assert.isTrue(hasMessage(process.error));
-      assert.strictEqual(process.error.message, message);
+      assert.isFalse(hasMessage(process.error));
 
       assert.deepStrictEqual(
         process.exitReason,
@@ -8437,6 +8752,151 @@ describe("Scheduler", () => {
         consoleErrorStub,
         `Process #PID<0.3.0> raised an exception\n${report}`,
       );
+    });
+
+    it("aren't built for the exit of a spawned process, whose reason isn't inspected", () => {
+      const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+      const inspect = sinon.spy(Interpreter, "inspect");
+
+      const process = Scheduler.spawn(() => {
+        throw new HologramBoxedError(struct, Type.atom("exit"));
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.exitReason, struct);
+      assert.isFalse(hasMessage(process.error));
+      sinon.assert.notCalled(formatBoxedError);
+      sinon.assert.notCalled(inspect);
+      sinon.assert.notCalled(consoleErrorStub);
+    });
+
+    describe("for the caller of start()", () => {
+      const derivedStruct = Type.struct("MyDerivedError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      const derivedReason = Type.tuple([derivedStruct, Type.list()]);
+
+      const derivedRaiser = () => {
+        throw new HologramBoxedError(derivedStruct);
+      };
+
+      afterEach(() => {
+        delete globalThis.Elixir_MyDerivedError;
+      });
+
+      it("are built when the process fails at once", () => {
+        const error = thrownBy(() => Scheduler.start(pausable(raiser), []));
+
+        assert.isTrue(hasMessage(error));
+        assert.strictEqual(error.message, message);
+      });
+
+      it("are built when the process fails after a pause", async () => {
+        let process;
+
+        const promise = Scheduler.start(
+          pausable(() => {
+            process = Scheduler.current();
+            return Scheduler.pause(raiser);
+          }),
+          [],
+        );
+
+        Scheduler.resume(process);
+
+        const error = await promise.then(
+          () => assert.fail("the promise wasn't rejected"),
+          (reason) => reason,
+        );
+
+        assert.isTrue(hasMessage(error));
+        assert.strictEqual(error.message, message);
+      });
+
+      it("are built in the process, where message/1 can catch errors", () => {
+        let messageProcess;
+        let process;
+
+        globalThis.Elixir_MyDerivedError = {
+          "message/1": () => {
+            messageProcess = Scheduler.current();
+
+            const {caught} = Scheduler.callEntry(
+              buildCaller(raiser, buildCatcher()),
+              [],
+            );
+
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            return Type.mapGet(caught.value, Type.atom("message"));
+          },
+        };
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+            derivedRaiser();
+          }, []),
+        );
+
+        assert.strictEqual(messageProcess, process);
+
+        assert.strictEqual(
+          error.message,
+          "\n\n** (MyDerivedError) my message\nJavaScript stacktrace:",
+        );
+      });
+
+      it("don't replace the error when message/1 ends the process with an exit signal", () => {
+        let process;
+
+        globalThis.Elixir_MyDerivedError = {
+          "message/1": () => {
+            const self = Scheduler.current();
+            Scheduler.exitSignal(self.pid, self, Type.atom("other"), "exit");
+          },
+        };
+
+        const error = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+            derivedRaiser();
+          }, []),
+        );
+
+        assert.isTrue(HologramBoxedError.is(error));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(error.value, derivedStruct);
+        assert.isTrue(hasMessage(error));
+        assert.include(error.message, "** (exit) :other");
+        assert.strictEqual(process.status, "failed");
+        assert.deepStrictEqual(process.exitReason, derivedReason);
+      });
+
+      it("don't keep the process from ending when the error can't be read", () => {
+        let process;
+
+        const thrown = thrownBy(() =>
+          Scheduler.start(() => {
+            process = Scheduler.current();
+
+            const error = new HologramBoxedError(struct);
+
+            Object.defineProperty(error, "kind", {
+              get() {
+                throw new Error("boom");
+              },
+            });
+
+            throw error;
+          }, []),
+        );
+
+        assert.strictEqual(thrown, process.error);
+        assert.strictEqual(process.status, "failed");
+        assert.isNull(Scheduler.lookup(process.pid));
+      });
     });
 
     for (const [kind, reason, banner] of [
@@ -8486,33 +8946,361 @@ describe("Scheduler", () => {
       });
     }
 
-    it("give a process whose error can't be inspected the error the inspecting raised", () => {
-      const value = Type.atom("my_value");
-      const inspect = Interpreter.inspect;
+    describe("an error whose value can't be inspected", () => {
+      const value = Type.struct("MyApp.Faulty", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
 
-      sinon.stub(Interpreter, "inspect").callsFake((term, ...rest) => {
-        if (term === value) {
-          throw new HologramBoxedError(struct);
-        }
+      const valueText = "%{__struct__: MyApp.Faulty, a: 1}";
 
-        return inspect.call(Interpreter, term, ...rest);
+      const faultText =
+        "(message derivation failed: ** (throw) :inspect_failed)";
+
+      const nocatch = Type.tuple([Type.atom("nocatch"), value]);
+      const withStacktrace = (reason) => Type.tuple([reason, Type.list()]);
+
+      let undefineInspectFixture;
+
+      const kinds = [
+        ["error", withStacktrace(value)],
+        ["throw", withStacktrace(nocatch)],
+        ["exit", value],
+      ];
+
+      const buildError = (kind) =>
+        new HologramBoxedError(value, Type.atom(kind));
+
+      const spawnThrower = (kind) =>
+        Scheduler.spawn(() => {
+          throw buildError(kind);
+        }, []);
+
+      beforeEach(() => {
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {
+            "MyApp.Faulty": () => {
+              throw new HologramBoxedError(
+                Type.atom("inspect_failed"),
+                Type.atom("throw"),
+              );
+            },
+          },
+          structFields: {"MyApp.Faulty": ["a"]},
+        });
       });
 
-      const process = Scheduler.spawn(() => {
-        throw new HologramBoxedError(value, Type.atom("throw"));
-      }, []);
+      afterEach(() => undefineInspectFixture());
 
-      Scheduler.run();
+      for (const [kind, exitReason] of kinds) {
+        it(`ends a process with its own reason, ${kind} kind`, () => {
+          const process = spawnThrower(kind);
+          Scheduler.run();
 
-      assert.strictEqual(process.status, "failed");
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.strictEqual(process.error.value, struct);
-      sinon.assert.calledOnce(consoleErrorStub);
+          assert.deepStrictEqual(process.exitReason, exitReason);
+        });
 
-      assert.include(
-        consoleErrorStub.firstCall.args[0],
-        "Process #PID<0.3.0> raised an exception\n** (MyError) ",
+        it(`gives a monitor its own reason, ${kind} kind`, () => {
+          const process = spawnThrower(kind);
+          const root = Scheduler.current();
+          const ref = ERTS.uniqueReference();
+
+          Scheduler.monitor(
+            root,
+            process,
+            ref,
+            Type.atom("process"),
+            process.pid,
+          );
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(
+            Scheduler.peekMessage(),
+            Type.tuple([
+              Type.atom("DOWN"),
+              ref,
+              Type.atom("process"),
+              process.pid,
+              exitReason,
+            ]),
+          );
+        });
+
+        it(`keeps its reason after it passed through a JS callback, ${kind} kind`, () => {
+          const process = Scheduler.spawn(() => {
+            const callback = unbox(
+              syncFunFixture([], () => {
+                throw buildError(kind);
+              }),
+              Type.atom("nil"),
+            );
+
+            callback();
+          }, []);
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(process.exitReason, exitReason);
+        });
+
+        it(`is what start() throws, ${kind} kind`, () => {
+          const error = buildError(kind);
+          let process;
+
+          const thrown = thrownBy(() =>
+            Scheduler.start(() => {
+              process = Scheduler.current();
+              throw error;
+            }, []),
+          );
+
+          assert.strictEqual(thrown, error);
+          assert.isTrue(Object.hasOwn(thrown, "message"));
+          assert.include(thrown.message, faultText);
+          assert.deepStrictEqual(process.exitReason, exitReason);
+          sinon.assert.notCalled(consoleErrorStub);
+        });
+      }
+
+      it("isn't logged for an exit", () => {
+        spawnThrower("exit");
+        Scheduler.run();
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      for (const [kind, originalText] of [
+        ["error", valueText],
+        ["throw", `{:nocatch, ${valueText}}`],
+      ]) {
+        const banner = `** (ErlangError) %{__struct__: ErlangError, __exception__: true, original: ${originalText}, reason: nil} ${faultText}`;
+
+        for (const [name, frames, stacktraceText] of [
+          ["with", [frame], "\n    lib/my_module.ex:11: MyModule.my_fun/0\n"],
+          ["without", [], ""],
+        ]) {
+          it(`is logged as a map with the failure, ${kind} kind, ${name} a stacktrace`, () => {
+            Scheduler.spawn(() => {
+              const error = buildError(kind);
+              error.stacktrace = frames;
+
+              throw error;
+            }, []);
+
+            const next = Scheduler.spawn(identity, []);
+            Scheduler.run();
+
+            sinon.assert.calledOnceWithExactly(
+              consoleErrorStub,
+              `Process #PID<0.3.0> raised an exception\n${banner}${stacktraceText}`,
+            );
+
+            assert.strictEqual(next.status, "done");
+          });
+        }
+      }
+
+      it("is what start() throws for an exit signal with that reason", () => {
+        const linked = Scheduler.spawn(pauser, []);
+        Scheduler.run();
+
+        const thrown = thrownBy(() =>
+          Scheduler.start(() => {
+            const self = Scheduler.current();
+            Scheduler.link(self, linked);
+            Scheduler.exitSignal(self.pid, linked, value, "exit");
+          }, []),
+        );
+
+        assert.isTrue(HologramBoxedError.is(thrown));
+        assert.strictEqual(thrown.kind, Type.atom("exit"));
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(thrown.value, value);
+
+        assert.strictEqual(
+          thrown.message,
+          `\n\n** (exit) ${valueText} ${faultText}\nJavaScript stacktrace:`,
+        );
+      });
+    });
+
+    describe("the text of an error that has the PID of the running process", () => {
+      const rootText = Interpreter.inspect(ERTS.INIT_PID);
+
+      const exception = Type.struct("MyApp.SelfError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+      ]);
+
+      const value = Type.struct("MyApp.Self", [
+        [Type.atom("a"), Type.integer(1)],
+      ]);
+
+      // Its struct has the text of the inspected value.
+      const badarg = Type.tuple([Type.atom("badarg"), value]);
+
+      const badargBanner = `** (ArgumentError) argument error: ${rootText}`;
+
+      const blamedException = Type.errorStruct(
+        "MyApp.BlamedSelfError",
+        "my message",
       );
+
+      // The frame names the module whose format_error/2 tells what's wrong with the first arg.
+      const formattedFrame = {
+        ...buildFrame("my_fun"),
+        arityOrArgs: Type.list([Type.integer(1)]),
+        errorInfo: Type.map([
+          [Type.atom("module"), Type.alias("MyApp.SelfFormatter")],
+        ]),
+      };
+
+      const cases = [
+        ["message/1", exception, "error", `** (MyApp.SelfError) ${rootText}`],
+        [
+          "blame/2",
+          blamedException,
+          "error",
+          `** (MyApp.BlamedSelfError) ${rootText}`,
+        ],
+        [
+          "format_error/2",
+          Type.atom("badarg"),
+          "error",
+          `** (ArgumentError) ${buildMultiArgumentErrorMsg([[1, rootText]])}\n    MyModule.my_fun(1)\n`,
+          [formattedFrame],
+        ],
+        ["Inspect", badarg, "error", badargBanner],
+        [
+          "Inspect",
+          value,
+          "throw",
+          `** (ErlangError) Erlang error: {:nocatch, ${rootText}}`,
+        ],
+      ];
+
+      let undefineInspectFixture;
+
+      function assertCrashReport(banner) {
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.3.0> raised an exception\n${banner}`,
+        );
+      }
+
+      beforeEach(() => {
+        const readSelf = () =>
+          Type.bitstring(Interpreter.inspect(Scheduler.current().pid));
+
+        globalThis.Elixir_MyApp_SelfError = {"message/1": readSelf};
+
+        globalThis.Elixir_MyApp_BlamedSelfError = {
+          "blame/2": (struct, stacktrace) =>
+            Type.tuple([
+              Type.mapPut(struct, Type.atom("message"), readSelf()),
+              stacktrace,
+            ]),
+        };
+
+        globalThis.Elixir_MyApp_SelfFormatter = {
+          "format_error/2": () => Type.map([[Type.integer(1), readSelf()]]),
+        };
+
+        undefineInspectFixture = defineInspectFixture({
+          implementations: {"MyApp.Self": readSelf},
+          structFields: {"MyApp.Self": ["a"]},
+        });
+      });
+
+      afterEach(() => {
+        undefineInspectFixture();
+        delete globalThis.Elixir_MyApp_BlamedSelfError;
+        delete globalThis.Elixir_MyApp_SelfError;
+        delete globalThis.Elixir_MyApp_SelfFormatter;
+      });
+
+      for (const [name, reason, kind, banner, frames = []] of cases) {
+        const thrower = () => {
+          const error = HologramBoxedError.underived(reason, Type.atom(kind));
+          error.stacktrace = frames;
+          error.rederive();
+
+          throw error;
+        };
+
+        it(`is worked out outside the crashed process, with one report, ${name}, ${kind} kind`, () => {
+          const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+
+          Scheduler.spawn(thrower, []);
+          Scheduler.run();
+
+          assertCrashReport(banner);
+          sinon.assert.calledOnce(formatBoxedError);
+        });
+
+        it(`is worked out again after the error passed through a JS callback, ${name}, ${kind} kind`, () => {
+          const process = Scheduler.spawn(() => {
+            unbox(syncFunFixture([], thrower), Type.atom("nil"))();
+          }, []);
+
+          Scheduler.run();
+
+          assert.include(process.error.message, "#PID<0.3.0>");
+          assertCrashReport(banner);
+        });
+      }
+
+      it("is worked out again after a rescue that didn't match read the struct", () => {
+        // The text is read from the struct then.
+        sinon.stub(Interpreter, "blameError").throws(new Error("my fault"));
+
+        const rescuer = (_stack, _label, thrown) => {
+          assert.deepStrictEqual(
+            thrown.struct,
+            Type.errorStruct("ArgumentError", "argument error: #PID<0.3.0>"),
+          );
+
+          throw thrown;
+        };
+
+        rescuer.catches = true;
+
+        Scheduler.spawn(
+          buildCaller(() => {
+            throw new HologramBoxedError(badarg);
+          }, rescuer),
+          [],
+        );
+
+        Scheduler.run();
+
+        assertCrashReport(
+          `${badargBanner} (message derivation failed: my fault)`,
+        );
+      });
+
+      it("has the PID of the process when the process rescues the error", () => {
+        const process = Scheduler.spawn(
+          buildCaller(
+            buildCaller(() => {
+              throw new HologramBoxedError(badarg);
+            }, buildCatcher()),
+            () => {
+              x[0] = x[0].caught.struct;
+              return state.stack.pop();
+            },
+          ),
+          [],
+        );
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process.result,
+          Type.errorStruct("ArgumentError", "argument error: #PID<0.3.0>"),
+        );
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
     });
 
     describe("the deferring flag", () => {
@@ -9298,6 +10086,23 @@ describe("Scheduler", () => {
         }
       });
 
+      it("gives the scheduler's blocks for the error_handler functions, with the args loaded", () => {
+        for (const [functionName, block] of [
+          ["undefined_function", Scheduler.undefinedFunction],
+          ["undefined_lambda", Scheduler.undefinedLambda],
+        ]) {
+          const errorHandlerArgs = [
+            Type.atom("error_handler"),
+            Type.atom(functionName),
+            Type.list([a, b, c]),
+          ];
+
+          for (const getEntry of [Scheduler.applyEntry, applyApplyEntry]) {
+            assertEntry(getEntry(...errorHandlerArgs), [a, b, c], block);
+          }
+        }
+      });
+
       it("gives null for erlang:hibernate/3 when the client doesn't have its port", () => {
         const port = Erlang["hibernate/3"];
         delete Erlang["hibernate/3"];
@@ -9365,6 +10170,550 @@ describe("Scheduler", () => {
         );
       });
 
+      describe("for a module with an undefined function handler", () => {
+        const handler = "$handle_undefined_function";
+        const handlerEntry = () => null;
+
+        const register = () =>
+          Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+            `${handler}/2`,
+            "not_bundled/2",
+            "pausable/2",
+            "plain/2",
+          ]);
+
+        function defineHandler(handlerCode = handlerEntry) {
+          Interpreter.definePausableFunction(
+            "aaa_bbb",
+            handler,
+            2,
+            handlerCode,
+          );
+        }
+
+        // Runs apply(aaa_bbb, functionName, [a, b]) in a process of its own.
+        function startApply(functionName) {
+          return Scheduler.start(
+            {
+              entry: () =>
+                Scheduler.apply(module, Type.atom(functionName), args),
+            },
+            [],
+          );
+        }
+
+        it("gives the handler's entry for a missing function", () => {
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), args),
+            [Type.atom("missing"), args, "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the handler's entry for a missing function with no args", () => {
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), Type.list()),
+            [Type.atom("missing"), Type.list(), "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the handler's entry for a private function on the module proxy", () => {
+          Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 2);
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.applyEntry(module, Type.atom("priv"), args),
+            [Type.atom("priv"), args, "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the handler's entry for a capture of a missing function", () => {
+          defineHandler();
+          register();
+
+          assertEntry(
+            Scheduler.funEntry(buildCapture("missing"), [a, b]),
+            [Type.atom("missing"), args, "x2"],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of an exported function", () => {
+          defineHandler();
+          register();
+
+          assertEntry(Scheduler.applyEntry(module, pausable, args), [
+            a,
+            b,
+            "x2",
+          ]);
+        });
+
+        it("gives the entry of a function that only the client exports", () => {
+          defineHandler();
+          Interpreter.definePausableFunction("aaa_bbb", "extra", 2, entry);
+          register();
+
+          assertEntry(Scheduler.applyEntry(module, Type.atom("extra"), args), [
+            a,
+            b,
+            "x2",
+          ]);
+        });
+
+        it("gives null for a function that is exported but not on the page", () => {
+          defineHandler();
+          register();
+
+          assertNoEntry(
+            Scheduler.applyEntry(module, Type.atom("not_bundled"), args),
+          );
+        });
+
+        it("gives null for a missing function when the exports aren't registered", () => {
+          defineHandler();
+
+          assertNoEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), args),
+          );
+        });
+
+        it("gives null for a handler that can't pause, which the plain call runs", () => {
+          Interpreter.defineErlangFunction(
+            "aaa_bbb",
+            handler,
+            2,
+            (name, handlerArgs) => Type.tuple([name, handlerArgs]),
+          );
+
+          register();
+
+          assertNoEntry(
+            Scheduler.applyEntry(module, Type.atom("missing"), args),
+          );
+
+          assert.deepStrictEqual(
+            startApply("missing"),
+            Type.tuple([Type.atom("missing"), args]),
+          );
+        });
+
+        describe("leaves only the handler's frame in the stack trace", () => {
+          const raiseError = () => {
+            throw new HologramBoxedError(Type.atom("my_reason"));
+          };
+
+          beforeEach(() => {
+            ERTS.scheduler = Scheduler;
+            globalThis.Hologram.config.stacktraces = true;
+          });
+
+          afterEach(() => {
+            globalThis.Hologram.config.stacktraces = false;
+            ERTS.scheduler = null;
+          });
+
+          for (const [handlerKind, define] of [
+            ["can pause", () => defineHandler(raiseError)],
+            [
+              "can't pause",
+              () =>
+                Interpreter.defineErlangFunction(
+                  "aaa_bbb",
+                  handler,
+                  2,
+                  raiseError,
+                ),
+            ],
+          ]) {
+            for (const [callKind, start] of [
+              ["apply()", () => startApply("missing")],
+              [
+                "the entry block from the module proxy",
+                () =>
+                  Scheduler.start(globalThis.Erlang_Aaa_Bbb["missing/2"], [
+                    a,
+                    b,
+                  ]),
+              ],
+            ]) {
+              it(`when it ${handlerKind} and is reached through ${callKind}`, () => {
+                define();
+                register();
+
+                let error = null;
+
+                try {
+                  start();
+                } catch (thrown) {
+                  error = thrown;
+                }
+
+                assert.deepStrictEqual(
+                  error.stacktrace
+                    .filter((frame) => !frame.hidden)
+                    .map((frame) => frame.function),
+                  [handler],
+                );
+              });
+            }
+          }
+        });
+
+        it("runs a handler that receives a message", async () => {
+          let process = null;
+          const receive = receiver(() => true);
+
+          defineHandler(() => {
+            process = Scheduler.current();
+            return receive;
+          });
+
+          register();
+
+          const result = startApply("missing");
+
+          assert.instanceOf(result, Promise);
+
+          Scheduler.send(process.pid, c);
+
+          assert.deepStrictEqual(await result, c);
+        });
+      });
+
+      describe("in a process with an error handler of its own", () => {
+        const handlerEntry = () => null;
+        const missing = Type.atom("missing");
+
+        function defineErrorHandler(functionName, code = handlerEntry) {
+          Interpreter.definePausableFunction(
+            "aaa_handler",
+            functionName,
+            3,
+            code,
+          );
+        }
+
+        function setErrorHandler() {
+          Scheduler.current().flags = new Map([
+            ["error_handler", Type.atom("aaa_handler")],
+          ]);
+        }
+
+        function buildPendingFun(funModule = "aaa_no_code") {
+          return buildCompiledFun(
+            1,
+            [b],
+            Interpreter.PENDING_LAMBDA,
+            Type.atom(funModule),
+          );
+        }
+
+        // Runs the block in a process of its own, with the error handler set.
+        function startWithErrorHandler(block) {
+          return Scheduler.start(
+            {
+              entry: () => {
+                setErrorHandler();
+                return block();
+              },
+            },
+            [],
+          );
+        }
+
+        beforeEach(() => {
+          ERTS.scheduler = Scheduler;
+        });
+
+        afterEach(() => {
+          delete globalThis.Erlang_Aaa_Handler;
+          Scheduler.reset();
+          ERTS.scheduler = null;
+        });
+
+        it("gives the entry of undefined_function/3 for a missing function", () => {
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(module, missing, args),
+            [module, missing, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 for a missing module", () => {
+          const missingModule = Type.atom("missing_module");
+
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(missingModule, pausable, args),
+            [missingModule, pausable, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 for a private function on the module proxy", () => {
+          const priv = Type.atom("priv");
+
+          Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 2);
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(module, priv, args),
+            [module, priv, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 for a capture of a missing function", () => {
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.funEntry(buildCapture("missing"), [a, b]),
+            [module, missing, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of undefined_function/3 rather than of the module's own handler", () => {
+          Interpreter.definePausableFunction(
+            "aaa_bbb",
+            "$handle_undefined_function",
+            2,
+            entry,
+          );
+
+          Interpreter.defineUndefinedFunctionHandler("aaa_bbb", [
+            "$handle_undefined_function/2",
+          ]);
+
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.applyEntry(module, missing, args),
+            [module, missing, args],
+            handlerEntry,
+          );
+        });
+
+        it("gives the entry of an exported function", () => {
+          defineErrorHandler("undefined_function");
+          setErrorHandler();
+
+          assertEntry(Scheduler.applyEntry(module, pausable, args), [
+            a,
+            b,
+            "x2",
+          ]);
+        });
+
+        it("gives the entry of undefined_lambda/3 for a fun whose code isn't on the page", () => {
+          const fun = buildPendingFun();
+
+          defineErrorHandler("undefined_lambda");
+          setErrorHandler();
+
+          assertEntry(
+            Scheduler.funEntry(fun, [a]),
+            [Type.atom("aaa_no_code"), fun, Type.list([a])],
+            handlerEntry,
+          );
+        });
+
+        it("gives null when the error handler doesn't have the function or isn't on the page", () => {
+          setErrorHandler();
+
+          assertNoEntry(Scheduler.applyEntry(module, missing, args));
+          assertNoEntry(Scheduler.funEntry(buildPendingFun(), [a]));
+
+          defineErrorHandler("other");
+
+          assertNoEntry(Scheduler.applyEntry(module, missing, args));
+          assertNoEntry(Scheduler.funEntry(buildPendingFun(), [a]));
+        });
+
+        it("raises undef for a private function on the module proxy when the error handler can't answer", () => {
+          Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "priv", 2);
+
+          assertBoxedError(
+            () =>
+              startWithErrorHandler(() =>
+                Scheduler.apply(module, Type.atom("priv"), args),
+              ),
+            "UndefinedFunctionError",
+            /^function :aaa_bbb\.priv\/2 is undefined or private\. The process's error handler, :aaa_handler, has no undefined_function\/3 on the page\./,
+          );
+        });
+
+        for (const [name, call] of [
+          ["callFun()", () => Scheduler.callFun(buildPendingFun(), [a])],
+          [
+            "callFunLast()",
+            () => Scheduler.callFunLast(buildPendingFun(), [a]),
+          ],
+          [
+            "applyFun()",
+            () => Scheduler.applyFun(buildPendingFun(), Type.list([a])),
+          ],
+          [
+            "applyFunLast()",
+            () => {
+              Interpreter.markTailCall();
+              return Scheduler.applyFunLast(buildPendingFun(), Type.list([a]));
+            },
+          ],
+        ]) {
+          it(`raises undef with the caller on top in ${name} when the error handler has no undefined_lambda/3`, () => {
+            const frame = {
+              module: "aaa_bbb",
+              moduleIsAtom: true,
+              function: "caller",
+              arityOrArgs: 0,
+              file: null,
+              line: null,
+              errorInfo: null,
+              hidden: false,
+            };
+
+            let error = null;
+            let wasHidden = null;
+
+            startWithErrorHandler(() => {
+              CallStack.push(frame);
+
+              try {
+                call();
+              } catch (raised) {
+                error = raised;
+                wasHidden = frame.hidden;
+              } finally {
+                CallStack.pop();
+              }
+
+              return state.stack.pop();
+            });
+
+            assert.isFalse(wasHidden);
+            assert.equal(error.stacktrace[0].function, "caller");
+
+            assert.isTrue(error.stacktrace.every((entry) => !entry.fun));
+
+            assert.include(error.message, "has no undefined_lambda/3");
+          });
+        }
+
+        it("runs an error handler that can't pause", () => {
+          for (const functionName of [
+            "undefined_function",
+            "undefined_lambda",
+          ]) {
+            Interpreter.defineErlangFunction(
+              "aaa_handler",
+              functionName,
+              3,
+              (...handlerArgs) => Type.tuple(handlerArgs),
+            );
+          }
+
+          const fun = buildPendingFun();
+
+          assert.deepStrictEqual(
+            startWithErrorHandler(() => Scheduler.apply(module, missing, args)),
+            Type.tuple([module, missing, args]),
+          );
+
+          assert.deepStrictEqual(
+            startWithErrorHandler(() => Scheduler.callFun(fun, [a])),
+            Type.tuple([Type.atom("aaa_no_code"), fun, Type.list([a])]),
+          );
+        });
+
+        for (const [name, functionName, call] of [
+          [
+            "undefined_function/3 through apply()",
+            "undefined_function",
+            () => Scheduler.apply(module, missing, args),
+          ],
+          [
+            "undefined_function/3 through the entry block of a missing module's function",
+            "undefined_function",
+            () => {
+              x[0] = a;
+
+              return Interpreter.missingModule("missing_module")[
+                "my_fun/1"
+              ].entry();
+            },
+          ],
+          [
+            "undefined_lambda/3 through callFun()",
+            "undefined_lambda",
+            () => Scheduler.callFun(buildPendingFun(), [a]),
+          ],
+          [
+            "undefined_lambda/3 through callFunLast()",
+            "undefined_lambda",
+            () => Scheduler.callFunLast(buildPendingFun(), [a]),
+          ],
+        ]) {
+          it(`lets the error handler receive a message in ${name}`, async () => {
+            let process = null;
+            const receive = receiver(() => true);
+
+            defineErrorHandler(functionName, () => {
+              process = Scheduler.current();
+              return receive;
+            });
+
+            const result = startWithErrorHandler(call);
+
+            assert.instanceOf(result, Promise);
+
+            Scheduler.send(process.pid, c);
+
+            assert.deepStrictEqual(await result, c);
+          });
+        }
+
+        it("isn't used by a process that the process spawns", () => {
+          let spawnedEntry;
+          let ownEntry;
+
+          defineErrorHandler("undefined_function");
+
+          startWithErrorHandler(() => {
+            Scheduler.spawn(() => {
+              spawnedEntry = Scheduler.applyEntry(module, missing, args);
+              return state.stack.pop();
+            }, []);
+
+            ownEntry = Scheduler.applyEntry(module, missing, args);
+            return state.stack.pop();
+          });
+
+          Scheduler.run();
+
+          assert.strictEqual(ownEntry, handlerEntry);
+          assert.isNull(spawnedEntry);
+        });
+      });
+
       it("gives null for a module or a function that isn't an atom", () => {
         const integer = Type.integer(1);
 
@@ -9378,6 +10727,61 @@ describe("Scheduler", () => {
         assertNoEntry(Scheduler.applyEntry(module, pausable, a));
         assertNoEntry(Scheduler.applyEntry(module, pausable, improperList));
       });
+    });
+  });
+
+  describe("enterFunction()", () => {
+    const a = Type.integer(1);
+    const b = Type.integer(2);
+    const continuation = () => null;
+    const x = state.x;
+
+    beforeEach(() => {
+      x.length = 0;
+      state.stack = ["saved", continuation];
+    });
+
+    afterEach(() => {
+      state.stack = null;
+      x.length = 0;
+    });
+
+    it("gives the entry block of a function that can pause, with the args loaded", () => {
+      const fun = () => assert.fail("the plain function was called");
+      fun.entry = () => null;
+
+      assert.strictEqual(Scheduler.enterFunction(fun, [a, b]), fun.entry);
+      assert.deepStrictEqual(x, [a, b]);
+      assert.deepStrictEqual(state.stack, ["saved", continuation]);
+    });
+
+    it("calls a function that can't pause and gives the continuation", () => {
+      const fun = (...args) => Type.tuple(args);
+
+      assert.strictEqual(Scheduler.enterFunction(fun, [a, b]), continuation);
+      assert.deepStrictEqual(x, [Type.tuple([a, b])]);
+      assert.deepStrictEqual(state.stack, ["saved"]);
+    });
+
+    it("raises for a function that awaits a task, and the action keeps the lock", () => {
+      ActionLock.acquire();
+
+      try {
+        const fun = () => ActionLock.suspend(new Promise(() => {}));
+
+        assertBoxedError(
+          () => Scheduler.enterFunction(fun, [], () => ":aaa_bbb.my_fun/0"),
+          "Hologram.MisuseError",
+          buildCantWaitErrorMsg(
+            ":aaa_bbb.my_fun/0",
+            "it was called from code that can't wait for it",
+          ),
+        );
+
+        assert.isTrue(ActionLock.isHeld());
+      } finally {
+        ActionLock.reset();
+      }
     });
   });
 
@@ -9822,6 +11226,71 @@ describe("Scheduler", () => {
       Scheduler.run();
 
       assert.deepStrictEqual(GlobalNames.names(), [rootName]);
+    });
+  });
+
+  describe("global locks of ended processes", () => {
+    const requester1 = Type.atom("my_requester_1");
+    const requester2 = Type.atom("my_requester_2");
+    const resource = Type.atom("my_resource");
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    // Spawns a process that takes the lock and then runs the given block.
+    function spawnLocking(next) {
+      return Scheduler.spawn(() => {
+        GlobalNames.lock(resource, requester1, Scheduler.current().pid);
+        assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+        return next;
+      }, []);
+    }
+
+    function assertFree() {
+      assert.isTrue(GlobalNames.isLockable(resource, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
+    }
+
+    it("frees the lock of a process that is done", () => {
+      const process = spawnLocking(pauser);
+      Scheduler.run();
+
+      assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assertFree();
+    });
+
+    it("frees the lock of a process that failed", () => {
+      const error = new Error("my error");
+      const process = spawnLocking(buildThrower(error));
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+      assertFree();
+    });
+
+    it("frees the lock of a process that was killed", () => {
+      const process = spawnLocking(pauser);
+      Scheduler.run();
+
+      assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.strictEqual(process.status, "exited");
+      assertFree();
     });
   });
 
@@ -11945,6 +13414,19 @@ describe("Scheduler", () => {
 
       assert.isNull(GlobalNames.lookup(name));
       assert.strictEqual(GlobalNames.byPid.size, 0);
+    });
+
+    it("frees the global locks", () => {
+      const resource = Type.atom("my_resource");
+      GlobalNames.lock(resource, Type.atom("my_requester_1"), ERTS.INIT_PID);
+
+      const requester2 = Type.atom("my_requester_2");
+      assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+      Scheduler.reset();
+
+      assert.isTrue(GlobalNames.isLockable(resource, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
     });
 
     it("empties the run queue", () => {

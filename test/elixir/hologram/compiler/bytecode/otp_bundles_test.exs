@@ -190,6 +190,23 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     refute {:global, :handle_call, 3} in reached_mfas
   end
 
+  test "a global lock is reached without the code of the server of global names" do
+    reached_mfas = reached_mfas([{:global, :trans, 4}])
+
+    needed_mfas = [
+      {:global, :del_lock, 2},
+      {:global, :set_lock_on_nodes, 2},
+      {:lists, :member, 2},
+      {:rand, :uniform, 1}
+    ]
+
+    assert needed_mfas -- reached_mfas == []
+
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+    refute {:gen_server, :multi_call, 3} in reached_mfas
+  end
+
   # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
   # register_name/2 it's also reached through the default resolver.
   test "the logger is reached from the port that registers a global name" do
@@ -963,6 +980,47 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
       assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
                ok: {[:first, :second], {:terminated, :normal, :ready}}
+             ]
+    end
+
+    # Its handler answers for callback_mode/0, init/1 and handle_event/4.
+    test "gen_statem with an undefined function handler in place of most callbacks", %{
+      tmp_dir: tmp_dir
+    } do
+      statem = :otp_bundles_test_erlang_handler_statem
+
+      statem_source = """
+      -module(#{statem}).
+      -export(['$handle_undefined_function'/2, start_link/1, terminate/3]).
+      start_link(Parent) -> gen_statem:start_link(#{statem}, Parent, []).
+      '$handle_undefined_function'(callback_mode, []) -> handle_event_function;
+      '$handle_undefined_function'(init, [Parent]) -> {ok, ready, Parent};
+      '$handle_undefined_function'(handle_event, [{call, From}, X, State, _]) ->
+        {keep_state_and_data, [{reply, From, {State, X}}]}.
+      terminate(Reason, State, Parent) -> Parent ! {terminated, Reason, State}.
+      """
+
+      write_beams([{statem, statem_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_handler_statem_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{statem}:start_link(self()),
+        Reply = gen_statem:call(Pid, a),
+        ok = gen_statem:stop(Pid),
+        {Reply, receive {terminated, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [{statem, :start_link, 1}, {:gen_statem, :call, 2}, {:gen_statem, :stop, 1}]
+
+      assert_all_reached(mfas, [
+        {statem, :"$handle_undefined_function", 2},
+        {statem, :terminate, 3}
+      ])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{:ready, :a}, {:terminated, :normal, :ready}}
              ]
     end
 

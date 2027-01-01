@@ -152,6 +152,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     {Module88, :light_opts, 1}
   ]
 
+  @handler {:"$handle_undefined_function", 2}
+  @handler_vertex {:my_handler, :"$handle_undefined_function", 2}
+
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
   # The client runtime files that define the manually ported functions: the runtime's own, the error
@@ -504,11 +507,14 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   # Builds the given modules into the call graph, each from reach_erlang_info/2 and an Elixir one with
-  # reach_ir/2 too.
+  # reach_ir/2 too, unless it isn't among the given ones, which stands for a module with no BEAM file.
   defp reach_build(call_graph, modules, built_modules) do
     for module <- built_modules do
       info = reach_erlang_info(modules, module)
-      module_def = if Reflection.alias?(module), do: reach_ir(modules, module)
+
+      module_def =
+        if Reflection.alias?(module) and is_map_key(modules, module),
+          do: reach_ir(modules, module)
 
       build_beam_module(call_graph, module, info, module_def)
 
@@ -549,6 +555,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         %IR.AtomType{value: function},
         %IR.IntegerType{value: arity}
       ]
+    }
+  end
+
+  defp reach_callee_ir({:local, {function, arity}}) do
+    %IR.LocalFunctionCall{
+      function: function,
+      args: List.duplicate(%IR.IntegerType{value: 0}, arity)
     }
   end
 
@@ -769,12 +782,70 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_stamp: nil,
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      exports: opts[:exports] || MapSet.new(),
       named_types: [],
       otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
       skipped: MapSet.new(opts[:skipped] || [])
     }
+  end
+
+  # The call graph with the given modules built one after another, each given with its info.
+  defp build_infos(call_graph, infos) do
+    Enum.each(infos, fn {module, info} -> build_beam_module(call_graph, module, info, nil) end)
+    call_graph
+  end
+
+  # The info of a module with an undefined function handler that calls helper:run/0. It exports run/0,
+  # which makes the given calls.
+  defp handler_info(calls \\ []) do
+    erlang_info(
+      %{{:run, 0} => calls, {:hidden, 1} => [], @handler => [{:helper, :run, 0}]},
+      exports: MapSet.new([{:run, 0}, @handler])
+    )
+  end
+
+  # reach_modules/0 with a module that has an undefined function handler, which calls PortHelper. The
+  # page's template calls its run/0, which makes a local call of its private hidden/1. A function
+  # nothing calls, of the module Late, calls hidden/1 by the module's name.
+  defp reach_modules_with_handler(template_callees) do
+    template_callees
+    |> then(&reach_modules_with_server_calls([], [{ReachTest.Handling, :run, 0} | &1]))
+    |> Map.merge(%{
+      ReachTest.Handling =>
+        {%{exports: MapSet.new([{:run, 0}, @handler])},
+         [
+           {:run, 0, [{:local, {:hidden, 1}}]},
+           {:hidden, 1, []},
+           {:"$handle_undefined_function", 2, [{ReachTest.PortHelper, :fun, 0}]}
+         ]},
+      ReachTest.Late => {%{}, [{:fun, 0, []}, {:other, 0, [{ReachTest.Handling, :hidden, 1}]}]},
+      ReachTest.PortHelper => {%{}, [{:fun, 0, []}]}
+    })
+  end
+
+  # reach_modules_with_handler/1 where no code of Handling calls its hidden/1, what the handler calls has
+  # a function nothing calls that calls the given one, and the page's action/3 has the given calls.
+  defp reach_modules_with_undefined_call(callee, action_callees) do
+    []
+    |> reach_modules_with_handler()
+    |> Map.update!(ReachTest.Handling, fn {info, functions} ->
+      {info, List.keyreplace(functions, :run, 0, {:run, 0, []})}
+    end)
+    |> Map.update!(ReachTest.Page, fn {info, functions} ->
+      {info, [{:action, 3, action_callees} | functions]}
+    end)
+    |> Map.merge(%{
+      ReachTest.PortHelper => {%{}, [{:fun, 0, []}, {:other, 0, [callee]}]},
+      # Nothing calls it. With an Erlang module the graph knows which functions a module defines.
+      reach_unused: {%{}, []}
+    })
+  end
+
+  # The vertices with an edge to the given vertex.
+  defp callers(call_graph, vertex) do
+    for {source, ^vertex} <- edges(call_graph), do: source
   end
 
   # The modules the graph has an Erlang info of.
@@ -784,10 +855,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> MapSet.new()
   end
 
-  # The info of a module of the given ones, or of an Erlang one with no functions, which the runtime's
-  # own entries can reach.
+  # The info of a module of the given ones, of an Erlang one with no functions, which the runtime's
+  # own entries can reach, or of an Elixir one with no BEAM file.
+  defp reach_erlang_info(modules, module)
+       when not is_map_key(modules, module) do
+    info = erlang_info(%{})
+    if Reflection.alias?(module), do: %{info | digest: {:missing, []}}, else: info
+  end
+
   defp reach_erlang_info(modules, module) do
-    {_info, functions} = Map.get(modules, module, {%{}, []})
+    {info, functions} = modules[module]
 
     functions
     |> Map.new(fn {name, arity, callees} ->
@@ -798,13 +875,14 @@ defmodule Hologram.Compiler.CallGraphTest do
           @light_format -> [{:io_lib, :format, 2}]
           # The BEAM file holds the captured function as a constant.
           {:capture, mfa} -> [mfa]
+          {:local, function} -> [{:local, function}]
           module when is_atom(module) -> [{:module, module}]
           mfa -> [mfa]
         end)
 
       {{name, arity}, calls}
     end)
-    |> erlang_info()
+    |> erlang_info(Map.to_list(info))
   end
 
   # What list_page_impl_mfas/6 lists for reach_modules/0's page on the graph of the given modules.
@@ -2886,6 +2964,41 @@ defmodule Hologram.Compiler.CallGraphTest do
                ]
              }
     end
+
+    test "lists the client protocols an undefined function handler leads to the first time as it does later" do
+      modules =
+        []
+        |> reach_modules_with_handler()
+        |> Map.merge(%{
+          ReachTest.HandlerComponent =>
+            {%{component?: true},
+             [{:init, 3, []}, {:template, 0, [{ReachTest.HandlerProto, :fun, 1}]}]},
+          ReachTest.HandlerProto => {%{protocol?: true, protocol_functions: [{:fun, 1}]}, []},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [
+               {:action, 3, [{ReachTest.Proto, :fun, 1}]},
+               {:init, 3, [{ReachTest.Handling, :run, 0}]},
+               {:template, 0, []}
+             ]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, [ReachTest.HandlerComponent]}]},
+          # The only code that calls the private function by its module's name.
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [{ReachTest.Late, :other, 0}])
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      build_modules = &reach_build(call_graph, modules, &1)
+      components = [ReachTest.HandlerComponent, ReachTest.Layout, ReachTest.Named]
+
+      first_result = build_chunk_reach(call_graph, [ReachTest.Page], components, build_modules)
+      assert ReachTest.Late in first_result.built_modules
+      assert ReachTest.HandlerProto in first_result.client_protocols
+
+      build_reach(call_graph, build_modules)
+      later_result = build_chunk_reach(call_graph, [ReachTest.Page], components, build_modules)
+
+      assert later_result == %{first_result | built_modules: []}
+    end
   end
 
   describe "build_beam_module/4" do
@@ -3043,6 +3156,50 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "adds the edges of a function that sets an error handler to the handler's functions",
+         %{empty_call_graph: call_graph} do
+      info =
+        erlang_info(%{{:run, 0} => [{:error_handler, :my_handler}, {:error_handler, MyHandler}]})
+
+      build_beam_module(call_graph, :my_module, info, nil)
+
+      assert sorted_edges(call_graph) == [
+               {{:my_module, :run, 0}, {MyHandler, :undefined_function, 3}},
+               {{:my_module, :run, 0}, {MyHandler, :undefined_lambda, 3}},
+               {{:my_module, :run, 0}, {:my_handler, :undefined_function, 3}},
+               {{:my_module, :run, 0}, {:my_handler, :undefined_lambda, 3}}
+             ]
+    end
+
+    test "adds an edge to an error handler only for a call that names it", %{
+      empty_call_graph: call_graph
+    } do
+      calls =
+        """
+        -module(my_module).
+        -export([default/0, named/0, other_flag/0, variable/1]).
+        default() -> process_flag(error_handler, error_handler).
+        named() -> process_flag(error_handler, my_handler).
+        other_flag() -> process_flag(priority, high).
+        variable(Handler) -> process_flag(error_handler, Handler).
+        """
+        |> BytecodeRunner.compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.list_calls()
+
+      build_beam_module(call_graph, :my_module, erlang_info(calls), nil)
+
+      handler_edges =
+        for {_source, {_module, function, 3}} = edge <- sorted_edges(call_graph),
+            function in [:undefined_function, :undefined_lambda],
+            do: edge
+
+      assert handler_edges == [
+               {{:my_module, :named, 0}, {:my_handler, :undefined_function, 3}},
+               {{:my_module, :named, 0}, {:my_handler, :undefined_lambda, 3}}
+             ]
+    end
+
     # Each gives sys its own name with a system message, and sys calls these on it.
     test "leads from the loops of gen_event, gen_fsm, gen_server and gen_statem to their system functions",
          %{
@@ -3133,6 +3290,43 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(plain_call_graph, :my_server, info, nil)
 
       assert edges(plain_call_graph) == []
+    end
+
+    test "adds the edges of the OTP and server vertices to an undefined function handler and the callbacks next to it" do
+      call_graph = %{start() | pausable_execution?: true}
+
+      for {module, vertex} <- [
+            {:call_graph_test_handler_statem, otp_vertex(:call_graph_test_handler_statem)},
+            {CallGraphTest.HandlerStatem, server_vertex(CallGraphTest.HandlerStatem)}
+          ] do
+        beam_file =
+          """
+          -module('#{module}').
+          -export(['$handle_undefined_function'/2, helper/1, terminate/3]).
+          '$handle_undefined_function'(_, _) -> ok.
+          helper(X) -> X.
+          terminate(_, _, _) -> ok.
+          """
+          |> BytecodeRunner.compile_erlang()
+          |> BeamFile.read()
+
+        info =
+          beam_file
+          |> Bytecode.list_calls()
+          |> erlang_info(
+            otp_callbacks: OtpBehaviours.server_callbacks([], MapSet.to_list(beam_file.exports)),
+            exports: beam_file.exports
+          )
+
+        build_beam_module(call_graph, module, info, nil)
+
+        targets = for {^vertex, target} <- sorted_edges(call_graph), do: target
+
+        assert targets == [
+                 {module, :"$handle_undefined_function", 2},
+                 {module, :terminate, 3}
+               ]
+      end
     end
 
     test "adds an edge to the module's records for each compiled function when it defines some",
@@ -3352,7 +3546,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "adds no module and no module vertex edges when the BEAM file is gone",
          %{empty_call_graph: call_graph} do
-      info = %{erlang_info(%{}) | beam_path: nil, digest: :missing}
+      info = %{erlang_info(%{}) | beam_path: nil, digest: {:missing, []}}
 
       build_beam_module(call_graph, Struct1, info, nil)
 
@@ -4213,6 +4407,164 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_module(pausable_call_graph, Module82)
       assert has_edge?(pausable_call_graph, from_vertex, otp_vertex(:my_other_server))
     end
+
+    test "adds the edge to the undefined function handler whichever of the modules is built first" do
+      infos = [
+        my_caller: erlang_info(%{{:run, 0} => [{:my_handler, :missing, 1}]}),
+        my_handler: handler_info()
+      ]
+
+      caller_first = build_infos(start(), infos)
+      handler_first = build_infos(start(), Enum.reverse(infos))
+
+      assert has_edge?(caller_first, {:my_handler, :missing, 1}, @handler_vertex)
+      assert get_graph(caller_first) == get_graph(handler_first)
+    end
+
+    test "adds the edge to the undefined function handler of an Elixir module" do
+      call_graph =
+        build_infos(start(), [
+          {MyHandler, handler_info()},
+          {:my_caller, erlang_info(%{{:run, 0} => [{MyHandler, :missing, 1}]})}
+        ])
+
+      assert has_edge?(
+               call_graph,
+               {MyHandler, :missing, 1},
+               {MyHandler, :"$handle_undefined_function", 2}
+             )
+    end
+
+    test "adds the edge to the undefined function handler for a private function, whoever calls it" do
+      caller_info = erlang_info(%{{:run, 0} => [{:my_handler, :hidden, 1}]})
+
+      from_other_module = [my_handler: handler_info(), my_caller: caller_info]
+      by_own_name = [my_handler: handler_info([{:my_handler, :hidden, 1}])]
+      locally = [my_handler: handler_info([{:local, {:hidden, 1}}])]
+
+      for infos <- [from_other_module, by_own_name, locally] do
+        call_graph = build_infos(start(), infos)
+
+        assert callers(call_graph, @handler_vertex) == [{:my_handler, :hidden, 1}]
+      end
+    end
+
+    test "adds the edge to the undefined function handler for a function its module's IR names" do
+      modules = %{
+        ReachTest.Handling => {%{exports: MapSet.new([{:run, 0}, @handler])}, [{:run, 0, []}]}
+      }
+
+      module_def = %IR.ModuleDefinition{
+        module: %IR.AtomType{value: ReachTest.Handling},
+        body: %IR.Block{
+          expressions: [
+            %IR.FunctionDefinition{
+              name: :run,
+              arity: 0,
+              visibility: :public,
+              clause: %IR.FunctionClause{
+                params: [],
+                guards: [],
+                body: %IR.RemoteFunctionCall{
+                  module: %IR.AtomType{value: :erlang},
+                  function: :spawn,
+                  args: [
+                    %IR.AtomType{value: ReachTest.Handling},
+                    %IR.AtomType{value: :missing},
+                    %IR.ListType{data: []}
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+
+      info = reach_erlang_info(modules, ReachTest.Handling)
+      call_graph = build_beam_module(start(), ReachTest.Handling, info, module_def)
+
+      assert has_edge?(
+               call_graph,
+               {ReachTest.Handling, :missing, 0},
+               {ReachTest.Handling, :"$handle_undefined_function", 2}
+             )
+    end
+
+    test "adds the edge to the undefined function handler for the callbacks a page or a component lacks" do
+      # The functions a page or a component always has.
+      functions = [
+        __derived__: 0,
+        __params__: 0,
+        __props__: 0,
+        __route__: 0,
+        __state__: 0,
+        init: 2
+      ]
+
+      handler_info =
+        erlang_info(
+          Map.new([@handler | functions], &{&1, []}),
+          exports: MapSet.new([@handler | functions])
+        )
+
+      callbacks = [__middleware__: 0, action: 3, command: 3, init: 3, template: 0]
+
+      for {flags, expected_functions} <- [
+            {%{page?: true}, callbacks},
+            {%{component?: true}, callbacks},
+            {%{}, []}
+          ] do
+        call_graph =
+          [module_info_plt: PLT.start(items: [{ReachTest.Handling, flags}])]
+          |> start()
+          |> build_beam_module(ReachTest.Handling, handler_info, nil)
+
+        expected_callers =
+          for {function, arity} <- expected_functions, do: {ReachTest.Handling, function, arity}
+
+        handler_vertex = {ReachTest.Handling, :"$handle_undefined_function", 2}
+
+        assert call_graph
+               |> callers(handler_vertex)
+               |> Enum.sort() == expected_callers
+      end
+    end
+
+    test "adds no edge to the undefined function handler for an exported function and what is no function" do
+      caller_info =
+        erlang_info(%{
+          {:run, 0} => [{:my_handler, :run, 0}, {:otp, :my_handler}, {:records, :my_handler}]
+        })
+
+      call_graph =
+        build_infos(start(), my_handler: handler_info(), my_caller: caller_info)
+
+      assert has_vertex?(call_graph, {:my_handler, :run, 0})
+      assert has_vertex?(call_graph, otp_vertex(:my_handler))
+      assert has_vertex?(call_graph, records_vertex(:my_handler))
+      assert callers(call_graph, @handler_vertex) == []
+    end
+
+    test "adds no edge to the undefined function handler of a module without one" do
+      call_graph =
+        build_infos(start(),
+          my_handler: erlang_info(%{{:run, 0} => []}),
+          my_caller: erlang_info(%{{:run, 0} => [{:my_handler, :missing, 1}]})
+        )
+
+      assert edges(call_graph) == [{{:my_caller, :run, 0}, {:my_handler, :missing, 1}}]
+    end
+
+    test "forgets the undefined function handler of a module built again without one" do
+      call_graph =
+        build_infos(start(),
+          my_handler: handler_info(),
+          my_handler: erlang_info(%{{:run, 0} => []}),
+          my_caller: erlang_info(%{{:run, 0} => [{:my_handler, :missing, 1}]})
+        )
+
+      refute has_edge?(call_graph, {:my_handler, :missing, 1}, @handler_vertex)
+    end
   end
 
   describe "build_reach/2" do
@@ -4417,7 +4769,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         reach_build(call_graph, modules, found_modules)
 
         for module <- gone_modules do
-          info = %{erlang_info(%{}) | digest: :missing}
+          info = %{erlang_info(%{}) | digest: {:missing, []}}
           build_beam_module(call_graph, module, info, nil)
           PLT.put(call_graph.erlang_info_plt, module, info)
         end
@@ -4432,6 +4784,42 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert asked_gone_modules == [ReachTest.Gone]
       refute ReachTest.Gone in modules(call_graph)
+    end
+
+    test "asks once for an Elixir module that never had a BEAM file" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{ReachTest.Gone, :run, 0}])
+        |> Map.put(:my_module, {%{}, []})
+
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert Enum.count(built_modules, &(&1 == ReachTest.Gone)) == 1
+      assert PLT.get!(call_graph.erlang_info_plt, ReachTest.Gone).digest == {:missing, []}
+      refute ReachTest.Gone in modules(call_graph)
+    end
+
+    test "asks for no missing module with no Erlang info PLT" do
+      modules = reach_modules_with_server_calls([], [{ReachTest.Gone, :run, 0}])
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Gone in built_modules
+    end
+
+    # No code calls the layout's functions, so prune/2 would drop its entry, and each compile would ask
+    # for it again.
+    test "asks for no layout that doesn't exist" do
+      modules =
+        Map.merge(reach_modules(), %{
+          :my_module => {%{}, []},
+          ReachTest.Page => {%{page?: true, layout_module: ReachTest.Gone}, [{:template, 0, []}]}
+        })
+
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Gone in built_modules
+      refute PLT.member?(call_graph.erlang_info_plt, ReachTest.Gone)
     end
 
     test "asks for no Erlang module with no Erlang info PLT" do
@@ -5639,6 +6027,93 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert build_reach(loaded_call_graph, &reach_build(loaded_call_graph, modules, &1)) == []
       assert reach_state(loaded_call_graph) == reach_state(call_graph)
     end
+
+    test "builds what the undefined function handler of a reached module calls" do
+      client_modules = reach_modules_with_handler([])
+
+      server_modules =
+        Map.put(
+          client_modules,
+          ReachTest.Page,
+          {%{page?: true, layout_module: ReachTest.Layout},
+           [{:init, 3, [{ReachTest.Handling, :run, 0}]}, {:template, 0, []}]}
+        )
+
+      handler_vertex = {ReachTest.Handling, :"$handle_undefined_function", 2}
+
+      for {modules, kind} <- [
+            {client_modules, :reached_vertices},
+            {server_modules, :server_vertices}
+          ] do
+        {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+        assert ReachTest.PortHelper in built_modules
+        assert handler_vertex in reach_state(call_graph)[kind]
+      end
+    end
+
+    test "builds what the undefined function handler of a page without an action/3 calls" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Page =>
+            {%{
+               page?: true,
+               layout_module: ReachTest.Layout,
+               exports: MapSet.new([{:init, 3}, {:template, 0}, @handler])
+             },
+             [
+               {:init, 3, []},
+               {:template, 0, []},
+               {:"$handle_undefined_function", 2, [{ReachTest.PortHelper, :fun, 0}]}
+             ]},
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]},
+          # Nothing calls it. With an Erlang module the graph knows which functions a module defines.
+          reach_unused: {%{}, []}
+        })
+
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      assert ReachTest.PortHelper in built_modules
+
+      assert {ReachTest.Page, :"$handle_undefined_function", 2} in reach_state(call_graph).reached_vertices
+
+      # A prune keeps the edge, though no code calls the function.
+      reach_prune(call_graph, modules)
+
+      assert has_edge?(
+               call_graph,
+               {ReachTest.Page, :action, 3},
+               {ReachTest.Page, :"$handle_undefined_function", 2}
+             )
+    end
+
+    test "builds what an undefined function handler calls when the missing function's caller is built late" do
+      modules =
+        [{ReachTest.NamedHelper, :fun, 0}]
+        |> reach_modules_with_handler()
+        |> Map.merge(%{
+          # It reaches no function without an export, so only the late call leads to the handler.
+          ReachTest.Handling =>
+            {%{exports: MapSet.new([{:run, 0}, @handler])},
+             [
+               {:run, 0, []},
+               {:"$handle_undefined_function", 2, [{ReachTest.PortHelper, :fun, 0}]}
+             ]},
+          ReachTest.Late => {%{}, [{:fun, 0, [{ReachTest.Handling, :missing, 1}]}]},
+          ReachTest.NamedHelper => {%{}, [{:fun, 0, [{ReachTest.Late, :fun, 0}]}]}
+        })
+
+      {_call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      assert ReachTest.PortHelper in built_modules
+
+      {_call_graph, built_modules_without_call} =
+        modules
+        |> Map.put(ReachTest.Late, {%{}, [{:fun, 0, []}]})
+        |> reach_cold([ReachTest.Page, ReachTest.Caller])
+
+      assert ReachTest.Handling in built_modules_without_call
+      refute ReachTest.PortHelper in built_modules_without_call
+    end
   end
 
   describe "build_waiting_graph/2" do
@@ -5836,6 +6311,17 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert Module9 in modules(call_graph_clone)
   end
 
+  test "clone/1 keeps the undefined function handlers" do
+    call_graph =
+      start()
+      |> build_infos(my_handler: handler_info())
+      |> clone()
+
+    add_edge(call_graph, {:my_caller, :run, 0}, {:my_handler, :missing, 1})
+
+    assert has_edge?(call_graph, {:my_handler, :missing, 1}, @handler_vertex)
+  end
+
   describe "dump/2" do
     setup do
       dump_dir =
@@ -5870,7 +6356,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {15, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {19, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -5886,7 +6372,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build_module(Module9)
       |> dump(dump_path)
 
-      {15, %{modules: modules}} =
+      {19, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5901,7 +6387,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {15, %{erlang_infos: erlang_infos}} =
+      {19, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -5921,10 +6407,23 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {15, _state} =
+      assert {19, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
+    end
+
+    test "writes the undefined function handlers", %{dump_path: dump_path} do
+      start()
+      |> build_infos(my_handler: handler_info())
+      |> dump(dump_path)
+
+      {19, %{undefined_handlers: undefined_handlers}} =
+        dump_path
+        |> File.read!()
+        |> SerializationUtils.deserialize()
+
+      assert undefined_handlers == %{my_handler: MapSet.new([{:run, 0}, @handler])}
     end
   end
 
@@ -10182,6 +10681,8 @@ defmodule Hologram.Compiler.CallGraphTest do
         {"erts/scheduler.mjs", "erlang.apply/2"},
         {"erts/scheduler.mjs", "erlang.hibernate/3"},
         {"erts/scheduler.mjs", "erlang.yield/0"},
+        {"erts/scheduler.mjs", "error_handler.undefined_function/3"},
+        {"erts/scheduler.mjs", "error_handler.undefined_lambda/3"},
         {"erts/scheduler.mjs", "file._join_line/2"},
         {"erts/scheduler.mjs", "file.format_error/1"}
       ]
@@ -11048,6 +11549,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert load(call_graph, dump_path) == :error
       assert get_graph(call_graph) == Digraph.new()
     end
+
+    test "loads the undefined function handlers", %{dump_path: dump_path} do
+      start()
+      |> build_infos(my_handler: handler_info())
+      |> dump(dump_path)
+
+      call_graph = start()
+      assert load(call_graph, dump_path) == :ok
+
+      add_edge(call_graph, {:my_caller, :run, 0}, {:my_handler, :missing, 1})
+      assert has_edge?(call_graph, {:my_handler, :missing, 1}, @handler_vertex)
+    end
   end
 
   # Registering an MFA here takes the transpiled original OUT of every bundle, and the client
@@ -11896,6 +12409,25 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute has_vertex?(call_graph, dynamic_call)
     end
+
+    test "removes the edges to the undefined function handler of a removed module" do
+      infos = [
+        my_handler: handler_info(),
+        my_caller: erlang_info(%{{:run, 0} => [{:my_handler, :missing, 1}]})
+      ]
+
+      call_graph = build_infos(start(), infos)
+      patch(call_graph, %{added_modules: [], removed_modules: [:my_handler], edited_modules: []})
+
+      assert sorted_edges(call_graph) ==
+               start()
+               |> build_infos(Keyword.delete(infos, :my_handler))
+               |> sorted_edges()
+
+      # Nothing of the handler is left for the edges added later.
+      add_edge(call_graph, {:my_caller, :run, 0}, {:my_handler, :other, 1})
+      assert callers(call_graph, @handler_vertex) == []
+    end
   end
 
   describe "patch_erlang_modules/3" do
@@ -12015,7 +12547,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> add_edge({Module1, :my_fun, 0}, {:module_1, :run, 0})
 
       patch_erlang_modules(call_graph, PLT.start(), %{
-        module_1: %{erlang_info(%{}) | digest: :missing}
+        module_1: %{erlang_info(%{}) | digest: {:missing, []}}
       })
 
       assert edges(call_graph) == [{{Module1, :my_fun, 0}, {:module_1, :run, 0}}]
@@ -12127,13 +12659,63 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert patch_erlang_modules(call_graph, PLT.start(), %{}) == call_graph
       assert edges(call_graph) == [{{Module1, :my_fun, 0}, {:module_1, :run, 0}}]
     end
+
+    test "brings the edges to an undefined function handler in line with an edit", %{
+      call_graph: call_graph
+    } do
+      caller_info = erlang_info(%{{:run, 0} => [{:my_handler, :missing, 1}]})
+      plain_info = erlang_info(%{{:run, 0} => []})
+
+      defining_info =
+        erlang_info(
+          %{{:run, 0} => [], {:missing, 1} => [], @handler => [{:helper, :run, 0}]},
+          exports: MapSet.new([{:run, 0}, {:missing, 1}, @handler])
+        )
+
+      build_infos(call_graph, my_handler: plain_info, my_caller: caller_info)
+
+      edits = [
+        # The handler is added, removed and put back.
+        my_handler: handler_info(),
+        my_handler: plain_info,
+        my_handler: handler_info(),
+        # The missing function is added and removed.
+        my_handler: defining_info,
+        my_handler: handler_info(),
+        # The caller is built again.
+        my_caller: caller_info
+      ]
+
+      final_infos =
+        Enum.reduce(edits, %{my_handler: plain_info, my_caller: caller_info}, fn
+          {module, info}, infos ->
+            patch_erlang_modules(call_graph, PLT.start(), %{module => info})
+            new_infos = Map.put(infos, module, info)
+
+            assert sorted_edges(call_graph) ==
+                     start()
+                     |> build_infos(new_infos)
+                     |> sorted_edges()
+
+            new_infos
+        end)
+
+      patch_erlang_modules(call_graph, PLT.start(), final_infos)
+
+      assert has_edge?(call_graph, {:my_handler, :missing, 1}, @handler_vertex)
+    end
   end
 
   test "pausable_ported_erlang_mfas/0" do
     result = pausable_ported_erlang_mfas()
 
     assert Enum.sort(result) ==
-             Enum.sort([{:file, :format_error, 1} | async_ported_erlang_mfas()])
+             Enum.sort([
+               {:error_handler, :undefined_function, 3},
+               {:error_handler, :undefined_lambda, 3},
+               {:file, :format_error, 1}
+               | async_ported_erlang_mfas()
+             ])
   end
 
   describe "protocol_dispatch_dependency_vertices/4" do
@@ -12395,6 +12977,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_vertex?(call_graph, {ReachTest.Late, :fun, 0})
     end
 
+    test "keeps the info of an Elixir module with no BEAM file until nothing calls it" do
+      old_modules =
+        []
+        |> reach_modules_with_server_calls([{ReachTest.Gone, :run, 0}])
+        |> Map.put(:my_module, {%{}, []})
+
+      new_modules = Map.merge(old_modules, reach_modules_with_server_calls([]))
+
+      {call_graph, _built_modules} = reach_cold(old_modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute ReachTest.Gone in reach_prune(call_graph, old_modules)
+      assert PLT.member?(call_graph.erlang_info_plt, ReachTest.Gone)
+
+      reach_edit(call_graph, new_modules, [ReachTest.Page])
+      reach_prune(call_graph, new_modules)
+
+      refute PLT.member?(call_graph.erlang_info_plt, ReachTest.Gone)
+    end
+
     test "drops the module of a function of ServerOnlyFunctions once only client code calls it" do
       server_only_mfa = {Postgrex, :query, 4}
 
@@ -12505,6 +13106,170 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert ReachTest.Unreached in reach_prune(call_graph, modules)
       refute ReachTest.Unreached in modules(call_graph)
+    end
+
+    test "drops what an undefined function handler calls with the last call that led there" do
+      # What the handler calls names the same function, so the two lead to each other.
+      for {callee, kept?} <- [
+            {{ReachTest.Handling, :hidden, 1}, true},
+            {{ReachTest.Handling, :missing, 1}, false}
+          ] do
+        modules = reach_modules_with_undefined_call(callee, [])
+        modules_with_call = reach_modules_with_undefined_call(callee, [callee])
+
+        {call_graph, _built_modules} =
+          reach_cold(modules_with_call, [ReachTest.Page, ReachTest.Caller])
+
+        reach_prune(call_graph, modules_with_call)
+        assert ReachTest.PortHelper in modules(call_graph)
+
+        reach_edit(call_graph, modules, [ReachTest.Page])
+        assert ReachTest.PortHelper in reach_prune(call_graph, modules)
+
+        # Only the function the module defines stays, with its edge.
+        handler_vertex = {ReachTest.Handling, :"$handle_undefined_function", 2}
+        assert has_vertex?(call_graph, callee) == kept?
+        assert has_edge?(call_graph, callee, handler_vertex) == kept?
+
+        {cold_call_graph, _built_modules} =
+          reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+        reach_prune(cold_call_graph, modules)
+
+        assert modules(call_graph) == modules(cold_call_graph)
+        assert sorted_edges(call_graph) == sorted_edges(cold_call_graph)
+        assert sorted_vertices(call_graph) == sorted_vertices(cold_call_graph)
+      end
+    end
+
+    test "drops a missing function of a module with an undefined function handler with its removed caller" do
+      missing = {ReachTest.Handling, :missing, 1}
+      modules = reach_modules_with_undefined_call(missing, [])
+
+      modules_with_caller =
+        missing
+        |> reach_modules_with_undefined_call([{ReachTest.Late, :fun, 0}])
+        |> Map.put(ReachTest.Late, {%{}, [{:fun, 0, [missing]}]})
+
+      {call_graph, _built_modules} =
+        reach_cold(modules_with_caller, [ReachTest.Page, ReachTest.Caller])
+
+      reach_prune(call_graph, modules_with_caller)
+      assert has_vertex?(call_graph, missing)
+
+      patch(call_graph, %{
+        added_modules: [],
+        edited_modules: [],
+        removed_modules: [ReachTest.Late]
+      })
+
+      reach_edit(call_graph, modules, [ReachTest.Page])
+      reach_prune(call_graph, modules)
+      refute has_vertex?(call_graph, missing)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach_prune(cold_call_graph, modules)
+
+      assert sorted_edges(call_graph) == sorted_edges(cold_call_graph)
+      assert sorted_vertices(call_graph) == sorted_vertices(cold_call_graph)
+    end
+
+    test "drops a private function of an Erlang module with an undefined function handler with its last call" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{:reach_handling, :run, 0}])
+        |> Map.merge(%{
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]},
+          reach_handling:
+            {%{exports: MapSet.new([{:run, 0}, @handler])},
+             [
+               {:run, 0, []},
+               {:hidden, 1, []},
+               {:"$handle_undefined_function", 2, [{ReachTest.PortHelper, :fun, 0}]}
+             ]}
+        })
+
+      modules_with_call =
+        Map.update!(modules, ReachTest.Page, fn {info, functions} ->
+          {info, [{:action, 3, [{:reach_handling, :hidden, 1}]} | functions]}
+        end)
+
+      {call_graph, _built_modules} =
+        reach_cold(modules_with_call, [ReachTest.Page, ReachTest.Caller])
+
+      reach_prune(call_graph, modules_with_call)
+      assert has_vertex?(call_graph, {:reach_handling, :hidden, 1})
+
+      reach_edit(call_graph, modules, [ReachTest.Page])
+      reach_prune(call_graph, modules)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach_prune(cold_call_graph, modules)
+
+      assert sorted_edges(call_graph) == sorted_edges(cold_call_graph)
+      assert sorted_vertices(call_graph) == sorted_vertices(cold_call_graph)
+    end
+
+    test "keeps an exported function that calls its module's undefined function handler itself" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{:reach_handling, :run, 0}])
+        |> Map.merge(%{
+          ReachTest.PortHelper => {%{}, [{:fun, 0, []}]},
+          reach_handling:
+            {%{exports: MapSet.new([{:run, 0}, {:other, 0}, @handler])},
+             [
+               {:run, 0, []},
+               {:other, 0, [{:local, @handler}]},
+               {:"$handle_undefined_function", 2, [{ReachTest.PortHelper, :fun, 0}]}
+             ]}
+        })
+
+      call_graph = reach_full(modules)
+      reach_prune(call_graph, modules)
+
+      # A later caller doesn't build the module again, so the edge can't come back.
+      assert has_edge?(
+               call_graph,
+               {:reach_handling, :other, 0},
+               {:reach_handling, :"$handle_undefined_function", 2}
+             )
+    end
+
+    test "keeps a function of a module with an undefined function handler that has other edges" do
+      skipped = {ReachTest.Handling, :skipped, 1}
+      dynamic_call = {:dynamic_call, :fun, 0}
+
+      modules = reach_modules_with_undefined_call({ReachTest.Handling, :hidden, 1}, [])
+      call_graph = reach_full(modules)
+      add_edge(call_graph, skipped, dynamic_call)
+      add_edge(call_graph, {ReachTest.PortHelper, :fun, 0}, skipped)
+      reach_edit(call_graph, modules, [ReachTest.PortHelper])
+      reach_prune(call_graph, modules)
+
+      assert has_edge?(call_graph, skipped, dynamic_call)
+    end
+
+    test "forgets the undefined function handler of a dropped module" do
+      modules =
+        []
+        |> reach_modules_with_handler()
+        |> Map.put(
+          ReachTest.Page,
+          {%{page?: true, layout_module: ReachTest.Layout}, [{:template, 0, []}]}
+        )
+
+      call_graph = reach_full(modules)
+      assert ReachTest.Handling in reach_prune(call_graph, modules)
+
+      {cold_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      reach_prune(cold_call_graph, modules)
+      assert sorted_edges(call_graph) == sorted_edges(cold_call_graph)
+
+      add_edge(call_graph, {ReachTest.Page, :template, 0}, {ReachTest.Handling, :hidden, 1})
+
+      handler_vertex = {ReachTest.Handling, :"$handle_undefined_function", 2}
+      assert callers(call_graph, handler_vertex) == []
     end
   end
 

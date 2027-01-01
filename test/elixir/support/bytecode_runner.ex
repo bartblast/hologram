@@ -272,9 +272,11 @@ defmodule Hologram.Test.BytecodeRunner do
       included, except the ones that can't be: functions of the async set, skipped functions
       and table lookups, or `:listed` for the ones of `:all` that can pause (see
       `Hologram.Compiler.PausableFunctions`), worked out from the run's modules alone, so hand
-      ports of a build count as compiled (default: none). A call to a pausable function runs as a
-      process, which starts at the function's entry. A call whose process is left waiting, for no
-      promise and with no timer pending, crashes. With `:prepared_other_modules`, give it to
+      ports of a build count as compiled, and the called functions that neither the run nor the BEAM
+      has, which are missing ones. A function that only `:setup_js` defines has to be in `:ported` or
+      `:waiting_ports` then, or it counts as missing (default: none). A call to a pausable function
+      runs as a process, which starts at the function's entry. A call whose process is left waiting,
+      for no promise and with no timer pending, crashes. With `:prepared_other_modules`, give it to
       `prepare_other_modules/2` instead
     * `:module_info?` - whether to compile the main module's module_info/0,1 too, with the info they
       answer from (default: `false`)
@@ -548,6 +550,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
       beam_file.functions
       |> Enum.reduce(own_mfas ++ beam_file.imports, &named_mfas(&1.body, &2))
+      |> Enum.flat_map(&[&1, {:call_ext, &1}])
       |> Enum.filter(&MapSet.member?(pausable_mfas, &1))
       |> MapSet.new()
     end
@@ -677,31 +680,24 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp pausable_mfas(mfas, _beam_files, _opts) when is_list(mfas), do: MapSet.new(mfas)
 
-  # A skipped or ported function isn't compiled in a build, so its targets are left out.
-  defp pausable_mfas(:listed, [main_beam_file | _other_beam_files] = beam_files, opts) do
+  defp pausable_mfas(:listed, beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
-    ported = Keyword.get(opts, :ported, [])
-
-    skipped =
-      Enum.map(opts[:skip] || [], fn {name, arity} -> {main_beam_file.module, name, arity} end)
-
-    infos =
-      for %BeamFile{module: module} = beam_file <- beam_files do
-        not_compiled = ported_functions(skipped ++ ported, beam_file)
-
-        pause_targets =
-          beam_file
-          |> PauseTargets.list()
-          |> Map.drop(MapSet.to_list(not_compiled))
-
-        {module, %{pause_targets: pause_targets}}
-      end
-
-    plt = PLT.start(items: infos)
+    infos = pausable_infos(beam_files, opts)
+    plt = PLT.start(items: Map.to_list(infos))
     listed = PausableFunctions.list(plt, async_mfas, waiting_ports(opts))
     PLT.stop(plt)
 
-    MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
+    all = pausable_mfas(:all, beam_files, opts)
+
+    # A listed function that no module of the run defines is a missing one, which has an entry of its
+    # own.
+    MapSet.filter(listed, fn
+      {:call_ext, _mfa} ->
+        true
+
+      {module, name, arity} = mfa ->
+        MapSet.member?(all, mfa) or not is_map_key(infos[module].pause_targets, {name, arity})
+    end)
   end
 
   # A skipped or ported function is a JS port, which isn't pausable. Skipped functions are ones of the
@@ -723,6 +719,77 @@ defmodule Hologram.Test.BytecodeRunner do
         not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
+  end
+
+  # The parts of the modules' infos (see Hologram.Compiler.CompiledErlang.info/3) that
+  # Hologram.Compiler.PausableFunctions needs, for the modules of the run and the ones they call. The
+  # infos can't be read, since a module of the run can have no BEAM file on the disk, or have only some
+  # of its functions in the run.
+  defp pausable_infos([main_beam_file | other_beam_files], opts) do
+    ported = Keyword.get(opts, :ported, [])
+
+    own_infos =
+      Map.new(other_beam_files, &{&1.module, pausable_info(&1, ported_functions(ported, &1))})
+
+    main_info = pausable_info(main_beam_file, opts[:skip] || MapSet.new())
+    infos = Map.put(own_infos, main_beam_file.module, main_info)
+
+    called =
+      for {_module, info} <- infos,
+          {_function, calls} <- info.compiled,
+          {_module, _name, _arity} = mfa <- calls,
+          uniq: true,
+          do: mfa
+
+    hand_ported = ported ++ waiting_ports(opts)
+
+    # A called function that isn't in the run and isn't missing counts as not compiled.
+    Enum.reduce(called, infos, fn {module, name, arity} = mfa, infos ->
+      info = infos[module] || empty_pausable_info()
+      function = {name, arity}
+
+      if not is_map_key(info.compiled, function) and
+           (mfa in hand_ported or beam_has_function?(mfa)) do
+        Map.put(infos, module, %{info | skipped: MapSet.put(info.skipped, function)})
+      else
+        Map.put(infos, module, info)
+      end
+    end)
+  end
+
+  # A function that isn't compiled has no targets in a build.
+  defp pausable_info(beam_file, skipped) do
+    calls =
+      beam_file
+      |> Bytecode.list_calls(@families)
+      |> Map.reject(fn {_function, calls} -> calls == :unsupported end)
+
+    not_compiled =
+      for %{name: name, arity: arity} <- beam_file.functions,
+          not is_map_key(calls, {name, arity}),
+          into: skipped,
+          do: {name, arity}
+
+    pause_targets =
+      beam_file
+      |> PauseTargets.list()
+      |> Map.drop(MapSet.to_list(not_compiled))
+
+    %{
+      compiled: calls,
+      exports: beam_file.exports,
+      pause_targets: pause_targets,
+      skipped: not_compiled
+    }
+  end
+
+  defp empty_pausable_info do
+    %{
+      compiled: %{},
+      exports: MapSet.new(),
+      pause_targets: %{},
+      skipped: MapSet.new()
+    }
   end
 
   @doc """

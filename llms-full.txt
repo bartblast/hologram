@@ -2761,7 +2761,7 @@ The table then lasts until a full page load, also when the user navigates to ano
 
 Give a `receive` in an action an `after`, as above. If the message never comes, an action without an `after` never ends, and later actions of its component wait behind it.
 
-A global name registered in the browser, like `{:global, "counter"}`, belongs to one tab. Actions can't find a process by a name registered on the server or in another tab, and the server can't find one by a name registered in the browser. Each tab can have its own process under the same name. A full page load clears the names, but navigating to another page of the app doesn't.
+A global name registered in the browser, like `{:global, "counter"}`, belongs to one tab. Actions can't find a process by a name registered on the server or in another tab, and the server can't find one by a name registered in the browser. Each tab can have its own process under the same name. A full page load clears the names, but navigating to another page of the app doesn't. A `:global` lock taken in the browser, like with `:global.trans/2`, also belongs to one tab. It keeps out other processes of that tab, but not the server or other tabs.
 
 ##### Running an Action from a Process
 
@@ -10524,6 +10524,10 @@ notify(%SomeLib.Error{schema: User})
 If nothing else ships the reflection function, a call in the struct's protocol implementation then raises an `UndefinedFunctionError` on the client. For an exception, `Exception.message/1` returns a fallback text that starts with "got UndefinedFunctionError" instead of the message. To fix it, name the type in the function that broadcasts, or call the reflection function on a module held in a variable somewhere in client code.
 
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client. If nothing rescues the error, the error report in the browser says why. A rescued error has only the server's message, which says that the function is undefined or private. Name the function in the call, or reference it anywhere in client-reachable code.
+
+A call through `apply/3` with a function name known only at runtime doesn't bring the module's `$handle_undefined_function/2` to the browser either. The call runs that handler only when other client code on the page brings it in.
+
+A handler module set with `Process.flag(:error_handler, module)` also gets calls of functions that the server has but the page doesn't. Write the module in the call itself, like `Process.flag(:error_handler, MyApp.ErrorHandler)`. Hologram doesn't find a module held in a variable, so it doesn't bundle the handler for it.
 
 ##### Module Info
 

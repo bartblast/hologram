@@ -1028,14 +1028,20 @@ export default class BackForward {
   // was added to the list they hold, or the reply to a command came, with an action or none. The
   // state they share with the page can have changed since they were saved too, as the page went on
   // running until it was left, so they get every chunk loaded by now, not only an action's, without
-  // the code that only other pages share, like the page on screen. Those include the ones each had:
-  // its page ran in this document, with all of them loaded. With forceSync they are stored before this
-  // returns (see PageSnapshots.put).
+  // the code that only other pages share, like the page on screen. They keep the ones each had too:
+  // a chunk loaded then needn't be now, since the tab forgets a script no page has needed for a
+  // while, and one can raise when it's run again (see ScriptRegistry.outdateScripts and
+  // ScriptRegistry.renew). With forceSync they are stored before this returns (see
+  // PageSnapshots.put).
   static storeAgain(pageSnapshots, forceSync = false) {
     for (const pageSnapshot of pageSnapshots) {
-      pageSnapshot.chunkDigests = PageCode.snapshotChunkDigests(
-        pageSnapshot.pageModule,
-      );
+      const chunkDigests = new Set([
+        // A snapshot taken before snapshots saved their chunks holds none.
+        ...(pageSnapshot.chunkDigests ?? []),
+        ...PageCode.snapshotChunkDigests(pageSnapshot.pageModule),
+      ]);
+
+      pageSnapshot.chunkDigests = Array.from(chunkDigests);
 
       PageSnapshots.putAgain(pageSnapshot, forceSync);
     }

@@ -223,6 +223,11 @@ export default class EtsTables {
     );
   }
 
+  // The number of tables, whoever may use them. Like all(), it leaves out elixir_config until that's made.
+  static count() {
+    return byReference.size;
+  }
+
   // Makes an empty table owned by the current process and returns it, or returns null when the name
   // is taken. The options must be valid: type, keypos, protection, heir and the tuning settings as in
   // EtsTable, isNamed and the name atom. An heir that isn't alive is stored as none.

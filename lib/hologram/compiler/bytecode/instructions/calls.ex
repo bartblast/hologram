@@ -43,6 +43,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",
     {:erlang, :hibernate, 3} => "hibernate",
     {:erlang, :yield, 0} => "yield",
+    {:error_handler, :undefined_function, 3} => "undefinedFunction",
+    {:error_handler, :undefined_lambda, 3} => "undefinedLambda",
     {:file, :format_error, 1} => "formatFileError"
   }
 
@@ -157,7 +159,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
 
-    if split?(context, mfa) do
+    if split_external?(context, mfa) do
       split_call(context, mfa, external_entry(context, mfa))
     else
       {target, target_context} = external_target(context, module, name, arity)
@@ -185,7 +187,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
 
-    if split?(context, mfa) do
+    if split_external?(context, mfa) do
       split_tail_call(context, mfa, external_entry(context, mfa))
     else
       {target, new_context} = external_target(context, module, name, arity)
@@ -297,6 +299,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
         (Context.pausable?(context, mfa) or Context.waiting_port?(context, mfa))
 
   defp split?(_context, _mfa), do: false
+
+  defp split_external?(%Context{mode: :pausable} = context, mfa),
+    do:
+      not Context.server_only?(context, mfa) and
+        (Context.pausable_external_call?(context, mfa) or Context.waiting_port?(context, mfa))
+
+  defp split_external?(_context, _mfa), do: false
 
   defp direct_call(context, mfa) do
     {target, target_context} = local_target(context, mfa)

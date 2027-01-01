@@ -1703,6 +1703,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "no_aux_work_threads/0" do
+    # Note: JS test is named "returns two threads"
+    # The BEAM's number depends on the machine, while the client has the one of a BEAM with one scheduler.
+    test "returns the number of threads" do
+      result = :erts_internal.no_aux_work_threads()
+
+      assert is_integer(result)
+      assert result >= 2
+    end
+  end
+
   describe "open_port/2" do
     # A valid {:spawn, _} or {:fd, _, _} opens a port on the BEAM, so only the JavaScript tests have those.
 

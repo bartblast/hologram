@@ -58,6 +58,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Constant,
     Context,
     Bytecode.ErlangForms,
+    Bytecode.ErrorHandlers,
     Bytecode.ErrorInfoFormatters,
     Bytecode.ExactComparisons,
     Bytecode.FrameSizes,
@@ -119,6 +120,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   # trusted_stamp/2).
   @stamp_min_age_s 2
 
+  # The function the BEAM calls in place of one that its module doesn't export.
+  @undefined_function_handler {:"$handle_undefined_function", 2}
+
   # The chunks of a BEAM file that hold a term Elixir and Erlang/OTP write in an order that depends on
   # the VM (see beam_md5/1).
   @term_chunks [~c"Attr", ~c"CInf", ~c"Dbgi"]
@@ -127,12 +131,15 @@ defmodule Hologram.Compiler.CompiledErlang do
   # POSIX seconds. Nil when nothing can (see trusted_stamp/2).
   @type beam_stamp :: {integer, non_neg_integer, integer, non_neg_integer} | nil
 
+  # See digest/4. The functions of a module with no BEAM file are its hand ports, sorted.
+  @type digest :: binary | {:missing, [{atom, arity}]}
+
   # What list_changed/2 needs of a module's info.
   @type entry :: %{
           optional(atom) => term,
           beam_md5: binary | nil,
           beam_stamp: beam_stamp,
-          digest: binary | :missing,
+          digest: digest,
           named_types: [module]
         }
 
@@ -142,18 +149,25 @@ defmodule Hologram.Compiler.CompiledErlang do
   #
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
-  # every other function the module defines, records? says whether the module defines native records,
-  # otp_callbacks lists the exported functions OTP calls when the module runs as a server, which the
-  # module doesn't have to declare (see otp_callbacks/1), and named_types lists the struct types
-  # its BEAM file names, which its digest is worked out from (see digest/4). A manually ported function
-  # of an Elixir module and a function that only the server can run are in both compiled and skipped,
-  # and not in pause_targets (see info/3).
+  # every other function the module defines and every hand port, also one of a function that the
+  # module doesn't define, like a helper of other ports, records? says whether the module defines
+  # native records, otp_callbacks lists the exported functions OTP calls when the module runs as a
+  # server, which the module doesn't have to declare (see otp_callbacks/1), named_types lists the
+  # struct types its BEAM file names, which its digest is worked out from (see digest/4), and exports
+  # holds all the functions the module exports. A manually ported function of an Elixir module and a
+  # function that only the server can run are in both compiled and skipped, and not in pause_targets
+  # (see info/3).
+  #
+  # unlisted? is there only in the info of an unlisted module, which lists no functions (see
+  # unlisted_info/3).
   @type info :: %{
+          optional(:unlisted?) => true,
           beam_md5: binary | nil,
           beam_path: charlist | nil,
           beam_stamp: beam_stamp,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
-          digest: binary | :missing,
+          digest: digest,
+          exports: MapSet.t({atom, arity}),
           named_types: [module],
           otp_callbacks: [{atom, arity}],
           pause_targets: %{{atom, arity} => PauseTargets.targets()},
@@ -266,7 +280,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden_of_types/1`), its hand-ported
   functions, for an Elixir module the manually ported ones and whether client stacktraces are on,
   the compiler's own code, the Erlang/OTP and Elixir versions and whether pausable execution is on.
-  Returns `:missing` when the module has no BEAM file.
+  Returns `{:missing, functions}` when the module has no BEAM file, with its hand-ported functions,
+  sorted: the info lists them, so a port that's added or removed has to change the digest.
 
   An Elixir module's BEAM file counts without its type signatures, which aren't compiled, and
   the order its debug info is written in doesn't count. Both can change when Mix consolidates a
@@ -283,7 +298,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   the Elixir and Erlang/OTP versions, so when they're out of date, one of those has changed, and the
   digest with it.
   """
-  @spec digest(module, [module], Path.t(), %{module => charlist}) :: binary | :missing
+  @spec digest(module, [module], Path.t(), %{module => charlist}) :: digest
   def digest(module, named_types, erlang_js_dir, consolidated_beams \\ %{}) do
     clock = System.os_time(:second)
     no_entry = %{beam_md5: nil, beam_stamp: nil}
@@ -333,8 +348,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
   which are not, along with the functions that OTP calls when the module runs as a server (see
-  `Hologram.Compiler.OtpBehaviours`), whether the module defines native records, the struct types it
-  names (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_named_types/1`), the module's BEAM
+  `Hologram.Compiler.OtpBehaviours`), the functions the module exports, whether the module defines
+  native records, the struct types it names (see `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_named_types/1`), the module's BEAM
   path and digest (see `digest/4`), and the MD5 of its BEAM file's content and the file's stamp,
   which `list_changed/2` checks the file by.
 
@@ -352,9 +367,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   same way. Its calls are kept for the walks of server code, and the module's own calls of it raise, as
   the calls from other modules do.
 
-  A module with no BEAM file has no functions and names no types, its digest is `:missing`, and its
-  MD5 and stamp are nil. The stamp is nil too when it can't tell that the file is still the same one:
-  the file was written a moment ago, or on Windows.
+  A module with no BEAM file has no functions but its hand ports, which are listed as skipped, and
+  names no types, its digest is `{:missing, functions}`, and its MD5 and stamp are nil. The stamp is
+  nil too when it can't tell that the file is still the same one: the file was written a moment ago, or
+  on Windows.
   """
   @spec info(module, Path.t(), %{module => charlist}) :: info
   def info(module, erlang_js_dir, consolidated_beams \\ %{}) do
@@ -401,7 +417,7 @@ defmodule Hologram.Compiler.CompiledErlang do
         for %{name: name, arity: arity} <- beam_file.functions,
             function = {name, arity},
             not Map.has_key?(compiled, function) or MapSet.member?(unused, function),
-            into: MapSet.new(),
+            into: hand_ported,
             do: function
 
       %{
@@ -410,6 +426,7 @@ defmodule Hologram.Compiler.CompiledErlang do
         beam_stamp: beam_stamp,
         compiled: compiled,
         digest: digest,
+        exports: MapSet.new(beam_file.exports),
         named_types: named_types,
         otp_callbacks: otp_callbacks(beam_file),
         pause_targets: pause_targets,
@@ -417,19 +434,7 @@ defmodule Hologram.Compiler.CompiledErlang do
         skipped: skipped
       }
     else
-      nil ->
-        %{
-          beam_md5: nil,
-          beam_path: nil,
-          beam_stamp: nil,
-          compiled: %{},
-          digest: :missing,
-          named_types: [],
-          otp_callbacks: [],
-          pause_targets: %{},
-          records?: false,
-          skipped: MapSet.new()
-        }
+      nil -> missing_info(module, erlang_js_dir)
     end
   end
 
@@ -494,6 +499,67 @@ defmodule Hologram.Compiler.CompiledErlang do
 
     {Enum.sort(changed_modules), new_stamps}
   end
+
+  @doc """
+  Returns true if the module had no BEAM file when the given info was read (see `info/3`).
+  """
+  @spec missing?(info) :: boolean
+  def missing?(%{digest: {:missing, _hand_ported}}), do: true
+
+  def missing?(_info), do: false
+
+  @doc """
+  Returns the info of an Elixir-named module that the module info PLT doesn't hold, like an ignored
+  module or an Erlang module with such a name. The call graph is never grown by one, so when it has a
+  BEAM file, the info lists no functions, and only tells that the module isn't missing and when its
+  file changes (see `unlisted?/1`). The file needs no debug info. With no BEAM file it's the info that
+  `info/3` returns.
+
+  The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
+  """
+  @spec unlisted_info(module, Path.t(), %{module => charlist}) :: info
+  def unlisted_info(module, erlang_js_dir, consolidated_beams \\ %{}) do
+    clock = System.os_time(:second)
+
+    with {beam_path, _stat} = beam <- find_beam(module, consolidated_beams),
+         {^beam_path, beam_md5, beam_stamp} <- hash_beam(beam, clock) do
+      digest =
+        build_digest(
+          module,
+          beam_path,
+          beam_md5,
+          [],
+          hand_ported_functions(module, erlang_js_dir),
+          manually_ported_functions(module)
+        )
+
+      Map.merge(empty_info(), %{
+        beam_md5: beam_md5,
+        beam_path: beam_path,
+        beam_stamp: beam_stamp,
+        digest: digest,
+        unlisted?: true
+      })
+    else
+      nil -> missing_info(module, erlang_js_dir)
+    end
+  end
+
+  @doc """
+  Returns the functions the module with the given info exports when `$handle_undefined_function/2`,
+  which answers for calls of any other function, is one of them, and nil otherwise.
+  """
+  @spec undefined_handler_exports(info) :: MapSet.t({atom, arity}) | nil
+  def undefined_handler_exports(%{exports: exports}) do
+    if MapSet.member?(exports, @undefined_function_handler), do: exports
+  end
+
+  @doc """
+  Returns true if the info is that of a module with a BEAM file that the module info PLT doesn't hold
+  (see `unlisted_info/3`).
+  """
+  @spec unlisted?(info) :: boolean
+  def unlisted?(info), do: Map.has_key?(info, :unlisted?)
 
   # What beam_md5/1 hashes of a BEAM file. A file without the type signatures' chunk (ExCk), like every
   # one of Erlang/OTP, is taken whole: Mix never consolidates it, and decoding its debug info costs
@@ -594,8 +660,30 @@ defmodule Hologram.Compiler.CompiledErlang do
         {digest, stamp}
 
       nil ->
-        {:missing, nil}
+        digest =
+          module
+          |> hand_ported_functions(erlang_js_dir)
+          |> missing_digest()
+
+        {digest, nil}
     end
+  end
+
+  # The info of a module that lists no functions, without its digest and its BEAM file.
+  defp empty_info do
+    %{
+      beam_md5: nil,
+      beam_path: nil,
+      beam_stamp: nil,
+      compiled: %{},
+      digest: nil,
+      exports: MapSet.new(),
+      named_types: [],
+      otp_callbacks: [],
+      pause_targets: %{},
+      records?: false,
+      skipped: MapSet.new()
+    }
   end
 
   # From a relative code path directory, a module's path is relative until the module is loaded.
@@ -692,6 +780,14 @@ defmodule Hologram.Compiler.CompiledErlang do
     for {^module, function, arity} <- CallGraph.manually_ported_elixir_mfas(),
         into: MapSet.new(),
         do: {function, arity}
+  end
+
+  defp missing_digest(hand_ported), do: {:missing, Enum.sort(hand_ported)}
+
+  # The info of a module with no BEAM file, which has no functions but its hand ports (see info/3).
+  defp missing_info(module, erlang_js_dir) do
+    hand_ported = hand_ported_functions(module, erlang_js_dir)
+    %{empty_info() | digest: missing_digest(hand_ported), skipped: hand_ported}
   end
 
   defp original_fun_identity(
