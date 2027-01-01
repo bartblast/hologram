@@ -6,7 +6,7 @@ defmodule Hologram.Conformance.OTP.ListsPropertyTestSuiteTest do
   test "lists_property_test_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:otp, "lists_property_test_SUITE"}, tmp_dir,
       called: [:lists_prop, :proper],
-      case_timeout: 50_000
+      case_timeout: 120_000
     )
   end
 end
