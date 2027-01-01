@@ -302,21 +302,12 @@ defmodule Hologram.Test.Helpers do
   """
   @spec eval_on_peer(Macro.t()) :: any
   def eval_on_peer(quoted) do
-    {:ok, peer, _node} =
-      :peer.start_link(%{
-        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1]),
-        connection: :standard_io,
-        wait_boot: 45_000
-      })
-
-    try do
-      {:ok, _apps} = :peer.call(peer, :application, :ensure_all_started, [:elixir], 30_000)
-      {result, _binding} = :peer.call(peer, Code, :eval_quoted, [quoted], 30_000)
+    with_peer([args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])], fn call ->
+      {:ok, _apps} = call.(:application, :ensure_all_started, [:elixir])
+      {result, _binding} = call.(Code, :eval_quoted, [quoted])
 
       result
-    after
-      :peer.stop(peer)
-    end
+    end)
   end
 
   @doc """

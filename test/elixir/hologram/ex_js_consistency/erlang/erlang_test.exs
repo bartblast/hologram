@@ -305,15 +305,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   # gave. The depth holds for the whole node, so on this one it would cut the stacktraces of the tests
   # that run at the same time.
   defp set_backtrace_depths_on_peer(depths) do
-    {:ok, peer, _node} = :peer.start_link(%{connection: :standard_io, wait_boot: 45_000})
-
-    try do
+    with_peer([], fn call ->
       for depth <- depths do
-        :peer.call(peer, :erlang, :system_flag, [:backtrace_depth, depth])
+        call.(:erlang, :system_flag, [:backtrace_depth, depth])
       end
-    after
-      :peer.stop(peer)
-    end
+    end)
   end
 
   # Sets the flags of the {flag, value, ...} tuples one after another, and returns what each call gives.
