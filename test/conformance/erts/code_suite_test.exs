@@ -5,10 +5,10 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
     assert_suite_passes({:erts, "code_SUITE"}, tmp_dir,
       failing:
         [
-          {"need a source file, which the page doesn't have, and past that compile it, which the " <>
-             "client can't do yet (#2330)", [:get_chunk, :module_md5]},
-          {"need a source file, which the page doesn't have, and past that compile it and load " <>
-             "the code, which the client can't do yet (#2330)",
+          {"need a source file, which the page doesn't have, and compile it, which the client " <>
+             "can't do yet (#3298)", [:get_chunk, :module_md5]},
+          {"need a source file, which the page doesn't have, and compile it (#3298) and load the " <>
+             "code (#3297), which the client can't do yet",
            [
              :check_process_code_signal_order,
              :erl_544,
@@ -22,48 +22,47 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
              :t_copy_literals,
              :versions
            ]},
-          {"compiles code and loads it (#2330) and limits a process's heap (#2710), which the " <>
-             "client can't do yet", [:max_heap_size]},
+          {"compiles code (#3298) and loads it (#3297) and limits a process's heap (#2710), which " <>
+             "the client can't do yet", [:max_heap_size]},
           {"runs a C function on a dirty scheduler, which the client doesn't have",
            [:check_process_code_dirty_exec_proc]},
-          {"need a source file, which the page doesn't have, and past that compile it and load " <>
-             "the code, which the client can't do yet (#2330), and send messages to the BEAM's " <>
-             "purger process, which it doesn't have",
+          {"need a source file, which the page doesn't have, and compile it (#3298) and load the " <>
+             "code (#3297), which the client can't do yet, and past that send messages to the " <>
+             "BEAM's purger process, which the client doesn't have",
            [
              :call_purged_fun_code_altered,
              :call_purged_fun_code_gone,
              :call_purged_fun_code_there
            ]},
           {"adds a folder to the code path, which the client doesn't have, and past that compiles " <>
-             "a source file and loads the code, which it can't do yet (#2330), and sends messages " <>
-             "to the BEAM's purger process, which it doesn't have",
+             "a source file (#3298) and loads the code (#3297), which it can't do yet, and sends " <>
+             "messages to the BEAM's purger process, which it doesn't have",
            [:call_purged_fun_code_reload]},
-          {"need a source file, which the page doesn't have, and past that compile it and load " <>
-             "the code, which the client can't do yet (#2330), and use the BEAM's internal state " <>
-             "of a heap or a binary, which it doesn't have",
+          {"need a source file, which the page doesn't have, and compile it (#3298) and load the " <>
+             "code (#3297), which the client can't do yet, and past that use the BEAM's internal " <>
+             "state of a heap or a binary, which the client doesn't have",
            [:constant_pools, :constant_refc_binaries]},
-          {"compiles code and loads it, which the client can't do yet (#2330)",
+          {"compiles code (#3298) and loads it (#3297), which the client can't do yet",
            [:t_copy_literals_frags]},
-          {"loads a BEAM file, which the client can't do yet (#2330)", [:literal_leak]},
+          {"loads a BEAM file, which the client can't do yet (#3297)", [:literal_leak]},
           {"adds a folder to the code path, which the client doesn't have, and past that compiles " <>
-             "a source file and loads the code, which it can't do yet (#2330)",
+             "a source file (#3298) and loads the code (#3297), which it can't do yet",
            [:call_fun_before_load]},
           {"starts another node, which the client can't do", [:fake_literals]}
         ] ++
           before_otp(29, [
-            {"loads BEAM files, which the client can't do yet (#2330)", [:bad_beam_file]}
+            {"loads BEAM files, which the client can't do yet (#3297)", [:bad_beam_file]}
           ]) ++
           from_otp(29, [
-            {"loads BEAM files, which the client can't do yet (#2330), and past that " <>
+            {"loads BEAM files, which the client can't do yet (#3297), and past that " <>
                "starts another node, which it can't do at all", [:bad_beam_file]},
             {"loads a NIF, which the client can't do", [:code_permission_gc]}
           ]),
       not_run:
         from_otp(29, [
-          {"waits for processes that the BEAM suspends on its lock for loading code, which the " <>
-             "client doesn't have", [:code_permission]}
-        ]),
-      own_process: true
+          {"waits up to 10 seconds for processes that the BEAM suspends on its lock for loading " <>
+             "code, which the client doesn't have", [:code_permission]}
+        ])
     )
   end
 end

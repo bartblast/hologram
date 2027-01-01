@@ -10,6 +10,8 @@ import {
   clauseFunFixture,
   contextFixture,
   defineRuntimeGlobals,
+  sinon,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -17,6 +19,7 @@ import Elixir_ErlangError from "../../../assets/js/elixir/erlang_error.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -933,6 +936,17 @@ describe("Elixir_ErlangError", () => {
         );
       });
 
+      // Client-only: on the BEAM a formatter can wait in any call.
+      it("waits, when the call can't wait for it", () => {
+        const waiting = waitingFunFixture(["reason", "stacktrace"]);
+
+        const result = normalizeWithFormatter("my_wait", (...args) =>
+          Interpreter.callAnonymousFunctionSync(waiting, args),
+        );
+
+        assert.deepStrictEqual(result, erlangError(Type.atom("my_wait")));
+      });
+
       it("returns a term that is not a map", () => {
         assertBoxedError(
           () => normalizeWithFormatter("my_list", () => Type.list([int1])),
@@ -951,6 +965,107 @@ describe("Elixir_ErlangError", () => {
           );
         }
       });
+    });
+
+    // Client-only: only the scheduler gives canWait.
+    describe("with canWait", () => {
+      const formatterOpts = errorInfoOpts([
+        ["module", Type.alias("MyFormatter")],
+      ]);
+
+      const normalizeWaiting = (reason, ...frames) =>
+        Elixir_ErlangError["normalize/2"](reason, Type.list(frames), true);
+
+      // What the step of a WaitingCall that the port returns gives.
+      const enterStep = (waitingCall) => {
+        assert.instanceOf(waitingCall, WaitingCall);
+
+        const waitingStep = sinon.fake((_frame, callable) => callable());
+        const result = waitingCall.enter({waitingStep});
+
+        assert.equal(waitingStep.firstCall.args[0].function, "error_info");
+
+        return result;
+      };
+
+      const exceptions = [
+        [
+          "badarg",
+          "ArgumentError",
+          "message",
+          "errors were found at the given arguments:\n\n  * 1st argument: one\n",
+          "argument error",
+        ],
+        [
+          "system_limit",
+          "SystemLimitError",
+          "message",
+          "a system limit has been reached due to errors at the given arguments:\n\n  * 1st argument: one\n",
+          "a system limit has been reached",
+        ],
+      ].map(([reason, aliasStr, field, detailed, plain]) => [
+        Type.atom(reason),
+        exception(aliasStr, {[field]: binary(detailed)}),
+        exception(aliasStr, {[field]: binary(plain)}),
+      ]);
+
+      const myReason = Type.atom("my_reason");
+
+      exceptions.push([
+        myReason,
+        erlangError(myReason, binary(":\n\n  * 1st argument: one\n")),
+        erlangError(myReason),
+      ]);
+
+      for (const [reason, detailed, plain] of exceptions) {
+        const reasonText = Type.atomToString(reason);
+
+        it(`:${reasonText}, returns the call of the formatter`, () => {
+          const result = normalizeWaiting(
+            reason,
+            frame(myModule, myFun, [int1], formatterOpts),
+          );
+
+          const call = enterStep(result);
+          assert.instanceOf(call, WaitingCall);
+
+          const apply = sinon.stub().returns("my block");
+          assert.equal(call.enter({apply}), "my block");
+
+          sinon.assert.calledOnceWithExactly(
+            apply,
+            Type.alias("MyFormatter"),
+            Type.atom("format_error"),
+            sinon.match.object,
+          );
+
+          const [givenReason, stacktrace] = Type.listToArray(
+            apply.firstCall.args[2],
+          );
+
+          assert.equal(givenReason, reason);
+          assert.equal(Type.listLength(stacktrace), 1);
+
+          assert.deepStrictEqual(
+            result.finish(call.finish(fragmentsMap([[1, binary("one")]]))),
+            detailed,
+          );
+
+          assert.deepStrictEqual(
+            result.finish(call.recover(new HologramBoxedError(a))),
+            plain,
+          );
+        });
+
+        it(`:${reasonText}, calls nothing without a formatter`, () => {
+          const result = normalizeWaiting(
+            reason,
+            frame(myModule, myFun, [int1]),
+          );
+
+          assert.deepStrictEqual(result.finish(enterStep(result)), plain);
+        });
+      }
     });
   });
 });

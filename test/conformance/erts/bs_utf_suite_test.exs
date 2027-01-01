@@ -11,9 +11,7 @@ defmodule Hologram.Conformance.ERTS.BsUtfSuiteTest do
       # longer on CI.
       case_timeout: 1_500_000,
       failing: [
-        {"reads a file of the suite, which the page doesn't have", [:utf8_big_file]},
-        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
-         [:utf16_roundtrip, :utf32_roundtrip, :utf8_illegal_sequences]}
+        {"reads a file of the suite, which the page doesn't have", [:utf8_big_file]}
       ]
     )
   end

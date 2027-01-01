@@ -22,8 +22,7 @@ defmodule Hologram.Conformance.ERTS.NodeContainerSuiteTest do
         {"expects a node that nothing refers to any more to leave the known nodes, which the " <>
            "client never does, and past that looks at the BEAM's internal state, which the " <>
            "client doesn't have", [:node_table_gc]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

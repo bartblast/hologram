@@ -17,9 +17,11 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import ProcessExit from "../../assets/js/errors/process_exit.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import ScriptEvaluator from "../../assets/js/script_evaluator.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
 import Type from "../../assets/js/type.mjs";
+import WaitingCall from "../../assets/js/erts/waiting_call.mjs";
 import scriptDeps from "../../assets/js/script_deps.mjs";
 
 defineRuntimeGlobals();
@@ -34,6 +36,7 @@ describe("ErrorCode", () => {
   // Global module proxies, which the tests define themselves.
   const PROXY_NAMES = [
     "Elixir_CaseClauseError",
+    "Elixir_ErlangError",
     "Elixir_Exception",
     "Elixir_MyException",
     "Elixir_MyModule",
@@ -140,6 +143,12 @@ describe("ErrorCode", () => {
       assert.isTrue(ErrorCode.define());
 
       sinon.assert.calledOnceWithExactly(defineFunctions, scriptDeps());
+
+      // The scheduler tells a WaitingCall by its class, so the bundle needs the same one.
+      assert.strictEqual(
+        defineFunctions.firstCall.args[0].WaitingCall,
+        WaitingCall,
+      );
       assert.notProperty(globalThis.Hologram, "pendingErrorCode");
       assert.equal(ErrorCode.status, "defined");
       assert.isEmpty(requests);
@@ -301,10 +310,10 @@ describe("ErrorCode", () => {
   });
 
   describe("defineStubs()", () => {
-    it("exports the functions, but not the waiting copies", () => {
+    it("exports the functions", () => {
       ErrorCode.defineStubs({
-        "Elixir.MyModule": ["my_fun/1"],
-        my_module: ["my_fun/2", "my_fun@async/2"],
+        "Elixir.MyModule": ["my_fun/1", "my_fun@async/1"],
+        my_module: ["my_fun/2"],
       });
 
       const {Elixir_MyModule, Erlang_My_Module} = globalThis;
@@ -313,15 +322,18 @@ describe("ErrorCode", () => {
         Elixir_MyModule.__exModule__,
         Type.alias("MyModule"),
       );
-      assert.deepStrictEqual([...Elixir_MyModule.__exports__], ["my_fun/1"]);
-      assert.isTrue(Object.hasOwn(Elixir_MyModule, "my_fun@async/1"));
+
+      // A name that ends in @async is an ordinary one.
+      assert.deepStrictEqual(
+        [...Elixir_MyModule.__exports__],
+        ["my_fun/1", "my_fun@async/1"],
+      );
 
       assert.deepStrictEqual(
         Erlang_My_Module.__exModule__,
         Type.atom("my_module"),
       );
       assert.deepStrictEqual([...Erlang_My_Module.__exports__], ["my_fun/2"]);
-      assert.isTrue(Object.hasOwn(Erlang_My_Module, "my_fun@async/2"));
     });
 
     it("loads nothing by itself", () => {
@@ -373,22 +385,6 @@ describe("ErrorCode", () => {
       // Code that took the stub before still gets the function.
       assert.deepStrictEqual(stub(3, 4), [4, 3]);
       sinon.assert.calledOnce(defineFunctions);
-    });
-
-    it("calls the waiting version of an Elixir module's function under the waiting key", async () => {
-      ErrorCode.defineStubs({"Elixir.MyModule": ["my_fun/1"]});
-      const stub = globalThis.Elixir_MyModule["my_fun@async/1"];
-
-      defineFunctions.callsFake(() =>
-        Interpreter.defineErlangFunction(
-          "Elixir.MyModule",
-          "my_fun",
-          1,
-          (term) => [term],
-        ),
-      );
-
-      assert.deepStrictEqual(await stub(1), [1]);
     });
 
     it("raises when the script doesn't define its function", () => {
@@ -1117,17 +1113,15 @@ describe("ErrorCode", () => {
         assert.strictEqual(thrown, processExit);
       });
 
-      it("calls the page's copy of an Erlang function, also for its waiting copy", () => {
-        ErrorCode.defineStubs({my_module: ["my_fun/1", "my_fun@async/1"]});
+      it("calls the page's copy of an Erlang function", () => {
+        ErrorCode.defineStubs({my_module: ["my_fun/1"]});
+        const stub = globalThis.Erlang_My_Module["my_fun/1"];
 
         Interpreter.defineErlangFunction("my_module", "my_fun", 1, (term) => [
           term,
         ]);
 
-        assert.deepStrictEqual(
-          globalThis.Erlang_My_Module["my_fun@async/1"](1),
-          [1],
-        );
+        assert.deepStrictEqual(stub(1), [1]);
       });
 
       it("raises for message/1 of a term that isn't an exception", () => {
@@ -1138,15 +1132,49 @@ describe("ErrorCode", () => {
         );
       });
 
-      it("raises for any other function, under both of its keys", () => {
-        for (const key of ["my_fun/1", "my_fun@async/1"]) {
-          assert.throws(
-            () => globalThis.Elixir_MyModule[key](struct),
-            HologramRuntimeError,
-            cantCall("MyModule.my_fun/1"),
-          );
-        }
+      it("raises for any other function", () => {
+        assert.throws(
+          () => globalThis.Elixir_MyModule["my_fun/1"](struct),
+          HologramRuntimeError,
+          cantCall("MyModule.my_fun/1"),
+        );
       });
+    });
+
+    it("passes canWait on from the scheduler's block of ErlangError.normalize/2", async () => {
+      ErrorCode.defineStubs({"Elixir.ErlangError": ["normalize/2"]});
+
+      const port = sinon.fake(
+        () =>
+          new WaitingCall(
+            (scheduler) =>
+              scheduler.awaitPromise(
+                Promise.resolve(1),
+                scheduler.state.stack.pop(),
+              ),
+            (result) => Type.tuple([result]),
+          ),
+      );
+
+      defineFunctions.callsFake(() => {
+        globalThis.Elixir_ErlangError["normalize/2"] = port;
+      });
+
+      const args = [Type.atom("my_reason"), Type.list()];
+
+      const result = await Scheduler.start(
+        {
+          entry: () => {
+            args.forEach((arg, index) => (Scheduler.state.x[index] = arg));
+            return Scheduler.normalizeError;
+          },
+        },
+        [],
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+      sinon.assert.calledOnceWithExactly(port, ...args, true);
+      sinon.assert.calledOnce(defineFunctions);
     });
 
     describe("called from pausable code", () => {

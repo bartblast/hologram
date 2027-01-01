@@ -59,7 +59,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            [:bump_reductions]},
           {"traces processes, which the client can't do yet (#2329)", [:yield2]},
           {"needs the folder that Common Test gives a case for its files, which the page " <>
-             "doesn't have, and past that compiles code and loads it (#2330), which the client " <>
+             "doesn't have, and past that compiles code (#3298) and loads it (#3297), which the client " <>
              "can't do yet, while other processes run on dirty schedulers, which it doesn't have",
            [:system_task_failed_enqueue]},
           {"looks at the BEAM's internal state, which the client doesn't have",
@@ -102,8 +102,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            "doesn't have", [:system_task_blast]},
         {"spawns processes without a pause for 3 minutes, to use up the BEAM's PIDs, " <>
            "which crashes the tab", [:no_pid_wrap]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

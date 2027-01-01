@@ -10,8 +10,7 @@ defmodule Hologram.Conformance.OTP.DictSuiteTest do
           {"open the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
              "and past that need the file, which the browser doesn't have",
            [:doctests_dict, :doctests_gb_trees, :doctests_orddict]}
-        ]),
-      own_process: true
+        ])
     )
   end
 end

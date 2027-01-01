@@ -13,8 +13,7 @@ defmodule Hologram.Conformance.OTP.FixtableSuiteTest do
            :other_process_closes,
            :owner_dies
          ]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

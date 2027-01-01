@@ -36,8 +36,7 @@ defmodule Hologram.Conformance.OTP.ErlPpSuiteTest do
         ] ++
           from_otp(29, [
             {"compiles a file, and the client doesn't have the compiler", [:native_records]}
-          ]),
-      own_process: true
+          ])
     )
   end
 end

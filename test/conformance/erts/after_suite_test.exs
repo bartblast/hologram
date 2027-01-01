@@ -4,8 +4,7 @@ defmodule Hologram.Conformance.ERTS.AfterSuiteTest do
   test "after_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "after_SUITE"}, tmp_dir,
       # t_after waits for a minute.
-      case_timeout: 100_000,
-      own_process: true
+      case_timeout: 100_000
     )
   end
 end

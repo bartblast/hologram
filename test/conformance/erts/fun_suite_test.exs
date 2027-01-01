@@ -7,8 +7,7 @@ defmodule Hologram.Conformance.ERTS.FunSuiteTest do
         {"needs a port, and the client has none", [:fun_to_port, :ordering]},
         {"starts another node, which the client can't do", [:t_arity]},
         {"compiles a file, and the client doesn't have the compiler", [:spurious_badfun]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

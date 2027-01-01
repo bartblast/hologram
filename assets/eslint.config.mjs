@@ -40,6 +40,7 @@ export default [
         Elixir_Kernel: "readonly",
         Elixir_Macro: "readonly",
         Elixir_Map: "readonly",
+        Elixir_Module_ParallelChecker: "readonly",
         Elixir_String: "readonly",
         Elixir_String_Chars: "readonly",
         Elixir_String_Tokenizer: "readonly",

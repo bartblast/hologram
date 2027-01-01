@@ -2,8 +2,6 @@ defmodule Hologram.Compiler.Bytecode.StackFramesTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
-  alias Hologram.Compiler.Bytecode.BeamFile
-
   @moduletag :tmp_dir
 
   # t/2 returns {function, lines} for each frame of the module and of erlang, where the lines are
@@ -59,21 +57,15 @@ defmodule Hologram.Compiler.Bytecode.StackFramesTest do
   for (const [name, arity] of [["apply", 2], ["apply", 3], ["atom_to_list", 1], ["hd", 1], ["list_to_atom", 1], ["list_to_float", 1]]) {
     Interpreter.defineErlangFunction("erlang", name, arity, Erlang[`${name}/${arity}`]);
   }
-
-  Interpreter.defineAsyncErlangFunction("erlang", "apply", 2, Erlang["apply@async/2"]);
   """
 
-  # Checks that plain, waiting and pausable code give the frames the BEAM gives, and returns their
-  # functions.
+  # Checks that plain and pausable code give the frames the BEAM gives, and returns their functions.
   defp assert_frames_like_beam(binary, calls, tmp_dir) do
     beam_results = run_beam(binary, calls)
 
-    beam_file = BeamFile.read(binary)
-    mfas = MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
-
-    for mode_opts <- [[], [async_mfas: mfas], [pausable: :all]] do
+    for mode_opts <- [[], [pausable: :all]] do
       opts = [setup_js: @setup_js, stacktraces: true] ++ mode_opts
-      assert run_js(beam_file, calls, tmp_dir, opts) == beam_results
+      assert run_js(binary, calls, tmp_dir, opts) == beam_results
     end
 
     Enum.map(beam_results, fn {:ok, frames} -> Enum.map(frames, &elem(&1, 0)) end)

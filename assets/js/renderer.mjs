@@ -2,7 +2,6 @@
 
 "use strict";
 
-import ActionLock from "./action_lock.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import Bitstring from "./bitstring.mjs";
 import ClickHold from "./click_hold.mjs";
@@ -1970,22 +1969,10 @@ export default class Renderer {
         ),
       );
 
-      const mark = ActionLock.mark();
-
       const result = Interpreter.withNoWaitPlace(
         () => `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
         () => Interpreter.callAnonymousFunction(entry.function, args),
       );
-
-      // A field's function that calls one that awaits a task returns a promise.
-      if (result instanceof Promise) {
-        Interpreter.raiseCantWaitError(
-          result,
-          `derived field ${Interpreter.inspect(entry.name)} in ${module}`,
-          "a derived field can't wait for it",
-          mark,
-        );
-      }
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const {ready, value} = Renderer.#derivedValue(
@@ -2805,7 +2792,6 @@ export default class Renderer {
       vars,
     );
 
-    const mark = ActionLock.mark();
     let dom;
 
     try {
@@ -2813,17 +2799,10 @@ export default class Renderer {
         () =>
           `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
         () =>
-          Interpreter.callAnonymousFunction(
-            Renderer.#notWaitingTemplate(
-              moduleProxy["template/0"](),
-              moduleProxy,
-              mark,
-            ),
-            [markedVars],
-          ),
+          Interpreter.callAnonymousFunction(moduleProxy["template/0"](), [
+            markedVars,
+          ]),
       );
-
-      Renderer.#notWaitingTemplate(dom, moduleProxy, mark);
     } catch (error) {
       if (!Renderer.#isUndefinedVarError(error)) {
         throw error;
@@ -3081,7 +3060,7 @@ export default class Renderer {
       moduleProxy.__derivedEntries__ =
         "__derived__/0" in moduleProxy
           ? Array.from(
-              Type.listItems(Renderer.#notWaitingDerived(moduleProxy)),
+              Type.listItems(moduleProxy["__derived__/0"]()),
               (entry) => ({
                 args: Type.listToArray(
                   Erlang_Maps["get/2"](Type.atom("args"), entry),
@@ -3792,22 +3771,10 @@ export default class Renderer {
         state: stateDefaults,
       });
 
-      const mark = ActionLock.mark();
-
       let componentStruct = Interpreter.withNoWaitPlace(
         () => `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
         () => moduleProxy["init/2"](props, initialComponentStruct),
       );
-
-      // An init/2 that calls a function that awaits a task returns a promise.
-      if (componentStruct instanceof Promise) {
-        Interpreter.raiseCantWaitError(
-          componentStruct,
-          `${Interpreter.moduleExName(moduleProxy.__exModule__)}.init/2`,
-          "init/2 can't wait for it",
-          mark,
-        );
-      }
 
       const initState = Erlang_Maps["get/2"](
         Type.atom("state"),
@@ -4104,40 +4071,6 @@ export default class Renderer {
         ]),
       ]),
     );
-  }
-
-  // Returns the module's __derived__/0 result, unless it's a promise, which it is when a field's
-  // function calls one that awaits a task, since it holds a capture of each field's function.
-  static #notWaitingDerived(moduleProxy) {
-    const mark = ActionLock.mark();
-    const derived = moduleProxy["__derived__/0"]();
-
-    if (derived instanceof Promise) {
-      Interpreter.raiseCantWaitError(
-        derived,
-        `a derived field in ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
-        "a derived field can't wait for it",
-        mark,
-      );
-    }
-
-    return derived;
-  }
-
-  // Returns the given template/0 result, or the DOM its template returned, unless it's a promise,
-  // which both are for a template that calls a function that awaits a task. The mark is the
-  // ActionLock.mark() taken before template/0 was called.
-  static #notWaitingTemplate(value, moduleProxy, mark) {
-    if (value instanceof Promise) {
-      Interpreter.raiseCantWaitError(
-        value,
-        `the template of ${Interpreter.moduleExName(moduleProxy.__exModule__)}`,
-        "a template can't wait for it",
-        mark,
-      );
-    }
-
-    return value;
   }
 
   // Returns true when the modifiers map carries a once modifier, which fires the binding a single

@@ -520,11 +520,11 @@ defmodule HologramFeatureTests.FilesTest do
     message =
       "can't wait for :file.read_file/2 in the template of #{inspect(TemplatePage)}, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
 
-    assert_client_error session, MisuseError, message, fn ->
+    assert_client_error(session, MisuseError, message, fn ->
       session
       |> visit(TemplatePage)
       |> click(button("Read in template"))
-    end
+    end)
   end
 
   feature "reading a file after a client-side navigation from a page that reads none", %{

@@ -25,33 +25,6 @@ const Erlang_Fixture = {
   // End multiple_comments/2
   // Deps: []
 
-  // Start with_async/1
-  "with_async/1": (fun) => {
-    return fun(1);
-  },
-  // End with_async/1
-  // Deps: []
-
-  // Start async with_async/1
-  // This function awaits its callback.
-  "with_async@async/1": async (fun) => {
-    return await fun(1);
-  },
-  // End async with_async/1
-
-  // Start a<b/1
-  "a<b/1": (fun) => {
-    return fun(1);
-  },
-  // End a<b/1
-  // Deps: []
-
-  // Start async a<b/1
-  "a<b@async/1": async (fun) => {
-    return await fun(1);
-  },
-  // End async a<b/1
-
   // Start not_implemented/0
   // End not_implemented/0
 };

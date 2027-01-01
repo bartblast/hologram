@@ -36,8 +36,7 @@ defmodule Hologram.Conformance.OTP.MsTransformSuiteTest do
            :semicolon,
            :top_match
          ]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

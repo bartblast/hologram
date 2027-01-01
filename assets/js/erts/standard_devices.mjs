@@ -209,7 +209,8 @@ export default class StandardDevices {
       return Interpreter.applySync(module, fun, args);
     } catch (error) {
       // A fault in the runtime itself is carried out unchanged, and so is Hologram's own misuse
-      // error, like the one for a function that awaits a task, which nothing raises on the BEAM.
+      // error. The client raises it for a function that waits, which can't wait here, while on the
+      // BEAM it can. A misuse error that the function raises itself isn't told apart from that one.
       if (
         !(error instanceof HologramBoxedError) ||
         (HologramBoxedError.isError(error) &&

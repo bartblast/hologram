@@ -72,8 +72,7 @@ defmodule Hologram.Conformance.OTP.QlcSuiteTest do
            "the compiler", [:backward]},
         {"needs a node with a name, which the client can't be, and past that starts another " <>
            "node, which it can't do", [:evaluator]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

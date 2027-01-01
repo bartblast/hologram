@@ -356,7 +356,6 @@ export default class PortedFunctions {
       "replace/3",
       "public",
       ManuallyPortedElixirString["replace/3"],
-      ManuallyPortedElixirString["replace@async/3"],
     );
 
     Interpreter.defineManuallyPortedFunction(

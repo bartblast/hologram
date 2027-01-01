@@ -255,6 +255,35 @@ defmodule Hologram.Compiler.Bytecode.Differential.CodeTest do
              [1, 5, {1, :a}, 1, {1, :a}]
   end
 
+  test "code that waits", context do
+    timeout_code = "receive do x -> x after 10 -> :done end"
+
+    # The PID isn't kept in a variable of the code, since the result has those, and the PIDs differ.
+    message_code =
+      "(fn parent -> spawn(fn -> receive do after 10 -> send(parent, {:n, n + 1}) end end) end)" <>
+        ".(self()); receive do {:n, n} -> n end"
+
+    nested_code = "{value, _} = Code.eval_string(\"#{timeout_code}\"); {value, n}"
+    {:ok, timeout_quoted} = Code.string_to_quoted(timeout_code)
+
+    calls = [
+      string: [timeout_code],
+      string: [message_code, [n: 1]],
+      string: [timeout_code, [], [file: "typed.ex"]],
+      string: [nested_code, [n: 1]],
+      quoted: [timeout_quoted],
+      quoted_with_env: [timeout_quoted, []],
+      string: ["receive do after 10 -> Foo.bar() end"]
+    ]
+
+    for stacktraces? <- [false, true] do
+      results = assert_evaluates_like_beam(calls, context, stacktraces: stacktraces?)
+
+      assert Enum.map(results, fn {{:ok, {value, _binding_or_message}}, ""} -> value end) ==
+               [:done, 2, :done, {:done, 1}, :done, :done, UndefinedFunctionError]
+    end
+  end
+
   test "code with errors and warnings", context do
     calls = [
       string: ["x + 1"],

@@ -95,8 +95,7 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
           from_otp(29, [
             {"loops without waiting for a message, which blocks the other processes of the case " <>
                "until the client can preempt the loop (#2311)", [:racy_rename]}
-          ]),
-      own_process: true
+          ])
     )
   end
 end
