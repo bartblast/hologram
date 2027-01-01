@@ -12,8 +12,7 @@ defmodule Hologram.Conformance.ERTS.MessageQueueDataSuiteTest do
       not_run: [
         {"waits for a process that uses sequential tracing, which the client doesn't have",
          [:change_to_off_heap]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

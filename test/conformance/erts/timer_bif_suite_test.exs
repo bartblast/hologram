@@ -11,8 +11,7 @@ defmodule Hologram.Conformance.ERTS.TimerBifSuiteTest do
       not_run: [
         {"waits for a message that only the BEAM sends, when asked with " <>
            "erts_debug:set_internal_state/2", [:multizero_timeout_in_timeout]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

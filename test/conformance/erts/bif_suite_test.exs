@@ -15,14 +15,8 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
         {"calls halt/2, which the client doesn't have, and past that starts another node, " <>
            "which the client can't do", [:erlang_halt]},
         {"needs a port, and the client has none", [:min_max]},
-        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
-         [
-           :error_stacktrace,
-           :group_leader_prio,
-           :otp_7526,
-           :process_info_blast,
-           :verify_middle_queue_save
-         ]},
+        {"reads a process's priority with process_info/2, which the client can't do yet " <>
+           "(#2312)", [:verify_middle_queue_save]},
         {"asks for the number of dirty schedulers, which the client doesn't have",
          [:group_leader_prio_dirty]},
         {"traces calls, which the client can't do yet (#2329)",
@@ -31,8 +25,9 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
          [:display, :erl_crash_dump_bytes, :halt_flush_timeout, :node_1]}
       ],
       not_run: [
-        {"spawns a process that runs without end, which blocks the page until the client " <>
-           "can preempt it (#2311)", [:is_process_alive, :is_process_alive_signal_from]}
+        {"spawn processes that run without end, which block the page until the client can " <>
+           "preempt them (#2311)",
+         [:group_leader_prio, :is_process_alive, :is_process_alive_signal_from]}
       ]
     )
   end

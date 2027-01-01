@@ -20,9 +20,7 @@ defmodule Hologram.Conformance.ERTS.BigSuiteTest do
            :karatsuba,
            :negative
          ]},
-        {"reads its own reductions, which the client doesn't count yet (#2311)", [:reductions]},
-        {"waits for a message, which a case can't do until it runs in its own process (#2996)",
-         [:t_div]}
+        {"reads its own reductions, which the client doesn't count yet (#2311)", [:reductions]}
       ]
     )
   end

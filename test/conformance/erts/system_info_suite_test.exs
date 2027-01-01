@@ -16,8 +16,7 @@ defmodule Hologram.Conformance.ERTS.SystemInfoSuiteTest do
            :procs_bug,
            :system_version
          ]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

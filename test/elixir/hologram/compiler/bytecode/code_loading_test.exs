@@ -690,8 +690,6 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
 
     @tag :capture_log
     test "several modules at once", %{tmp_dir: tmp_dir} do
-      # atomic_load/1 and prepare_loading/1 of code start processes and wait for them, which a call
-      # from JavaScript can't, so they run in a process of their own.
       source = """
       -module(code_loading_test_several).
       -export([atomic/1, ensures/1, finishes/2, prepares/1]).
@@ -704,22 +702,17 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
       values() -> [value(Module) || Module <- [code_loading_test_new, code_loading_test_other]].
       value(Module) -> try Module:value() catch error:Reason -> Reason end.
 
-      in_process(Fun) ->
-        {_, Monitor} = spawn_monitor(fun() -> exit(try {result, Fun()} catch error:Reason -> {error, Reason} end) end),
-        receive {'DOWN', Monitor, process, _, Reason} -> Reason end.
-
       atomic(Modules) ->
         unload(),
-        {in_process(fun() -> code:atomic_load(Modules) end), values()}.
+        Result = try code:atomic_load(Modules) catch error:Reason -> {error, Reason} end,
+        {Result, values()}.
 
       prepares(Modules) ->
         unload(),
-        in_process(fun() ->
-          case code:prepare_loading(Modules) of
-            {ok, Prepared} -> {values(), code:finish_loading(Prepared), values()};
-            Error -> Error
-          end
-        end).
+        case code:prepare_loading(Modules) of
+          {ok, Prepared} -> {values(), code:finish_loading(Prepared), values()};
+          Error -> Error
+        end.
 
       ensures(Modules) -> code:ensure_modules_loaded(Modules).
 

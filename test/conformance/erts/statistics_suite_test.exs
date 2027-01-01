@@ -28,8 +28,7 @@ defmodule Hologram.Conformance.ERTS.StatisticsSuiteTest do
       not_run: [
         {"keeps a process running without a pause, which blocks the page until the client " <>
            "can interrupt one (#2311)", [:run_queue_one, :runtime_update]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

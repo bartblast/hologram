@@ -13,8 +13,7 @@ defmodule Hologram.Conformance.ERTS.ExceptionSuiteTest do
            "fewer callers on the page", [:backtrace_depth]},
         {"asks for the BEAM's memory allocators, which the client doesn't have, and past that " <>
            "starts another node, which the client can't do", [:error_info]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

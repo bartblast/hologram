@@ -21,8 +21,7 @@ defmodule Hologram.Conformance.ERTS.NodeContainerSuiteTest do
          [:ets_refc, :magic_ref, :match_spec_refc, :pid_wrap, :port_wrap, :timer_refc]},
         {"asks for system info that the client doesn't have yet (#3234)",
          [:node_table_gc, :unique_pid]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

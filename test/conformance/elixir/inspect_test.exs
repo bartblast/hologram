@@ -2,9 +2,7 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"define a module, which waits for a message, and a case can't do that until it runs in " <>
-       "its own process (#2996), and past that compile it, which the client can't do yet " <>
-       "either (#2330)",
+    {"define a module, which the client can't do yet (#3287)",
      [
        :"test outdated functions",
        :"test passing a non-list to the :only option",

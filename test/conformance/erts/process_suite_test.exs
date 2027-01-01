@@ -100,8 +100,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            "doesn't have", [:system_task_blast]},
         {"spawns processes without a pause for 3 minutes, to use up the BEAM's PIDs, " <>
            "which crashes the tab", [:no_pid_wrap]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

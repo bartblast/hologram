@@ -21,31 +21,25 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
         {"compares the path of its source file with the one in a module's compile info, which the " <>
            "client leaves out on purpose",
          [:"test derived implementation keeps local file/line info"]},
-        {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compile it, which the client can't do " <>
-           "yet either (#2330)",
+        {"define a module, which the client can't do yet (#3287)",
          [
            :"test defimpl with multiple for",
            :"test derive protocol explicitly via API",
            :"test derives protocol explicitly with options",
-           :"test errors cannot derive without any implementation"
+           :"test errors cannot derive without any implementation",
+           :"test protocols always keep debug_info"
          ]},
-        {"defines modules, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compiles them (#2330), writes them to " <>
-           "files (#3180) and reads their docs from there (#1532), which the client can't do " <>
-           "yet either", [:"test protocol documentation and deprecated"]},
+        {"defines modules (#3287), writes them to files (#3180) and reads their docs " <>
+           "from there (#1532), which the client can't do yet",
+         [:"test protocol documentation and deprecated"]},
         {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
-           "module, which the client can't do yet (#2330)",
+           "module, which the client can't do yet (#3287)",
          [
            :"test warnings when @callbacks and friends are defined inside a protocol",
            :"test warnings when deriving after struct",
            :"test warnings when deriving with no struct",
            :"test warnings with no definitions"
-         ]},
-        {"sets a compiler option, which calls a process and waits for its answer, and a case " <>
-           "can't do that until it runs in its own process (#2996), and past that defines a " <>
-           "module, which the client can't do yet either (#2330)",
-         [:"test protocols always keep debug_info"]}
+         ]}
       ]
     )
   end

@@ -42,8 +42,7 @@ defmodule Hologram.Conformance.OTP.SupervisorSuiteTest do
            :significant_upgrade_never_all,
            :significant_upgrade_never_any
          ]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

@@ -5,12 +5,10 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
     assert_suite_passes({:erts, "code_SUITE"}, tmp_dir,
       failing:
         [
-          {"wait for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that read a source file (#1532) and compile it (#2330), which " <>
-             "the client can't do yet", [:get_chunk, :module_md5]},
-          {"wait for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that read a source file (#1532), compile it and load the code " <>
-             "(#2330), which the client can't do yet",
+          {"read a source file (#1532) and compile it (#2330), which the client can't do " <>
+             "yet", [:get_chunk, :module_md5]},
+          {"read a source file (#1532), compile it and load the code (#2330), which the " <>
+             "client can't do yet",
            [
              :check_process_code_signal_order,
              :external_fun,
@@ -23,15 +21,13 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
              :t_copy_literals,
              :versions
            ]},
-          {"waits for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that compiles code and loads it (#2330) and limits a " <>
-             "process's heap (#2710), which the client can't do yet", [:max_heap_size]},
-          {"waits for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that runs a C function on a dirty scheduler, which the client " <>
-             "doesn't have", [:check_process_code_dirty_exec_proc]},
-          {"wait for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that send messages to the BEAM's purger process, " <>
-             "which the client doesn't have",
+          {"compiles code and loads it (#2330) and limits a process's heap (#2710), which " <>
+             "the client can't do yet", [:max_heap_size]},
+          {"runs a C function on a dirty scheduler, which the client doesn't have",
+           [:check_process_code_dirty_exec_proc]},
+          {"read a source file (#1532), compile it and load the code (#2330), which the " <>
+             "client can't do yet, and past that send messages to the BEAM's purger " <>
+             "process, which the client doesn't have",
            [
              :call_purged_fun_code_altered,
              :call_purged_fun_code_gone,
@@ -40,12 +36,12 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
           {"needs the folder that Common Test gives a case for its files, which the page " <>
              "doesn't have, and past that sends messages to the BEAM's purger process, which " <>
              "the client doesn't have", [:call_purged_fun_code_reload]},
-          {"wait for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that use the BEAM's internal state of a heap or a " <>
-             "binary, which the client doesn't have", [:constant_pools, :constant_refc_binaries]},
-          {"waits for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that compiles code and loads it (#2330), which the client " <>
-             "can't do yet", [:t_copy_literals_frags]},
+          {"read a source file (#1532), compile it and load the code (#2330), which the " <>
+             "client can't do yet, and past that use the BEAM's internal state of a heap or " <>
+             "a binary, which the client doesn't have",
+           [:constant_pools, :constant_refc_binaries]},
+          {"compiles code and loads it (#2330), which the client can't do yet",
+           [:t_copy_literals_frags]},
           {"loads a BEAM file, which the client can't do yet (#2330)", [:literal_leak]},
           {"needs the folder that Common Test gives a case for its files, which the page " <>
              "doesn't have, and past that reads a source file (#1532), compiles it and loads " <>
@@ -60,11 +56,13 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
           from_otp(29, [
             {"loads BEAM files, which the client can't do yet (#2330), and past that " <>
                "starts another node, which it can't do at all", [:bad_beam_file]},
-            {"loads a NIF, which the client can't do", [:code_permission_gc]},
-            {"waits for a message, which a case can't do until it runs in its own process " <>
-               "(#2996), and past that waits for processes that the BEAM suspends on its lock " <>
-               "for loading code, which the client doesn't have", [:code_permission]}
-          ])
+            {"loads a NIF, which the client can't do", [:code_permission_gc]}
+          ]),
+      not_run:
+        from_otp(29, [
+          {"waits up to 10 seconds for processes that the BEAM suspends on its lock for loading " <>
+             "code, which the client doesn't have", [:code_permission]}
+        ])
     )
   end
 end

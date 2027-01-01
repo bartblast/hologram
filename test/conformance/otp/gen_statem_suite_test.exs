@@ -21,8 +21,7 @@ defmodule Hologram.Conformance.OTP.GenStatemSuiteTest do
          [:terminate_crash_format]},
         {"upgrade code while it runs, which a browser never does",
          [:code_change, :undef_code_change]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

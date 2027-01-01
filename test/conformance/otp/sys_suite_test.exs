@@ -12,8 +12,7 @@ defmodule Hologram.Conformance.OTP.SysSuiteTest do
       not_run: [
         {"waits for the answer of Common Test's group leader, which the client doesn't have",
          [:trace]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

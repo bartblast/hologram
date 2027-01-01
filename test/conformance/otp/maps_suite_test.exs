@@ -6,7 +6,7 @@ defmodule Hologram.Conformance.OTP.MapsSuiteTest do
       # error_info calls the functions of maps by a module name known only at run time.
       called: [:maps],
       failing: [
-        {"wait for a message, which a case can't do until it runs in its own process (#2996)",
+        {"trace a process, which the client can't do yet (#2329)",
          [
            :t_from_keys_check_trapping,
            :t_from_list_check_trapping,

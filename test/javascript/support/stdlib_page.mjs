@@ -54,13 +54,13 @@ const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
 
-// The scopes and the cases of a suite share the page, and its root process without ownProcess, while on
-// the BEAM each callback of a scope, and each case with its callbacks, runs in a new process. This
-// clears what that process would leave, like its dictionary, its mailbox, its tables and its global
-// names. The tables are dropped without giving them to their heirs, since an heir can be the root
-// process itself.
+// The scopes and the cases of a suite share the page, and with pausable execution off its root process
+// too, while on the BEAM each callback of a scope, and each case with its callbacks, runs in a new
+// process. This clears what the ones before left, like tables, global names, and the dictionary and
+// the mailbox of the root process. The tables are dropped without giving them to their heirs, since an
+// heir can be the root process itself.
 //
-// With pausable execution on it also ends every other process, with its tables and its names.
+// With pausable execution on it ends every other process, with its tables and its names.
 // The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
 // fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
 // it out of the suite's cases).
@@ -458,13 +458,13 @@ function defineTraceSessions() {
 // to make as {module, name, args}, with the names as strings, and gets the call's outcome back, as
 // callRaw returns it. What it returns is the result of the run.
 //
-// With ownProcess all the steps run in one process, which can wait for a message, as in Common Test and
-// in ExUnit. Without it, or with pausable execution off, which leaves no scheduler, they run in the
-// root process, where a step that has to wait fails.
-function runSteps(steps, ownProcess) {
-  return ownProcess && ERTS.scheduler !== null
-    ? runStepsInProcess(steps)
-    : runStepsInRootProcess(steps);
+// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. With
+// pausable execution off there is no scheduler, so they run in the root process, where a step that has
+// to wait fails.
+function runSteps(steps) {
+  return ERTS.scheduler === null
+    ? runStepsInRootProcess(steps)
+    : runStepsInProcess(steps);
 }
 
 // Gives the generator the outcome of its last step, if any. Returns the next call it yields, or the
@@ -476,12 +476,12 @@ function resumeSteps(steps, outcome) {
   return {isOver: done, yielded: value};
 }
 
-async function runStepsInRootProcess(steps) {
+function runStepsInRootProcess(steps) {
   let {isOver, yielded} = resumeSteps(steps);
 
   while (!isOver) {
     const {module, name, args} = yielded;
-    const outcome = await callRaw(moduleProxy(module), name, args, true);
+    const outcome = callRaw(moduleProxy(module), name, args);
     ({isOver, yielded} = resumeSteps(steps, outcome));
   }
 
@@ -825,8 +825,6 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 //   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
 //   gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
-// - ownProcess: whether each callback of a scope, and each case with the callbacks around it, runs in a
-//   process of its own (see runSteps()).
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
@@ -841,15 +839,12 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 export async function closeScope(run, module, group) {
   clearProcessState();
 
-  const {callbacks, configs, kind, ownProcess} = run;
+  const {callbacks, configs, kind} = run;
   const config = configs.pop();
 
   return kind === "elixir"
     ? JSON.stringify({})
-    : runSteps(
-        closeCommonTestScope(callbacks, module, group, config),
-        ownProcess,
-      );
+    : runSteps(closeCommonTestScope(callbacks, module, group, config));
 }
 
 // Calls the init callback of the scope, or the setup_all callbacks of an ExUnit module, and opens the
@@ -861,7 +856,6 @@ export async function openScope(run, module, group) {
     run.kind === "elixir"
       ? openExUnitScope(run, module)
       : openCommonTestScope(run, module, group),
-    run.ownProcess,
   );
 }
 
@@ -873,7 +867,6 @@ export async function runCase(run, module, name) {
     run.kind === "elixir"
       ? runExUnitCase(run, module, name)
       : runCommonTestCase(run, module, name),
-    run.ownProcess,
   );
 }
 

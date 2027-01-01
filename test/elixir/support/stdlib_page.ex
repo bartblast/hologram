@@ -37,15 +37,11 @@ defmodule Hologram.Test.StdlibPage do
       after its setup callbacks
     * `closeScope(module, group)` - calls the end callback of the scope opened last, if it has one
 
-  ## Options
-
-    * `:own_process` - whether each call of these functions runs its callbacks, and the case, in one
-      new process instead of the root process (default: false)
+  Each call of these functions runs its callbacks, and the case, in one new process. With pausable
+  execution off the page has no processes, so they run in the root process.
   """
-  @spec build!(StdlibSuite.t(), Path.t(), keyword) :: String.t()
-  def build!(suite, static_dir, opts \\ []) do
-    opts = Keyword.validate!(opts, own_process: false)
-
+  @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
+  def build!(suite, static_dir) do
     tmp_dir = Path.join(static_dir, "tmp")
     File.mkdir_p!(tmp_dir)
 
@@ -53,7 +49,7 @@ defmodule Hologram.Test.StdlibPage do
 
     {functions_js, own_scripts, runner_js} =
       try do
-        build_scripts(suite, sup, opts)
+        build_scripts(suite, sup)
       after
         DynamicSupervisor.stop(sup)
       end
@@ -99,7 +95,7 @@ defmodule Hologram.Test.StdlibPage do
   # when they need them, by name, and the script that starts the runtime. The first script is built
   # like an app's page, with every module in it compiled from its BEAM file, the suite's own ones
   # included.
-  defp build_scripts(suite, sup, opts) do
+  defp build_scripts(suite, sup) do
     suite_modules = Enum.filter(suite.modules, &Reflection.alias?/1)
     module_info_plt = build_module_info_plt(suite, suite_modules, sup)
     erlang_info_plt = PLT.start(supervisor: sup)
@@ -190,7 +186,7 @@ defmodule Hologram.Test.StdlibPage do
 
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
 
-    runner_js = runner_js(suite, clause_heads_js, app_versions, opts)
+    runner_js = runner_js(suite, clause_heads_js, app_versions)
 
     {functions_js, code_scripts ++ regex_scripts, runner_js}
   end
@@ -220,7 +216,7 @@ defmodule Hologram.Test.StdlibPage do
   defp regex_script_js(:regex_unicode), do: Compiler.build_regex_unicode_js(@js_dir)
 
   # The config has stacktraces on, since the BEAM always has them and OTP suites match on them.
-  defp runner_js(suite, definitions_js, app_versions, opts) do
+  defp runner_js(suite, definitions_js, app_versions) do
     callbacks = Enum.map(suite.callbacks, fn {name, arity} -> "#{name}/#{arity}" end)
 
     start_opts = %{
@@ -255,7 +251,6 @@ defmodule Hologram.Test.StdlibPage do
       callbacks: #{Jason.encode!(callbacks)},
       configs: #{initial_configs_js(suite.kind)},
       kind: #{Jason.encode!(suite.kind)},
-      ownProcess: #{Jason.encode!(opts[:own_process])},
     };
 
     globalThis.closeScope = (module, group) => closeScope(run, module, group);

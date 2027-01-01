@@ -45,9 +45,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
         |> run_suite(tmp_dir,
           case_timeout: 1_000,
           log_dir: tmp_dir,
-          not_run: [:not_run],
-          # never_settles/1 awaits a task, which the root process can't do.
-          own_process: true
+          not_run: [:not_run]
         )
 
       assert [
@@ -614,25 +612,17 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       assert Enum.map(results, &{&1.module, &1.name, &1.status}) == [{MyModule2, :a, :passed}]
     end
-  end
 
-  describe "run/4 with pausable execution on" do
-    test "runs an OTP suite in the root process, cleared before each case", %{tmp_dir: tmp_dir} do
+    test "runs an OTP suite in processes, cleared before each case", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir
         |> Path.join("stdlib/pausable_SUITE.erl")
         |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
         |> run_suite(tmp_dir, [])
 
-      cant_wait =
-        {:failed,
-         "** (Hologram.MisuseError) can't wait for a message here, because it was called from code that can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."}
-
       assert statuses == [
                recurses_deep: :passed,
                shares_dictionary: :passed,
-               waits_for_message: cant_wait,
-               waits_with_timeout: cant_wait,
                takes_own_message: :passed,
                leaves_process: :passed,
                finds_no_process: :passed,
@@ -651,7 +641,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
         @fixtures_dir
         |> Path.join("stdlib/own_process_SUITE.erl")
         |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
-        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, own_process: true)
+        |> run_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir)
 
       assert statuses == [
                shares_process: :passed,
@@ -681,30 +671,12 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
-    test "runs an ExUnit file, each test in a process shared with its setup", %{tmp_dir: tmp_dir} do
-      results =
-        @fixtures_dir
-        |> Path.join("stdlib/context_cases.exs")
-        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
-        |> run_built_suite(tmp_dir, own_process: true)
-
-      failed = for %{status: {:failed, _failure}} = result <- results, do: result.name
-
-      assert length(results) == 12
-
-      assert failed == [
-               :"test has a setup that raises",
-               :"test has a setup that throws a skip",
-               :setup_all
-             ]
-    end
-
     test "runs an ExUnit file whose tests and callbacks wait for messages", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir
         |> Path.join("stdlib/waiting_cases.exs")
         |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
-        |> run_suite(tmp_dir, own_process: true)
+        |> run_suite(tmp_dir, [])
 
       assert statuses == [
                "test waits for a message": :passed,
@@ -713,16 +685,6 @@ defmodule Hologram.Test.StdlibRunnerTest do
                "test gets an exit signal in its setup":
                  {:failed, "setup failed: ** (exit) :my_setup_reason"}
              ]
-    end
-
-    test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
-      results =
-        @fixtures_dir
-        |> Path.join("stdlib/protocol_cases.exs")
-        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
-        |> run_built_suite(tmp_dir, own_process: true)
-
-      assert Enum.map(results, & &1.status) == List.duplicate(:passed, 6)
     end
   end
 
@@ -769,10 +731,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
-    {page_opts, runner_opts} = Keyword.split(opts, [:own_process])
-    page = StdlibPage.build!(suite, static_dir, page_opts)
+    page = StdlibPage.build!(suite, static_dir)
 
-    run(suite, page, static_dir, runner_opts)
+    run(suite, page, static_dir, opts)
   end
 
   # Runs an ExUnit suite with a hand-written page. Returns the results, each as
