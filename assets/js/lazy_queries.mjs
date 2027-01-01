@@ -1085,15 +1085,21 @@ export default class LazyQueries {
     if (n !== null) {
       Tabs.post({frame: {key, n, scope: "count"}, kind: "query"});
     } else if (LocalDatabase.queryState(key) === "ready") {
-      Tabs.post({
-        frame: {
-          applied_seq: LocalDatabase.queryAppliedSeq(key),
-          ids: LocalDatabase.queryRootIds(key),
-          key,
-          scope: "ready",
-        },
-        kind: "query",
-      });
+      const frame = {
+        applied_seq: LocalDatabase.queryAppliedSeq(key),
+        ids: LocalDatabase.queryRootIds(key),
+        key,
+        scope: "ready",
+      };
+
+      const values = LocalDatabase.queryValues(key);
+
+      // Left out when there are none, as in the session's own frame.
+      if (Object.keys(values).length > 0) {
+        frame.values = values;
+      }
+
+      Tabs.post({frame, kind: "query"});
     }
   }
 

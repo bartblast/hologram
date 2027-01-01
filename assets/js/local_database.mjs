@@ -185,7 +185,9 @@ export default class LocalDatabase {
   // so they are the whole answer until the query's own subscription is ready. Each holds the ids
   // of the rows it was answered with, in order (rootIds), or null for a count, and the number of the
   // last of this client's own batches the server read that answer with (appliedSeq), or null for none
-  // or one that isn't known.
+  // or one that isn't known. With them go the values the server stated of derived fields the client
+  // can't compute from the rows it holds (values), for the answer's rows and the ones embedded under
+  // them, as type -> id -> field -> value, each spelled as an attribute of its type is on the wire.
   //
   // The rows whose place in the answer this client's own batches changed past that are kept with it
   // (own, the id of each with the set of the batches that changed it): the ids know nothing
@@ -203,10 +205,11 @@ export default class LocalDatabase {
 
   // The last ready answer of each derived field reading a lazy type, by the field's slot (see
   // DataLayer.answerDerivedQuery): the key of the query it answered and that query's term, with
-  // the ids of the rows it answered with (rootIds), or the number for a count. A field whose
-  // current query isn't ready shows it, read over the held rows of those ids, so a row deleted
-  // since leaves it. Wiped by a reset with the rows and by a page mount, kept by a refill. A page
-  // restored from its snapshot starts with the ones the snapshot saved.
+  // the ids of the rows it answered with (rootIds) and the values stated with them (values, see
+  // #queries), or the number for a count. A field whose current query isn't ready shows it, read over
+  // the held rows of those ids, so a row deleted since leaves it. Wiped by a reset with the rows and
+  // by a page mount, kept by a refill. A page restored from its snapshot starts with the ones the
+  // snapshot saved.
   static #answers = new Map();
 
   // The ones of a page being restored from its snapshot, until it mounts and they take the place of
@@ -404,8 +407,9 @@ export default class LocalDatabase {
   // key -> the ids of the rows the render answered it with, in order, or null for a count. A live
   // count from before goes, since the render's is the newer. The number is that of the last of this
   // client's own batches the render is known to have read, or null for none: what those changed is in
-  // the answer already.
-  static carryQueries(queries, appliedSeq = null) {
+  // the answer already. The values are the ones the render stated (see #queries), by key, with no
+  // entry for a query it stated none for.
+  static carryQueries(queries, appliedSeq = null, values = {}) {
     for (const [key, rootIds] of Object.entries(queries)) {
       LocalDatabase.#liveCounts.delete(key);
 
@@ -420,6 +424,7 @@ export default class LocalDatabase {
         ),
         rootIds: rootIds ?? null,
         state: "carried",
+        values: values[key] ?? {},
       });
     }
   }
@@ -451,6 +456,7 @@ export default class LocalDatabase {
       ownBatches: LocalDatabase.#queries.get(key)?.ownBatches ?? new Set(),
       rootIds: LocalDatabase.queryRootIds(key),
       state: "stale",
+      values: LocalDatabase.queryValues(key),
     });
   }
 
@@ -499,8 +505,9 @@ export default class LocalDatabase {
   }
 
   // Marks the given lazy query ready: the server read it with this client's own batches up to the
-  // given number, or null for none, and it was answered with the rows of the given ids, in order.
-  static readyQuery(key, rootIds, appliedSeq) {
+  // given number, or null for none, and it was answered with the rows of the given ids, in order, and
+  // the given stated values (see #queries), which take the place of all the ones before.
+  static readyQuery(key, rootIds, appliedSeq, values = {}) {
     const query = LocalDatabase.#queries.get(key);
 
     LocalDatabase.#queries.set(key, {
@@ -509,6 +516,7 @@ export default class LocalDatabase {
       ownBatches: LocalDatabase.#uncovered(query?.ownBatches ?? [], appliedSeq),
       rootIds,
       state: "ready",
+      values,
     });
   }
 
@@ -536,6 +544,12 @@ export default class LocalDatabase {
   // when they aren't known.
   static queryRootIds(key) {
     return LocalDatabase.#queries.get(key)?.rootIds ?? null;
+  }
+
+  // The values of derived fields the server stated with the answer to the lazy query under the given
+  // key (see #queries), empty when it stated none.
+  static queryValues(key) {
+    return LocalDatabase.#queries.get(key)?.values ?? {};
   }
 
   // The number of the last of this client's own batches the server read the lazy query under the
@@ -2865,11 +2879,11 @@ export default class LocalDatabase {
   }
 
   // About how much text the given last ready answer takes in a page snapshot: its slot, its key, its
-  // term, which spells about as long as the key, and its ids.
-  static #answerLength(slot, {key, rootIds = []}) {
+  // term, which spells about as long as the key, its ids and the values stated with them.
+  static #answerLength(slot, {key, rootIds = [], values = {}}) {
     return rootIds.reduce(
       (length, id) => length + String(id).length,
-      slot.length + key.length * 2,
+      slot.length + key.length * 2 + JSON.stringify(values).length,
     );
   }
 

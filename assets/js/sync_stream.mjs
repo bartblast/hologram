@@ -786,7 +786,12 @@ export default class SyncStream {
 
       case "ready":
         LazyQueries.answered(frame.key);
-        LocalDatabase.readyQuery(frame.key, frame.ids, frame.applied_seq);
+        LocalDatabase.readyQuery(
+          frame.key,
+          frame.ids,
+          frame.applied_seq,
+          frame.values,
+        );
         break;
 
       // A query over the limit on open ones is asked for again once another was closed. Any other

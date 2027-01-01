@@ -5832,6 +5832,9 @@ describe("BackForward", () => {
         syncCounts: {"App.Page/total/": 3},
         syncInverses: {"App.Tag": {posts: ["App.Post", "tags"]}},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
+        syncLazyValues: {
+          '{"entity":"App.Task"}': {"App.Task": {t1: {comment_count: 3}}},
+        },
         syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
         syncPolicyDigest: "p0",
@@ -5904,6 +5907,9 @@ describe("BackForward", () => {
         syncCounts: {"App.Page/total/": 3},
         syncInverses: {"App.Tag": {posts: ["App.Post", "tags"]}},
         syncLazyKeys: {'{"entity":"App.Task"}': []},
+        syncLazyValues: {
+          '{"entity":"App.Task"}': {"App.Task": {t1: {comment_count: 3}}},
+        },
         syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
         syncPolicyDigest: "p0",

@@ -1016,6 +1016,8 @@ describe("LocalDatabase", () => {
     });
   });
 
+  const VALUES = {"MyApp.Room": {r1: {post_count: 3}}};
+
   describe("carryQueries()", () => {
     it("marks each of the given lazy queries carried", () => {
       LocalDatabase.carryQueries({'{"a":1}': [], '{"b":2}': []});
@@ -1030,6 +1032,15 @@ describe("LocalDatabase", () => {
 
       assert.equal(LocalDatabase.queryState('{"a":1}'), "carried");
       assert.equal(LocalDatabase.queryState('{"b":2}'), "carried");
+    });
+
+    it("keeps the values stated for each query, none for one with no entry", () => {
+      LocalDatabase.readyQuery("b", ["r1"], null, VALUES);
+
+      LocalDatabase.carryQueries({a: ["r1"], b: ["r1"]}, null, {a: VALUES});
+
+      assert.deepStrictEqual(LocalDatabase.queryValues("a"), VALUES);
+      assert.deepStrictEqual(LocalDatabase.queryValues("b"), {});
     });
   });
 
@@ -1124,6 +1135,31 @@ describe("LocalDatabase", () => {
 
       const long = {key: "a", rootIds: ids(20_000), term: {}};
       const short = {key: "b", rootIds: ids(2), term: {}};
+
+      LocalDatabase.keepAnswer("my_slot", long);
+      LocalDatabase.keepAnswer("other_slot", short);
+
+      assert.deepStrictEqual(LocalDatabase.answerEntries(), [
+        ["other_slot", short],
+      ]);
+    });
+
+    it("leaves out an answer whose values are too long for a snapshot", () => {
+      const counts = Object.fromEntries(
+        Array.from({length: 20_000}, (_count, index) => [
+          `r${index}`,
+          {post_count: index},
+        ]),
+      );
+
+      const long = {
+        key: "a",
+        rootIds: ["r1"],
+        term: {},
+        values: {"MyApp.Room": counts},
+      };
+
+      const short = {key: "b", rootIds: ["r1"], term: {}, values: VALUES};
 
       LocalDatabase.keepAnswer("my_slot", long);
       LocalDatabase.keepAnswer("other_slot", short);
@@ -1431,6 +1467,35 @@ describe("LocalDatabase", () => {
         "r2",
         "r1",
       ]);
+    });
+
+    it("keeps the values stated with the answer, over the ones it was carried with", () => {
+      LocalDatabase.carryQueries({my_key: ["r1"]}, null, {my_key: VALUES});
+
+      const values = {"MyApp.Room": {r1: {post_count: 4}}};
+      LocalDatabase.readyQuery("my_key", ["r1"], null, values);
+
+      assert.deepStrictEqual(LocalDatabase.queryValues("my_key"), values);
+    });
+
+    it("clears the values kept when the answer comes with none", () => {
+      LocalDatabase.readyQuery("my_key", ["r1"], null, VALUES);
+      LocalDatabase.readyQuery("my_key", ["r1"], null);
+
+      assert.deepStrictEqual(LocalDatabase.queryValues("my_key"), {});
+    });
+  });
+
+  describe("queryValues()", () => {
+    it("still answers the values of a stale query", () => {
+      LocalDatabase.readyQuery("my_key", ["r1"], null, VALUES);
+      LocalDatabase.staleQuery("my_key");
+
+      assert.deepStrictEqual(LocalDatabase.queryValues("my_key"), VALUES);
+    });
+
+    it("answers none for a query this tab knows nothing of", () => {
+      assert.deepStrictEqual(LocalDatabase.queryValues("my_key"), {});
     });
   });
 
