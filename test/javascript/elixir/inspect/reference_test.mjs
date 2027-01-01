@@ -15,8 +15,10 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Client-only: it calls the hand port with a term of the client's own node. The text is compared with Elixir's
-// in test/elixir/hologram/ex_js_consistency/interpreter/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/reference_test.exs
+// Always update both together.
+
 describe("Elixir_Inspect_Reference", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Reference["inspect/2"];
@@ -25,9 +27,9 @@ describe("Elixir_Inspect_Reference", () => {
       const term = Type.reference(
         NodeTable.CLIENT_NODE,
         NodeTable.clientCreation,
-        [3, 2, 1],
+        [3, 1, 1],
       );
-      const expected = Type.bitstring("#Reference<0.1.2.3>");
+      const expected = Type.bitstring("#Reference<0.1.1.3>");
 
       assert.deepStrictEqual(inspect(term, inspectOptsFixture()), expected);
       assert.deepStrictEqual(inspect(term, Type.nil()), expected);

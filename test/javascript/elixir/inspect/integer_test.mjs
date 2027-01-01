@@ -18,8 +18,12 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Client-only: it checks the document the hand port builds. The documents are compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/integer_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+
 describe("Elixir_Inspect_Integer", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_Integer["inspect/2"];
@@ -85,6 +89,7 @@ describe("Elixir_Inspect_Integer", () => {
       }
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses a query term with its struct in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         assertTermRefused(
@@ -103,6 +108,7 @@ describe("Elixir_Inspect_Integer", () => {
       });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses wrong options with the structs of query terms in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         for (const [args, boxedArgs] of [

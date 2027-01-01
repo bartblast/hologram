@@ -16,9 +16,13 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// Client-only: it checks the wiring of the hand port. The layout itself is tested in
-// test/javascript/inspect_algebra_test.mjs, and against Elixir in
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/algebra_test.exs
+// Always update both together.
+//
+// The layout itself is tested in test/javascript/inspect_algebra_test.mjs, and against Elixir in
 // test/elixir/hologram/compiler/bytecode/differential/inspect_algebra_test.exs.
+
 describe("Elixir_Inspect_Algebra", () => {
   describe("color_doc/3", () => {
     const colorDoc = Elixir_Inspect_Algebra["color_doc/3"];
@@ -82,6 +86,7 @@ describe("Elixir_Inspect_Algebra", () => {
       );
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses query terms with their structs in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         for (const [args, boxedArgs] of [
@@ -196,6 +201,7 @@ describe("Elixir_Inspect_Algebra", () => {
       );
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses query terms with their structs in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         for (const [args, boxedArgs] of [

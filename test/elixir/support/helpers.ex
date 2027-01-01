@@ -10,6 +10,7 @@ defmodule Hologram.Test.Helpers do
   alias Hologram.Commons.PLT
   alias Hologram.Commons.ProcessUtils
   alias Hologram.Commons.StringUtils
+  alias Hologram.Commons.TestUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.AST
   alias Hologram.Compiler.CallGraph
@@ -47,6 +48,54 @@ defmodule Hologram.Test.Helpers do
   defdelegate ir(code, context \\ %Context{}), to: IR, as: :for_code
   defdelegate normalize_newlines(string), to: StringUtils
   defdelegate parsed_tags(markup), to: Parser, as: :parse_markup
+
+  @doc """
+  Asserts that the given module function call raises the given error with the given message, without the
+  attempted clauses, which the client doesn't have for a ported function.
+
+  Also asserts that the stacktrace starts with the given frames. Each is a {module, function, arity or args}
+  tuple, or :caller for the function that makes the call.
+  """
+  @spec assert_call_refused(
+          {module, atom, list},
+          {module, String.t()},
+          list({module, atom, arity | list} | :caller)
+        ) :: true
+  def assert_call_refused(
+        {module, function, args},
+        {error_module, expected_msg},
+        expected_frames \\ []
+      ) do
+    {error, stacktrace} =
+      try do
+        apply(module, function, args)
+      rescue
+        error -> {error, __STACKTRACE__}
+      else
+        result -> flunk("Expected #{inspect(error_module)} but got #{inspect(result)}")
+      end
+
+    assert error.__struct__ == error_module
+
+    {blamed_error, _stacktrace} = Exception.blame(:error, error, stacktrace)
+
+    error_without_clauses =
+      if error_module == FunctionClauseError,
+        do: %{blamed_error | clauses: nil},
+        else: blamed_error
+
+    assert Exception.message(error_without_clauses) == expected_msg
+
+    frames =
+      stacktrace
+      |> Enum.take(length(expected_frames))
+      |> Enum.map(fn
+        {__MODULE__, :assert_call_refused, _arity, _location} -> :caller
+        {module, function, arity_or_args, _location} -> {module, function, arity_or_args}
+      end)
+
+    assert frames == expected_frames
+  end
 
   @doc """
   Asserts that the given function raises the Hologram.DatabaseError of a refused checkout when it runs
@@ -348,6 +397,19 @@ defmodule Hologram.Test.Helpers do
   def unnumbered(entities) when is_list(entities), do: Enum.map(entities, &unnumbered/1)
 
   def unnumbered(entity), do: %{entity | server_created_seq: nil, server_updated_seq: nil}
+
+  # Keep these terms in sync with identifierFixtures in test/javascript/support/helpers.mjs.
+  @doc """
+  Returns a PID, a port and a reference of the local node.
+  """
+  @spec identifier_fixtures() :: %{pid: pid, port: port, reference: reference}
+  def identifier_fixtures do
+    %{
+      pid: TestUtils.pid("0.11.222"),
+      port: TestUtils.port("0.11"),
+      reference: TestUtils.ref("0.1.1.3")
+    }
+  end
 
   @doc """
   Writes a global role grant row directly, for tests needing a grant the public surface does not create.
