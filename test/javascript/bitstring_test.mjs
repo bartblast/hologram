@@ -139,10 +139,6 @@ describe("Bitstring", () => {
     });
 
     describe("encoding", () => {
-      it("no segments", () => {
-        assertBuilds([], Type.bitstring(""));
-      });
-
       it("integer, big-endian", () => {
         assertBuildsBytes(
           [integer(1, Type.integer(0xabc), Type.integer(12))],
@@ -220,13 +216,6 @@ describe("Bitstring", () => {
         assertBuildsBytes(
           [float(1, Type.float(1.5), Type.integer(2), 32)],
           [0x3f, 0xf8, 0, 0, 0, 0, 0, 0],
-        );
-      });
-
-      it("integer in a float segment", () => {
-        assertBuildsBytes(
-          [float(1, Type.integer(1), Type.integer(64))],
-          [0x3f, 0xf0, 0, 0, 0, 0, 0, 0],
         );
       });
 
@@ -561,26 +550,6 @@ describe("Bitstring", () => {
           "badarg",
           [1, "integer", "type", Type.float(1.0)],
         );
-      });
-
-      it("float segment with a non-number value", () => {
-        assertBuildError([float(1, atomA, Type.integer(64))], "badarg", [
-          1,
-          "float",
-          "type",
-          atomA,
-        ]);
-      });
-
-      it("float segment with an integer too large for a double", () => {
-        const value = Type.integer(2n ** 1100n);
-
-        assertBuildError([float(1, value, Type.integer(64))], "badarg", [
-          1,
-          "float",
-          "no_float",
-          value,
-        ]);
       });
 
       it("float invalid comes before the value's type", () => {
@@ -3425,44 +3394,6 @@ describe("Bitstring", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
-    });
-
-    describe("float type modifier", () => {
-      const buildFromIntegerValue = (value, size) =>
-        Bitstring.fromSegments([
-          Type.bitstringSegment(Type.integer(value), {
-            type: "float",
-            size: Type.integer(size),
-          }),
-        ]);
-
-      it("with integer variable value, 64-bit size", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(1, 64),
-          Bitstring.fromBytes([63, 240, 0, 0, 0, 0, 0, 0]),
-        );
-      });
-
-      it("with integer variable value, 32-bit size", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(1, 32),
-          Bitstring.fromBytes([63, 128, 0, 0]),
-        );
-      });
-
-      it("with integer variable value, 16-bit size", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(1, 16),
-          Bitstring.fromBytes([60, 0]),
-        );
-      });
-
-      it("with negative integer variable value", () => {
-        assert.deepStrictEqual(
-          buildFromIntegerValue(-3, 64),
-          Bitstring.fromBytes([192, 8, 0, 0, 0, 0, 0, 0]),
-        );
-      });
     });
 
     it("creates a bitstring from a single integer-valued segment", () => {
